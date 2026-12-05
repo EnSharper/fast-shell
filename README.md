@@ -107,6 +107,8 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `fmt` | 段落を整形する (指定の幅に収まるよう語を詰めて改行し直す) | [crates/fmt](crates/fmt/README.md) |
 | `cksum` | チェックサム・ダイジェスト (CRC・MD5・SHA 系・BLAKE2b・SM3 等) を計算・検証する | [crates/cksum](crates/cksum/README.md) |
 | `sum` | 16 ビットチェックサム (BSD・System V) とブロック数を出力する | [crates/sum](crates/sum/README.md) |
+| `od` | ファイルを 8 進数・16 進数・文字などの形式でダンプする | [crates/od](crates/od/README.md) |
+| `nl` | 行番号を付けて出力する | [crates/nl](crates/nl/README.md) |
 | `shuf` | 入力の行をランダムに並べ替えて出力する | [crates/shuf](crates/shuf/README.md) |
 
 ## ビルド・テスト
