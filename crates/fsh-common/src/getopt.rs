@@ -121,7 +121,9 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
 
     /// 直前に [`Iterator::next`] が返したオプションが、短い形と長い形のどちらで
     /// 指定されたか (GNU で `getopt_long` の `opt_idx` が -1 かどうかに当たる)。
-    /// まだオプションを返していなければ `None`。
+    /// 直前に返したのがオプションでない (オペランド・未知のオプションや曖昧な省略形の
+    /// エラー) 場合や、まだ何も返していない場合は `None`。オプションを認識した後の
+    /// エラー (引数が無い等) では、そのオプションを返す。
     ///
     /// gnulib の `xstrtol_fatal` のように、指定された形でオプション名を表示する場合に使う
     /// ([`crate::xstrtol::fatal_message`])。
@@ -138,6 +140,23 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
     /// assert_eq!(parser.last_option(), Some(OptionName::Short(b'j')));
     /// parser.next();
     /// assert_eq!(parser.last_option(), Some(OptionName::Long("skip-bytes")));
+    /// ```
+    ///
+    /// ```
+    /// use std::ffi::OsString;
+    /// use fsh_common::getopt::{HasArg, OptionName, Parser, ShortOpt};
+    ///
+    /// let shorts = [ShortOpt { ch: b'j', has_arg: HasArg::No, id: 0 }];
+    /// let args = ["-j", "file", "-j", "-x", "--y"].map(OsString::from);
+    /// let mut parser = Parser::new(args, &shorts, &[], false);
+    /// parser.next();
+    /// parser.next(); // file (オペランド)
+    /// assert_eq!(parser.last_option(), None);
+    /// parser.next();
+    /// parser.next(); // -x (未知のオプション)
+    /// assert_eq!(parser.last_option(), None);
+    /// parser.next(); // --y (未知のオプション)
+    /// assert_eq!(parser.last_option(), None);
     /// ```
     pub fn last_option(&self) -> Option<OptionName<'a>> {
         self.last
@@ -279,6 +298,8 @@ impl<T: Copy + PartialEq, I: Iterator<Item = OsString>> Iterator for Parser<'_, 
     type Item = Result<Arg<T>, UsageError>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        // オプションを認識した箇所 (next_short・parse_long) で設定し直す
+        self.last = None;
         if self.cluster.is_some() {
             return self.next_short();
         }

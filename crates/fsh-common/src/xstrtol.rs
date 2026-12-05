@@ -633,8 +633,9 @@ pub fn xdectoumax(s: &[u8], min: u64, max: u64, suffixes: &str) -> Result<u64, N
 /// ([`xdectoumax`] の符号付き版)。
 ///
 /// 範囲外の値は、gnulib と同じく `INT_MAX / 2` より大きいか `INT_MIN / 2` より小さければ
-/// [`NumError::Overflow`]、そうでなければ [`NumError::OutOfRange`] とする (`INT_MIN / 2` の
-/// 判定は gnulib では 64 ビットの環境だけで行うが、こちらは常に行う)。
+/// [`NumError::Overflow`]、そうでなければ [`NumError::OutOfRange`] とする (gnulib の
+/// `xdectoint.c` は符号付きの版 (`__xdectoint_signed`) で `INT_MIN / 2` の判定を常に行う。
+/// これと同じ)。
 ///
 /// ```
 /// use fsh_common::xstrtol::{xdectoimax, NumError};
@@ -1293,6 +1294,17 @@ mod tests {
                 assert_eq!((r.value, r.overflow), (v, st.has_overflow()), "{s:?}");
             }
         }
+    }
+
+    /// 境界値の期待値を直接書く (glibc の `strtoimax` と gnulib の `xstrtoimax` で確認済み)。
+    #[test]
+    fn signed_boundaries() {
+        let r = strtoimax(b"-18446744073709551615", 10);
+        assert_eq!((r.value, r.overflow), (i64::MIN, true));
+        let r = strtoimax(b"-0x8000000000000000", 0);
+        assert_eq!((r.value, r.overflow), (i64::MIN, false));
+        let r = xstrtoimax(b"-9007199254740992k", Some("k"));
+        assert_eq!((r.value, r.status), (i64::MIN, Status::Ok));
     }
 
     #[test]
