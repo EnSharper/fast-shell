@@ -332,6 +332,11 @@ fn run(opts: Options, utf8: bool, posixly_correct: bool) -> io::Result<bool> {
 /// EPIPE (読み手が終了) なら `Err` を返して静かに終了させる。それ以外の書き込みエラーは
 /// 無視して処理を続け、後続のエラーメッセージも表示する。書けなかったデータは
 /// `BufWriter` に残るので、最後の flush で改めて "write error" として報告される (GNU と同じ)。
+///
+/// ただし残ったデータがバッファ (`OUT_BUF_SIZE`) を超えると、次の書き込み自体が
+/// エラーになって処理が打ち切られる (残りの入力は処理しない)。GNU は最後まで処理を
+/// 続けるが、書き込めない状態で大量の入力を処理するまれな場合だけの差であり、
+/// 終了コード (1) と "write error" の表示は同じ。
 fn flush_midway<W: Write>(out: &mut W) -> io::Result<()> {
     match out.flush() {
         Err(e) if is_broken_pipe(&e) => Err(e),
