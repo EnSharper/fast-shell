@@ -254,14 +254,26 @@ impl Wrapper {
         }
         let total = encoding.encoded_len(data.len());
         let start = out.len();
-        // 改行の数は多くても total / width + 1
-        out.resize(start + total + total / self.width + 1, 0);
+        // 改行の数は多くても total / width + 1。SIMD で行の後ろに書く分の余裕も取る
+        out.resize(start + total + total / self.width + 1 + 32, 0);
         let mut o = start;
+        let url = encoding == Encoding::Base64Url;
         while !data.is_empty() {
             if self.column == self.width {
                 out[o] = b'\n';
                 o += 1;
                 self.column = 0;
+            }
+            if self.column == 0 && (url || encoding == Encoding::Base64) {
+                // 行全体を SIMD でまとめて符号化する (最後の行の改行は次のデータで書く)
+                let (used, written) =
+                    crate::simd::encode_base64_lines(data, &mut out[o..], self.width, url);
+                if used > 0 {
+                    data = &data[used..];
+                    o += written - 1;
+                    self.column = self.width;
+                    continue;
+                }
             }
             let take = ((self.width - self.column) / chars * bytes).min(data.len());
             let n = encoding.encoded_len(take);
@@ -358,16 +370,17 @@ mod tests {
 
     #[test]
     fn encode_wrapped() {
-        let input: Vec<u8> = (0..=255).cycle().take(1000).collect();
+        let input: Vec<u8> = (0..=255).cycle().take(1020).collect();
         for e in [
             Encoding::Base64,
+            Encoding::Base64Url,
             Encoding::Base32,
             Encoding::Base16,
             Encoding::Base2Lsbf,
             Encoding::Z85,
         ] {
-            for width in [0, 1, 4, 5, 8, 10, 76, 80] {
-                for split in [0, 60, 120, 960] {
+            for width in [0, 1, 4, 5, 8, 10, 16, 44, 48, 76, 80, 100] {
+                for split in [0, 60, 120, 960, 1020] {
                     let mut expected = Vec::new();
                     let mut w = Wrapper::new(width);
                     let mut encoded = Vec::new();

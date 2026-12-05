@@ -45,17 +45,63 @@ mod imp {
         unsafe { encode_base64_ssse3(input, out, url) }
     }
 
+    /// `width` 文字 (4 の倍数) の行を、行ごとに改行を付けて `out` に書く。
+    /// 符号化した入力のバイト数と書いたバイト数を返す。SSSE3 が使えなければ `(0, 0)`。
+    ///
+    /// 行の最後の 12 バイト未満も 12 バイトとして符号化し (余分な文字は改行と次の行で
+    /// 上書きする)、1 行を 16 文字単位の書き込みだけで作る。そのため、入力は行の後ろに
+    /// 最大 15 バイト、出力は行の後ろに最大 16 バイトの余裕がある行だけを処理する。
+    pub fn encode_base64_lines(
+        input: &[u8],
+        out: &mut [u8],
+        width: usize,
+        url: bool,
+    ) -> (usize, usize) {
+        debug_assert!(width % 4 == 0 && width > 0);
+        if !has_ssse3() {
+            return (0, 0);
+        }
+        // SAFETY: SSSE3 が使えることを実行時に確かめている。
+        unsafe { encode_base64_lines_ssse3(input, out, width, url) }
+    }
+
     #[target_feature(enable = "ssse3")]
-    unsafe fn encode_base64_ssse3(input: &[u8], out: &mut [u8], url: bool) -> usize {
-        // 値の範囲 (0-25, 26-51, 52-61, 62, 63) ごとに足す差分の表
-        let (c62, c63) = if url { (b'-', b'_') } else { (b'+', b'/') };
+    unsafe fn encode_base64_lines_ssse3(
+        input: &[u8],
+        out: &mut [u8],
+        width: usize,
+        url: bool,
+    ) -> (usize, usize) {
+        let line_bytes = width / 4 * 3;
+        let blocks = line_bytes.div_ceil(12);
         let mut i = 0;
         let mut o = 0;
-        // SAFETY: SSSE3 は呼び出し元で確かめている。読み込みは `input[i..i + 16]`、書き込みは
-        // `out[o..o + 16]` の範囲で (ループの条件で確かめる)、境界の揃っていない
-        // `loadu` / `storeu` を使う。
+        // SAFETY: SSSE3 は呼び出し元で確かめている。1 行で読むのは
+        // `input[i..i + blocks * 12 + 4]`、書くのは `out[o..o + blocks * 16 + 1]` の範囲で
+        // (ループの条件で確かめる)、境界の揃っていない `loadu` / `storeu` を使う。
         unsafe {
-            let shift_lut = _mm_setr_epi8(
+            let lut = shift_lut(url);
+            while i + blocks * 12 + 4 <= input.len() && o + blocks * 16 + 1 <= out.len() {
+                for k in 0..blocks {
+                    let v = _mm_loadu_si128(input.as_ptr().add(i + k * 12).cast::<__m128i>());
+                    let res = encode_block(v, lut);
+                    _mm_storeu_si128(out.as_mut_ptr().add(o + k * 16).cast::<__m128i>(), res);
+                }
+                out[o + width] = b'\n';
+                i += line_bytes;
+                o += width + 1;
+            }
+        }
+        (i, o)
+    }
+
+    /// 値の範囲 (0-25, 26-51, 52-61, 62, 63) ごとに足す差分の表。
+    #[target_feature(enable = "ssse3")]
+    unsafe fn shift_lut(url: bool) -> __m128i {
+        let (c62, c63) = if url { (b'-', b'_') } else { (b'+', b'/') };
+        // SAFETY: SSSE3 は呼び出し元で確かめている。
+        unsafe {
+            _mm_setr_epi8(
                 (b'a' as i8).wrapping_sub(26),
                 (b'0' as i8).wrapping_sub(52),
                 (b'0' as i8).wrapping_sub(52),
@@ -72,23 +118,46 @@ mod imp {
                 b'A' as i8,
                 0,
                 0,
-            );
+            )
+        }
+    }
+
+    /// 16 バイトのうち先頭の 12 バイトを符号化した 16 文字。
+    #[target_feature(enable = "ssse3")]
+    unsafe fn encode_block(v: __m128i, lut: __m128i) -> __m128i {
+        // SAFETY: SSSE3 は呼び出し元で確かめている。
+        unsafe {
             let shuffle = _mm_setr_epi8(1, 0, 2, 1, 4, 3, 5, 4, 7, 6, 8, 7, 10, 9, 11, 10);
+            let v = _mm_shuffle_epi8(v, shuffle);
+            // 6 ビットずつの値を各バイトに取り出す
+            let t0 = _mm_and_si128(v, _mm_set1_epi32(0x0fc0_fc00));
+            let t1 = _mm_mulhi_epu16(t0, _mm_set1_epi32(0x0400_0040));
+            let t2 = _mm_and_si128(v, _mm_set1_epi32(0x003f_03f0));
+            let t3 = _mm_mullo_epi16(t2, _mm_set1_epi32(0x0100_0010));
+            let idx = _mm_or_si128(t1, t3);
+            // 値の範囲の番号: 0-25 は 13、26-51 は 0、52-63 は 1-12
+            let mut r = _mm_subs_epu8(idx, _mm_set1_epi8(51));
+            let less = _mm_cmpgt_epi8(_mm_set1_epi8(26), idx);
+            r = _mm_or_si128(r, _mm_and_si128(less, _mm_set1_epi8(13)));
+            _mm_add_epi8(_mm_shuffle_epi8(lut, r), idx)
+        }
+    }
+
+    #[target_feature(enable = "ssse3")]
+    unsafe fn encode_base64_ssse3(input: &[u8], out: &mut [u8], url: bool) -> usize {
+        let mut i = 0;
+        let mut o = 0;
+        // SAFETY: SSSE3 は呼び出し元で確かめている。読み込みは `input[i..i + 16]`、書き込みは
+        // `out[o..o + 16]` の範囲で (ループの条件で確かめる)、境界の揃っていない
+        // `loadu` / `storeu` を使う。
+        unsafe {
+            let lut = shift_lut(url);
             while i + 16 <= input.len() && o + 16 <= out.len() {
                 let v = _mm_loadu_si128(input.as_ptr().add(i).cast::<__m128i>());
-                let v = _mm_shuffle_epi8(v, shuffle);
-                // 6 ビットずつの値を各バイトに取り出す
-                let t0 = _mm_and_si128(v, _mm_set1_epi32(0x0fc0_fc00));
-                let t1 = _mm_mulhi_epu16(t0, _mm_set1_epi32(0x0400_0040));
-                let t2 = _mm_and_si128(v, _mm_set1_epi32(0x003f_03f0));
-                let t3 = _mm_mullo_epi16(t2, _mm_set1_epi32(0x0100_0010));
-                let idx = _mm_or_si128(t1, t3);
-                // 値の範囲の番号: 0-51 は 0 (26-51 は 13 → 下で 0-25 と区別)、52-63 は 1-12
-                let mut r = _mm_subs_epu8(idx, _mm_set1_epi8(51));
-                let less = _mm_cmpgt_epi8(_mm_set1_epi8(26), idx);
-                r = _mm_or_si128(r, _mm_and_si128(less, _mm_set1_epi8(13)));
-                let res = _mm_add_epi8(_mm_shuffle_epi8(shift_lut, r), idx);
-                _mm_storeu_si128(out.as_mut_ptr().add(o).cast::<__m128i>(), res);
+                _mm_storeu_si128(
+                    out.as_mut_ptr().add(o).cast::<__m128i>(),
+                    encode_block(v, lut),
+                );
                 i += 12;
                 o += 16;
             }
@@ -98,10 +167,21 @@ mod imp {
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub use imp::encode_base64;
+pub use imp::{encode_base64, encode_base64_lines};
 
 /// SIMD が使えない環境では何もしない。
 #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
 pub fn encode_base64(_input: &[u8], _out: &mut [u8], _url: bool) -> usize {
     0
+}
+
+/// SIMD が使えない環境では何もしない。
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+pub fn encode_base64_lines(
+    _input: &[u8],
+    _out: &mut [u8],
+    _width: usize,
+    _url: bool,
+) -> (usize, usize) {
+    (0, 0)
 }
