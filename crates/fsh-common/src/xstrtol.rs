@@ -31,6 +31,14 @@
 //! 状態を細かく見たい場合 (tail の旧形式 `tail -5b` のように一部のエラーを無視する場合など) は
 //! [`xstrtoumax`] を使う。戻り値の [`Parsed`] には値・状態・解析を終えた位置・
 //! `strtoumax` 自体が `ERANGE` になったか (GNU で `errno` が `ERANGE` のまま残るか) が入る。
+//! tail の旧形式のエラーメッセージ (`invalid number: '-99999999999999999999999': Numerical
+//! result out of range`) は [`obsolete_error_message`] で組み立てられる。
+//!
+//! # 符号
+//!
+//! `-` で始まる値は無効になるため、`head -n -5` の `-` は各コマンド側で取り除いてから渡す。
+//! `+` は 1 個だけそのまま受け付けるので、`tail -n +5` は `"+5"` をそのまま渡せばよく、
+//! コマンド側は「先頭から数える」フラグ (GNU の `from_start`) を立てるだけでよい。
 //!
 //! # 解析規則 (gnulib と同じ)
 //!
@@ -134,6 +142,18 @@ pub struct Parsed {
     /// `Numerical result out of range` ([`ERANGE_MESSAGE`])、偽なら何も付かない。
     /// 接尾辞の倍率であふれた場合は偽のまま。
     pub digits_overflow: bool,
+}
+
+impl Parsed {
+    /// この解析の直後に GNU が `error (..., errno, ...)` で表示する `strerror(errno)` の文言。
+    ///
+    /// gnulib の `xstrtoumax` 直後の `errno` は、数字列が `u64` に収まらなかったとき
+    /// (`strtoumax` の `ERANGE`) だけ非 0 になる。接尾辞の倍率であふれた場合は 0 のまま。
+    /// tail の旧形式 (`tail -5` 等) のように、`xstrtoumax` の結果をそのまま
+    /// `error (EXIT_FAILURE, errno, ...)` に渡すコマンドで使う。
+    pub fn errno_message(&self) -> Option<&'static str> {
+        self.digits_overflow.then_some(ERANGE_MESSAGE)
+    }
 }
 
 /// gnulib の `xstrtoumax(s, &end, 10, &val, valid_suffixes)` と同じ意味で `s` を解析する。
@@ -341,12 +361,35 @@ pub fn xdectoumax(s: &[u8], min: u64, max: u64, suffixes: &str) -> Result<u64, N
 /// ロケールに応じた引用符で囲む (`utf8` が真なら ‘…’、偽なら '…')。
 /// `err` に `errno` の文言があれば `: <文言>` を付ける。
 pub fn error_message(desc: &str, arg: &[u8], err: NumError, utf8: bool) -> String {
+    error_message_with_errno(desc, arg, err.errno_message(), utf8)
+}
+
+/// [`error_message`] の `errno` の文言を直接指定する版。
+///
+/// `errno` が `Some` なら末尾に `: <文言>` を付ける。
+pub fn error_message_with_errno(desc: &str, arg: &[u8], errno: Option<&str>, utf8: bool) -> String {
     let mut msg = format!("{desc}: {}", quote::locale_quote_bytes(arg, utf8));
-    if let Some(e) = err.errno_message() {
+    if let Some(e) = errno {
         msg.push_str(": ");
         msg.push_str(e);
     }
     msg
+}
+
+/// tail の旧形式 (`tail -5`、`tail +5c` 等) の数値が不正なときのメッセージを組み立てる
+/// (プログラム名は含まない)。
+///
+/// GNU 9.4 の tail.c `parse_obsolete_option` は
+/// `xstrtoumax (n_string, nullptr, 10, n_units, "b") & ~LONGINT_INVALID_SUFFIX_CHAR` が
+/// `LONGINT_OK` でなければ `error (EXIT_FAILURE, errno, "%s: %s", _("invalid number"),
+/// quote (argv[1]))` を出す。`arg` には数字列ではなく**引数全体** (`argv[1]`、
+/// 例 `-99999999999999999999999c`) を、`parsed` にはその数字列以降を
+/// `xstrtoumax(.., Some("b"))` で解析した結果を渡す。
+///
+/// 例: `invalid number: '-99999999999999999999999': Numerical result out of range`、
+/// `invalid number: '-36028797018963968b'` (倍率であふれた場合は `errno` が付かない)。
+pub fn obsolete_error_message(arg: &[u8], parsed: &Parsed, utf8: bool) -> String {
+    error_message_with_errno("invalid number", arg, parsed.errno_message(), utf8)
 }
 
 /// C ロケールの `isspace`。
@@ -567,6 +610,56 @@ mod tests {
         let r = strto("99999999999999999999999", Some("b"));
         assert_eq!(r.status.without_invalid_suffix(), Status::Overflow);
         assert!(r.digits_overflow);
+    }
+
+    #[test]
+    fn tail_obsolete_messages_match_gnu() {
+        // (引数全体, tail が xstrtoumax に渡す数字列以降, GNU 9.4 の出力)
+        let cases: [(&str, &str, Option<&str>); 6] = [
+            (
+                "-99999999999999999999999",
+                "99999999999999999999999",
+                Some("invalid number: '-99999999999999999999999': Numerical result out of range"),
+            ),
+            (
+                "-99999999999999999999999c",
+                "99999999999999999999999c",
+                Some("invalid number: '-99999999999999999999999c': Numerical result out of range"),
+            ),
+            (
+                "-99999999999999999999999b",
+                "99999999999999999999999b",
+                Some("invalid number: '-99999999999999999999999b': Numerical result out of range"),
+            ),
+            (
+                "+99999999999999999999999",
+                "99999999999999999999999",
+                Some("invalid number: '+99999999999999999999999': Numerical result out of range"),
+            ),
+            (
+                "-36028797018963968b",
+                "36028797018963968b",
+                Some("invalid number: '-36028797018963968b'"),
+            ),
+            ("-36028797018963967b", "36028797018963967b", None),
+        ];
+        for (arg, n, expected) in cases {
+            let r = strto(n, Some("b"));
+            let failed = r.status.without_invalid_suffix() != Status::Ok;
+            assert_eq!(failed, expected.is_some(), "{arg}");
+            if let Some(expected) = expected {
+                assert_eq!(obsolete_error_message(arg.as_bytes(), &r, false), expected);
+            }
+        }
+        let r = strto("99999999999999999999999", Some("b"));
+        assert_eq!(
+            obsolete_error_message(b"-99999999999999999999999", &r, true),
+            "invalid number: \u{2018}-99999999999999999999999\u{2019}: \
+             Numerical result out of range"
+        );
+        assert_eq!(r.errno_message(), Some(ERANGE_MESSAGE));
+        assert_eq!(strto("1Q", Some(SIZE_SUFFIXES)).errno_message(), None);
+        assert_eq!(strto("5", Some("b")).errno_message(), None);
     }
 
     #[test]

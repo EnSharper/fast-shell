@@ -40,6 +40,8 @@ benches/        # ベンチマーク手順
 ```rust
 use fsh_common::xstrtol::{self, SIZE_SUFFIXES};
 
+// arg: &[u8] (オプション引数。OsStr なら fsh_common::osstr::to_bytes で変換する)
+// utf8: bool (fsh_common::locale::ctype_is_utf8() の結果。エラー時の引用符 '…' / ‘…’ を決める)
 // GNU の xdectoumax (n, 0, UINTMAX_MAX, "bkKmMGTPEZYRQ0", "invalid number of lines", 0) 相当
 match xstrtol::xdectoumax(arg, 0, u64::MAX, SIZE_SUFFIXES) {
     Ok(n) => { /* n: u64 */ }
@@ -52,9 +54,18 @@ match xstrtol::xdectoumax(arg, 0, u64::MAX, SIZE_SUFFIXES) {
 }
 ```
 
-接尾辞は `b`=512、`k`/`K`=1024、`kB`=1000、`KiB`=1024、`M` `G` `T` `P` `E` `Z` `Y` `R` `Q`
-(1024 の累乗。後ろに `B` を付けると 1000 の累乗)。符号 (`head -n -5`、`tail -n +5`) の扱いは
-各コマンド側で行う。詳細と GNU との差異はモジュールの doc コメントを参照。
+接尾辞は `b`=512、`k`/`K`=1024、`kB`/`kD`=1000、`KiB`=1024、`M`/`m` `G` `T` `P` `E` `Z` `Y` `R` `Q`
+(1024 の累乗。後ろに `B` または `D` を付けると 1000 の累乗、`iB` を付けると 1024 の累乗)。
+
+符号: `-` で始まる値は無効になるため、`head -n -5` の `-` は各コマンド側で取り除く。
+`+` は `xstrtoumax` / `xdectoumax` がそのまま受け付けるので、`tail -n +5` は `"+5"` を
+そのまま渡せばよく、コマンド側は `from_start` (先頭から数える) を立てるだけでよい。
+
+tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b"))` で解析し、
+`status.without_invalid_suffix() != Status::Ok` のとき `xstrtol::obsolete_error_message(argv1, &parsed, utf8)`
+で GNU と同じ `invalid number: '-99999999999999999999999': Numerical result out of range` を組み立てられる。
+
+詳細と GNU との差異はモジュールの doc コメントを参照。
 
 ## 実装済みのコマンド
 
