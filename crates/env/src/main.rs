@@ -336,7 +336,7 @@ mod platform {
 
         /// 環境の各要素を、`=` の無いものも含めてそのまま順に `f` に渡す。
         pub fn for_each_entry(&self, mut f: impl FnMut(&[u8])) {
-            let mut p = environ();
+            let mut p = current_environ();
             if p.is_null() {
                 return;
             }
@@ -368,13 +368,18 @@ mod platform {
         }
     }
 
+    // libc の `environ`。`putenv` などが書き換えるため `static mut` として宣言し、
+    // 参照を作らずに生ポインタ経由で読み書きする
     #[cfg(not(target_vendor = "apple"))]
-    fn environ() -> *const *const c_char {
-        extern "C" {
-            static environ: *const *const c_char;
-        }
-        // SAFETY: libc が定義する `environ` を読むだけ。
-        unsafe { environ }
+    extern "C" {
+        static mut environ: *mut *mut c_char;
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    fn current_environ() -> *const *const c_char {
+        // SAFETY: libc が定義する `environ` の値を (参照を作らずに) 読むだけ。
+        // このプロセスは単一スレッドなので、同時に書き換えられることはない。
+        unsafe { (&raw const environ).read() }.cast_const().cast()
     }
 
     /// # Safety
@@ -382,15 +387,12 @@ mod platform {
     /// `env` はヌルポインタで終わる配列で、解放されないこと。他のスレッドが環境を使っていないこと。
     #[cfg(not(target_vendor = "apple"))]
     unsafe fn set_environ(env: *mut *mut c_char) {
-        extern "C" {
-            static mut environ: *mut *mut c_char;
-        }
-        // SAFETY: 呼び出し側の約束による。
-        unsafe { environ = env };
+        // SAFETY: 呼び出し側の約束による。参照を作らずに書き込む。
+        unsafe { (&raw mut environ).write(env) };
     }
 
     #[cfg(target_vendor = "apple")]
-    fn environ() -> *const *const c_char {
+    fn current_environ() -> *const *const c_char {
         // SAFETY: `_NSGetEnviron` は `environ` へのポインタを返す (ヌルにならない)。
         unsafe { (*libc::_NSGetEnviron()).cast_const().cast() }
     }
@@ -627,11 +629,18 @@ mod platform {
 
         /// コマンドを子プロセスとして起動し、終了を待って終了コードを返す。
         pub fn exec(self, command: &[OsString]) -> io::Result<i32> {
-            let status = std::process::Command::new(&command[0])
+            let mut child = std::process::Command::new(&command[0])
                 .args(&command[1..])
                 .env_clear()
                 .envs(self.vars)
-                .status()?;
+                .spawn()?;
+            // Ctrl+C はコマンドに任せ、env 自身は無視して終了を待つ (Unix で exec したときと同じく、
+            // 終了コードはコマンドのものになる)。無視する設定は子プロセスに引き継がれるため、起動の後で行う
+            // SAFETY: ハンドラに NULL を渡すと、呼び出したプロセスが Ctrl+C を無視するようになる。
+            unsafe {
+                windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1);
+            }
+            let status = child.wait()?;
             Ok(status.code().unwrap_or(1))
         }
     }
