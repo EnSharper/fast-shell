@@ -110,6 +110,21 @@ impl<'a> Converter<'a> {
         }
     }
 
+    /// 埋める幅の分のバッファを確保する (GNU の `setup_padding_buffer (padding_width)`)。
+    /// 確保できなければ GNU と同じく `memory exhausted` で終了コード 1 にする。
+    pub fn reserve_padding(&mut self, out: &mut Out) -> Result<(), Stop> {
+        let ok = usize::try_from(self.o.padding_width)
+            .ok()
+            .and_then(|w| w.checked_add(1))
+            .is_some_and(|n| self.padded.try_reserve_exact(n).is_ok());
+        if ok {
+            Ok(())
+        } else {
+            out.report_error("memory exhausted");
+            Err(Stop::Exit(1))
+        }
+    }
+
     /// `powerld (10, x)`。
     fn pow10(&self, x: u64) -> F80 {
         match usize::try_from(x) {

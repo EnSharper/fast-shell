@@ -175,6 +175,7 @@ fn main() -> ExitCode {
 /// コマンド本体。全ての数値を変換できたら `Ok(true)`。
 fn run(opts: &Options, out: &mut Out, utf8: bool) -> Result<bool, Stop> {
     let mut conv = Converter::new(opts, utf8);
+    conv.reserve_padding(out)?;
     let mut valid = true;
     let mut line = Vec::new();
     if !opts.operands.is_empty() {
