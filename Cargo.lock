@@ -18,6 +18,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "comm"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+]
+
+[[package]]
 name = "cut"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -42,6 +49,13 @@ dependencies = [
 
 [[package]]
 name = "expand"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+]
+
+[[package]]
+name = "fmt"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
