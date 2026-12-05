@@ -1,0 +1,284 @@
+//! `wc` バイナリを実際に起動して出力を確認する結合テスト。
+//!
+//! 期待値は GNU coreutils 9.4 の `wc` の出力に合わせている。
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+const BIN: &str = env!("CARGO_BIN_EXE_wc");
+
+/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
+fn workdir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("wc-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn wc_in(dir: &Path, args: &[&str], stdin: &[u8], locale: &str) -> Output {
+    let mut child = Command::new(BIN)
+        .args(args)
+        .current_dir(dir)
+        .env_remove("LC_CTYPE")
+        .env_remove("LANG")
+        .env_remove("POSIXLY_CORRECT")
+        .env("LC_ALL", locale)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // 標準入力を読まない場合に書き込みが EPIPE になっても無視する
+    let _ = child.stdin.take().unwrap().write_all(stdin);
+    child.wait_with_output().unwrap()
+}
+
+/// 標準入力から読み、(標準出力, 終了コード) を返す。
+fn wc_stdin(args: &[&str], stdin: &[u8], locale: &str) -> (String, i32) {
+    let out = wc_in(Path::new("."), args, stdin, locale);
+    (
+        String::from_utf8(out.stdout).unwrap(),
+        out.status.code().unwrap(),
+    )
+}
+
+fn stdout_of(out: &Output) -> String {
+    String::from_utf8(out.stdout.clone()).unwrap()
+}
+
+fn stderr_of(out: &Output) -> String {
+    String::from_utf8(out.stderr.clone()).unwrap()
+}
+
+#[test]
+fn default_counts_from_pipe() {
+    // パイプ (通常ファイル以外) からの入力は 7 桁で揃える
+    assert_eq!(
+        wc_stdin(&[], b"hello world\nfoo\n", "C"),
+        ("      2       3      16\n".to_owned(), 0)
+    );
+    assert_eq!(
+        wc_stdin(&[], b"", "C"),
+        ("      0       0       0\n".to_owned(), 0)
+    );
+}
+
+#[test]
+fn single_count_is_not_padded() {
+    assert_eq!(wc_stdin(&["-l"], b"a\nb\nc", "C"), ("2\n".to_owned(), 0));
+    assert_eq!(wc_stdin(&["-c"], b"abc", "C"), ("3\n".to_owned(), 0));
+}
+
+#[test]
+fn counts_are_printed_in_fixed_order() {
+    // 指定順に関わらず 行・単語・文字・バイト・最大表示幅 の順
+    assert_eq!(
+        wc_stdin(&["-Lcmwl"], b"ab cd\n", "C").0,
+        "      1       2       6       6       5\n"
+    );
+}
+
+#[test]
+fn words_follow_gnu_rules() {
+    let words = |input: &[u8], locale| wc_stdin(&["-w"], input, locale).0;
+    assert_eq!(words(b" a  b\tc\n\x0bd\x0ce\rf ", "C"), "6\n");
+    // 制御文字は単語を区切らない
+    assert_eq!(words(b"a\x01b", "C"), "1\n");
+    assert_eq!(words(b"\x01 \x02", "C"), "0\n");
+    // UTF-8 ロケールではノーブレークスペース・全角スペースも区切り
+    assert_eq!(words("a\u{a0}b\u{3000}c".as_bytes(), "C.UTF-8"), "3\n");
+    // C ロケールでは非 ASCII バイトは印字不可 (単語にならない)
+    assert_eq!(words("日本 語".as_bytes(), "C"), "0\n");
+    assert_eq!(words("日本 語".as_bytes(), "C.UTF-8"), "2\n");
+}
+
+#[test]
+fn chars_depend_on_locale() {
+    let input = "日本語\n".as_bytes();
+    assert_eq!(wc_stdin(&["-m"], input, "C").0, "10\n");
+    assert_eq!(wc_stdin(&["-m"], input, "C.UTF-8").0, "4\n");
+    // 不正なバイトは文字として数えない
+    assert_eq!(wc_stdin(&["-m"], b"a\xffb", "C.UTF-8").0, "2\n");
+}
+
+#[test]
+fn max_line_length() {
+    let width = |input: &[u8], locale| wc_stdin(&["-L"], input, locale).0;
+    assert_eq!(width(b"a\tb\nabc\n", "C"), "9\n");
+    assert_eq!(width(b"abcd\rx\n", "C"), "4\n");
+    assert_eq!(width("日本語\n".as_bytes(), "C.UTF-8"), "6\n");
+}
+
+#[test]
+fn large_input_spanning_buffers() {
+    // 読み込みバッファ (256 KiB) をまたぐ入力で、文字が境界で切れても正しく数える
+    let unit = "日本語 abc\n";
+    let input = unit.repeat(100_000);
+    let (out, code) = wc_stdin(&["-lwmc"], input.as_bytes(), "C.UTF-8");
+    assert_eq!(code, 0);
+    assert_eq!(out, " 100000  200000  800000 1400000\n");
+    let (out, _) = wc_stdin(&["-m"], input.as_bytes(), "C.UTF-8");
+    assert_eq!(out, "800000\n");
+}
+
+#[test]
+fn files_and_total() {
+    let dir = workdir("files");
+    std::fs::write(dir.join("a.txt"), "hello\nworld foo\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "x").unwrap();
+
+    let out = wc_in(&dir, &["a.txt"], b"", "C");
+    assert_eq!(stdout_of(&out), " 2  3 16 a.txt\n");
+
+    let out = wc_in(&dir, &["a.txt", "b.txt"], b"", "C");
+    assert_eq!(
+        stdout_of(&out),
+        " 2  3 16 a.txt\n 0  1  1 b.txt\n 2  4 17 total\n"
+    );
+
+    let out = wc_in(&dir, &["-l", "a.txt", "-", "b.txt"], b"1\n2\n", "C");
+    assert_eq!(
+        stdout_of(&out),
+        "      2 a.txt\n      2 -\n      0 b.txt\n      4 total\n"
+    );
+
+    let out = wc_in(&dir, &["--total=only", "a.txt", "b.txt"], b"", "C");
+    assert_eq!(stdout_of(&out), "2 4 17\n");
+    let out = wc_in(&dir, &["--total=never", "a.txt", "b.txt"], b"", "C");
+    assert_eq!(stdout_of(&out), " 2  3 16 a.txt\n 0  1  1 b.txt\n");
+    let out = wc_in(&dir, &["--total=always", "-c", "b.txt"], b"", "C");
+    assert_eq!(stdout_of(&out), "1 b.txt\n1 total\n");
+}
+
+#[test]
+fn bytes_from_regular_stdin_respects_offset() {
+    let dir = workdir("offset");
+    let path = dir.join("data.txt");
+    std::fs::write(&path, "0123456789").unwrap();
+    let mut file = std::fs::File::open(&path).unwrap();
+    use std::io::{Seek, SeekFrom};
+    file.seek(SeekFrom::Start(3)).unwrap();
+    let out = Command::new(BIN)
+        .arg("-c")
+        .env("LC_ALL", "C")
+        .stdin(file)
+        .output()
+        .unwrap();
+    assert_eq!(stdout_of(&out), "7\n");
+}
+
+#[test]
+fn files0_from() {
+    let dir = workdir("files0");
+    std::fs::write(dir.join("a.txt"), "a b\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "c\n").unwrap();
+    std::fs::write(dir.join("list"), "a.txt\0b.txt\0").unwrap();
+
+    let out = wc_in(&dir, &["--files0-from=list"], b"", "C");
+    assert_eq!(stdout_of(&out), "1 2 4 a.txt\n1 1 2 b.txt\n2 3 6 total\n");
+
+    // 一覧をパイプから読む場合は桁揃えしない
+    let out = wc_in(&dir, &["-l", "--files0-from=-"], b"a.txt\0b.txt", "C");
+    assert_eq!(stdout_of(&out), "1 a.txt\n1 b.txt\n2 total\n");
+
+    std::fs::write(dir.join("list2"), "a.txt\0\0").unwrap();
+    let out = wc_in(&dir, &["-l", "--files0-from=list2"], b"", "C");
+    assert_eq!(
+        stderr_of(&out),
+        "wc: list2:2: invalid zero-length file name\n"
+    );
+    assert_eq!(stdout_of(&out), "1 a.txt\n1 total\n");
+    assert_eq!(out.status.code(), Some(1));
+
+    let out = wc_in(&dir, &["--files0-from=-"], b"a.txt\0-\0", "C");
+    assert_eq!(
+        stderr_of(&out),
+        "wc: when reading file names from stdin, no file name of '-' allowed\n"
+    );
+
+    let out = wc_in(&dir, &["--files0-from=list", "a.txt"], b"", "C");
+    assert_eq!(
+        stderr_of(&out),
+        "wc: extra operand 'a.txt'\nfile operands cannot be combined with --files0-from\nTry 'wc --help' for more information.\n"
+    );
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn usage_errors() {
+    let out = wc_in(Path::new("."), &["-x"], b"", "C");
+    assert_eq!(
+        stderr_of(&out),
+        "wc: invalid option -- 'x'\nTry 'wc --help' for more information.\n"
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+
+    let out = wc_in(Path::new("."), &["--bogus"], b"", "C");
+    assert_eq!(
+        stderr_of(&out),
+        "wc: unrecognized option '--bogus'\nTry 'wc --help' for more information.\n"
+    );
+}
+
+#[test]
+fn help_and_version() {
+    let out = wc_in(Path::new("."), &["--help"], b"", "C");
+    assert!(stdout_of(&out).starts_with("Usage: wc [OPTION]... [FILE]...\n"));
+    assert_eq!(out.status.code(), Some(0));
+    let out = wc_in(Path::new("."), &["--version"], b"", "C");
+    assert!(stdout_of(&out).starts_with("wc (fast-shell) "));
+}
+
+#[test]
+fn empty_file_name() {
+    let out = wc_in(Path::new("."), &["-l", ""], b"", "C");
+    assert_eq!(stderr_of(&out), "wc: invalid zero-length file name\n");
+    assert_eq!(out.status.code(), Some(1));
+}
+
+// エラーメッセージの文言は OS (strerror) に依存するため Unix のみで確認する
+#[cfg(unix)]
+#[test]
+fn missing_file_and_directory() {
+    let dir = workdir("errors");
+    std::fs::write(dir.join("a.txt"), "x\n").unwrap();
+    std::fs::create_dir(dir.join("sub dir")).unwrap();
+
+    let out = wc_in(&dir, &["nope", "a.txt"], b"", "C");
+    assert_eq!(stderr_of(&out), "wc: nope: No such file or directory\n");
+    assert_eq!(stdout_of(&out), "1 1 2 a.txt\n1 1 2 total\n");
+    assert_eq!(out.status.code(), Some(1));
+
+    // ディレクトリはエラーを出したうえで 0 を出力する (名前はクォートする)
+    let out = wc_in(&dir, &["sub dir"], b"", "C");
+    assert_eq!(stderr_of(&out), "wc: 'sub dir': Is a directory\n");
+    assert_eq!(stdout_of(&out), "      0       0       0 sub dir\n");
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn file_name_with_newline_is_quoted_in_output() {
+    let dir = workdir("newline");
+    std::fs::write(dir.join("n\nl.txt"), "x").unwrap();
+    let out = wc_in(&dir, &["-c", "n\nl.txt"], b"", "C");
+    assert_eq!(stdout_of(&out), "1 'n'$'\\n''l.txt'\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn posixly_correct_disables_permutation() {
+    let dir = workdir("posix");
+    std::fs::write(dir.join("a.txt"), "x\n").unwrap();
+    let out = Command::new(BIN)
+        .args(["a.txt", "-l"])
+        .current_dir(&dir)
+        .env("LC_ALL", "C")
+        .env("POSIXLY_CORRECT", "1")
+        .output()
+        .unwrap();
+    assert_eq!(stderr_of(&out), "wc: -l: No such file or directory\n");
+    assert_eq!(stdout_of(&out), "1 1 2 a.txt\n1 1 2 total\n");
+}
