@@ -3,6 +3,7 @@
 use std::fs::{File, Metadata};
 use std::io::{self, Write};
 
+pub mod argmatch;
 pub mod bytes;
 pub mod fastcopy;
 pub mod getopt;

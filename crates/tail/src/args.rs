@@ -5,6 +5,7 @@
 
 use std::ffi::OsString;
 
+use fsh_common::argmatch::xargmatch;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
@@ -396,7 +397,7 @@ pub fn parse(
                 opts.forever = true;
                 opts.follow_mode = match value {
                     None => FollowMode::Descriptor,
-                    Some(_) => argmatch_follow(value_bytes, utf8)?,
+                    Some(_) => xargmatch("--follow", value_bytes, &FOLLOW_MODES, utf8)?,
                 };
             }
             Opt::Retry => opts.reopen_inaccessible_files = true,
@@ -459,38 +460,11 @@ pub fn parse(
     Ok(Command::Run(opts))
 }
 
-/// `XARGMATCH ("--follow", arg, ...)`。一意な前方一致を受け付ける。
-fn argmatch_follow(arg: &[u8], utf8: bool) -> Result<FollowMode, ParseError> {
-    const CHOICES: [(&str, FollowMode); 2] = [
-        ("descriptor", FollowMode::Descriptor),
-        ("name", FollowMode::Name),
-    ];
-    if let Some(&(_, mode)) = CHOICES.iter().find(|(s, _)| s.as_bytes() == arg) {
-        return Ok(mode);
-    }
-    let matches: Vec<_> = CHOICES
-        .iter()
-        .filter(|(s, _)| s.as_bytes().starts_with(arg))
-        .collect();
-    if let [(_, mode)] = matches.as_slice() {
-        return Ok(*mode);
-    }
-    let kind = if matches.is_empty() {
-        "invalid"
-    } else {
-        "ambiguous"
-    };
-    let q = |s: &[u8]| locale_quote_bytes(s, utf8);
-    let mut msg = format!(
-        "{kind} argument {} for {}\nValid arguments are:",
-        q(arg),
-        q(b"--follow")
-    );
-    for (s, _) in CHOICES {
-        msg.push_str(&format!("\n  - {}", q(s.as_bytes())));
-    }
-    Err(ParseError::Usage(UsageError(msg)))
-}
+/// `--follow=HOW` の候補 (GNU の `follow_mode_string` / `follow_mode_map`)。
+const FOLLOW_MODES: [(&str, FollowMode); 2] = [
+    ("descriptor", FollowMode::Descriptor),
+    ("name", FollowMode::Name),
+];
 
 /// `xstrtod (s, nullptr, &d, cl_strtod)` 相当 (C / UTF-8 ロケールの小数点は `.`)。
 ///
