@@ -192,6 +192,35 @@ fn reservoir_large_regular_file() {
 }
 
 #[test]
+fn reservoir_long_line_from_pipe() {
+    // 読み込みの単位 (1 MiB) を超える 2 MiB の行を含む 8 MiB 超の入力を、パイプと通常ファイルで
+    // 与えて同じ結果になること (どちらも reservoir sampling)。期待値は GNU の出力
+    let d = workdir("longline");
+    std::fs::write(d.join("det8m"), lcg_bytes(8 << 20)).unwrap();
+    let long = "x".repeat(2 << 20);
+    let mut input = String::new();
+    for i in 1..=1_000_000 {
+        input.push_str(&format!("{i}\n"));
+        if i == 500_000 {
+            input.push_str(&long);
+            input.push('\n');
+        }
+    }
+    assert!(input.len() > 8 << 20);
+    std::fs::write(d.join("big"), &input).unwrap();
+    let args = ["--random-source=det8m", "-n", "500001"];
+    let from_pipe = ok(&d, &args, input.as_bytes());
+    let mut file_args = args.to_vec();
+    file_args.push("big");
+    let from_file = ok(&d, &file_args, b"");
+    assert_eq!(from_pipe, from_file);
+    let lines: Vec<&str> = from_pipe.lines().collect();
+    assert_eq!(lines.len(), 500_001);
+    // GNU では 279063 行目が長い行になる
+    assert_eq!(lines.iter().position(|l| *l == long), Some(279_062));
+}
+
+#[test]
 fn reservoir_extra_draw_at_end_of_input() {
     // 入力がちょうど k 行でも、GNU は入力の終わりで乱数をもう 1 回引く
     let d = workdir("extra");
