@@ -1,4 +1,4 @@
-//! 標準出力のバッファ ([`Out`])。
+//! 標準出力のバッファ ([`Out`] と、書き込みエラーを溜めておく [`StickyOut`])。
 //!
 //! [`OUT_BUF_SIZE`] のバッファに溜めて書き出す。`BufWriter` と同じ役割だが、
 //! 1 バイトの追加 ([`Out::push`]) やバッファより大きいデータの直接の書き込みを分岐の少ない
@@ -6,6 +6,10 @@
 //! コピーし (余分にコピーした部分は次の書き込みで上書きする)、`memcpy` の呼び出しを避ける。
 //! エラーメッセージを表示する前には溜めた出力を書き出す ([`Out::report_error`]。GNU の
 //! `error()` が `stdout` を `fflush` するのと同じ順序にする)。
+//!
+//! [`Out`] の書き込みは毎回 `io::Result` を返す。GNU の `putchar` のように結果を確かめずに
+//! 書く処理 (fmt) には、最初の書き込みエラーを溜めておき、後で [`StickyOut::failed`] と
+//! [`StickyOut::finish`] で返す [`StickyOut`] を使う。
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -152,6 +156,103 @@ impl Out {
     }
 }
 
+/// 書き込みエラーを溜めておく標準出力。
+///
+/// 書き込みの結果を返さず、最初の書き込みエラーを記録する (処理を続けてよいかは
+/// [`StickyOut::failed`] で確かめる)。GNU の stdio と同じく、エラーの後の書き込みも
+/// 試みる (2 つ目以降のエラーは捨てる)。
+pub struct StickyOut {
+    out: Out,
+    /// 最初の書き込みエラー。
+    error: Option<io::Error>,
+}
+
+impl StickyOut {
+    /// `file` (通常は [`crate::stdout_file`]) に書き出す `StickyOut` を作る。`prog` は
+    /// [`StickyOut::report_error`] でエラーメッセージに付けるプログラム名。
+    pub fn new(prog: &'static str, file: File) -> Self {
+        StickyOut {
+            out: Out::new(prog, file),
+            error: None,
+        }
+    }
+
+    /// 書き込みの結果を記録する。
+    #[inline(always)]
+    fn check(&mut self, r: io::Result<()>) {
+        if let Err(e) = r {
+            self.fail(e);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fail(&mut self, e: io::Error) {
+        if self.error.is_none() {
+            self.error = Some(e);
+        }
+    }
+
+    /// `data` を書く ([`Out::write`])。
+    #[inline]
+    pub fn write(&mut self, data: &[u8]) {
+        let r = self.out.write(data);
+        self.check(r);
+    }
+
+    /// `src[start..end]` を書く ([`Out::write_range`])。
+    ///
+    /// # Panics
+    ///
+    /// `start > end` か `end > src.len()` の場合。
+    #[inline(always)]
+    pub fn write_range(&mut self, src: &[u8], start: usize, end: usize) {
+        let r = self.out.write_range(src, start, end);
+        self.check(r);
+    }
+
+    /// 1 バイトを書く。
+    #[inline(always)]
+    pub fn push(&mut self, b: u8) {
+        let r = self.out.push(b);
+        self.check(r);
+    }
+
+    /// 空白を `n` 個書く。
+    #[inline(always)]
+    pub fn spaces(&mut self, n: u64) {
+        let r = self.out.spaces(n);
+        self.check(r);
+    }
+
+    /// 溜めている出力を書き出す。
+    pub fn flush(&mut self) {
+        let r = self.out.flush();
+        self.check(r);
+    }
+
+    /// 書き込みエラーが起きたか。
+    pub fn failed(&self) -> bool {
+        self.error.is_some()
+    }
+
+    /// 溜めている出力を書き出し、それまでの最初の書き込みエラーを返す。
+    pub fn finish(&mut self) -> io::Result<()> {
+        self.flush();
+        match self.error.take() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    /// 溜めている出力を書き出してから、エラーメッセージを `prog: msg` の形で表示する
+    /// ([`crate::report_error`])。
+    pub fn report_error(&mut self, msg: impl std::fmt::Display) {
+        self.flush();
+        crate::report_error(self.out.prog, msg);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,5 +291,55 @@ mod tests {
             expected.extend_from_slice(&src);
         });
         assert!(data == expected);
+    }
+
+    #[test]
+    fn sticky_writes_across_buffer_boundary() {
+        let path = std::env::temp_dir().join(format!("fsh-common-sticky-{}", std::process::id()));
+        let mut out = StickyOut::new("fsh-common", File::create(&path).unwrap());
+        let mut expected = Vec::new();
+        let padded = *b"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ";
+        for i in 0..50_000 {
+            let n = i % 40;
+            out.write_range(&padded, 3, 3 + n);
+            expected.extend_from_slice(&padded[3..3 + n]);
+            out.spaces((i % 37) as u64);
+            expected.resize(expected.len() + i % 37, b' ');
+            out.push(b'\n');
+            expected.push(b'\n');
+            if i % 1000 == 0 {
+                let big = vec![b'x'; OUT_BUF_SIZE + 3];
+                out.write(&big);
+                expected.extend_from_slice(&big);
+                out.spaces(OUT_BUF_SIZE as u64 * 2 + 1);
+                expected.resize(expected.len() + OUT_BUF_SIZE * 2 + 1, b' ');
+            }
+        }
+        assert!(!out.failed());
+        out.finish().unwrap();
+        drop(out);
+        let data = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(data == expected);
+    }
+
+    /// 書き込みエラーは最初のものを返す。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sticky_keeps_first_error() {
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let mut out = StickyOut::new("fsh-common", full);
+        out.write(b"abc");
+        assert!(!out.failed());
+        out.flush();
+        assert!(out.failed());
+        out.write(&vec![b'x'; OUT_BUF_SIZE * 2]);
+        out.push(b'y');
+        let e = out.finish().unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::ENOSPC));
+        assert!(out.finish().is_ok());
     }
 }
