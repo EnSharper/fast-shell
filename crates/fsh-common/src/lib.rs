@@ -6,6 +6,7 @@ use std::io::{self, Write};
 
 pub mod argmatch;
 pub mod bytes;
+pub mod ctype;
 pub mod fastcopy;
 pub mod getopt;
 pub mod locale;

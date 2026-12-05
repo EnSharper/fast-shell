@@ -16,6 +16,8 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
 
+use fsh_common::ctype::is_space;
+
 use crate::args::Options;
 use crate::out::{Out, SLACK};
 
@@ -82,12 +84,6 @@ const EOF: i32 = -1;
 
 /// 読み込みバッファの大きさ。
 const BUF_SIZE: usize = fsh_common::IN_BUF_SIZE;
-
-/// `c_isspace`。
-#[inline(always)]
-fn is_space(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
-}
 
 /// [`is_space`] の `i32` 版 (`EOF` は偽)。
 #[inline(always)]
