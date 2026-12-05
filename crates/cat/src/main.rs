@@ -5,7 +5,7 @@ mod format;
 mod mask;
 
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
@@ -178,21 +178,11 @@ fn run(opts: Options, utf8: bool) -> Result<bool, Fatal> {
                 format!("{}: {msg}", shell_quote_os(name, Style::IfNeeded, utf8)),
             );
         };
-        let opened = if name == "-" {
-            fsh_common::stdin_file()
-        } else {
-            File::open(name)
-        };
-        let mut input = match opened {
-            Ok(f) => f,
-            // Windows ではディレクトリを開くとアクセス拒否になる。Unix (読み込み時の EISDIR) と
-            // 同じメッセージにする
-            Err(e)
-                if cfg!(windows)
-                    && e.kind() == io::ErrorKind::PermissionDenied
-                    && fs::metadata(name).is_ok_and(|m| m.is_dir()) =>
-            {
-                report("Is a directory".to_owned());
+        let mut input = match fsh_common::open_input(name) {
+            Ok(Some(f)) => f,
+            // Windows のディレクトリ。Unix (読み込み時の EISDIR) と同じメッセージにする
+            Ok(None) => {
+                report(io_error_message(&fsh_common::is_a_directory()));
                 ok = false;
                 continue;
             }

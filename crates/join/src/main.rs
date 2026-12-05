@@ -112,26 +112,15 @@ impl io::Read for Input {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Input::File(f) => f.read(buf),
-            Input::Directory => Err(io::Error::other("Is a directory")),
+            Input::Directory => Err(fsh_common::is_a_directory()),
         }
     }
 }
 
 fn open_input(name: &OsStr, utf8: bool) -> Result<Input, String> {
-    let opened = if name == "-" {
-        fsh_common::stdin_file()
-    } else {
-        File::open(name)
-    };
-    match opened {
-        Ok(f) => Ok(Input::File(f)),
-        Err(e)
-            if cfg!(windows)
-                && e.kind() == io::ErrorKind::PermissionDenied
-                && std::fs::metadata(name).is_ok_and(|m| m.is_dir()) =>
-        {
-            Ok(Input::Directory)
-        }
+    match fsh_common::open_input(name) {
+        Ok(Some(f)) => Ok(Input::File(f)),
+        Ok(None) => Ok(Input::Directory),
         Err(e) => Err(format!(
             "{}: {}",
             shell_quote_os(name, Style::IfNeeded, utf8),
