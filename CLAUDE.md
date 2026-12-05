@@ -40,7 +40,7 @@ Linux の標準シェルコマンドを Rust で高速に再実装するプロ�
 ## 作業完了時のフロー
 
 1. 実装サブエージェントが `feature/<機能名>` を push したら、メインのエージェントが報告を確認し、`main` 向けの PR を作成する。
-2. 実装とは別のサブエージェント (Opus 5.5 / effort: medium) に PR の差分をレビューさせる。
+2. 実装とは別のサブエージェント (Opus 5.5 / effort: medium) に PR の差分をレビューさせる (`rust-review` スキルの観点も使わせる)。
 3. CI がすべて成功していることを確認する (Tier 2 のテスト失敗は許容)。失敗した場合は、変更の担当者に修正させる。
 4. 指摘が無く CI も成功していれば PR をマージする。指摘があれば変更の担当者に修正させて push し、再度レビューさせる (指摘が無くなるまで繰り返す)。
 5. マージ後、`git worktree remove` で worktree を削除し、ローカルブランチも削除する。
@@ -59,7 +59,7 @@ Linux の標準シェルコマンドを Rust で高速に再実装するプロ�
 ## コーディング規約
 
 - 各コマンドは `crates/<command>/` に独立したクレートとして追加し、共通処理は `crates/fsh-common` に置く。
-- 新しいクレートの Cargo.toml には `license.workspace = true`、`authors.workspace = true`、`publish.workspace = true` を指定する (ライセンスは MIT、作者は DaikiKobayashi。crates.io へは公開しない)。
+- 新しいクレートの Cargo.toml には `license.workspace = true`、`authors.workspace = true`、`publish.workspace = true` を指定する (ライセンスは MIT、作者は DaikiKobayashi。crates.io へは公開しない)。あわせて `edition.workspace = true`・`rust-version.workspace = true` と `[lints] workspace = true` でワークスペースの設定を継承する。
 - crates.io に公開する場合は、配布物に著作権表示が含まれるよう各クレートのディレクトリに `LICENSE` を同梱してから `publish` を有効にする。
 - Unix 専用 API (`std::os::unix`, `libc` 等) を使う場合は `#[cfg(unix)]` / `#[cfg(windows)]` で分岐し、全ターゲットでビルドが通るようにする。
 - 32bit ターゲットがあるため、ファイルサイズやオフセットは `usize` ではなく `u64` で扱う。
@@ -67,3 +67,18 @@ Linux の標準シェルコマンドを Rust で高速に再実装するプロ�
 - PR 前に `cargo fmt --all`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` を通す。
 - プラットフォーム依存のコードを変更した場合は `cargo check --workspace --target <target>` で各ターゲットのビルドを確認する (`rustup target add <target>` が必要)。
 - 高速化を謳う変更は hyperfine による GNU 版との比較結果を PR に記載する。
+
+## Rust スキル
+
+`.claude/skills/` に Rust の一般的な指針のスキルを置いている (出典と取り込んだ範囲は `.claude/skills/README.md`)。
+
+- `rust-best-practices`: Rust のコードを書く・直すときに従う。
+- `rust-review`: PR の差分をレビューするときの観点として使う。報告は日本語で書き、レビューを依頼したときの指示の形式に従う。
+
+スキルは一般的な Rust の指針なので、食い違うときは CLAUDE.md の規則 (特に GNU 互換、次に性能) をスキルより優先する。主な食い違いは次のとおり。
+
+- **GNU 互換**: 出力・終了コード・エラーメッセージ・オプションの解釈は GNU coreutils (9.4 で検証) に合わせ、合わせられない点は各コマンドのドキュメントに明記する。`strtol` 系 (`fsh_common::xstrtol`) や getopt (`fsh_common::getopt`) のように C 側の挙動を再現する処理は、`str::parse` などの標準の手段に置き換えない (`rust-port` スキルを取り込まなかった理由も同じ。`.claude/skills/README.md` を参照)。
+- **性能**: ホットパスでの固定長バッファ、`unsafe` (SIMD・システムコール)、手書きのループは、計測で効果があれば使ってよい。`unsafe` には必ず `// SAFETY:` コメントを付ける。
+- **依存クレート**: スキルが勧めるという理由だけで `anyhow`・`thiserror` などを追加しない。追加する場合は起動時間とバイナリサイズを見て判断し、PR に理由を書く。
+- **edition と MSRV**: スキルが新しいクレートに最新の edition (2024) を勧めていても従わない。新しいクレートはワークスペースの設定を継承し (コーディング規約を参照)、edition を 2024 にしたり MSRV (1.80) を上げたりしない。
+- **lints**: 設定はワークスペースの `[workspace.lints]` に置いている。MSRV が 1.80 なので `#[expect]` と `#[allow]` の `reason = "..."` は使えない (1.81 以降)。抑制が必要なら狭い範囲に `#[allow(...)]` を付け、理由をコメントに書く。理由がコメントにある `#[allow]` はレビューで指摘しない。スキルが勧める BeautifulRust の lints 設定は取り込んでおらず、レビューでもその導入や MSRV の引き上げは提案しない。
