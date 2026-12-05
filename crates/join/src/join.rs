@@ -6,6 +6,8 @@
 
 use std::io::{self, Read, Write};
 
+use fsh_common::scan::find;
+
 use crate::args::{CheckOrder, OutField};
 
 /// 処理の設定。
@@ -53,33 +55,6 @@ struct Line {
     /// 結合フィールドの位置。無ければ空の範囲。
     key_start: u64,
     key_end: u64,
-}
-
-/// 区切り `delim` の位置。
-///
-/// 短い行が多いので先頭の 16 バイトは 1 バイトずつ調べ、その先は 64 バイトごとに
-/// 区切りを含むかを調べる (分岐の無い畳み込みにして自動ベクトル化させる)。
-fn find_byte(hay: &[u8], delim: u8) -> Option<usize> {
-    const HEAD: usize = 16;
-    const LANES: usize = 64;
-    let head = hay.len().min(HEAD);
-    if let Some(i) = hay[..head].iter().position(|&b| b == delim) {
-        return Some(i);
-    }
-    let mut base = head;
-    let mut chunks = hay[head..].chunks_exact(LANES);
-    for chunk in &mut chunks {
-        let chunk: &[u8; LANES] = chunk.try_into().expect("chunks_exact の長さ");
-        if chunk.iter().fold(false, |acc, &b| acc | (b == delim)) {
-            return chunk.iter().position(|&b| b == delim).map(|i| base + i);
-        }
-        base += LANES;
-    }
-    chunks
-        .remainder()
-        .iter()
-        .position(|&b| b == delim)
-        .map(|i| base + i)
 }
 
 /// フィールドの区切りの空白 (GNU の `field_sep`。C・C.UTF-8 の `isblank` と改行)。
@@ -134,7 +109,7 @@ impl Split {
             Split::Whole => out.push((0, line.len())),
             Split::Byte(t) => {
                 let mut start = 0;
-                while let Some(i) = find_byte(&line[start..], t) {
+                while let Some(i) = find(t, &line[start..]) {
                     out.push((start, start + i));
                     start += i + 1;
                 }
@@ -188,12 +163,12 @@ impl Split {
             Split::Byte(t) => {
                 let mut start = 0;
                 for _ in 0..k {
-                    match find_byte(&line[start..], t) {
+                    match find(t, &line[start..]) {
                         Some(i) => start += i + 1,
                         None => return (0, 0),
                     }
                 }
-                let end = find_byte(&line[start..], t).map_or(n, |i| start + i);
+                let end = find(t, &line[start..]).map_or(n, |i| start + i);
                 (start, end)
             }
             Split::Blanks => {
@@ -285,7 +260,7 @@ impl<R: Read> Reader<R> {
     /// 次の行を読む。`keep` (ストリーム上の位置) より後ろのデータは捨てない。
     fn next_line(&mut self, keep: u64) -> io::Result<Option<Line>> {
         loop {
-            if let Some(i) = find_byte(&self.buf[self.scanned..self.len], self.eol) {
+            if let Some(i) = find(self.eol, &self.buf[self.scanned..self.len]) {
                 let end = self.scanned + i;
                 let line = self.make_line(self.pos, end);
                 self.pos = end + 1;
@@ -433,9 +408,9 @@ impl<W: Write> Printer<'_, W> {
         if unchanged {
             let start = if skip_first {
                 match self.split {
-                    Split::Byte(t) => find_byte(line, t).unwrap_or(line.len()),
+                    Split::Byte(t) => find(t, line).unwrap_or(line.len()),
                     Split::Whole => line.len(),
-                    Split::Blanks => find_byte(line, b' ').unwrap_or(line.len()),
+                    Split::Blanks => find(b' ', line).unwrap_or(line.len()),
                 }
             } else {
                 0

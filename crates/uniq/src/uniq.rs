@@ -8,6 +8,7 @@
 
 use std::io::{self, Read, Write};
 
+use fsh_common::scan::find;
 use fsh_common::IN_BUF_SIZE;
 
 use crate::args::{Delimit, Grouping};
@@ -323,34 +324,6 @@ fn format_count(mut n: u64, tmp: &mut [u8; 32]) -> &[u8] {
     &tmp[i..]
 }
 
-/// 区切り `delim` の位置。
-///
-/// 短い行が多いので先頭の 16 バイトは 1 バイトずつ調べ、その先は 64 バイトごとに
-/// 区切りを含むかを調べる (分岐の無い畳み込みにして自動ベクトル化させる)。
-/// 長い行では memchr クレート並みに速く、短い行では標準の `position` と変わらない。
-fn find_delim(hay: &[u8], delim: u8) -> Option<usize> {
-    const HEAD: usize = 16;
-    const LANES: usize = 64;
-    let head = hay.len().min(HEAD);
-    if let Some(i) = hay[..head].iter().position(|&b| b == delim) {
-        return Some(i);
-    }
-    let mut base = head;
-    let mut chunks = hay[head..].chunks_exact(LANES);
-    for chunk in &mut chunks {
-        let chunk: &[u8; LANES] = chunk.try_into().expect("chunks_exact の長さ");
-        if chunk.iter().fold(false, |acc, &b| acc | (b == delim)) {
-            return chunk.iter().position(|&b| b == delim).map(|i| base + i);
-        }
-        base += LANES;
-    }
-    chunks
-        .remainder()
-        .iter()
-        .position(|&b| b == delim)
-        .map(|i| base + i)
-}
-
 /// `input` を読んで結果を `w` に書く。
 ///
 /// `interactive` なら、入力を待つ前に出力を書き出す (パイプや端末からの入力でも
@@ -409,7 +382,7 @@ pub fn uniq<R: Read, W: Write>(
             }
             if found.is_none() {
                 let from = scanned.max(start);
-                match find_delim(&buf[from..end], delim) {
+                match find(delim, &buf[from..end]) {
                     Some(i) => found = Some(from - start + i),
                     None => scanned = end,
                 }
@@ -481,20 +454,6 @@ pub fn uniq<R: Read, W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn find_delim_matches_position() {
-        for len in [0usize, 1, 15, 16, 17, 63, 64, 80, 81, 200, 1000] {
-            for at in (0..len).step_by(7).chain([len.saturating_sub(1)]) {
-                let mut v = vec![b'a'; len];
-                if len > 0 {
-                    v[at] = b'\n';
-                }
-                let want = v.iter().position(|&b| b == b'\n');
-                assert_eq!(find_delim(&v, b'\n'), want, "len={len} at={at}");
-            }
-        }
-    }
 
     #[test]
     fn count_format() {
