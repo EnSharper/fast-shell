@@ -206,25 +206,27 @@ fn run(opts: &Options, out: &mut Out, utf8: bool) -> Result<bool, Stop> {
         Ok(f) => f,
         Err(e) => return Err(read_error(out, &e)),
     };
-    let mut reader = LineReader::new(opts.line_delim);
+    // パイプや端末からの入力では、入力を待つ前に出力を書き出す
+    let interactive = !matches!(fsh_common::regular_file_metadata(&input), Ok(Some(_)));
+    let mut reader = LineReader::new(opts.line_delim, interactive);
     let mut header = opts.header;
     while header > 0 {
         header -= 1;
-        match reader.next_line(&mut input) {
+        match reader.next_line(&mut input, out) {
             Ok(Some(l)) => {
                 // fputs: NUL より前だけを出力する
                 let n = l.iter().position(|&b| b == 0).unwrap_or(l.len());
                 out.write(&l[..n])?;
             }
             Ok(None) => break,
-            Err(e) => return Err(read_error(out, &e)),
+            Err(e) => return Err(e),
         }
     }
     loop {
-        let l = match reader.next_line(&mut input) {
+        let l = match reader.next_line(&mut input, out) {
             Ok(Some(l)) => l,
             Ok(None) => break,
-            Err(e) => return Err(read_error(out, &e)),
+            Err(e) => return Err(e),
         };
         let newline = l.last() == Some(&opts.line_delim);
         line.clear();
@@ -248,11 +250,14 @@ struct LineReader {
     start: usize,
     end: usize,
     eof: bool,
+    /// 読み込みの前に出力を書き出すか。
+    flush_before_read: bool,
 }
 
 impl LineReader {
-    fn new(delim: u8) -> Self {
+    fn new(delim: u8, flush_before_read: bool) -> Self {
         LineReader {
+            flush_before_read,
             delim,
             buf: vec![0; IN_BUF_SIZE],
             start: 0,
@@ -262,7 +267,7 @@ impl LineReader {
     }
 
     /// 次の行 (区切り文字を含む)。入力の終わりなら `None`。
-    fn next_line(&mut self, input: &mut impl Read) -> io::Result<Option<&[u8]>> {
+    fn next_line(&mut self, input: &mut impl Read, out: &mut Out) -> Result<Option<&[u8]>, Stop> {
         let mut scanned = self.start;
         loop {
             if let Some(i) = fsh_common::scan::find(self.delim, &self.buf[scanned..self.end]) {
@@ -289,11 +294,14 @@ impl LineReader {
             if self.end == self.buf.len() {
                 self.buf.resize(self.buf.len() * 2, 0);
             }
+            if self.flush_before_read {
+                out.flush()?;
+            }
             let n = loop {
                 match input.read(&mut self.buf[self.end..]) {
                     Ok(n) => break n,
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    Err(e) => return Err(e),
+                    Err(e) => return Err(read_error(out, &e)),
                 }
             };
             if n == 0 {
