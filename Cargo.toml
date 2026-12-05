@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.85"
 license = "MIT"
 authors = ["DaikiKobayashi"]
 # crates.io へは公開しない (公開する場合は各クレートに LICENSE を同梱すること)

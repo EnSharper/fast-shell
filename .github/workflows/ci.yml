@@ -31,6 +31,50 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
+  # Cargo.toml の rust-version (MSRV) で全ターゲットのビルドが通ることを確認する
+  # (他のジョブは stable で動くため、MSRV より新しい機能や依存を使っても気づけない)
+  msrv:
+    runs-on: ubuntu-latest
+    env:
+      TARGETS: >-
+        x86_64-unknown-linux-gnu i686-unknown-linux-gnu
+        x86_64-pc-windows-msvc i686-pc-windows-msvc aarch64-apple-darwin
+        aarch64-unknown-linux-gnu aarch64-pc-windows-msvc
+    steps:
+      # このリポジトリは SHA-256 オブジェクト形式のため actions/checkout は使えない
+      - name: Checkout (SHA-256)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic ${AUTH}" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --oneline
+      - name: Read rust-version
+        id: msrv
+        run: |
+          v=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          test -n "$v"
+          echo "MSRV: $v"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - run: rustup target add $TARGETS
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+      # check はリンクしないため、Windows・macOS 向けも Linux 上で確認できる
+      - run: |
+          for t in $TARGETS; do
+            echo "::group::$t"
+            cargo check --locked --workspace --all-targets --target "$t"
+            echo "::endgroup::"
+          done
+
   test:
     name: test (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
