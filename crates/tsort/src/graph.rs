@@ -184,11 +184,12 @@ impl<'a> Graph<'a> {
         let mut qlink = vec![NONE; n];
         let mut remaining = n;
         // T4. 先行する要素の無いものを文字列の順に探す
-        for r in 0..n {
-            if self.count[r] == 0 {
-                queue.push(r as u32);
-            }
-        }
+        queue.extend(
+            (0..n as u32)
+                .zip(&self.count)
+                .filter(|&(_, &c)| c == 0)
+                .map(|(r, _)| r),
+        );
         // 出力していない要素 (文字列の順)。ループを探すときだけ作る
         let mut active: Vec<u32> = Vec::new();
         let mut first_loop = true;

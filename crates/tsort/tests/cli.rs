@@ -137,17 +137,17 @@ fn odd_number_of_tokens() {
 fn files() {
     let dir = workdir("files");
     std::fs::write(dir.join("in"), b"y x\n").unwrap();
-    std::fs::write(dir.join("a:b"), b"a b\nb a\n").unwrap();
+    std::fs::write(dir.join("a b"), b"a b\nb a\n").unwrap();
     let out = run_in(&dir, &["in"], b"");
     assert_eq!(String::from_utf8(out.stdout.clone()).unwrap(), "y\nx\n");
     assert_eq!(out.status.code(), Some(0));
 
     // ファイル名は必要なら引用する
-    let out = run_in(&dir, &["a:b"], b"");
+    let out = run_in(&dir, &["a b"], b"");
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         stderr_of(&out),
-        "tsort: 'a:b': input contains a loop:\ntsort: a\ntsort: b\n"
+        "tsort: 'a b': input contains a loop:\ntsort: a\ntsort: b\n"
     );
 
     let out = run_in(&dir, &["-"], b"p q");
