@@ -1,13 +1,9 @@
 //! コマンドライン引数の解析 (GNU tail 9.4 の `parse_obsolete_option` / `parse_options` 互換)。
 //!
 //! 通常のオプションは `fsh_common::getopt` で解析する。`--follow` は省略可能な引数
-//! (`--follow[=HOW]`) を取るが、共通の解析器は省略可能な引数に対応していないため、
-//! 引数無しのオプションとして登録し、`--follow=HOW` で出る「引数を取らない」エラーを
-//! 捕まえて引数付きとして扱う ([`parse`] 参照)。
+//! (`--follow[=HOW]`) を取る。
 
-use std::cell::RefCell;
 use std::ffi::OsString;
-use std::rc::Rc;
 
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
@@ -167,10 +163,9 @@ const SHORT_OPTS: [ShortOpt<Opt>; 18] = [
 ];
 
 /// GNU と同じ並び (省略形が曖昧なときの候補の表示順になる)。
-/// `--follow` は省略可能な引数を取る ([`parse`] 参照)。
 const LONG_OPTS: [LongOpt<Opt>; 15] = [
     long("bytes", HasArg::Required, Opt::Bytes),
-    long("follow", HasArg::No, Opt::Follow),
+    long("follow", HasArg::Optional, Opt::Follow),
     long("lines", HasArg::Required, Opt::Lines),
     long(
         "max-unchanged-stats",
@@ -189,9 +184,6 @@ const LONG_OPTS: [LongOpt<Opt>; 15] = [
     long("help", HasArg::No, Opt::Help),
     long("version", HasArg::No, Opt::Version),
 ];
-
-/// 共通の解析器が `--follow=HOW` に対して返すエラー。
-const FOLLOW_WITH_ARG: &str = "option '--follow' doesn't allow an argument";
 
 /// `PID_T_MAX`。
 const PID_T_MAX: u64 = i32::MAX as u64;
@@ -346,22 +338,6 @@ fn parse_obsolete(
     }))
 }
 
-/// 直前に取り出した引数を記録するイテレータ (`--follow=HOW` の値を取り出すため)。
-struct Recording<I> {
-    inner: I,
-    last: Rc<RefCell<Option<OsString>>>,
-}
-
-impl<I: Iterator<Item = OsString>> Iterator for Recording<I> {
-    type Item = OsString;
-
-    fn next(&mut self) -> Option<OsString> {
-        let item = self.inner.next();
-        self.last.borrow_mut().clone_from(&item);
-        item
-    }
-}
-
 /// 引数 (プログラム名を除く) を解析する。
 ///
 /// - `posixly_correct`: 環境変数 `POSIXLY_CORRECT` が設定されているか。
@@ -383,27 +359,14 @@ pub fn parse(
         opts.forever = o.forever;
     }
 
-    let last = Rc::new(RefCell::new(None));
-    let iter = Recording {
-        inner: args.into_iter().skip(skip),
-        last: Rc::clone(&last),
-    };
+    let iter = args.into_iter().skip(skip);
     for arg in Parser::new(iter, &SHORT_OPTS, &LONG_OPTS, posixly_correct) {
-        let (opt, value) = match arg {
-            Ok(Arg::Operand(file)) => {
+        let (opt, value) = match arg? {
+            Arg::Operand(file) => {
                 opts.files.push(file);
                 continue;
             }
-            Ok(Arg::Opt(opt, value)) => (opt, value),
-            // `--follow=HOW` (省略形を含む): 直前の引数の `=` 以降を値とする
-            Err(UsageError(msg)) if msg == FOLLOW_WITH_ARG => {
-                let arg = last.borrow().clone().unwrap_or_default();
-                let bytes = osstr::to_bytes(&arg);
-                let eq = bytes.iter().position(|&b| b == b'=').unwrap_or(bytes.len());
-                let value = osstr::from_bytes(bytes.get(eq + 1..).unwrap_or_default());
-                (Opt::Follow, Some(value))
-            }
-            Err(e) => return Err(e.into()),
+            Arg::Opt(opt, value) => (opt, value),
         };
         let value_bytes = value.as_deref().map(osstr::to_bytes);
         let value_bytes = value_bytes.as_deref().unwrap_or_default();
@@ -798,6 +761,10 @@ mod tests {
         assert!(o.warnings.is_empty());
         let o = opts(&["--fo=n"]);
         assert_eq!(o.follow_mode, FollowMode::Name);
+        // `--follow name` の name は引数ではなくファイル名
+        let o = opts(&["--follow", "name"]);
+        assert_eq!(o.follow_mode, FollowMode::Descriptor);
+        assert_eq!(o.files, ["name"]);
         let o = opts(&["-F", "--follow"]);
         assert_eq!(o.follow_mode, FollowMode::Descriptor);
         assert_eq!(
