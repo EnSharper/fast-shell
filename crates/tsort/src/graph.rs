@@ -180,14 +180,16 @@ impl<'a> Graph<'a> {
         let mut queue: Vec<u32> = Vec::with_capacity(n);
         let mut qlink = vec![NONE; n];
         let mut remaining = n;
-        while remaining > 0 {
-            // T4. 先行する要素の無いものを文字列の順に探す
-            queue.clear();
-            for r in 0..n {
-                if self.count[r] == 0 && !printed[r] {
-                    queue.push(r as u32);
-                }
+        // T4. 先行する要素の無いものを文字列の順に探す
+        for r in 0..n {
+            if self.count[r] == 0 {
+                queue.push(r as u32);
             }
+        }
+        // 出力していない要素 (文字列の順)。ループを探すときだけ作る
+        let mut active: Vec<u32> = Vec::new();
+        let mut first_loop = true;
+        loop {
             let mut head = 0;
             while head < queue.len() {
                 let r = queue[head] as usize;
@@ -209,22 +211,38 @@ impl<'a> Graph<'a> {
                 }
             }
             // T8. 残っていればループがある
-            if remaining > 0 {
-                sink.loop_found();
-                ok = false;
-                self.break_loop(&mut qlink, sink);
+            if remaining == 0 {
+                break;
+            }
+            sink.loop_found();
+            ok = false;
+            if first_loop {
+                active = (0..n as u32).filter(|&r| !printed[r as usize]).collect();
+                first_loop = false;
+            } else if head > 0 {
+                active.retain(|&r| !printed[r as usize]);
+            }
+            let target = self.break_loop(&active, &mut qlink, sink);
+            // T4. 出力していない要素は (辺を取り除いた終点を除いて) 先行する要素を持つので、
+            // 木をたどり直しても見つかるのは終点だけ
+            queue.clear();
+            if target != NONE && self.count[target as usize] == 0 {
+                queue.push(target);
             }
         }
         ok
     }
 
     /// GNU の `detect_loop` を木の全体に繰り返し適用するのと同じ手順でループを 1 つ見つけ、
-    /// 要素を出力して辺を 1 本取り除く。
-    fn break_loop(&mut self, qlink: &mut [u32], sink: &mut impl Sink) {
-        let n = self.len();
+    /// 要素を出力して辺を 1 本取り除く。取り除いた辺の終点を返す。
+    ///
+    /// `active` は出力していない要素 (文字列の順)。GNU は出力した要素 (先行する要素の数が 0)
+    /// も木の中でたどるが、何もしないので省く。
+    fn break_loop(&mut self, active: &[u32], qlink: &mut [u32], sink: &mut impl Sink) -> u32 {
         let mut cur = NONE;
         loop {
-            for k in 0..n {
+            for &k in active {
+                let k = k as usize;
                 if self.count[k] == 0 {
                     continue;
                 }
@@ -261,10 +279,10 @@ impl<'a> Graph<'a> {
                     qlink[c] = NONE;
                 }
                 sink.loop_end();
-                return;
+                return target;
             }
             if cur == NONE {
-                return;
+                return NONE;
             }
         }
     }
