@@ -75,6 +75,7 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `head` | ファイルの先頭部分を出力する | [crates/head](crates/head/README.md) |
 | `wc` | 行数・単語数・文字数・バイト数を数える | [crates/wc](crates/wc/README.md) |
 | `tail` | ファイルの末尾を出力する (追従にも対応) | [crates/tail](crates/tail/README.md) |
+| `tee` | 標準入力を標準出力とファイルに書き出す | [crates/tee](crates/tee/README.md) |
 
 ## ビルド・テスト
 
