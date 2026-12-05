@@ -22,6 +22,7 @@ impl Lines {
             data.push(eol);
         }
         let mut starts = Vec::with_capacity(data.len() / 32 + 2);
+        advise_huge_pages(starts.spare_capacity_mut());
         starts.push(0);
         starts.extend(memchr::memchr_iter(eol, &data).map(|p| p + 1));
         Lines { data, starts }
@@ -52,6 +53,7 @@ impl Lines {
         let hint = size_hint(Some(&file));
         if hint < u64::MAX {
             data.reserve_exact(usize::try_from(hint).unwrap_or(0).saturating_add(1));
+            advise_huge_pages(data.spare_capacity_mut());
         }
         file.read_to_end(&mut data)?;
         Ok(Lines::new(data, eol))
@@ -69,6 +71,35 @@ impl Lines {
     pub fn starts(&self) -> &[usize] {
         &self.starts
     }
+}
+
+/// 大きな領域に透過的なヒュージページ (THP) を使うよう指示する (Linux のみ。ヒントなので
+/// 失敗は無視する)。
+///
+/// 全体を読んでから行を乱順に出力するため、ページフォールトと TLB ミスが多い。2 MiB の
+/// ページにするとどちらも大きく減る (THP が `madvise` の設定のシステムでも効く)。
+pub fn advise_huge_pages<T>(region: &mut [T]) {
+    #[cfg(target_os = "linux")]
+    {
+        const HUGE: usize = 2 << 20;
+        let start = region.as_mut_ptr() as usize;
+        let end = start + std::mem::size_of_val(region);
+        let aligned_start = start.next_multiple_of(HUGE);
+        let aligned_end = end & !(HUGE - 1);
+        if aligned_end > aligned_start {
+            // SAFETY: `region` の内側の範囲 (ページ境界に揃えたもの) に対する助言だけで、
+            // メモリの内容や割り当ては変えない。
+            unsafe {
+                libc::madvise(
+                    aligned_start as *mut libc::c_void,
+                    aligned_end - aligned_start,
+                    libc::MADV_HUGEPAGE,
+                );
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = region;
 }
 
 /// 入力の残りの大きさ (GNU の `input_size`)。通常ファイルでなければ `u64::MAX`。
