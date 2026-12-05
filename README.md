@@ -105,6 +105,7 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `pwd` | 現在のディレクトリの絶対パスを出力する | [crates/pwd](crates/pwd/README.md) |
 | `comm` | ソート済みの 2 つのファイルを行ごとに比較する | [crates/comm](crates/comm/README.md) |
 | `fmt` | 段落を整形する (指定の幅に収まるよう語を詰めて改行し直す) | [crates/fmt](crates/fmt/README.md) |
+| `pr` | ファイルを印刷用にページ付け・段組みする | [crates/pr](crates/pr/README.md) |
 
 ## ビルド・テスト
 
