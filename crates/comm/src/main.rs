@@ -128,13 +128,18 @@ fn is_interactive(file: &File) -> bool {
 }
 
 /// 出力を書き出してからエラーを表示し、終了コード 1 を返す (GNU の `error`)。
+///
+/// 書き出せなかった場合は、GNU (終了時の `close_stdout`) と同じく続けて
+/// `write error` (理由は付けない) を表示する。
 fn fail<W: Write>(comm: &mut Comm<File, W>, msg: impl std::fmt::Display) -> ExitCode {
-    if let Err(e) = comm.flush() {
-        if is_broken_pipe(&e) {
-            return ExitCode::SUCCESS;
-        }
+    let flushed = comm.flush();
+    if flushed.as_ref().is_err_and(is_broken_pipe) {
+        return ExitCode::SUCCESS;
     }
     fsh_common::report_error(PROG, msg);
+    if flushed.is_err() {
+        fsh_common::report_error(PROG, "write error");
+    }
     ExitCode::FAILURE
 }
 
@@ -200,12 +205,11 @@ fn run(opts: Options, utf8: bool) -> ExitCode {
             return write_failure(&e);
         }
     }
+    if summary.disorder {
+        return fail(&mut comm, "input is not in sorted order");
+    }
     if let Err(e) = comm.flush() {
         return write_failure(&e);
-    }
-    if summary.disorder {
-        fsh_common::report_error(PROG, "input is not in sorted order");
-        return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }

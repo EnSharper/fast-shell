@@ -330,3 +330,54 @@ fn help_and_version() {
     let out = comm_ok(&dir, &["-1", "a", "--version"], b"");
     assert!(out.starts_with(b"comm (fast-shell) "));
 }
+
+/// 書き込みエラーが他のエラーと重なった場合は、元のメッセージの後に `write error` を表示する。
+#[cfg(target_os = "linux")]
+#[test]
+fn write_error_after_other_errors() {
+    let dir = workdir("full");
+    std::fs::write(dir.join("u"), b"b\na\n").unwrap();
+    let run = |args: &[&str], stdin: &[u8]| {
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let out = Command::new(BIN)
+            .args(args)
+            .current_dir(&dir)
+            .env("LC_ALL", "C")
+            .env_remove("POSIXLY_CORRECT")
+            .stdin(Stdio::piped())
+            .stdout(full)
+            .stderr(Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                child.stdin.take().unwrap().write_all(stdin)?;
+                child.wait_with_output()
+            })
+            .unwrap();
+        (out.status.code(), String::from_utf8(out.stderr).unwrap())
+    };
+    let enospc = fsh_common::io_error_message(&std::io::Error::from_raw_os_error(28));
+    assert_eq!(
+        run(&["--check-order", "u", "a"], b""),
+        (
+            Some(1),
+            "comm: file 1 is not in sorted order\ncomm: write error\n".into()
+        )
+    );
+    assert_eq!(
+        run(&["-", "-"], b"a\nb\n"),
+        (
+            Some(1),
+            "comm: -: Bad file descriptor\ncomm: write error\n".into()
+        )
+    );
+    assert_eq!(
+        run(&["u", "a"], b""),
+        (
+            Some(1),
+            format!("comm: file 1 is not in sorted order\ncomm: write error: {enospc}\n")
+        )
+    );
+}

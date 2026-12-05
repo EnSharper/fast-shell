@@ -14,7 +14,7 @@
 use std::cmp::Ordering;
 use std::io::{self, Read, Write};
 
-use fsh_common::IN_BUF_SIZE;
+use fsh_common::{is_broken_pipe, IN_BUF_SIZE};
 
 use crate::args::CheckOrder;
 use crate::scan::find;
@@ -277,7 +277,12 @@ impl<R: Read, W: Write> Comm<R, W> {
             rd.buf.resize(want, 0);
         }
         if rd.interactive {
-            self.flush().map_err(FillError::Write)?;
+            // GNU は読み込みの前に書き出さないため、失敗 (EPIPE 以外) は後の書き込みや
+            // エラーの表示のときに報告する
+            match self.flush() {
+                Err(e) if is_broken_pipe(&e) => return Err(FillError::Write(e)),
+                _ => {}
+            }
         }
         let rd = &mut self.readers[r];
         let limit = rd.buf.len() - 1;
@@ -315,42 +320,37 @@ impl<R: Read, W: Write> Comm<R, W> {
 
     /// 入力 `i` の現在の行を列 `class` (1・2・3) に出力する (GNU の `writeline`)。
     fn write_line(&mut self, i: usize, class: usize) -> io::Result<()> {
-        let prefix: &[u8] = match class {
-            1 if self.cfg.only_file_1 => &[],
-            2 if self.cfg.only_file_2 => &self.prefix[0],
-            3 if self.cfg.both => &self.prefix[1],
+        // 前置き (`self.prefix` の添字。前置きが無ければ `None`)
+        let prefix = match class {
+            1 if self.cfg.only_file_1 => None,
+            2 if self.cfg.only_file_2 => Some(0),
+            3 if self.cfg.both => Some(1),
             _ => return Ok(()),
-        };
-        let f = &self.files[i];
-        let r = f.reader;
-        match f.cur {
-            Line::Buf { start, len } if prefix.is_empty() => {
-                let end = start + len + 1;
-                match &mut self.out.span {
-                    Some((sr, _, se)) if *sr == r && *se == start => *se = end,
-                    _ => {
-                        self.flush_span()?;
-                        self.out.span = Some((r, start, end));
-                    }
+        }
+        .filter(|&k| !self.prefix[k].is_empty());
+        let r = self.files[i].reader;
+        if let (None, Line::Buf { start, len }) = (prefix, &self.files[i].cur) {
+            // 前置きの無い行は、バッファ内で連続していればまとめて出力する
+            let (start, end) = (*start, *start + *len + 1);
+            match &mut self.out.span {
+                Some((sr, _, se)) if *sr == r && *se == start => *se = end,
+                _ => {
+                    self.flush_span()?;
+                    self.out.span = Some((r, start, end));
                 }
-                Ok(())
             }
-            Line::Buf { start, len } => {
-                if let Some((sr, s, e)) = self.out.span.take() {
-                    self.out.w.write_all(&self.readers[sr].buf[s..e])?;
-                }
-                self.out.w.write_all(prefix)?;
-                self.out
-                    .w
-                    .write_all(&self.readers[r].buf[start..=start + len])
-            }
-            Line::Own(ref v) => {
-                if let Some((sr, s, e)) = self.out.span.take() {
-                    self.out.w.write_all(&self.readers[sr].buf[s..e])?;
-                }
-                self.out.w.write_all(prefix)?;
-                self.out.w.write_all(v)
-            }
+            return Ok(());
+        }
+        self.flush_span()?;
+        if let Some(k) = prefix {
+            self.out.w.write_all(&self.prefix[k])?;
+        }
+        match &self.files[i].cur {
+            Line::Buf { start, len } => self
+                .out
+                .w
+                .write_all(&self.readers[r].buf[*start..=*start + *len]),
+            Line::Own(v) => self.out.w.write_all(v),
             Line::None => Ok(()),
         }
     }
@@ -378,14 +378,22 @@ impl<R: Read, W: Write> Comm<R, W> {
         let r = self.files[i].reader;
         if compare(content(&self.readers, r, a), content(&self.readers, r, b)) == Ordering::Greater
         {
-            self.flush().map_err(Error::Write)?;
             if self.cfg.check_order == CheckOrder::Enabled {
+                // 出力の書き出しとエラーの表示は呼び出し側で行う
                 return Err(Error::Disorder(i));
+            }
+            let flushed = self.flush();
+            if let Err(e) = &flushed {
+                if is_broken_pipe(e) {
+                    return flushed.map_err(Error::Write);
+                }
             }
             fsh_common::report_error(
                 crate::PROG,
                 format_args!("file {} is not in sorted order", i + 1),
             );
+            // 書き出せなかった場合、GNU は警告の後の書き込みで `write error` になる
+            flushed.map_err(Error::Write)?;
             self.files[i].warned = true;
             self.summary.disorder = true;
         }
