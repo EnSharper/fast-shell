@@ -207,7 +207,9 @@ enum Inst {
     /// 繰り返しの本体に入った位置を記録する (後方参照ありの探索で空の繰り返しを止める)。
     Mark(usize),
     /// 繰り返しの本体が空でなかったことを確認する。
-    Check(usize),
+    /// 空だった場合は、そこで得たグループの値を保ったまま繰り返しの出口 (2 つ目) へ進む
+    /// (glibc と同じく空の反復を 1 回だけ許す)。
+    Check(usize, usize),
     /// 繰り返しを抜けたので、記録した位置を消す (状態の数を減らす)。
     Unmark(usize),
     Match,
@@ -326,7 +328,10 @@ impl Regex {
     /// 位置 `s` から始まる最長一致の終端。
     fn longest_at(&self, hay: &[u8], s: usize) -> Option<usize> {
         if self.has_backref {
-            self.backtrack(hay, s)
+            // 後方参照を任意のバイト列とみなした照合 (本来の一致を必ず含む) で先に弾き、
+            // その最長の終端を上限にして打ち切る (glibc が DFA で候補を絞るのと同じ考え方)
+            let limit = self.pike.borrow_mut().run(self, hay, s)?;
+            self.backtrack(hay, s, limit)
         } else {
             self.pike.borrow_mut().run(self, hay, s)
         }
@@ -398,7 +403,8 @@ impl Regex {
     /// 同じ状態 (命令・位置・後方参照されるグループの位置・繰り返しの開始位置) から
     /// 到達できる終端は同じなので、一度調べた状態は記録しておき、たどり直さない
     /// (`\(a*\)*b\1` のように分け方が指数個ある繰り返しでも多項式時間で終わる)。
-    fn backtrack(&self, hay: &[u8], s: usize) -> Option<usize> {
+    /// `limit` は一致の終端の上限 (これに達したら打ち切る)。
+    fn backtrack(&self, hay: &[u8], s: usize, limit: usize) -> Option<usize> {
         const UNSET: usize = usize::MAX;
         /// 状態。`slots` は後方参照されるグループの位置と繰り返しの開始位置。
         struct Thread {
@@ -448,11 +454,13 @@ impl Regex {
                         t.slots[n_caps + k] = UNSET;
                         t.pc += 1;
                     }
-                    Inst::Check(k) => {
+                    Inst::Check(k, exit) => {
                         if t.slots[n_caps + k] == t.pos {
-                            break;
+                            // 空の反復: 繰り返しを抜ける (グループの値は空のまま確定する)
+                            t.pc = *exit;
+                        } else {
+                            t.pc += 1;
                         }
-                        t.pc += 1;
                     }
                     Inst::Look(l) => {
                         if !self.look(*l, hay, t.pos) {
@@ -481,7 +489,7 @@ impl Regex {
                     },
                 }
             }
-            if best == Some(hay.len()) {
+            if best == Some(limit) {
                 break 'threads;
             }
         }
@@ -552,6 +560,13 @@ impl Pike {
                 idle = 0;
                 let cur = std::mem::replace(&mut self.sets[slot], SparseSet::new(0));
                 for &pc in cur.iter() {
+                    if let Inst::Backref(_) = re.prog[pc] {
+                        // 任意のバイト列とみなす (1 バイト進めて同じ命令に留まる)
+                        if pos < hay.len() {
+                            self.add(re, hay, (pos + 1) % LOOKAHEAD, pc, pos + 1, &mut best);
+                        }
+                        continue;
+                    }
                     if let Some(n) = re.step(&re.prog[pc], hay, pos) {
                         self.add(re, hay, (pos + n) % LOOKAHEAD, pc + 1, pos + n, &mut best);
                     }
@@ -586,7 +601,9 @@ impl Pike {
                     self.stack.push(*y);
                     self.stack.push(*x);
                 }
-                Inst::Save(_) | Inst::Mark(_) | Inst::Check(_) | Inst::Unmark(_) => {
+                // 後方参照は任意のバイト列 (空を含む) とみなす。集合に残して 1 バイトずつ進める
+                Inst::Backref(_) => self.stack.push(pc + 1),
+                Inst::Save(_) | Inst::Mark(_) | Inst::Check(..) | Inst::Unmark(_) => {
                     self.stack.push(pc + 1)
                 }
                 Inst::Look(l) if re.look(*l, hay, pos) => self.stack.push(pc + 1),
@@ -799,11 +816,13 @@ impl Compiler {
         self.prog.push(Inst::Split(split + 1, 0));
         self.prog.push(Inst::Mark(mark));
         self.compile(n);
-        self.prog.push(Inst::Check(mark));
+        let check = self.prog.len();
+        self.prog.push(Inst::Check(mark, 0));
         self.prog.push(Inst::Jmp(split));
         let end = self.prog.len();
         self.prog.push(Inst::Unmark(mark));
         self.prog[split] = Inst::Split(split + 1, end);
+        self.prog[check] = Inst::Check(mark, end);
     }
 }
 
@@ -839,7 +858,7 @@ fn first_bytes(prog: &[Inst], mode: Mode) -> (ByteSet, bool) {
                 stack.push(*x);
                 stack.push(*y);
             }
-            Inst::Save(_) | Inst::Mark(_) | Inst::Check(_) | Inst::Unmark(_) | Inst::Look(_) => {
+            Inst::Save(_) | Inst::Mark(_) | Inst::Check(..) | Inst::Unmark(_) | Inst::Look(_) => {
                 stack.push(pc + 1)
             }
         }
@@ -1350,15 +1369,19 @@ mod tests {
         assert_eq!(err("\\1"), Error::Subreg);
         assert_eq!(err("\\(\\1\\)"), Error::Subreg);
         // 分け方が指数個ある繰り返しでも短時間で終わる (以前は事実上止まっていた)
-        let start = std::time::Instant::now();
         let a30 = [b'a'; 30];
         assert_eq!(search("\\(a*\\)*b\\1", &a30, false), None);
         assert_eq!(search("\\(\\(a*\\)*\\)*\\1x", &a30, false), None);
+        assert_eq!(search("\\(a*\\)*\\(a*\\)*\\(a*\\)*b\\1", &a30, false), None);
         assert_eq!(
-            search("\\(a*\\)*\\(a*\\)*\\(a*\\)*b\\1", &a30[..16], false),
+            search("\\(a*\\)\\(a*\\)\\(a*\\)x\\1\\2\\3", &a30, false),
             None
         );
-        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        let mut a30b = a30.to_vec();
+        a30b.push(b'b');
+        assert_eq!(search("\\(a*\\)*b\\1", &a30b, false), Some((30, 31)));
+        // 空の反復でグループを空として確定させ、後方参照を空として一致させる (glibc と同じ)
+        assert_eq!(search("\\(a*\\)*\\1", b"ab", false), Some((1, 1)));
         assert_eq!(err("\\(a\\)\\|\\1"), Error::Subreg);
         assert!(Regex::new(b"\\(a\\)\\|b\\1", false).is_err());
         assert!(Regex::new(b"\\(\\(a\\)\\|b\\)\\2", false).is_ok());
