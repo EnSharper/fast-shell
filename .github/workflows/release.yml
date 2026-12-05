@@ -1,0 +1,180 @@
+name: Release
+
+# v* のタグを push すると、全ターゲットのポータブル版を作って GitHub Releases に公開する
+# (タグに -alpha / -beta / -rc を含む場合は pre-release)。
+# 手動実行 (workflow_dispatch) ではアーカイブを作って成果物 (artifacts) に置くだけで、
+# Release は作らない (タグを打つ前の試運転に使う)。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+# 既定では何も許可しない (必要な権限はジョブごとに与える)
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # --- Tier 1: 動作保証 ---
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest, tier: 1 }
+          - { target: i686-unknown-linux-gnu, os: ubuntu-latest, tier: 1 }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, tier: 1 }
+          - { target: i686-pc-windows-msvc, os: windows-latest, tier: 1 }
+          - { target: aarch64-apple-darwin, os: macos-latest, tier: 1 }
+          # --- Tier 2: 動作保証なし (起動スクリプトの確認の失敗は許容する) ---
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, tier: 2 }
+          - { target: aarch64-pc-windows-msvc, os: windows-11-arm, tier: 2 }
+    steps:
+      # このリポジトリは SHA-256 オブジェクト形式のため actions/checkout は使えない
+      # (タグの push では GITHUB_SHA はタグの指すコミット)
+      - name: Checkout (SHA-256)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic ${AUTH}" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --oneline
+
+      - name: Check version
+        id: version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          test -n "$version"
+          echo "version: $version"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $version (expected v$version)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # キャッシュは使わない (配布物は毎回クリーンにビルドする)
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: Install 32-bit toolchain (i686 Linux)
+        if: matrix.target == 'i686-unknown-linux-gnu'
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+
+      - name: Build
+        # Windows では C ランタイムを静的にリンクし、VC++ 再頒布可能パッケージを不要にする
+        env:
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+        run: cargo build --release --locked --workspace --target ${{ matrix.target }}
+
+      - name: Package
+        id: package
+        shell: bash
+        run: |
+          archive=$(bash dist/package.sh "${{ matrix.target }}" target/dist | tail -n 1)
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          echo "name=fast-shell-${{ steps.version.outputs.version }}-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
+          ls -l "$archive"
+
+      # 作ったアーカイブを展開し、起動スクリプトで有効にしたシェルの cat が fast-shell になることを確認する
+      - name: Extract for smoke test
+        shell: bash
+        run: |
+          mkdir -p target/smoke
+          case "${{ steps.package.outputs.archive }}" in
+            *.zip) 7z x -y -bso0 -otarget/smoke "${{ steps.package.outputs.archive }}" ;;
+            *) tar -xzf "${{ steps.package.outputs.archive }}" -C target/smoke ;;
+          esac
+          ls -l "target/smoke/${{ steps.package.outputs.name }}" "target/smoke/${{ steps.package.outputs.name }}/bin"
+      - name: Smoke test (bash / zsh / fish)
+        continue-on-error: ${{ matrix.tier == 2 }}
+        shell: bash
+        run: bash dist/test/smoke.sh "target/smoke/${{ steps.package.outputs.name }}"
+      - name: Smoke test (cmd)
+        if: runner.os == 'Windows'
+        continue-on-error: ${{ matrix.tier == 2 }}
+        timeout-minutes: 5
+        shell: cmd
+        run: call dist\test\smoke.cmd "target\smoke\${{ steps.package.outputs.name }}"
+      - name: Smoke test (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        continue-on-error: ${{ matrix.tier == 2 }}
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '.\dist\test\smoke.ps1' 'target\smoke\${{ steps.package.outputs.name }}'"
+          exit $LASTEXITCODE
+      - name: Smoke test (PowerShell 7)
+        if: runner.os == 'Windows'
+        continue-on-error: ${{ matrix.tier == 2 }}
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          & pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '.\dist\test\smoke.ps1' 'target\smoke\${{ steps.package.outputs.name }}'"
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.archive }}
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Checksums
+        working-directory: assets
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          flags=()
+          case "$TAG" in
+            *-alpha* | *-beta* | *-rc*) flags+=(--prerelease) ;;
+          esac
+          docs="https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}"
+          cat > notes.md <<EOF
+          GNU coreutils 互換コマンドの高速な再実装 fast-shell のポータブル版です。
+
+          - インストーラはありません。アーカイブを展開し、同梱の起動スクリプト (\`activate\`・\`activate.fish\`・\`fast-shell.cmd\`・\`fast-shell.ps1\`) で有効にしたシェルの中でだけ使えます。システムのコマンドは置き換えません。
+          - 導入手順: [docs/install.md](${docs}/docs/install.md)
+          - Linux aarch64 (\`aarch64-unknown-linux-gnu\`)・Windows aarch64 (\`aarch64-pc-windows-msvc\`) は Tier 2 (動作保証なし) です。
+          - チェックサム: \`SHA256SUMS\` (\`sha256sum -c SHA256SUMS --ignore-missing\` で確認できます)
+
+          ## 既知の差異
+
+          GNU coreutils 9.4 との差異は各コマンドの README を参照してください: [cat](${docs}/crates/cat/README.md)・[head](${docs}/crates/head/README.md)・[tail](${docs}/crates/tail/README.md)・[wc](${docs}/crates/wc/README.md)。主なもの:
+
+          - 出力先のパイプが閉じられた場合、SIGPIPE で終了せず終了コード 0 で静かに終了します。
+          - Linux で通常ファイルをパイプへ出力する場合 (cat・head・tail)、読み手が読む前に入力ファイルがその場で書き換えられると、書き換え後の内容が出力されることがあります。
+          EOF
+          gh release create "$TAG" assets/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "fast-shell ${TAG#v}" \
+            --notes-file notes.md \
+            "${flags[@]}"
