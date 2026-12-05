@@ -120,9 +120,10 @@ pub fn stdout_file() -> io::Result<File> {
 
 /// 入力のファイル `name` (`-` は標準入力) を開く。
 ///
-/// Windows ではディレクトリを開くとアクセス拒否になるため、Unix (開けるが読むと `EISDIR`) と
-/// 同じく読み込みエラーにできるよう `Ok(None)` を返す (読む側は [`is_a_directory`] の
-/// エラーとして扱う)。Unix では `None` を返さない。
+/// Windows ではディレクトリを開くとアクセス拒否になる (末尾に区切りの付いた `dir\` では
+/// `ERROR_PATH_NOT_FOUND` になる) ため、Unix (開けるが読むと `EISDIR`) と同じく読み込み
+/// エラーにできるよう `Ok(None)` を返す (読む側は [`is_a_directory`] のエラーとして扱う)。
+/// Unix では `None` を返さない。
 pub fn open_input(name: &OsStr) -> io::Result<Option<File>> {
     let opened = if name == "-" {
         stdin_file()
@@ -133,7 +134,10 @@ pub fn open_input(name: &OsStr) -> io::Result<Option<File>> {
         Ok(file) => Ok(Some(file)),
         Err(e)
             if cfg!(windows)
-                && e.kind() == io::ErrorKind::PermissionDenied
+                && matches!(
+                    e.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
+                )
                 && std::fs::metadata(name).is_ok_and(|m| m.is_dir()) =>
         {
             Ok(None)
@@ -228,10 +232,17 @@ mod tests {
 
     #[test]
     fn open_input_opens_files_and_directories() {
-        let dir = std::env::temp_dir();
-        // Unix ではディレクトリも開ける (読むと EISDIR)。Windows では None になる
-        let opened = open_input(dir.as_os_str()).unwrap();
-        assert_eq!(opened.is_none(), cfg!(windows));
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        // Unix ではディレクトリも開ける (読むと EISDIR)。Windows では None になる。
+        // 末尾に区切りの付いた形 (`temp_dir` が返す形) も同じ
+        let mut with_sep = dir.as_os_str().to_owned();
+        with_sep.push(std::path::MAIN_SEPARATOR_STR);
+        for name in [dir.as_os_str(), &with_sep] {
+            let opened = open_input(name).unwrap();
+            assert_eq!(opened.is_none(), cfg!(windows), "{name:?}");
+        }
+        let file = open_input(dir.join("Cargo.toml").as_os_str()).unwrap();
+        assert!(file.is_some());
         let missing = dir.join(format!("fsh-common-missing-{}", std::process::id()));
         let e = open_input(missing.as_os_str()).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
