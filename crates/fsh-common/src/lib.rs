@@ -9,6 +9,7 @@ pub mod getopt;
 pub mod locale;
 pub mod osstr;
 pub mod quote;
+pub mod xstrtol;
 
 /// 標準出力用のバッファサイズ (64 KiB)。
 ///
