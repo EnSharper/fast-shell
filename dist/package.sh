@@ -13,7 +13,7 @@
 #     README.txt, LICENSE
 #   fast-shell-<version>-<target>.tar.gz       Unix (Windows は .zip)
 #
-# 収録するコマンドは crates/ の下で src/main.rs を持つクレート (クレート名 = コマンド名) で、
+# 収録するコマンドは crates/ の下で src/main.rs を持つクレート (ディレクトリ名 = 実行ファイル名) で、
 # コマンドを追加してもこのスクリプトや起動スクリプトの修正は要らない。
 set -euo pipefail
 
