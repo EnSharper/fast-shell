@@ -6,7 +6,6 @@
 //!
 //! 出力する行がバッファ内で連続していれば、まとめて 1 回で書き出す。
 
-use std::fs::File;
 use std::io::{self, Read, Write};
 
 use fsh_common::IN_BUF_SIZE;
@@ -325,17 +324,40 @@ fn format_count(mut n: u64, tmp: &mut [u8; 32]) -> &[u8] {
 }
 
 /// 区切り `delim` の位置。
+///
+/// 短い行が多いので先頭の 16 バイトは 1 バイトずつ調べ、その先は 64 バイトごとに
+/// 区切りを含むかを調べる (分岐の無い畳み込みにして自動ベクトル化させる)。
+/// 長い行では memchr クレート並みに速く、短い行では標準の `position` と変わらない。
 fn find_delim(hay: &[u8], delim: u8) -> Option<usize> {
-    hay.iter().position(|&b| b == delim)
+    const HEAD: usize = 16;
+    const LANES: usize = 64;
+    let head = hay.len().min(HEAD);
+    if let Some(i) = hay[..head].iter().position(|&b| b == delim) {
+        return Some(i);
+    }
+    let mut base = head;
+    let mut chunks = hay[head..].chunks_exact(LANES);
+    for chunk in &mut chunks {
+        let chunk: &[u8; LANES] = chunk.try_into().expect("chunks_exact の長さ");
+        if chunk.iter().fold(false, |acc, &b| acc | (b == delim)) {
+            return chunk.iter().position(|&b| b == delim).map(|i| base + i);
+        }
+        base += LANES;
+    }
+    chunks
+        .remainder()
+        .iter()
+        .position(|&b| b == delim)
+        .map(|i| base + i)
 }
 
 /// `input` を読んで結果を `w` に書く。
 ///
 /// `interactive` なら、入力を待つ前に出力を書き出す (パイプや端末からの入力でも
 /// 結果がすぐに見えるようにする)。
-pub fn uniq<W: Write>(
+pub fn uniq<R: Read, W: Write>(
     cfg: &Config,
-    input: &mut File,
+    input: &mut R,
     w: &mut W,
     interactive: bool,
 ) -> Result<(), Error> {
@@ -355,6 +377,10 @@ pub fn uniq<W: Write>(
     // 未処理のデータは buf[start..end]
     let mut start = 0;
     let mut end = 0;
+    // buf[start..scanned] に区切りが無いことを確認済み (長い行で探索をやり直さない)
+    let mut scanned = 0;
+    // 処理中の行が直前の行と異なると確定済み (行全体の比較の先読みをやり直さない)
+    let mut known_different = false;
     let mut read_error = None;
     let mut eof = false;
 
@@ -362,34 +388,40 @@ pub fn uniq<W: Write>(
         // バッファ内の完全な行を処理する
         loop {
             let rest = &buf[start..end];
-            let mut known = None;
-            let len = match state.prev {
+            let mut known = known_different.then_some(false);
+            let mut found = None;
+            match state.prev {
                 // 行全体の比較なら、直前の行と同じかを先に調べる。重複が続く入力では
                 // 区切りの探索と比較が 1 回で済む。直前の行と (大文字・小文字を除いて)
                 // 等しい部分は区切りを含まないので、その直後が区切りなら 1 行と確定する。
                 // 違えば、区切りの探索の結果に関わらず異なる行と確定する
-                Some(p) if whole_line => {
+                Some(p) if whole_line && !known_different && rest.len() > p.len => {
                     let prev = &state.prev_with_delim(&buf, p)[..p.len];
-                    if rest.len() > p.len
-                        && rest[p.len] == delim
-                        && cfg.eq_keys(&rest[..p.len], prev)
-                    {
+                    if rest[p.len] == delim && cfg.eq_keys(&rest[..p.len], prev) {
                         known = Some(true);
-                        Some(p.len)
+                        found = Some(p.len);
                     } else {
                         known = Some(false);
-                        find_delim(rest, delim)
+                        known_different = true;
                     }
                 }
-                _ => find_delim(rest, delim),
-            };
-            let Some(len) = len else {
+                _ => {}
+            }
+            if found.is_none() {
+                let from = scanned.max(start);
+                match find_delim(&buf[from..end], delim) {
+                    Some(i) => found = Some(from - start + i),
+                    None => scanned = end,
+                }
+            }
+            let Some(len) = found else {
                 break;
             };
             state
                 .line(&mut out, &buf, start, len, known)
                 .map_err(Error::Write)?;
             start += len + 1;
+            known_different = false;
         }
         if eof {
             break;
@@ -401,6 +433,7 @@ pub fn uniq<W: Write>(
         if start > 0 {
             buf.copy_within(start..end, 0);
             end -= start;
+            scanned = scanned.saturating_sub(start);
             start = 0;
         }
         if end == buf.len() {
@@ -423,9 +456,11 @@ pub fn uniq<W: Write>(
             end += n;
             continue;
         }
-        // 入力の終わり (読み込みエラーを含む)。区切りで終わらない最後の行に区切りを補う
+        // 入力の終わり。区切りで終わらない最後の行に区切りを補う。
+        // 読み込みエラーなら、GNU (readlinebuffer_delim は ferror なら NULL を返す) と同じく
+        // 最後の不完全な行は捨てる
         eof = true;
-        if start < end {
+        if start < end && read_error.is_none() {
             if end == buf.len() {
                 buf.push(0);
             }
@@ -446,6 +481,20 @@ pub fn uniq<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_delim_matches_position() {
+        for len in [0usize, 1, 15, 16, 17, 63, 64, 80, 81, 200, 1000] {
+            for at in (0..len).step_by(7).chain([len.saturating_sub(1)]) {
+                let mut v = vec![b'a'; len];
+                if len > 0 {
+                    v[at] = b'\n';
+                }
+                let want = v.iter().position(|&b| b == b'\n');
+                assert_eq!(find_delim(&v, b'\n'), want, "len={len} at={at}");
+            }
+        }
+    }
 
     #[test]
     fn count_format() {
@@ -497,5 +546,76 @@ mod tests {
         };
         assert!(c.eq_keys(b"aBc", b"AbC"));
         assert!(!c.eq_keys("é".as_bytes(), "É".as_bytes()));
+    }
+
+    /// `data` を少しずつ返した後、`fail` なら読み込みエラーを返す入力。
+    struct Chunked<'a> {
+        data: &'a [u8],
+        chunk: usize,
+        fail: bool,
+    }
+
+    impl Read for Chunked<'_> {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.data.is_empty() {
+                return if self.fail {
+                    Err(io::Error::from_raw_os_error(5))
+                } else {
+                    Ok(0)
+                };
+            }
+            let n = self.chunk.min(self.data.len()).min(out.len());
+            out[..n].copy_from_slice(&self.data[..n]);
+            self.data = &self.data[n..];
+            Ok(n)
+        }
+    }
+
+    fn run(c: &Config, data: &[u8], chunk: usize, fail: bool) -> (Vec<u8>, bool) {
+        let mut input = Chunked { data, chunk, fail };
+        let mut out = Vec::new();
+        let r = uniq(c, &mut input, &mut out, false);
+        (out, matches!(r, Err(Error::Read(_))))
+    }
+
+    #[test]
+    fn read_error_drops_incomplete_line() {
+        // GNU と同じ: 不完全な最後の行は捨て、-c 等では保留中の行も出力しない
+        assert_eq!(run(&cfg(), b"a\na\nb", 1, true), (b"a\n".to_vec(), true));
+        let counted = Config {
+            count: true,
+            ..cfg()
+        };
+        assert_eq!(run(&counted, b"a\na\nb", 2, true), (Vec::new(), true));
+        let append = Config {
+            grouping: Grouping::Append,
+            ..cfg()
+        };
+        assert_eq!(
+            run(&append, b"a\na\nb", 3, true),
+            (b"a\na\n\n".to_vec(), true)
+        );
+        // エラーでなければ最後の行に区切りを補う
+        assert_eq!(
+            run(&cfg(), b"a\na\nb", 1, false),
+            (b"a\nb\n".to_vec(), false)
+        );
+    }
+
+    #[test]
+    fn long_lines_in_small_chunks() {
+        let long = vec![b'x'; 3 * IN_BUF_SIZE + 7];
+        let data = [&long[..], b"\n", &long, b"\n", &long, b"y"].concat();
+        for c in [
+            cfg(),
+            Config {
+                skip_chars: 1,
+                ..cfg()
+            },
+        ] {
+            let (out, err) = run(&c, &data, 4096, false);
+            assert!(!err);
+            assert_eq!(out, [&long[..], b"\n", &long, b"y\n"].concat());
+        }
     }
 }

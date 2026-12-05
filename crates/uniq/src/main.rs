@@ -63,11 +63,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
         Err(ArgError::Fatal(msg)) => {
-            // ファイル名と同じく、値のバイト列をそのまま表示する (GNU と同じ)
-            let mut line = format!("{PROG}: ").into_bytes();
-            line.extend_from_slice(&msg);
-            line.push(b'\n');
-            let _ = io::stderr().lock().write_all(&line);
+            // GNU は値を引用せずに表示する (バイト列をそのまま出す)
+            fsh_common::report_error_bytes(PROG, &msg);
             return ExitCode::FAILURE;
         }
     };

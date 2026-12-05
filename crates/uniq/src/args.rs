@@ -12,7 +12,6 @@
 //! `POSIXLY_CORRECT` のときは、最初のファイル名より後ろの引数をすべてファイル名として扱う
 //! (`--` もファイル名になる)。そうでなければファイル名の後ろのオプションも解釈する。
 
-use std::cell::Cell;
 use std::ffi::OsString;
 
 use fsh_common::argmatch::xargmatch;
@@ -257,26 +256,17 @@ where
     // -c/-d/-D/-u のいずれかを指定した
     let mut output_option_used = false;
 
-    // 解析器が読んだ要素の数。`--` の直後のオペランドを見分けるのに使う
-    let consumed = Cell::new(0usize);
-    let mut raw = args
-        .into_iter()
-        .inspect(|_| consumed.set(consumed.get() + 1));
+    let mut raw = args.into_iter();
     {
         let mut parser = Parser::new(&mut raw, &SHORT_OPTS, &LONG_OPTS, false);
-        let mut after_double_dash = false;
         while !(env.posixly_correct && !files.is_empty()) {
-            let before = consumed.get();
             let Some(arg) = parser.next() else {
                 break;
             };
             let (opt, value) = match arg? {
                 Arg::Operand(file) => {
-                    // `--` を読み飛ばしてオペランドを返した (GNU では getopt が -1 を返した後)
-                    if consumed.get() - before == 2 {
-                        after_double_dash = true;
-                    }
-                    let skip = if after_double_dash || env.strict_posix2 {
+                    // `--` より後ろ (GNU では getopt が -1 を返した後) は常にファイル名
+                    let skip = if parser.after_double_dash() || env.strict_posix2 {
                         None
                     } else {
                         obsolete_skip_chars(&osstr::to_bytes(&file))

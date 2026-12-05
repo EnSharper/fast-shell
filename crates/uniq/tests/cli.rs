@@ -35,9 +35,16 @@ fn uniq_env(dir: &Path, args: &[&str], stdin: &[u8], env: &[(&str, &str)]) -> Ou
         cmd.env(k, v);
     }
     let mut child = cmd.spawn().unwrap();
+    let mut pipe = child.stdin.take().unwrap();
+    let data = stdin.to_vec();
+    // 出力が大きくても詰まらないよう、別スレッドで書き込む。
     // 標準入力を読まない場合に書き込みが EPIPE になっても無視する
-    let _ = child.stdin.take().unwrap().write_all(stdin);
-    child.wait_with_output().unwrap()
+    let writer = std::thread::spawn(move || {
+        let _ = pipe.write_all(&data);
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    out
 }
 
 fn uniq_in(dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
@@ -184,6 +191,20 @@ fn long_lines_across_buffers() {
     let out = uniq(&["-c"], &input);
     let expected = [b"      2 ", &big[..], b"\n      1 ", &big, b"y\n"].concat();
     assert_eq!(out, expected);
+}
+
+#[test]
+fn long_line_from_pipe() {
+    // パイプから数 MiB の 1 行を読む (補充のたびに先頭から探し直すと遅くなる)
+    let big = vec![b'z'; 8 << 20];
+    let input = [&big[..], b"\n", &big].concat();
+    assert_eq!(uniq(&[], &input), [&big[..], b"\n"].concat());
+    let zin: Vec<u8> = (0..200_000u32)
+        .flat_map(|i| format!("{i}\n").into_bytes())
+        .collect();
+    let mut expected = zin.clone();
+    expected.push(0);
+    assert_eq!(uniq(&["-z"], &zin), expected);
 }
 
 #[test]
