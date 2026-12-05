@@ -138,7 +138,7 @@ pub fn reservoir<R: Rand>(
     let Some(mut file) = file else {
         return Err(read_error(&fsh_common::is_a_directory()));
     };
-    let mut slots: Vec<Vec<u8>> = Vec::new();
+    let mut slots = Arena::default();
     // 区切りまで読めた行の数
     let mut n: u64 = 0;
     let mut buf = vec![0u8; 1 << 20];
@@ -191,8 +191,7 @@ pub fn reservoir<R: Rand>(
             }
         };
         let target = if slots.len() < k {
-            slots.push(Vec::new());
-            slots.len() - 1
+            usize::MAX
         } else {
             let j = rng.choose(n + 1)?;
             if j >= k as u64 {
@@ -201,23 +200,72 @@ pub fn reservoir<R: Rand>(
             }
             j as usize
         };
-        let slot = &mut slots[target];
-        slot.clear();
-        slot.extend_from_slice(&buf[line]);
-        if !has_eol {
-            slot.push(eol);
-        }
+        slots.put(target, &buf[line], (!has_eol).then_some(eol));
         n += 1;
     }
-    let total: usize = slots.iter().map(Vec::len).sum();
-    let mut data = Vec::with_capacity(total);
-    let mut starts = Vec::with_capacity(slots.len() + 1);
-    starts.push(0);
-    for s in &slots {
-        data.extend_from_slice(s);
-        starts.push(data.len());
+    Ok(slots.into_lines())
+}
+
+/// reservoir の行の置き場所。行は `data` の末尾に追記し、置き換えられた行の分は
+/// 捨てたままにする (多くなったら詰め直す)。行ごとに `Vec` を持つより割り当てと
+/// キャッシュミスが少ない。
+#[derive(Default)]
+struct Arena {
+    data: Vec<u8>,
+    /// 各行の `data` の中の範囲。
+    slots: Vec<(usize, usize)>,
+    /// 使っている (置き換えられていない) バイト数。
+    live: usize,
+}
+
+impl Arena {
+    fn len(&self) -> usize {
+        self.slots.len()
     }
-    Ok(Lines { data, starts })
+
+    /// `index` の行を `line` (と `extra` の 1 バイト) にする。`index` が `usize::MAX` なら
+    /// 新しい行として加える。
+    fn put(&mut self, index: usize, line: &[u8], extra: Option<u8>) {
+        let start = self.data.len();
+        self.data.extend_from_slice(line);
+        if let Some(b) = extra {
+            self.data.push(b);
+        }
+        let range = (start, self.data.len());
+        self.live += range.1 - range.0;
+        if index == usize::MAX {
+            self.slots.push(range);
+        } else {
+            let old = std::mem::replace(&mut self.slots[index], range);
+            self.live -= old.1 - old.0;
+            if self.data.len() > (1 << 20) && self.data.len() / 2 > self.live {
+                self.compact();
+            }
+        }
+    }
+
+    /// 置き換えられた行の分を詰める。
+    fn compact(&mut self) {
+        let mut data = Vec::with_capacity(self.live * 2);
+        for r in &mut self.slots {
+            let start = data.len();
+            data.extend_from_slice(&self.data[r.0..r.1]);
+            *r = (start, data.len());
+        }
+        self.data = data;
+    }
+
+    /// 行の位置の順に並べた [`Lines`] にする。
+    fn into_lines(mut self) -> Lines {
+        self.compact();
+        let mut starts = Vec::with_capacity(self.slots.len() + 1);
+        starts.push(0);
+        starts.extend(self.slots.iter().map(|r| r.1));
+        Lines {
+            data: self.data,
+            starts,
+        }
+    }
 }
 
 #[cfg(test)]
