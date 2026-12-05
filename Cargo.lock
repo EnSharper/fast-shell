@@ -3,11 +3,34 @@
 version = 4
 
 [[package]]
+name = "base32"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "basenc",
+ "fsh-common",
+]
+
+[[package]]
+name = "base64"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "basenc",
+ "fsh-common",
+]
+
+[[package]]
 name = "basename"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
  "libc",
+]
+
+[[package]]
+name = "basenc"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
 ]
 
 [[package]]
@@ -246,6 +269,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "printf"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
 name = "pwd"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -280,6 +311,15 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+]
+
+[[package]]
+name = "shuf"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "memchr",
 ]
 
 [[package]]
