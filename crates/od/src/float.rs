@@ -164,35 +164,49 @@ pub fn ldtoastr(bytes: &[u8; 10], out: &mut Vec<u8>) {
 
     // 正規化数の最小値 (2^-16382) より小さければ精度 1 から始める
     let below_min = actual.0 >> 63 == 0;
-    let start = if below_min { 1 } else { LDBL_DIG };
-    let (digits, exp10, sticky) = exact_digits(shown.0, shown.1, LDBL_PREC_BOUND + 1);
-    for prec in start..=LDBL_PREC_BOUND {
-        let (rounded, exp) = round_digits(&digits, exp10, sticky, prec);
-        if prec == LDBL_PREC_BOUND || round_trips(&rounded, exp, actual.0, actual.1) {
-            let ascii: Vec<u8> = rounded.iter().map(|d| b'0' + d).collect();
-            push_g(out, negative, &ascii, exp);
-            return;
-        }
-    }
+    // pseudo-denormal で表示する値が実際の値と異なる場合は、両者が 2^63 ulp 以上離れているため
+    // どの精度でも読み戻しは一致せず、上限の精度で表示される
+    let start = if shown != actual {
+        LDBL_PREC_BOUND
+    } else if below_min {
+        1
+    } else {
+        LDBL_DIG
+    };
+    let (digits, exp) = shortest_digits(shown.0, shown.1, start);
+    let ascii: Vec<u8> = digits.iter().map(|d| b'0' + d).collect();
+    push_g(out, negative, &ascii, exp);
 }
 
-/// `m * 2^e` (m > 0) の 10 進の先頭 `n` 桁 (各 0〜9)、10 進の指数、残りが 0 でないかを求める。
-fn exact_digits(m: u64, e: i32, n: usize) -> (Vec<u8>, i32, bool) {
-    let mut num = Big::from_u64(m);
-    let mut den = Big::from_u64(1);
-    if e >= 0 {
-        num.shl(e as u32);
-    } else {
-        den.shl(e.unsigned_abs());
-    }
-    // 10 進の指数を見積もってから補正する
+/// `m * 2^e` (m > 0) を精度 `start` から `LDBL_PREC_BOUND` まで順に 10 進数に丸め
+/// (最近接偶数丸め)、80 ビット拡張精度に読み戻して元の値になる最初のものを返す
+/// (上限の精度ならそのまま返す)。戻り値は (各桁 0〜9, 10 進の指数)。
+///
+/// Steele & White (Dragon4) と同じく、値を `num / den` (1 以上 10 未満) と表し、
+/// 1 桁ずつ取り出す。読み戻しの判定は、丸めの範囲の端までの距離 (`lo` / `hi`) と
+/// 残り (`num`) を同じ尺度で比べて行う。
+fn shortest_digits(m: u64, e: i32, start: usize) -> (Vec<u8>, i32) {
+    // 値 = m * x / den、丸めの範囲の半分の幅 = g * x / (4 * den) (下側の g は 1 か 2、上側は 2)
+    let mut num;
+    let mut den;
+    let mut x;
     let est = ((63 - m.leading_zeros()) as f64 + f64::from(e)) * std::f64::consts::LOG10_2;
     let mut k = est.floor() as i32;
     if k >= 0 {
-        den.mul_pow10(k as u32);
+        x = Big::from_u64(1);
+        den = pow10(k.unsigned_abs());
     } else {
-        num.mul_pow10(k.unsigned_abs());
+        x = pow10(k.unsigned_abs());
+        den = Big::from_u64(1);
     }
+    if e >= 0 {
+        x.shl(e as u32);
+    } else {
+        den.shl(e.unsigned_abs());
+    }
+    num = x.clone();
+    num.mul_small(m);
+    // 見積もりの補正 (1 <= num / den < 10 にする)
     loop {
         let mut ten_den = den.clone();
         ten_den.mul_small(10);
@@ -201,122 +215,105 @@ fn exact_digits(m: u64, e: i32, n: usize) -> (Vec<u8>, i32, bool) {
             k += 1;
         } else if num < den {
             num.mul_small(10);
+            x.mul_small(10);
             k -= 1;
         } else {
             break;
         }
     }
-    let mut digits = Vec::with_capacity(n);
-    for _ in 0..n {
-        let mut d = 0;
-        while num >= den {
-            num.sub_assign(&den);
-            d += 1;
-        }
-        digits.push(d);
-        num.mul_small(10);
-    }
-    (digits, k, !num.is_zero())
-}
-
-/// 正確な桁 `digits` (と残りの有無 `sticky`) を `prec` 桁に最近接偶数で丸める。
-fn round_digits(digits: &[u8], exp: i32, sticky: bool, prec: usize) -> (Vec<u8>, i32) {
-    let mut out = digits[..prec].to_vec();
-    let rest = &digits[prec..];
-    let up = match rest.first() {
-        None => false,
-        Some(&d) if d > 5 => true,
-        Some(&d) if d < 5 => false,
-        Some(_) => sticky || rest[1..].iter().any(|&d| d != 0) || out[prec - 1] % 2 == 1,
-    };
-    let mut exp = exp;
-    if up {
-        let mut i = prec;
-        loop {
-            if i == 0 {
-                out.insert(0, 1);
-                out.truncate(prec);
-                exp += 1;
-                break;
-            }
-            i -= 1;
-            if out[i] == 9 {
-                out[i] = 0;
-            } else {
-                out[i] += 1;
-                break;
-            }
-        }
-    }
-    (out, exp)
-}
-
-/// 10 進数 `0.d1d2... * 10^(exp+1)` を 80 ビット拡張精度に丸めると `m * 2^e` になるか。
-fn round_trips(digits: &[u8], exp: i32, m: u64, e: i32) -> bool {
-    // 正規化 (指数が最小値より大きければ仮数の最上位ビットを 1 にする)
-    let (mut m, mut e) = (m, e);
-    while m >> 63 == 0 && e > LDBL_EMIN {
-        m <<= 1;
-        e -= 1;
-    }
-    // 10 進数の整数部 D と指数 t (値は D * 10^t)
-    let mut d = Big::from_u64(0);
-    for &dig in digits {
-        d.mul_small(10);
-        d.add_small(u32::from(dig));
-    }
-    let t = exp - (digits.len() as i32 - 1);
-    // 丸めの範囲の端は (4m ± g) * 2^(e-2)
-    let g_lo: u64 = if m == 1 << 63 && e > LDBL_EMIN { 1 } else { 2 };
-    let m4 = u128::from(m) * 4;
-    let lo = m4 - u128::from(g_lo);
-    let hi = m4 + 2;
-    let cmp = |a: u128| -> std::cmp::Ordering {
-        // D * 10^t と a * 2^(e-2) を比べる
-        let mut l = d.clone();
-        let mut r = Big::from_u128(a);
-        let p2 = t - (e - 2);
-        if p2 >= 0 {
-            l.shl(p2 as u32);
-        } else {
-            r.shl(p2.unsigned_abs());
-        }
-        if t >= 0 {
-            l.mul_pow5(t as u32);
-        } else {
-            r.mul_pow5(t.unsigned_abs());
-        }
-        l.cmp(&r)
-    };
+    num.shl(2);
+    den.shl(2);
+    let g_lo = if m == 1 << 63 && e > LDBL_EMIN { 1 } else { 2 };
+    let mut lo = x.clone();
+    lo.mul_small(g_lo);
+    let mut hi = x;
+    hi.mul_small(2);
     let even = m % 2 == 0;
-    let above_lo = match cmp(lo) {
-        std::cmp::Ordering::Greater => true,
-        std::cmp::Ordering::Equal => even,
-        std::cmp::Ordering::Less => false,
-    };
-    if !above_lo {
-        return false;
+
+    let mut digits: Vec<u8> = Vec::with_capacity(LDBL_PREC_BOUND + 1);
+    for prec in 1..=LDBL_PREC_BOUND {
+        let d = num.div_digit(&den);
+        digits.push(d);
+        if prec >= start {
+            // 残り num / den (最後の桁の単位) で丸めの向きを決める
+            let mut twice = num.clone();
+            twice.shl(1);
+            let up = match twice.cmp(&den) {
+                std::cmp::Ordering::Greater => true,
+                std::cmp::Ordering::Less => false,
+                std::cmp::Ordering::Equal => d % 2 == 1,
+            };
+            let round_trips = if up {
+                // 切り上げた値と元の値の差 (den - num) が上側の幅より小さいか
+                let mut sum = num.clone();
+                sum.add_assign(&hi);
+                match sum.cmp(&den) {
+                    std::cmp::Ordering::Greater => true,
+                    std::cmp::Ordering::Equal => even,
+                    std::cmp::Ordering::Less => false,
+                }
+            } else {
+                match num.cmp(&lo) {
+                    std::cmp::Ordering::Less => true,
+                    std::cmp::Ordering::Equal => even,
+                    std::cmp::Ordering::Greater => false,
+                }
+            };
+            if round_trips || prec == LDBL_PREC_BOUND {
+                if up {
+                    round_up(&mut digits, &mut k);
+                }
+                return (digits, k);
+            }
+        }
+        num.mul_small(10);
+        lo.mul_small(10);
+        hi.mul_small(10);
     }
-    match cmp(hi) {
-        std::cmp::Ordering::Less => true,
-        std::cmp::Ordering::Equal => even,
-        std::cmp::Ordering::Greater => false,
-    }
+    unreachable!("the loop returns at LDBL_PREC_BOUND")
 }
 
-/// 最小限の多倍長の非負整数 (32 ビットの桁、下位から)。
+/// 10 進の桁の列を 1 単位切り上げる (桁があふれたら指数を増やす)。
+fn round_up(digits: &mut Vec<u8>, exp: &mut i32) {
+    for d in digits.iter_mut().rev() {
+        if *d == 9 {
+            *d = 0;
+        } else {
+            *d += 1;
+            return;
+        }
+    }
+    let len = digits.len();
+    digits.insert(0, 1);
+    digits.truncate(len);
+    *exp += 1;
+}
+
+thread_local! {
+    /// 10 の冪のキャッシュ (`POW10[k]` = 10^k)。
+    static POW10: std::cell::RefCell<Vec<Big>> = std::cell::RefCell::new(vec![Big::from_u64(1)]);
+}
+
+/// 10^n。
+fn pow10(n: u32) -> Big {
+    POW10.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        while cache.len() <= n as usize {
+            let mut next = cache[cache.len() - 1].clone();
+            next.mul_small(10);
+            cache.push(next);
+        }
+        cache[n as usize].clone()
+    })
+}
+
+/// 最小限の多倍長の非負整数 (64 ビットの桁、下位から)。
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Big(Vec<u32>);
+struct Big(Vec<u64>);
 
 impl Big {
     fn from_u64(v: u64) -> Big {
-        let mut b = Big(vec![v as u32, (v >> 32) as u32]);
-        b.trim();
-        b
-    }
-
-    fn from_u128(v: u128) -> Big {
-        let mut b = Big((0..4).map(|i| (v >> (32 * i)) as u32).collect());
+        let mut b = Big(vec![v]);
         b.trim();
         b
     }
@@ -327,65 +324,50 @@ impl Big {
         }
     }
 
-    fn is_zero(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    fn mul_small(&mut self, k: u32) {
-        let mut carry = 0u64;
+    fn mul_small(&mut self, k: u64) {
+        let mut carry = 0u128;
         for limb in &mut self.0 {
-            let v = u64::from(*limb) * u64::from(k) + carry;
-            *limb = v as u32;
-            carry = v >> 32;
+            let v = u128::from(*limb) * u128::from(k) + carry;
+            *limb = v as u64;
+            carry = v >> 64;
         }
         if carry != 0 {
-            self.0.push(carry as u32);
+            self.0.push(carry as u64);
         }
         self.trim();
     }
 
-    fn add_small(&mut self, k: u32) {
-        let mut carry = u64::from(k);
-        for limb in &mut self.0 {
-            if carry == 0 {
-                return;
+    fn add_assign(&mut self, other: &Big) {
+        if self.0.len() < other.0.len() {
+            self.0.resize(other.0.len(), 0);
+        }
+        let mut carry = false;
+        for (i, limb) in self.0.iter_mut().enumerate() {
+            let o = other.0.get(i).copied().unwrap_or(0);
+            if o == 0 && !carry && i >= other.0.len() {
+                break;
             }
-            let v = u64::from(*limb) + carry;
-            *limb = v as u32;
-            carry = v >> 32;
+            let (v, c1) = limb.overflowing_add(o);
+            let (v, c2) = v.overflowing_add(u64::from(carry));
+            *limb = v;
+            carry = c1 || c2;
         }
-        if carry != 0 {
-            self.0.push(carry as u32);
+        if carry {
+            self.0.push(1);
         }
-    }
-
-    fn mul_pow5(&mut self, mut n: u32) {
-        // 5^13 は u32 に収まる
-        while n >= 13 {
-            self.mul_small(1_220_703_125);
-            n -= 13;
-        }
-        if n > 0 {
-            self.mul_small(5u32.pow(n));
-        }
-    }
-
-    fn mul_pow10(&mut self, n: u32) {
-        self.mul_pow5(n);
-        self.shl(n);
     }
 
     fn shl(&mut self, bits: u32) {
-        if self.is_zero() || bits == 0 {
+        if self.0.is_empty() || bits == 0 {
             return;
         }
-        let words = (bits / 32) as usize;
-        let rem = bits % 32;
+        let words = (bits / 64) as usize;
+        let rem = bits % 64;
         if rem != 0 {
-            let mut carry = 0u32;
+            let mut carry = 0u64;
             for limb in &mut self.0 {
                 let v = (*limb << rem) | carry;
-                carry = *limb >> (32 - rem);
+                carry = *limb >> (64 - rem);
                 *limb = v;
             }
             if carry != 0 {
@@ -397,19 +379,65 @@ impl Big {
         }
     }
 
+    /// 上位 2 桁から求めた近似値 (`2^(64 * (len - 2))` 単位)。
+    fn top(&self, len: usize) -> f64 {
+        let at = |i: usize| self.0.get(i).copied().unwrap_or(0) as f64;
+        at(len - 1) * 18_446_744_073_709_551_616.0 + if len >= 2 { at(len - 2) } else { 0.0 }
+    }
+
+    /// `self < 10 * den` のとき、商 `q = floor(self / den)` を求めて `self -= q * den` とし、`q` を返す。
+    fn div_digit(&mut self, den: &Big) -> u8 {
+        let len = den.0.len().max(self.0.len());
+        let ratio = self.top(len) / den.top(len);
+        let mut q = (ratio as u64).min(9);
+        if q > 0 {
+            // self -= q * den (下回ったら den を 1 回足し戻す)
+            self.0.resize(len, 0);
+            let mut borrow = 0u128;
+            let mut carry = 0u128;
+            for (i, limb) in self.0.iter_mut().enumerate() {
+                let p = u128::from(den.0.get(i).copied().unwrap_or(0)) * u128::from(q) + carry;
+                carry = p >> 64;
+                let sub = u128::from(p as u64) + borrow;
+                let cur = u128::from(*limb);
+                if cur >= sub {
+                    *limb = (cur - sub) as u64;
+                    borrow = 0;
+                } else {
+                    *limb = (cur + (1u128 << 64) - sub) as u64;
+                    borrow = 1;
+                }
+            }
+            if borrow != 0 || carry != 0 {
+                // 負になった (2^(64 * len) を法とした値) ので den を足し戻す
+                let mut c = false;
+                for (i, limb) in self.0.iter_mut().enumerate() {
+                    let o = den.0.get(i).copied().unwrap_or(0);
+                    let (v, c1) = limb.overflowing_add(o);
+                    let (v, c2) = v.overflowing_add(u64::from(c));
+                    *limb = v;
+                    c = c1 || c2;
+                }
+                q -= 1;
+            }
+            self.trim();
+        }
+        while *self >= *den {
+            self.sub_assign(den);
+            q += 1;
+        }
+        q as u8
+    }
+
     /// `self -= other` (`self >= other` であること)。
     fn sub_assign(&mut self, other: &Big) {
-        let mut borrow = 0i64;
+        let mut borrow = false;
         for (i, limb) in self.0.iter_mut().enumerate() {
-            let o = i64::from(other.0.get(i).copied().unwrap_or(0));
-            let mut v = i64::from(*limb) - o - borrow;
-            if v < 0 {
-                v += 1 << 32;
-                borrow = 1;
-            } else {
-                borrow = 0;
-            }
-            *limb = v as u32;
+            let o = other.0.get(i).copied().unwrap_or(0);
+            let (v, b1) = limb.overflowing_sub(o);
+            let (v, b2) = v.overflowing_sub(u64::from(borrow));
+            *limb = v;
+            borrow = b1 || b2;
         }
         self.trim();
     }
