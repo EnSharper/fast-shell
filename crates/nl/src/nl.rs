@@ -237,6 +237,9 @@ impl<'a> Numberer<'a> {
                     if let Some(c) = &mut self.cache {
                         if c.increment() {
                             self.cached_no = n;
+                        } else {
+                            // 桁上がりで数字を書き換え済みなので使えない
+                            self.cache = None;
                         }
                     }
                 }
@@ -431,6 +434,16 @@ mod tests {
         );
         // 区切りの空文字列は区切りを無効にする
         assert_eq!(nl(&["-d", ""], b"\\:\n"), b"     1\t\\:\n");
+    }
+
+    #[test]
+    fn carry_then_section_reset() {
+        // 桁上がりの直後にセクションで番号が戻っても、正しい番号を出す
+        assert_eq!(nl(&["-v9"], b"a\n\\:\\:\nb\n"), b"     9\ta\n\n     9\tb\n");
+        assert_eq!(
+            nl(&["-v99", "-nrz"], b"a\n\\:\\:\nb\nc\n"),
+            b"000099\ta\n\n000099\tb\n000100\tc\n"
+        );
     }
 
     #[test]
