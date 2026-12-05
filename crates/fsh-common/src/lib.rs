@@ -41,10 +41,11 @@ pub fn report_error(prog: &str, msg: impl std::fmt::Display) {
 /// 不正な部分を U+FFFD に置き換えて出力する。
 ///
 /// ```no_run
-/// // uniq: extra operand の後ろに生のバイト列を付ける例
-/// let mut msg = b"extra operand ".to_vec();
+/// // GNU が値を引用せずに `%s` で出す箇所の例 (引用が必要なら `fsh_common::quote` で
+/// // 引用したバイト列を渡す)
+/// let mut msg = b"value: ".to_vec();
 /// msg.extend_from_slice(b"\xff.txt");
-/// fsh_common::report_error_bytes("uniq", &msg);
+/// fsh_common::report_error_bytes("prog", &msg);
 /// ```
 pub fn report_error_bytes(prog: &str, msg: &[u8]) {
     let _ = write_error_bytes(&mut io::stderr().lock(), prog, msg);
@@ -164,11 +165,11 @@ mod tests {
     #[test]
     fn write_error_bytes_keeps_raw_bytes() {
         let mut out = Vec::new();
-        write_error_bytes(&mut out, "uniq", b"extra operand '\xff'").unwrap();
+        write_error_bytes(&mut out, "prog", b"value: \xff").unwrap();
         #[cfg(unix)]
-        assert_eq!(out, b"uniq: extra operand '\xff'\n");
+        assert_eq!(out, b"prog: value: \xff\n");
         #[cfg(not(unix))]
-        assert_eq!(out, "uniq: extra operand '\u{fffd}'\n".as_bytes());
+        assert_eq!(out, "prog: value: \u{fffd}\n".as_bytes());
 
         let mut out = Vec::new();
         write_error_bytes(&mut out, "tr", "ファイル".as_bytes()).unwrap();

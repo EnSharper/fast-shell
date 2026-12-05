@@ -1,7 +1,8 @@
 //! 接尾辞付きの数値引数の解析 (gnulib の `xstrtoumax` / `xdectoumax`、glibc の `strtoumax` 相当)。
 //!
 //! `head -n 5k` や `tail -c +1MiB` のような、GNU coreutils の数値オプションと
-//! 同じ意味で 10 進数を解析する。結果は `u64` (`uintmax_t` 相当)。
+//! 同じ意味で数値を解析する。既定は 10 進数 ([`xstrtoumax`])。基数を指定する場合は
+//! [`xstrtoumax_base`] / [`strtoumax`] を使う。結果は `u64` (`uintmax_t` 相当)。
 //!
 //! # 使い方
 //!
@@ -177,7 +178,10 @@ pub struct Strtoumax {
 /// - `base` が 16 なら `0x` / `0X` の前置を読み飛ばす。0 なら前置で基数を決める
 ///   (`0x` / `0X` なら 16、`0b` / `0B` なら 2、それ以外の `0` なら 8、そうでなければ 10)。
 /// - `0b` / `0B` の前置 (`base` が 0 か 2 のとき) は、C23 の規則に従う glibc 2.38 以降
-///   (`_GNU_SOURCE` でビルドした GNU coreutils を含む) の挙動に合わせている。
+///   (`_GNU_SOURCE` でビルドした GNU coreutils を含む) の挙動に合わせている。GNU 9.4 では
+///   od・ls・install・mknod・stty などが基数 0 で解析するため、この違いは出力に表れる。
+///   macOS・Windows や古い glibc でビルドした GNU 版は `0b10` を `0` と接尾辞 `b` として扱うので、
+///   それらと比べる場合はコマンドのドキュメントに差異として書く。
 /// - 前置の後ろに数字が無い場合 (`0x`、`0xg` 等) は、先頭の `0` だけを読んで 0 を返し、
 ///   [`Strtoumax::end`] は `x` / `b` の位置になる (glibc と同じ)。
 /// - あふれた場合も数字を最後まで読み、値は `u64::MAX` になる。
@@ -185,8 +189,8 @@ pub struct Strtoumax {
 ///
 /// # Panics
 ///
-/// `base` が 0 でも 2〜36 でもない場合 (glibc では `EINVAL`、gnulib の `xstrtol` では
-/// `assure` による異常終了)。
+/// `base` が 0 でも 2〜36 でもない場合。基数 1 は glibc では `EINVAL`、37 以上や負の値は
+/// gnulib の `xstrtol` の `assure` で異常終了になる。どちらも呼び出し側の誤りなのでパニックにする。
 pub fn strtoumax(s: &[u8], base: u32) -> Strtoumax {
     assert!(
         base == 0 || (2..=36).contains(&base),
@@ -305,7 +309,7 @@ pub fn xstrtoumax(s: &[u8], valid_suffixes: Option<&str>) -> Parsed {
 ///
 /// # Panics
 ///
-/// `base` が 0 でも 2〜36 でもない場合 (gnulib の `assure` と同じ)。
+/// `base` が 0 でも 2〜36 でもない場合 ([`strtoumax`] と同じ)。
 pub fn xstrtoumax_base(s: &[u8], base: u32, valid_suffixes: Option<&str>) -> Parsed {
     // C 文字列と同じく NUL で終わるものとして扱う
     let s = match s.iter().position(|&c| c == 0) {
