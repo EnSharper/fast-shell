@@ -119,6 +119,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "split"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "memchr",
+ "windows-sys",
+]
+
+[[package]]
 name = "tac"
 version = "0.1.0-alpha.1"
 dependencies = [
