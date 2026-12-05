@@ -306,6 +306,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "shuf"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "memchr",
+]
+
+[[package]]
 name = "sleep"
 version = "0.1.0-alpha.1"
 dependencies = [

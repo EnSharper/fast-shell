@@ -114,6 +114,7 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `base64` | データを base64 で符号化・復号する | [crates/base64](crates/base64/README.md) |
 | `base32` | データを base32 で符号化・復号する | [crates/base32](crates/base32/README.md) |
 | `basenc` | データを base64url・base32hex・base16・base2・Z85 などで符号化・復号する | [crates/basenc](crates/basenc/README.md) |
+| `shuf` | 入力の行をランダムに並べ替えて出力する | [crates/shuf](crates/shuf/README.md) |
 
 ## ビルド・テスト
 
