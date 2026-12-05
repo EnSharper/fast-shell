@@ -14,18 +14,20 @@ Linux の標準シェルコマンドを Rust で高速に再実装するプロ�
   ```
 - コミットメッセージ・PR 本文に Claude Code の署名 (`Co-Authored-By: Claude ...`、`Generated with Claude Code`、`created by ...` 等) は**付けない**。
 - 開発ブランチは `feature/<機能名>` (機能ごとに命名。例: `feature/wc`, `feature/initial-setup`)。
-- このリモートリポジトリは **SHA-256 オブジェクト形式**。新規にローカルリポジトリを作る場合は `git init --object-format=sha256` を使う (`git clone` なら自動で合う)。
+- このリモートリポジトリは **SHA-256 オブジェクト形式**。新規にローカルリポジトリを作る場合は `git init --object-format=sha256` を使う (`git clone` なら自動で合う)。GitHub Actions では `actions/checkout` が使えないため、ci.yml の手動 checkout ステップを使う。
+- テストデータは `fixtures/` ディレクトリに置く (`.gitattributes` で改行変換を無効化している)。
 
 ## 作業完了時のフロー
 
 1. `feature/<機能名>` を push し、`main` 向けの PR を作成する。
 2. サブエージェント (Opus 5.5 / effort: medium) に PR の差分をレビューさせる。
-3. 指摘が無ければ PR をマージする。指摘があれば修正して push し、再度レビューさせる (指摘が無くなるまで繰り返す)。
+3. CI がすべて成功していることを確認する (Tier 2 のテスト失敗は許容)。
+4. 指摘が無く CI も成功していれば PR をマージする。指摘があれば修正して push し、再度レビューさせる (指摘が無くなるまで繰り返す)。
 
 ## 対応プラットフォーム
 
 - Tier 1 (動作保証): Linux x86-64 / i686、Windows x86-64 / i686 (MSVC)、macOS Apple Silicon (aarch64)
-- Tier 2 (対応予定・動作保証なし、ただしビルドは通る状態を維持): Linux aarch64、Windows aarch64
+- Tier 2 (対応予定・動作保証なし。ビルドの成功は CI で必須、テスト失敗は許容): Linux aarch64、Windows aarch64
 - 詳細なターゲット一覧は README.md の「対応プラットフォーム」を参照。
 
 ## コーディング規約

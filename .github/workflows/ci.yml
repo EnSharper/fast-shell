@@ -12,7 +12,18 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # このリポジトリは SHA-256 オブジェクト形式のため actions/checkout は使えない
+      - name: Checkout (SHA-256)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic ${AUTH}" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --oneline
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -23,8 +34,6 @@ jobs:
   test:
     name: test (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
-    # Tier 2 (ARM: 動作保証なし) の失敗は CI 全体を落とさない
-    continue-on-error: ${{ matrix.tier == 2 }}
     strategy:
       fail-fast: false
       matrix:
@@ -39,7 +48,18 @@ jobs:
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, tier: 2 }
           - { target: aarch64-pc-windows-msvc, os: windows-11-arm, tier: 2 }
     steps:
-      - uses: actions/checkout@v4
+      # このリポジトリは SHA-256 オブジェクト形式のため actions/checkout は使えない
+      - name: Checkout (SHA-256)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic ${AUTH}" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --oneline
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -50,4 +70,6 @@ jobs:
         if: matrix.target == 'i686-unknown-linux-gnu'
         run: sudo apt-get update && sudo apt-get install -y gcc-multilib
       - run: cargo build --workspace --target ${{ matrix.target }}
+      # Tier 2 (ARM: 動作保証なし) はビルド失敗のみ CI を落とし、テスト失敗は許容する
       - run: cargo test --workspace --target ${{ matrix.target }}
+        continue-on-error: ${{ matrix.tier == 2 }}
