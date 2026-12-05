@@ -108,7 +108,9 @@ pub fn locale_quote_bytes(s: &[u8], utf8: bool) -> String {
     for unit in split_units(s, utf8) {
         match unit {
             Unit::Text(b"\\") => out.push_str("\\\\"),
+            // 閉じ引用符と同じ文字はエスケープする
             Unit::Text(b"'") if !utf8 => out.push_str("\\'"),
+            Unit::Text(t) if utf8 && t == "\u{2019}".as_bytes() => out.push_str("\\\u{2019}"),
             Unit::Text(t) => out.push_str(std::str::from_utf8(t).unwrap_or("")),
             Unit::Escape(b) => push_escape(&mut out, b),
         }
@@ -311,6 +313,10 @@ mod tests {
         assert_eq!(locale_quote_bytes(b"a\\b", false), "'a\\\\b'");
         assert_eq!(locale_quote_bytes(b"a\tb", true), "\u{2018}a\\tb\u{2019}");
         assert_eq!(locale_quote("日本", true), "\u{2018}日本\u{2019}");
+        assert_eq!(
+            locale_quote("a\u{2019}b", true),
+            "\u{2018}a\\\u{2019}b\u{2019}"
+        );
     }
 
     #[test]

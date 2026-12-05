@@ -231,9 +231,11 @@ fn run(opts: Options, utf8: bool, posixly_correct: bool) -> io::Result<bool> {
     // 1 行ごとに書き出す。後者は一覧を待つ間に結果が溜まったままにならないように。
     let flush_each = io::stdout().is_terminal() || matches!(inputs, Inputs::Stream(_));
 
-    // エラーを出す前に標準出力を書き出し、出力の順序を保つ
+    // エラーを出す前に標準出力を書き出し、出力の順序を保つ。
+    // ここでの書き込みエラーは無視してエラーメッセージを出し続ける (GNU と同じく、
+    // 書き込みエラー自体は最後の flush で "write error" として報告される)。
     let report = |out: &mut BufWriter<_>, msg: String| -> io::Result<()> {
-        out.flush()?;
+        let _ = out.flush();
         fsh_common::report_error(PROG, msg);
         Ok(())
     };
@@ -274,14 +276,22 @@ fn run(opts: Options, utf8: bool, posixly_correct: bool) -> io::Result<bool> {
         let shown = || name.map_or_else(|| "'standard input'".to_owned(), |n| quote_name(n, utf8));
         let mut file = match file {
             Ok(f) => f,
-            // Windows ではディレクトリを開けない。Unix と同じく
-            // 「Is a directory」のエラーと 0 のカウントを出力する
-            Err(_) if name.is_some_and(|n| fs::metadata(n).is_ok_and(|m| m.is_dir())) => {
+            // Windows ではディレクトリを開くとアクセス拒否になる。Unix と同じく
+            // 「Is a directory」のエラーと 0 のカウントを出力する。
+            // (Unix で権限の無いディレクトリは GNU と同じく Permission denied のみ)
+            Err(e)
+                if cfg!(windows)
+                    && e.kind() == io::ErrorKind::PermissionDenied
+                    && name.is_some_and(|n| fs::metadata(n).is_ok_and(|m| m.is_dir())) =>
+            {
                 report(&mut out, format!("{}: Is a directory", shown()))?;
                 ok = false;
                 if print_each {
                     let name = name.map(OsString::as_os_str);
                     write_counts(&mut out, &Counts::default(), &cfg, width, name, utf8)?;
+                    if flush_each {
+                        out.flush()?;
+                    }
                 }
                 continue;
             }
