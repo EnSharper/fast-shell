@@ -85,6 +85,18 @@ pub struct Parser<'a, T, I> {
     double_dash: bool,
     /// 解析途中の短いオプションの連結 (`-abc` の残り) と次の位置。
     cluster: Option<(Vec<u8>, usize)>,
+    /// 直前に返したオプションの名前。
+    last: Option<OptionName<'a>>,
+}
+
+/// 指定されたオプションの名前 ([`Parser::last_option`])。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OptionName<'a> {
+    /// 短いオプション (`-j`)。
+    Short(u8),
+    /// 長いオプション (`--skip-bytes`。`--` は含めない)。省略形で指定された場合も
+    /// 正式な名前 (glibc の `long_options[opt_idx].name`)。
+    Long(&'a str),
 }
 
 impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
@@ -103,7 +115,51 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
             only_operands: false,
             double_dash: false,
             cluster: None,
+            last: None,
         }
+    }
+
+    /// 直前に [`Iterator::next`] が返したオプションが、短い形と長い形のどちらで
+    /// 指定されたか (GNU で `getopt_long` の `opt_idx` が -1 かどうかに当たる)。
+    /// 直前に返したのがオプションでない (オペランド・未知のオプションや曖昧な省略形の
+    /// エラー) 場合や、まだ何も返していない場合は `None`。オプションを認識した後の
+    /// エラー (引数が無い等) では、そのオプションを返す。
+    ///
+    /// gnulib の `xstrtol_fatal` のように、指定された形でオプション名を表示する場合に使う
+    /// ([`crate::xstrtol::fatal_message`])。
+    ///
+    /// ```
+    /// use std::ffi::OsString;
+    /// use fsh_common::getopt::{HasArg, LongOpt, OptionName, Parser, ShortOpt};
+    ///
+    /// let shorts = [ShortOpt { ch: b'j', has_arg: HasArg::Required, id: 0 }];
+    /// let longs = [LongOpt { name: "skip-bytes", has_arg: HasArg::Required, id: 0 }];
+    /// let args = ["-j1", "--skip=2"].map(OsString::from);
+    /// let mut parser = Parser::new(args, &shorts, &longs, false);
+    /// parser.next();
+    /// assert_eq!(parser.last_option(), Some(OptionName::Short(b'j')));
+    /// parser.next();
+    /// assert_eq!(parser.last_option(), Some(OptionName::Long("skip-bytes")));
+    /// ```
+    ///
+    /// ```
+    /// use std::ffi::OsString;
+    /// use fsh_common::getopt::{HasArg, OptionName, Parser, ShortOpt};
+    ///
+    /// let shorts = [ShortOpt { ch: b'j', has_arg: HasArg::No, id: 0 }];
+    /// let args = ["-j", "file", "-j", "-x", "--y"].map(OsString::from);
+    /// let mut parser = Parser::new(args, &shorts, &[], false);
+    /// parser.next();
+    /// parser.next(); // file (オペランド)
+    /// assert_eq!(parser.last_option(), None);
+    /// parser.next();
+    /// parser.next(); // -x (未知のオプション)
+    /// assert_eq!(parser.last_option(), None);
+    /// parser.next(); // --y (未知のオプション)
+    /// assert_eq!(parser.last_option(), None);
+    /// ```
+    pub fn last_option(&self) -> Option<OptionName<'a>> {
+        self.last
     }
 
     /// これまでに区切りの `--` を読んだか。
@@ -140,12 +196,14 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
         let (bytes, pos) = self.cluster.take()?;
         let c = bytes[pos];
         let rest = pos + 1;
-        let Some(opt) = self.shorts.iter().find(|o| o.ch == c) else {
+        let shorts = self.shorts;
+        let Some(opt) = shorts.iter().find(|o| o.ch == c) else {
             return Some(Err(UsageError(format!(
                 "invalid option -- '{}'",
                 show_short(c)
             ))));
         };
+        self.last = Some(OptionName::Short(c));
         match opt.has_arg {
             HasArg::No => {
                 if rest < bytes.len() {
@@ -183,16 +241,14 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
             Some(eq) => (&long[..eq], Some(&long[eq + 1..])),
             None => (long, None),
         };
-        let opt: LongOpt<T> = match self.longs.iter().find(|o| o.name.as_bytes() == name) {
-            Some(opt) => *opt,
+        let longs = self.longs;
+        let opt: &LongOpt<T> = match longs.iter().find(|o| o.name.as_bytes() == name) {
+            Some(opt) => opt,
             None => {
                 // 空の名前 (`--=x`) はすべてに前方一致する (glibc と同じ)。
                 // 最初の候補と引数の有無・ID が同じ候補 (同じ意味の別名) は数えない
-                let mut matching = self
-                    .longs
-                    .iter()
-                    .filter(|o| o.name.as_bytes().starts_with(name));
-                let candidates: Vec<&LongOpt<T>> = match matching.next() {
+                let mut matching = longs.iter().filter(|o| o.name.as_bytes().starts_with(name));
+                let candidates: Vec<&'a LongOpt<T>> = match matching.next() {
                     Some(first) => std::iter::once(first)
                         .chain(
                             matching.filter(|o| !(o.has_arg == first.has_arg && o.id == first.id)),
@@ -206,7 +262,7 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
                     [] => {
                         return Err(UsageError(format!("unrecognized option '--{shown}'")));
                     }
-                    [opt] => **opt,
+                    [opt] => opt,
                     many => {
                         let list: Vec<String> =
                             many.iter().map(|o| format!("'--{}'", o.name)).collect();
@@ -218,6 +274,7 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
                 }
             }
         };
+        self.last = Some(OptionName::Long(opt.name));
         match (opt.has_arg, value) {
             (HasArg::No, Some(_)) => Err(UsageError(format!(
                 "option '--{}' doesn't allow an argument",
@@ -241,6 +298,8 @@ impl<T: Copy + PartialEq, I: Iterator<Item = OsString>> Iterator for Parser<'_, 
     type Item = Result<Arg<T>, UsageError>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        // オプションを認識した箇所 (next_short・parse_long) で設定し直す
+        self.last = None;
         if self.cluster.is_some() {
             return self.next_short();
         }

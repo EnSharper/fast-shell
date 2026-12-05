@@ -3,11 +3,34 @@
 version = 4
 
 [[package]]
+name = "base32"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "basenc",
+ "fsh-common",
+]
+
+[[package]]
+name = "base64"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "basenc",
+ "fsh-common",
+]
+
+[[package]]
 name = "basename"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
  "libc",
+]
+
+[[package]]
+name = "basenc"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
 ]
 
 [[package]]
@@ -215,6 +238,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "nl"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "memchr",
+]
+
+[[package]]
 name = "od"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -229,7 +260,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "pr"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "unicode-width",
+ "windows-sys",
+]
+
+[[package]]
 name = "printenv"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
+name = "printf"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
@@ -274,6 +323,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "shuf"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "memchr",
+]
+
+[[package]]
 name = "sleep"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -288,6 +346,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebb9a3b702d0a7e33bc4d85a14456633d2b165c2ad839c5fd9a8417c1ab15860"
 dependencies = [
  "digest",
+]
+
+[[package]]
+name = "split"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "memchr",
+ "windows-sys",
 ]
 
 [[package]]
@@ -331,6 +399,13 @@ dependencies = [
 
 [[package]]
 name = "tr"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+]
+
+[[package]]
+name = "tsort"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",

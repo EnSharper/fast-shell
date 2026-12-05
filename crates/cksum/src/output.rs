@@ -4,48 +4,12 @@
 //! 混ざらないように)。同じく 1 行 (1 ファイルの結果) ごとに 1 回の書き込みで出力する。
 
 use std::ffi::OsStr;
-use std::fs::File;
-use std::io::{self, Write};
+use std::io::Write;
 
-use fsh_common::osstr;
+use fsh_common::{osstr, sum};
 
 use crate::algo::{Algo, Output, BLAKE2B_MAX_BITS};
 use crate::args::Options;
-use crate::sum;
-
-/// 標準出力。
-pub struct Out {
-    file: File,
-    /// 書き込みに失敗したか (EPIPE 以外)。以降は書き込まない。
-    failed: bool,
-}
-
-impl Out {
-    pub fn new() -> io::Result<Out> {
-        Ok(Out {
-            file: fsh_common::stdout_file()?,
-            failed: false,
-        })
-    }
-
-    /// `data` を書く。EPIPE なら静かに終了する。その他のエラーは覚えておき、
-    /// 終了時に報告する (GNU と同じく残りの処理は続ける)。
-    pub fn write(&mut self, data: &[u8]) {
-        if self.failed || data.is_empty() {
-            return;
-        }
-        if let Err(e) = self.file.write_all(data) {
-            if fsh_common::is_broken_pipe(&e) {
-                std::process::exit(0);
-            }
-            self.failed = true;
-        }
-    }
-
-    pub fn failed(&self) -> bool {
-        self.failed
-    }
-}
 
 /// ファイル名に `\`・改行・復帰が含まれるか (GNU の `problematic_chars`)。
 pub fn problematic_chars(name: &[u8]) -> bool {
