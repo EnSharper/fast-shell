@@ -83,6 +83,12 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `head` | ファイルの先頭部分を出力する | [crates/head](crates/head/README.md) |
 | `wc` | 行数・単語数・文字数・バイト数を数える | [crates/wc](crates/wc/README.md) |
 | `tail` | ファイルの末尾を出力する (追従にも対応) | [crates/tail](crates/tail/README.md) |
+| `true` | 何もせず成功の終了コードで終了する | [crates/true](crates/true/README.md) |
+| `false` | 何もせず失敗の終了コードで終了する | [crates/false](crates/false/README.md) |
+| `yes` | 文字列を繰り返し出力する | [crates/yes](crates/yes/README.md) |
+| `basename` | ファイル名からディレクトリ部分と接尾辞を取り除く | [crates/basename](crates/basename/README.md) |
+| `dirname` | ファイル名からディレクトリ部分を取り出す | [crates/dirname](crates/dirname/README.md) |
+| `sleep` | 指定した時間だけ待つ | [crates/sleep](crates/sleep/README.md) |
 
 ## ビルド・テスト
 
