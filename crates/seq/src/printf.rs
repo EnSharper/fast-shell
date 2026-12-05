@@ -500,7 +500,7 @@ impl Formatter {
                     }
                     b'e' => {
                         let prec = spec.precision.unwrap_or(6);
-                        let x = significant(mant, exp, prec + 1, digits);
+                        let (x, _) = significant(mant, exp, prec + 1, digits);
                         exponential(digits, x, spec.flags.alt, upper, out);
                     }
                     b'g' => {
@@ -554,8 +554,9 @@ fn fixed(mant: u64, exp: i32, prec: usize, alt: bool, digits: &mut Digits, out: 
 }
 
 /// 有効数字 `n` 桁 (1 以上) に丸めた数字を `digits` に入れ、10 進の指数 (`d.ddd × 10^x` の `x`)
-/// を返す。値が 0 なら数字はすべて 0 で指数も 0。
-fn significant(mant: u64, exp: i32, n: usize, digits: &mut Digits) -> i64 {
+/// と、丸めで桁が繰り上がった (9...9 が 10...0 になった) かを返す。値が 0 なら数字はすべて 0 で
+/// 指数も 0。
+fn significant(mant: u64, exp: i32, n: usize, digits: &mut Digits) -> (i64, bool) {
     digits.clear();
     let mut frac = split(mant, exp, &mut digits.buf);
     let mut x;
@@ -572,7 +573,7 @@ fn significant(mant: u64, exp: i32, n: usize, digits: &mut Digits) -> i64 {
         }
     } else if frac.is_zero() {
         digits.zeros = n;
-        return 0;
+        return (0, false);
     } else {
         let (zeros, first) = frac.skip_zeros();
         digits.buf.push(b'0' + first);
@@ -586,8 +587,9 @@ fn significant(mant: u64, exp: i32, n: usize, digits: &mut Digits) -> i64 {
         // 9...9 が 10...0 になった
         digits.buf[0] = b'1';
         x += 1;
+        return (x, true);
     }
-    x
+    (x, false)
 }
 
 /// `%e` の本体 (符号を除く)。
@@ -618,9 +620,11 @@ fn general(mant: u64, exp: i32, spec: &Spec, upper: bool, digits: &mut Digits, o
         Some(0) => 1,
         Some(p) => p,
     };
-    let x = significant(mant, exp, p, digits);
+    let (x, carried) = significant(mant, exp, p, digits);
     let alt = spec.flags.alt;
-    if !alt {
+    if !alt || (carried && x == p as i64) {
+        // `#` が無ければ末尾の 0 を取り除く。glibc は `#` があっても、丸めの繰り上がりで
+        // 指数表記に変わった場合 (`%#.2g` の 99.5 が `1.e+02`) は小数部の 0 を出さない
         digits.strip_trailing_zeros();
     }
     let len = digits.len();
@@ -1007,6 +1011,13 @@ mod tests {
         assert_eq!(fmt("%.0g", "15"), "2e+01");
         assert_eq!(fmt("%G", "1e-10"), "1E-10");
         assert_eq!(fmt("%g", "999999.5"), "1e+06");
+        // glibc の癖: 繰り上がりで指数表記に変わると、`#` があっても小数部の 0 を出さない
+        assert_eq!(fmt("%#.2g", "99.5"), "1.e+02");
+        assert_eq!(fmt("%#g", "999999.7"), "1.e+06");
+        assert_eq!(fmt("%#010.3G", "999.7"), "00001.E+03");
+        assert_eq!(fmt("%#.4g", "-9999.7"), "-1.e+04");
+        assert_eq!(fmt("%#.3g", "99999.6"), "1.00e+05");
+        assert_eq!(fmt("%#.2g", "0.000099996"), "0.00010");
     }
 
     #[test]
