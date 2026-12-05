@@ -7,7 +7,7 @@
 use std::ffi::OsString;
 
 use fsh_common::argmatch::xargmatch;
-use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
+use fsh_common::getopt::{Arg, HasArg, LongOpt, OptionName, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
 use fsh_common::xstrtol::{self, Status};
@@ -83,28 +83,16 @@ enum Id {
     Old(&'static str),
 }
 
-/// オプションの種類と、長いオプションとして指定されたか (エラーメッセージの表示に使う)。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Opt(Id, bool);
-
-const fn short(ch: u8, has_arg: HasArg, id: Id) -> ShortOpt<Opt> {
-    ShortOpt {
-        ch,
-        has_arg,
-        id: Opt(id, false),
-    }
+const fn short(ch: u8, has_arg: HasArg, id: Id) -> ShortOpt<Id> {
+    ShortOpt { ch, has_arg, id }
 }
 
-const fn long(name: &'static str, has_arg: HasArg, id: Id) -> LongOpt<Opt> {
-    LongOpt {
-        name,
-        has_arg,
-        id: Opt(id, true),
-    }
+const fn long(name: &'static str, has_arg: HasArg, id: Id) -> LongOpt<Id> {
+    LongOpt { name, has_arg, id }
 }
 
 /// GNU の `"A:aBbcDdeFfHhIij:LlN:OoS:st:vw::Xx"`。
-const SHORT_OPTS: [ShortOpt<Opt>; 27] = [
+const SHORT_OPTS: [ShortOpt<Id>; 27] = [
     short(b'A', HasArg::Required, Id::Radix),
     short(b'a', HasArg::No, Id::Old("a")),
     short(b'B', HasArg::No, Id::Old("o2")),
@@ -135,7 +123,7 @@ const SHORT_OPTS: [ShortOpt<Opt>; 27] = [
 ];
 
 /// GNU と同じ並び (省略形が曖昧なときの候補の表示順になる)。
-const LONG_OPTS: [LongOpt<Opt>; 11] = [
+const LONG_OPTS: [LongOpt<Id>; 11] = [
     long("skip-bytes", HasArg::Required, Id::Skip),
     long("address-radix", HasArg::Required, Id::Radix),
     long("read-bytes", HasArg::Required, Id::ReadBytes),
@@ -152,89 +140,16 @@ const LONG_OPTS: [LongOpt<Opt>; 11] = [
 /// `-j` 等の数値の接尾辞 (GNU の `multipliers`)。
 const MULTIPLIERS: &str = "bEGKkMmPQRTYZ0";
 
-/// gnulib の `xstrtol_fatal` のメッセージ。`long` が `Some` なら長いオプション名を使う。
-fn xstrtol_message(status: Status, ch: u8, long: Option<&str>, arg: &[u8]) -> Vec<u8> {
-    let option = match long {
-        Some(name) => format!("--{name}"),
-        None => format!("-{}", char::from(ch)),
-    };
-    let mut msg = Vec::new();
-    match status {
-        Status::Invalid => msg.extend_from_slice(format!("invalid {option} argument '").as_bytes()),
-        Status::InvalidSuffixChar | Status::InvalidSuffixCharWithOverflow => {
-            msg.extend_from_slice(format!("invalid suffix in {option} argument '").as_bytes());
-        }
-        Status::Overflow => msg.extend_from_slice(format!("{option} argument '").as_bytes()),
-        Status::Ok => unreachable!("xstrtol_message called with Status::Ok"),
-    }
-    msg.extend_from_slice(arg);
-    msg.push(b'\'');
-    if status == Status::Overflow {
-        msg.extend_from_slice(b" too large");
-    }
-    msg
-}
-
-/// オプションの短い名前と長い名前。
-fn names(id: Id) -> (u8, &'static str) {
-    match id {
-        Id::Skip => (b'j', "skip-bytes"),
-        Id::ReadBytes => (b'N', "read-bytes"),
-        Id::Strings => (b'S', "strings"),
-        Id::Width => (b'w', "width"),
-        _ => (0, ""),
-    }
-}
-
-/// `xstrtoumax (arg, nullptr, 0, &v, multipliers)` で読み、誤りなら終了する。
-fn parse_size(opt: Opt, arg: &[u8]) -> Result<u64, ArgError> {
+/// `xstrtoumax (arg, nullptr, 0, &v, multipliers)` で読み、誤りなら終了する
+/// (`xstrtol_fatal`。`option` は指定された形のオプション名)。
+fn parse_size(option: OptionName<'_>, arg: &[u8]) -> Result<u64, ArgError> {
     let r = xstrtol::xstrtoumax_base(arg, 0, Some(MULTIPLIERS));
     if r.status == Status::Ok {
         return Ok(r.value);
     }
-    let (ch, name) = names(opt.0);
-    Err(ArgError::Fatal(xstrtol_message(
-        r.status,
-        ch,
-        opt.1.then_some(name),
-        arg,
+    Err(ArgError::Fatal(xstrtol::fatal_message(
+        r.status, option, arg,
     )))
-}
-
-/// gnulib の `xstrtoimax (arg, nullptr, 10, &v, "")`。
-fn xstrtoimax(arg: &[u8]) -> (i64, Status) {
-    let s = match arg.iter().position(|&c| c == 0) {
-        Some(n) => &arg[..n],
-        None => arg,
-    };
-    let r = xstrtol::strtoumax(s, 10);
-    if r.end == 0 {
-        return (0, Status::Invalid);
-    }
-    // 符号の有無 (空白の後の最初の文字)
-    let negative = s
-        .iter()
-        .find(|&&c| !matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'))
-        == Some(&b'-');
-    let (value, overflow) = if negative {
-        let magnitude = r.value.wrapping_neg();
-        if r.overflow || magnitude > 1 << 63 {
-            (i64::MIN, true)
-        } else {
-            ((magnitude as i64).wrapping_neg(), false)
-        }
-    } else if r.overflow || r.value > i64::MAX as u64 {
-        (i64::MAX, true)
-    } else {
-        (r.value as i64, false)
-    };
-    let status = match (overflow, r.end < s.len()) {
-        (false, false) => Status::Ok,
-        (true, false) => Status::Overflow,
-        (false, true) => Status::InvalidSuffixChar,
-        (true, true) => Status::InvalidSuffixCharWithOverflow,
-    };
-    (value, status)
 }
 
 /// 引数 (プログラム名を除く) を解析する。`-t` の誤りはここで標準エラーに出力する。
@@ -256,17 +171,22 @@ where
         files: Vec::new(),
         format_error: false,
     };
-    for arg in Parser::new(args, &SHORT_OPTS, &LONG_OPTS, posixly_correct) {
-        let (opt, value) = match arg.map_err(ArgError::Usage)? {
+    let mut parser = Parser::new(args, &SHORT_OPTS, &LONG_OPTS, posixly_correct);
+    while let Some(arg) = parser.next() {
+        let (id, value) = match arg.map_err(ArgError::Usage)? {
             Arg::Operand(file) => {
                 opts.files.push(file);
                 continue;
             }
-            Arg::Opt(opt, value) => (opt, value),
+            Arg::Opt(id, value) => (id, value),
         };
+        // xstrtol_fatal で表示するオプション名 (指定された形)
+        let option = parser
+            .last_option()
+            .expect("オプションを返した直後なので名前がある");
         let value = value.map(|v| osstr::to_bytes(&v).into_owned());
         let value_ref = value.as_deref().unwrap_or_default();
-        match opt.0 {
+        match id {
             Id::Radix => {
                 opts.modern = true;
                 let c = value_ref.first().copied().unwrap_or(0);
@@ -285,17 +205,17 @@ where
             }
             Id::Skip => {
                 opts.modern = true;
-                opts.skip = parse_size(opt, value_ref)?;
+                opts.skip = parse_size(option, value_ref)?;
             }
             Id::ReadBytes => {
                 opts.modern = true;
-                opts.limit = Some(parse_size(opt, value_ref)?);
+                opts.limit = Some(parse_size(option, value_ref)?);
             }
             Id::Strings => {
                 opts.modern = true;
                 opts.strings = Some(match &value {
                     None => 3,
-                    Some(v) => parse_size(opt, v)?,
+                    Some(v) => parse_size(option, v)?,
                 });
             }
             Id::Format => {
@@ -324,16 +244,14 @@ where
                 opts.width = Some(match &value {
                     None => 32,
                     Some(v) => {
-                        let (w, status) = xstrtoimax(v);
-                        if status != Status::Ok {
-                            let (ch, name) = names(opt.0);
-                            return Err(ArgError::Fatal(xstrtol_message(
-                                status,
-                                ch,
-                                opt.1.then_some(name),
-                                v,
+                        // gnulib の `xstrtoimax (optarg, nullptr, 10, &w, "")`
+                        let r = xstrtol::xstrtoimax(v, Some(""));
+                        if r.status != Status::Ok {
+                            return Err(ArgError::Fatal(xstrtol::fatal_message(
+                                r.status, option, v,
                             )));
                         }
+                        let w = r.value;
                         if w <= 0 {
                             // GNU は xstrtol_fatal に LONGINT_OK を渡して abort する
                             return Err(ArgError::Abort);

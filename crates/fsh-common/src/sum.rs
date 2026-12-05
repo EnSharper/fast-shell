@@ -1,6 +1,6 @@
 //! BSD・System V の 16 ビットチェックサム (GNU 9.4 の `sum.c`)。
 //!
-//! `crates/sum` にも同じ処理がある (コマンド間で重複している)。
+//! sum と cksum (`-a bsd` / `-a sysv`) が使う。
 
 /// BSD のチェックサムを更新する (1 バイトごとに右に 1 ビット回転して加える)。
 #[inline]
@@ -35,12 +35,18 @@ pub fn sysv_update(s: u32, data: &[u8]) -> u32 {
 }
 
 /// System V のチェックサムを仕上げる。
+#[inline]
 pub fn sysv_finish(s: u32) -> u16 {
     let r = (s & 0xffff) + (s >> 16);
     ((r & 0xffff) + (r >> 16)) as u16
 }
 
 /// `length` バイトを `block` バイト単位に切り上げたブロック数 (GNU の `human_ceiling`)。
+///
+/// # Panics
+///
+/// `block` が 0 の場合。
+#[inline]
 pub fn blocks(length: u64, block: u64) -> u64 {
     length / block + u64::from(length % block != 0)
 }
