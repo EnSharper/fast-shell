@@ -39,14 +39,6 @@ if (Get-Command -Name fast-shell-deactivate -CommandType Function -ErrorAction S
     fast-shell-deactivate
 }
 
-$global:_FastShellRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$global:_FastShellBin = Join-Path $global:_FastShellRoot 'bin'
-if (-not (Test-Path -LiteralPath $global:_FastShellBin -PathType Container)) {
-    Write-Error "fast-shell: bin folder not found next to fast-shell.ps1"
-    Remove-Variable -Name _FastShellRoot, _FastShellBin -Scope Global
-    return
-}
-
 function global:_FastShellRemoveFromPath([string] $Dir) {
     $sep = [System.IO.Path]::PathSeparator
     # Keep the other entries as they are (including empty ones).
@@ -54,6 +46,26 @@ function global:_FastShellRemoveFromPath([string] $Dir) {
             $_ -eq '' -or $_.TrimEnd('\', '/') -ne $Dir.TrimEnd('\', '/')
         })
     $env:PATH = $kept -join $sep
+}
+
+# The default prompt of PowerShell, used when the original prompt is lost.
+function global:_FastShellDefaultPrompt {
+    "PS $($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) "
+}
+
+# A child session of an enabled session has no functions but inherits PATH and
+# FAST_SHELL_HOME: drop that (possibly another version's) bin folder from PATH.
+if ($env:FAST_SHELL_HOME) {
+    _FastShellRemoveFromPath (Join-Path $env:FAST_SHELL_HOME 'bin')
+}
+
+$global:_FastShellRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$global:_FastShellBin = Join-Path $global:_FastShellRoot 'bin'
+if (-not (Test-Path -LiteralPath $global:_FastShellBin -PathType Container)) {
+    Write-Error "fast-shell: bin folder not found next to fast-shell.ps1"
+    Remove-Variable -Name _FastShellRoot, _FastShellBin -Scope Global
+    Remove-Item -Path Function:_FastShellRemoveFromPath, Function:_FastShellDefaultPrompt -Force
+    return
 }
 
 function global:fast-shell-deactivate {
@@ -80,6 +92,10 @@ function global:fast-shell-deactivate {
 
     if ($global:_FastShellOldPrompt) {
         Set-Item -Path Function:global:prompt -Value $global:_FastShellOldPrompt -Force
+    } elseif ("$function:prompt" -match '_FastShellOldPrompt') {
+        # Our prompt whose original is lost (for example restored by the
+        # deactivate of Python venv): fall back to the default prompt.
+        Set-Item -Path Function:global:prompt -Value ${function:_FastShellDefaultPrompt} -Force
     }
 
     $own = Get-Command -Name deactivate -CommandType Function -ErrorAction SilentlyContinue
@@ -88,10 +104,11 @@ function global:fast-shell-deactivate {
     }
     Remove-Variable -Name _FastShellRoot, _FastShellBin, _FastShellRemovedAliases, `
         _FastShellRemovedFunctions, _FastShellOldPrompt -Scope Global -ErrorAction SilentlyContinue
-    Remove-Item -Path Function:_FastShellRemoveFromPath, Function:fast-shell-deactivate -Force
+    Remove-Item -Path Function:_FastShellRemoveFromPath, Function:_FastShellDefaultPrompt, `
+        Function:fast-shell-deactivate -Force
 }
 
-# A child session of an enabled session only inherits PATH: drop the old entry.
+# Drop the same folder if it remains in PATH, then put it at the front.
 _FastShellRemoveFromPath $global:_FastShellBin
 $env:PATH = $global:_FastShellBin + [System.IO.Path]::PathSeparator + $env:PATH
 $env:FAST_SHELL_HOME = $global:_FastShellRoot
@@ -105,6 +122,7 @@ $fsh_names = @(Get-ChildItem -LiteralPath $global:_FastShellBin -File | ForEach-
 # colliding ones (from the global scope, where the built-in ones live).
 $global:_FastShellRemovedAliases = @()
 $global:_FastShellRemovedFunctions = @()
+$global:_FastShellOldPrompt = $null
 foreach ($fsh_name in $fsh_names) {
     $fsh_alias = Get-Alias -Name $fsh_name -Scope Global -ErrorAction SilentlyContinue
     if ($fsh_alias) {
@@ -136,9 +154,21 @@ foreach ($fsh_name in $fsh_names) {
 }
 
 if (-not $env:FAST_SHELL_DISABLE_PROMPT) {
-    $global:_FastShellOldPrompt = $function:prompt
+    # If the current prompt is ours (for example restored by the deactivate of
+    # Python venv), saving it as the original would make it call itself.
+    if ("$function:prompt" -notmatch '_FastShellOldPrompt') {
+        $global:_FastShellOldPrompt = $function:prompt
+    }
     function global:prompt {
-        '(fast-shell) ' + (& $global:_FastShellOldPrompt)
+        # Works (and works under Set-StrictMode) even after fast-shell-deactivate
+        # removed the variable, as can happen together with Python venv.
+        $old = Get-Variable -Name _FastShellOldPrompt -Scope Global -ValueOnly -ErrorAction SilentlyContinue
+        $prefix = if (Test-Path -Path Env:FAST_SHELL_HOME) { '(fast-shell) ' } else { '' }
+        if ($old) {
+            $prefix + (& $old)
+        } else {
+            $prefix + "PS $($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) "
+        }
     }
 }
 

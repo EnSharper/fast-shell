@@ -35,21 +35,6 @@ if command -v fast-shell-deactivate >/dev/null 2>&1; then
     fast-shell-deactivate
 fi
 
-# このスクリプトのあるフォルダ (シンボリックリンクは解決する)
-if [ -n "${ZSH_VERSION:-}" ]; then
-    # zsh の ${(%):-%x} は bash では構文エラーになるため eval で隠す
-    eval '_fast_shell_src=${(%):-%x}'
-else
-    _fast_shell_src=${BASH_SOURCE[0]}
-fi
-_fast_shell_root=$(cd -P -- "$(dirname -- "$_fast_shell_src")" >/dev/null 2>&1 && pwd -P) || _fast_shell_root=
-unset _fast_shell_src
-if [ -z "$_fast_shell_root" ] || [ ! -d "$_fast_shell_root/bin" ]; then
-    echo "fast-shell: bin directory not found next to activate" >&2
-    unset _fast_shell_root
-    return 1
-fi
-
 # PATH から DIR を取り除いた値を表示する (区切りの ":" を両端に付けて比較する)
 _fast_shell_path_without() {
     _fast_shell_p=":${PATH}:"
@@ -63,6 +48,29 @@ _fast_shell_path_without() {
     printf '%s\n' "${_fast_shell_p%:}"
     unset _fast_shell_p
 }
+
+# 有効化済みのシェルから起動した子シェルでは、関数は無く PATH と FAST_SHELL_HOME だけが
+# 引き継がれているので、そのフォルダ (別のバージョンのこともある) の bin を PATH から取り除く
+if [ -n "${FAST_SHELL_HOME:-}" ]; then
+    PATH=$(_fast_shell_path_without "$FAST_SHELL_HOME/bin")
+    export PATH
+fi
+
+# このスクリプトのあるフォルダ (シンボリックリンクは解決する)
+if [ -n "${ZSH_VERSION:-}" ]; then
+    # zsh の ${(%):-%x} は bash では構文エラーになるため eval で隠す
+    eval '_fast_shell_src=${(%):-%x}'
+else
+    _fast_shell_src=${BASH_SOURCE[0]}
+fi
+# (CDPATH が設定されていると cd が別の場所に移動したり移動先を表示したりするため外す)
+_fast_shell_root=$(CDPATH='' cd -P -- "$(dirname -- "$_fast_shell_src")" >/dev/null 2>&1 && pwd -P) || _fast_shell_root=
+unset _fast_shell_src
+if [ -z "$_fast_shell_root" ] || [ ! -d "$_fast_shell_root/bin" ]; then
+    echo "fast-shell: bin directory not found next to activate" >&2
+    unset _fast_shell_root
+    return 1
+fi
 
 # 元に戻す。引数 nondestructive (Python venv の activate が既存の deactivate を呼ぶときの形) の
 # 場合は、関数の定義とプロンプトを残したまま何もしない (venv と同時に使うため)。
@@ -87,7 +95,7 @@ fast-shell-deactivate() {
     unset -f fast-shell-deactivate _fast_shell_path_without
 }
 
-# 有効化済みのシェルから起動した子シェルでは PATH だけが引き継がれているので、重複を取り除く
+# 同じフォルダが PATH の途中に残っていれば取り除いてから先頭に追加する
 PATH=$(_fast_shell_path_without "$_fast_shell_root/bin")
 PATH="$_fast_shell_root/bin${PATH:+:$PATH}"
 export PATH
@@ -95,9 +103,12 @@ FAST_SHELL_HOME=$_fast_shell_root
 export FAST_SHELL_HOME
 unset _fast_shell_root
 
+# 既に "(fast-shell) " で始まる場合 (venv の deactivate が有効化中のプロンプトを戻した場合等) は
+# 重ねず、無効化ではそれを除いたものに戻す
 if [ -z "${FAST_SHELL_DISABLE_PROMPT:-}" ]; then
     _FAST_SHELL_OLD_PS1=${PS1-}
-    PS1="(fast-shell) ${PS1-}"
+    _FAST_SHELL_OLD_PS1=${_FAST_SHELL_OLD_PS1#"(fast-shell) "}
+    PS1="(fast-shell) $_FAST_SHELL_OLD_PS1"
 fi
 
 # deactivate は Python venv 等も定義するため、他で定義済みなら上書きしない

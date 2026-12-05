@@ -48,7 +48,7 @@ endlocal & set "_FSH_NEW_WINDOW=%_fsh_new_window%"
 if not defined _FSH_NEW_WINDOW exit /b 0
 set "_FSH_NEW_WINDOW="
 title fast-shell
-echo fast-shell is enabled in this window: %FAST_SHELL_HOME%\bin
+echo fast-shell is enabled in this window: "%FAST_SHELL_HOME%\bin"
 echo Type "fast-shell-deactivate" to disable it, or "exit" to close the window.
 cmd /k
 exit /b
@@ -59,6 +59,9 @@ doskey fast-shell-deactivate= >nul 2>&1
 exit /b 0
 
 rem Remove "%FAST_SHELL_HOME%\bin;" from PATH and restore the prompt.
+rem (The folder must not contain "!", "%", "=" or "^": with delayed expansion
+rem cmd removes "^" from the folder name in the line below, and the others
+rem cannot be used in a substitution.)
 :disable
 if not defined FAST_SHELL_HOME goto :disable_prompt
 setlocal EnableDelayedExpansion
