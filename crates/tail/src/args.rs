@@ -9,6 +9,7 @@ use fsh_common::argmatch::xargmatch;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
+use fsh_common::xstrtod::strtod;
 use fsh_common::xstrtol::{self, Status, SIZE_SUFFIXES};
 
 /// 既定の行数。
@@ -417,127 +418,20 @@ const FOLLOW_MODES: [(&str, FollowMode); 2] = [
     ("name", FollowMode::Name),
 ];
 
-/// `xstrtod (s, nullptr, &d, cl_strtod)` 相当 (C / UTF-8 ロケールの小数点は `.`)。
+/// `-s` の秒数 (GNU の `xstrtod (s, nullptr, &d, cl_strtod)`)。
 ///
-/// 文字列全体が数値として解釈でき、あふれていなければ値を返す (アンダーフローは許す)。
-pub fn parse_seconds(s: &[u8]) -> Option<f64> {
+/// 文字列全体が数値として読め、あふれていなければ値を返す。
+///
+/// GNU は非正規化数へのアンダーフロー (`1e-310`、`0x1.8p-1074` 等) も不正とするが、
+/// ここでは従来の挙動を保つため受け付けている。`fsh_common::xstrtod::xstrtod` に
+/// 置き換えると GNU と一致する。
+fn parse_seconds(s: &[u8]) -> Option<f64> {
     // C 文字列と同じく NUL 以降は無視する
     let s = &s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())];
-    let mut i = 0;
-    while i < s.len() && matches!(s[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
-        i += 1;
-    }
-    let body = &s[i..];
-    let (negative, rest) = match body.first() {
-        Some(b'-') => (true, &body[1..]),
-        Some(b'+') => (false, &body[1..]),
-        _ => (false, body),
-    };
-    let lower: Vec<u8> = rest.iter().map(u8::to_ascii_lowercase).collect();
-    let value = if lower == b"inf" || lower == b"infinity" {
-        f64::INFINITY
-    } else if lower == b"nan"
-        || (lower.starts_with(b"nan(")
-            && lower.ends_with(b")")
-            && lower[4..lower.len() - 1]
-                .iter()
-                .all(|c| c.is_ascii_alphanumeric() || *c == b'_'))
-    {
-        f64::NAN
-    } else if lower.starts_with(b"0x") {
-        parse_hex_float(&lower[2..])?
-    } else {
-        parse_dec_float(rest)?
-    };
-    Some(if negative { -value } else { value })
-}
-
-/// 10 進の浮動小数点数 (符号無し) を解析する。あふれたら `None`。
-fn parse_dec_float(s: &[u8]) -> Option<f64> {
-    let mut i = 0;
-    let digits = |i: &mut usize| {
-        let start = *i;
-        while *i < s.len() && s[*i].is_ascii_digit() {
-            *i += 1;
-        }
-        *i - start
-    };
-    let mut n = digits(&mut i);
-    if i < s.len() && s[i] == b'.' {
-        i += 1;
-        n += digits(&mut i);
-    }
-    if n == 0 {
-        return None;
-    }
-    if i < s.len() && (s[i] == b'e' || s[i] == b'E') {
-        i += 1;
-        if i < s.len() && (s[i] == b'+' || s[i] == b'-') {
-            i += 1;
-        }
-        if digits(&mut i) == 0 {
-            return None;
-        }
-    }
-    if i != s.len() {
-        return None;
-    }
-    let v: f64 = std::str::from_utf8(s).ok()?.parse().ok()?;
-    v.is_finite().then_some(v)
-}
-
-/// 16 進の浮動小数点数 (`0x` の後ろ、小文字化済み) を解析する。あふれたら `None`。
-fn parse_hex_float(s: &[u8]) -> Option<f64> {
-    let mut i = 0;
-    let mut mantissa = 0f64;
-    let mut exp: i64 = 0;
-    let mut n = 0;
-    while i < s.len() && s[i].is_ascii_hexdigit() {
-        mantissa = mantissa * 16.0 + f64::from((s[i] as char).to_digit(16)?);
-        i += 1;
-        n += 1;
-    }
-    if i < s.len() && s[i] == b'.' {
-        i += 1;
-        while i < s.len() && s[i].is_ascii_hexdigit() {
-            mantissa = mantissa * 16.0 + f64::from((s[i] as char).to_digit(16)?);
-            exp -= 4;
-            i += 1;
-            n += 1;
-        }
-    }
-    if n == 0 {
-        return None;
-    }
-    if i < s.len() && s[i] == b'p' {
-        i += 1;
-        let negative = match s.get(i) {
-            Some(b'-') => {
-                i += 1;
-                true
-            }
-            Some(b'+') => {
-                i += 1;
-                false
-            }
-            _ => false,
-        };
-        let start = i;
-        let mut e: i64 = 0;
-        while i < s.len() && s[i].is_ascii_digit() {
-            e = e.saturating_mul(10).saturating_add(i64::from(s[i] - b'0'));
-            i += 1;
-        }
-        if i == start {
-            return None;
-        }
-        exp = exp.saturating_add(if negative { -e } else { e });
-    }
-    if i != s.len() {
-        return None;
-    }
-    let v = mantissa * 2f64.powi(exp.clamp(-2000, 2000) as i32);
-    v.is_finite().then_some(v)
+    let r = strtod(s);
+    let whole = r.len != 0 && r.len == s.len();
+    let overflow = r.range_error && r.value.is_infinite();
+    (whole && !overflow).then_some(r.value)
 }
 
 #[cfg(test)]
@@ -740,30 +634,14 @@ mod tests {
     fn seconds() {
         assert_eq!(parse_seconds(b"1"), Some(1.0));
         assert_eq!(parse_seconds(b" .5"), Some(0.5));
-        assert_eq!(parse_seconds(b"5."), Some(5.0));
-        assert_eq!(parse_seconds(b"+1e1"), Some(10.0));
-        assert_eq!(parse_seconds(b"0x1p3"), Some(8.0));
-        assert_eq!(parse_seconds(b"0x.8"), Some(0.5));
+        assert_eq!(parse_seconds(b"0x1p-2"), Some(0.25));
         assert_eq!(parse_seconds(b"INF"), Some(f64::INFINITY));
         assert!(parse_seconds(b"nan").unwrap().is_nan());
-        assert_eq!(parse_seconds(b"-0"), Some(-0.0));
         assert_eq!(parse_seconds(b"1e-400"), Some(0.0));
-        for bad in [
-            &b""[..],
-            b"x",
-            b"1 ",
-            b"1e",
-            b"0x",
-            b"1e999",
-            b".",
-            b"1.2.3",
-        ] {
-            assert_eq!(
-                parse_seconds(bad),
-                None,
-                "{:?}",
-                String::from_utf8_lossy(bad)
-            );
+        // GNU は不正とする (従来の挙動を保っている。parse_seconds を参照)
+        assert_eq!(parse_seconds(b"1e-310"), Some(1e-310));
+        for bad in ["", "x", "1 ", "1x", "1e", "0x", "1e999", ".", "1.2.3"] {
+            assert_eq!(parse_seconds(bad.as_bytes()), None, "{bad:?}");
         }
     }
 }

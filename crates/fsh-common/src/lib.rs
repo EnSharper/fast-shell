@@ -11,6 +11,7 @@ pub mod locale;
 pub mod osstr;
 pub mod posixver;
 pub mod quote;
+pub mod xstrtod;
 pub mod xstrtol;
 
 /// 標準出力用のバッファサイズ (64 KiB)。
