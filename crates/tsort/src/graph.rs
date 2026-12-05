@@ -114,6 +114,8 @@ impl<'a> Graph<'a> {
         if pending != NONE {
             return Err(ParseError::OddTokens);
         }
+        // 先行する要素の数 (`count`、u32) は終点ごとの関係の数なので、関係の総数を u32 に収めて
+        // 桁あふれを防ぐ
         if edges.len() >= u32::MAX as usize {
             return Err(ParseError::TooLarge);
         }

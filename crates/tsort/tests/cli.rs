@@ -199,22 +199,72 @@ fn help_and_version() {
     );
 }
 
+/// `/dev/full` に書き、終了コードと標準エラーを返す。
 #[cfg(target_os = "linux")]
-#[test]
-fn write_error() {
+fn run_to_full(args: &[&str], stdin: &[u8]) -> (Option<i32>, String) {
     let full = std::fs::OpenOptions::new()
         .write(true)
         .open("/dev/full")
         .unwrap();
-    let out = Command::new(BIN)
-        .stdin(Stdio::null())
+    let mut child = Command::new(BIN)
+        .args(args)
+        .env_remove("POSIXLY_CORRECT")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
         .stdout(full)
-        .arg("--help")
-        .output()
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1));
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (out.status.code(), stderr_of(&out))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn write_error() {
     assert_eq!(
-        stderr_of(&out),
-        "tsort: write error: No space left on device\n"
+        run_to_full(&["--help"], b""),
+        (
+            Some(1),
+            "tsort: write error: No space left on device\n".to_owned()
+        )
     );
+    // 書き込みエラーの後もループの報告は続け、最後に書き込みエラーを表示する
+    assert_eq!(
+        run_to_full(&[], b"a b b a"),
+        (
+            Some(1),
+            "tsort: -: input contains a loop:\ntsort: a\ntsort: b\n\
+             tsort: write error: No space left on device\n"
+                .to_owned()
+        )
+    );
+}
+
+/// 出力先のパイプが閉じられたら、静かに終了コード 0 で終了する (GNU は SIGPIPE で終了)。
+#[cfg(unix)]
+#[test]
+fn broken_pipe() {
+    // 出力がパイプの容量 (64 KiB) を超えるようにし、読み側を閉じる前に書き終わらないようにする
+    let input: String = (0..100_000)
+        .map(|i| format!("k{i:06} k{:06}\n", i + 1))
+        .collect();
+    let mut child = Command::new(BIN)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty(), "{}", stderr_of(&out));
 }
