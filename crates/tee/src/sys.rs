@@ -149,3 +149,40 @@ pub fn close(file: File) -> io::Result<()> {
     drop(file);
     Ok(())
 }
+
+/// 標準入力を `File` として取得する。
+///
+/// Unix では GNU と同じく記述子 0 をそのまま使う (複製しないので、記述子が尽きていても
+/// 失敗しない)。返した `File` を閉じると記述子 0 も閉じる (GNU も終了前に閉じる)。
+pub fn stdin_file() -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::FromRawFd;
+        // SAFETY: Rust の起動処理は記述子 0〜2 が開いていることを保証する (閉じていれば
+        // /dev/null を開き直す)。このプログラムは `std::io::stdin` を使わないので、
+        // 記述子 0 の所有権をこの `File` に移してよい。
+        Ok(unsafe { File::from_raw_fd(0) })
+    }
+    #[cfg(not(unix))]
+    {
+        fsh_common::stdin_file()
+    }
+}
+
+/// 標準出力を `File` として取得する。
+///
+/// Unix では GNU と同じく記述子 1 をそのまま使う ([`stdin_file`] と同じ理由)。
+pub fn stdout_file() -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::FromRawFd;
+        // SAFETY: 記述子 1 が開いていることは Rust の起動処理が保証する。`run` の間は
+        // `std::io::stdout` を使わない (`--help` 等の出力は `run` を呼ばない経路) ので、
+        // 記述子 1 の所有権をこの `File` に移してよい。
+        Ok(unsafe { File::from_raw_fd(1) })
+    }
+    #[cfg(not(unix))]
+    {
+        fsh_common::stdout_file()
+    }
+}

@@ -41,6 +41,22 @@ fn tee_in(dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
     out
 }
 
+/// OS のエラーメッセージ (Windows では OS の文言になる)。
+fn os_message(code: i32) -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(code))
+}
+
+/// 親ディレクトリが無いパスを開いたときのエラー
+/// (Unix は ENOENT、Windows は ERROR_PATH_NOT_FOUND)。
+fn path_not_found() -> String {
+    os_message(if cfg!(windows) { 3 } else { 2 })
+}
+
+/// 読み手が終了したパイプへの書き込みのエラー (Unix は EPIPE、Windows は ERROR_NO_DATA)。
+fn broken_pipe() -> String {
+    os_message(if cfg!(windows) { 232 } else { 32 })
+}
+
 fn stderr_of(out: &Output) -> String {
     String::from_utf8(out.stderr.clone()).unwrap()
 }
@@ -103,7 +119,10 @@ fn open_failure_continues_with_other_outputs() {
     let dir = workdir("open-fail");
     let out = tee_in(&dir, &["a", "nodir/x", "b"], b"data");
     assert_eq!(out.stdout, b"data");
-    assert_eq!(stderr_of(&out), "tee: nodir/x: No such file or directory\n");
+    assert_eq!(
+        stderr_of(&out),
+        format!("tee: nodir/x: {}\n", path_not_found())
+    );
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(read(dir.join("a")), b"data");
     assert_eq!(read(dir.join("b")), b"data");
@@ -115,7 +134,10 @@ fn open_failure_exits_in_exit_mode() {
     for mode in ["--output-error=exit", "--output-error=exit-nopipe"] {
         let out = tee_in(&dir, &[mode, "a", "nodir/x", "b"], b"data");
         assert_eq!(out.stdout, b"");
-        assert_eq!(stderr_of(&out), "tee: nodir/x: No such file or directory\n");
+        assert_eq!(
+            stderr_of(&out),
+            format!("tee: nodir/x: {}\n", path_not_found())
+        );
         assert_eq!(out.status.code(), Some(1));
         // それより前のファイルは作成済み、後のファイルは開かない
         assert_eq!(read(dir.join("a")), b"");
@@ -174,6 +196,7 @@ fn write_error_continues() {
 fn broken_stdout_pipe() {
     let dir = workdir("broken-pipe");
     let data: Vec<u8> = (0..=255u8).cycle().take(4_000_000).collect();
+    let epipe = format!("tee: 'standard output': {}\n", broken_pipe());
     // (引数, 終了コード, 標準エラー, ファイルに全部書くか)
     let cases: [(&str, i32, &str, bool); 6] = [
         // GNU は SIGPIPE で終了する。本実装は静かに終了コード 0 で終了する
@@ -181,18 +204,8 @@ fn broken_stdout_pipe() {
         ("-p", 0, "", true),
         ("--output-error=warn-nopipe", 0, "", true),
         ("--output-error=exit-nopipe", 0, "", true),
-        (
-            "--output-error=warn",
-            1,
-            "tee: 'standard output': Broken pipe\n",
-            true,
-        ),
-        (
-            "--output-error=exit",
-            1,
-            "tee: 'standard output': Broken pipe\n",
-            false,
-        ),
+        ("--output-error=warn", 1, &epipe, true),
+        ("--output-error=exit", 1, &epipe, false),
     ];
     for (opt, rc, err, all) in cases {
         let file = dir.join("f");
@@ -286,7 +299,7 @@ fn quotes_file_names() {
     let out = tee_in(&dir, &["nodir/a b"], b"");
     assert_eq!(
         stderr_of(&out),
-        "tee: 'nodir/a b': No such file or directory\n"
+        format!("tee: 'nodir/a b': {}\n", path_not_found())
     );
     let out = command(&dir, &["nodir/\u{e9}"])
         .env("LC_ALL", "C.UTF-8")
@@ -295,7 +308,7 @@ fn quotes_file_names() {
         .unwrap();
     assert_eq!(
         stderr_of(&out),
-        "tee: nodir/\u{e9}: No such file or directory\n"
+        format!("tee: nodir/\u{e9}: {}\n", path_not_found())
     );
 }
 
@@ -316,4 +329,70 @@ fn regular_file_input() {
             assert_eq!(read(dir.join(name)), data);
         }
     }
+}
+
+/// `-p` では、入力が来ないまま標準出力の読み手が終了したことを poll で検出し、
+/// 出力先がすべて無くなるので終了する (ファイルを指定すると、GNU と同じく入力の終わりまで
+/// ファイルに書き続ける)。
+#[cfg(unix)]
+#[test]
+fn nopipe_detects_broken_output_while_waiting() {
+    let dir = workdir("poll");
+    let mut child = command(&dir, &["-p"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // 標準入力は開いたまま何も書かず、標準出力の読み手だけを閉じる
+    let child_stdin = child.stdin.take().unwrap();
+    drop(child.stdout.take());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("tee -p did not exit after the output pipe was closed");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    drop(child_stdin);
+    assert_eq!(status.code(), Some(0));
+}
+
+/// パイプからの入力を 1 つのファイルへ書く場合 (Linux では splice。`-a` では splice が
+/// 失敗して read/write に切り替える) も内容が一致する。
+#[test]
+fn pipe_input_single_file() {
+    let dir = workdir("single-file");
+    let data: Vec<u8> = (0..5_000_000u32).map(|i| (i % 253) as u8).collect();
+    let out = tee_in(&dir, &["f"], &data);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout == data);
+    assert!(read(dir.join("f")) == data);
+
+    std::fs::write(dir.join("g"), b"head").unwrap();
+    let out = tee_in(&dir, &["-a", "g"], &data);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout == data);
+    let mut expected = b"head".to_vec();
+    expected.extend_from_slice(&data);
+    assert!(read(dir.join("g")) == expected);
+
+    // 書き込み先がファイル 1 つだけ (標準出力は /dev/null 等の非パイプ)
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut child = command(&dir, &["h"])
+        .stdin(Stdio::piped())
+        .stdout(std::fs::OpenOptions::new().write(true).open(null).unwrap())
+        .spawn()
+        .unwrap();
+    let mut child_stdin = child.stdin.take().unwrap();
+    let input = data.clone();
+    let writer = std::thread::spawn(move || {
+        let _ = child_stdin.write_all(&input);
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(read(dir.join("h")) == data);
 }

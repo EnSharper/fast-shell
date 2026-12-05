@@ -38,14 +38,18 @@ pub fn copy(
     pipe_check: bool,
     buf: &mut Vec<u8>,
 ) -> Result<Fast, Exit> {
+    // 標準出力の複製とすべてのファイルの open に失敗した場合は出力先が無い
+    let Some(first) = tee.outputs.first() else {
+        return Ok(Fast::Fallback);
+    };
+    let Some(first) = first.file.as_ref().filter(|f| is_fifo(f)) else {
+        return single(tee, input, pipe_check);
+    };
     if !is_fifo(input) {
         return single(tee, input, pipe_check);
     }
-    if !tee.outputs[0].file.as_ref().is_some_and(is_fifo) {
-        return single(tee, input, pipe_check);
-    }
     grow_pipe(input);
-    grow_pipe(tee.outputs[0].file.as_ref().expect("checked above"));
+    grow_pipe(first);
     // splice が使えなかったファイルには以後 read/write で書く
     let mut splice_ok = true;
     loop {
@@ -81,10 +85,8 @@ pub fn copy(
         // 正の値は要求した長さ (1 MiB) 以下
         let mut remaining = n as usize;
         if splice_ok {
-            let files: Vec<usize> = (1..tee.outputs.len())
-                .filter(|&i| tee.outputs[i].file.is_some())
-                .collect();
-            if let [i] = files[..] {
+            let mut files = (1..tee.outputs.len()).filter(|&i| tee.outputs[i].file.is_some());
+            if let (Some(i), None) = (files.next(), files.next()) {
                 let file = tee.outputs[i].file.as_ref().expect("active output");
                 remaining -= splice_exact(input, file, remaining, &mut splice_ok);
             }
