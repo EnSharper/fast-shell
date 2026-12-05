@@ -67,7 +67,30 @@ GNU coreutils 9.4 の `numfmt` と互換。
 
 ### 計測結果
 
-BENCH_TABLE
+hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの VM、ページキャッシュに載った状態、
+他の作業と並行のため ±10% 程度の揺れがある)。入力は標準入力から与え、出力は hyperfine の
+`--output=pipe` でパイプに出力した。
+
+- `nums.txt`: 51 MiB / 600 万行 (1 行に 0〜10^15 の乱数の整数 1 つ。桁数はほぼ一様)。
+- `si.txt`: `nums.txt` を GNU の `numfmt --to=si` で変換したもの (25 MiB。`1.5K` 等)。
+- `frac.txt`: 31 MiB / 300 万行 (`123456.789` の形の小数)。
+- `cols.txt`: 60 MiB / 200 万行 (`数値 ファイル名 数値` の 3 列)。
+- `small.txt`: `nums.txt` の先頭 1 KiB。
+
+| コマンド | 入力 | GNU numfmt | fast-shell numfmt | 比 |
+|---|---|---|---|---|
+| `numfmt` (変換なし) | `nums.txt` | 2.17 s | 1.06 s | 2.05 倍 |
+| `numfmt --to=si` | `nums.txt` | 1.83 s | 1.60 s | 1.15 倍 |
+| `numfmt --to=iec-i --round=nearest` | `nums.txt` | 1.73 s | 1.48 s | 1.17 倍 |
+| `numfmt --from=si` | `si.txt` | 1.93 s | 1.12 s | 1.73 倍 |
+| `numfmt --format=%.1f` | `frac.txt` | 1.09 s | 857 ms | 1.27 倍 |
+| `numfmt --from=auto --to=iec --format=%8.2f` | `frac.txt` | 1.06 s | 899 ms | 1.18 倍 |
+| `numfmt --field=3 --to=iec --padding=8` | `cols.txt` | 839 ms | 518 ms | 1.62 倍 |
+| `numfmt --to=si` | `small.txt` | 1.1 ms | 1.3 ms | 0.9 倍 (起動コストの差) |
+
+`--to=si` などの単位付きの出力は、GNU と同じ結果にするため 80 ビットの割り算 (`expld` の
+1000 での割り算の繰り返しと、丸めの前後の 10 倍・10 分の 1) をソフトウェアで行うので、差が小さい。
+小さい入力での差は Rust の実行ファイルの起動処理によるもので、他のコマンドと同じ。
 
 ## GNU との差異
 
