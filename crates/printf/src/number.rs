@@ -39,15 +39,41 @@ fn char_constant(s: &[u8], utf8: bool) -> Option<(u32, &[u8])> {
     let mut value = u32::from(s[1]);
     let mut len = 1;
     if utf8 && s.len() > 2 {
-        let end = s.len().min(5);
-        if let Some(chunk) = s[1..end].utf8_chunks().next() {
-            if let Some(c) = chunk.valid().chars().next() {
-                value = u32::from(c);
-                len = c.len_utf8();
-            }
+        if let Some((c, n)) = mbrtowc_utf8(&s[1..]) {
+            value = c;
+            len = n;
         }
     }
     Some((value, &s[1 + len..]))
+}
+
+/// glibc の UTF-8 の `mbrtowc` で先頭の 1 文字を読む (値と長さ)。不正・途中で終わるなら `None`。
+///
+/// glibc は 5・6 バイトの古い形式も含めて U+7FFFFFFF までを受け付け、最短でない符号化と
+/// サロゲート (U+D800〜U+DFFF) は拒否する。
+fn mbrtowc_utf8(s: &[u8]) -> Option<(u32, usize)> {
+    let lead = *s.first()?;
+    let (n, init, min) = match lead {
+        0x00..=0x7f => return Some((u32::from(lead), 1)),
+        0xc2..=0xdf => (2, u32::from(lead & 0x1f), 0x80),
+        0xe0..=0xef => (3, u32::from(lead & 0x0f), 0x800),
+        0xf0..=0xf7 => (4, u32::from(lead & 0x07), 0x1_0000),
+        0xf8..=0xfb => (5, u32::from(lead & 0x03), 0x20_0000),
+        0xfc..=0xfd => (6, u32::from(lead & 0x01), 0x400_0000),
+        _ => return None,
+    };
+    let mut value = init;
+    for i in 1..n {
+        let b = *s.get(i)?;
+        if b & 0xc0 != 0x80 {
+            return None;
+        }
+        value = (value << 6) | u32::from(b & 0x3f);
+    }
+    if value < min || (0xd800..=0xdfff).contains(&value) {
+        return None;
+    }
+    Some((value, n))
 }
 
 /// 文字定数の警告 (`POSIXLY_CORRECT` では出さない)。
@@ -180,6 +206,24 @@ mod tests {
             to_imax(e, false, false),
             (0xc3, Some(Warning::TrailingChars(&e[2..])))
         );
+        // glibc は 4〜6 バイトの古い形式も読み、サロゲート・最短でない符号化は拒否する
+        for (bytes, v) in [
+            (&b"'\xf4\x90\x80\x80"[..], 0x11_0000),
+            (b"'\xf7\xbf\xbf\xbf", 0x1f_ffff),
+            (b"'\xf8\x88\x80\x80\x80", 0x20_0000),
+            (b"'\xfc\x84\x80\x80\x80\x80", 0x400_0000),
+            (b"'\xfd\xbf\xbf\xbf\xbf\xbf", 0x7fff_ffff),
+        ] {
+            assert_eq!(to_imax(bytes, true, false), (v, None));
+        }
+        for bytes in [
+            &b"'\xed\xa0\x80"[..],
+            b"'\xc0\x80",
+            b"'\xe0\x80\x80",
+            b"'\xf8\x80\x80\x80\x80",
+        ] {
+            assert_eq!(to_imax(bytes, true, false).0, i64::from(bytes[1]));
+        }
         // 不正な UTF-8 は先頭のバイト
         assert_eq!(
             to_imax(b"'\xff\xfe", true, false),

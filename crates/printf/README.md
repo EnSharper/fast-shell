@@ -34,7 +34,9 @@ printf OPTION        (--help / --version)
   や未知の変換文字は `%#d: invalid conversion specification` で終了コード 1。
 - `*` の値が `int` に収まらなければ `invalid field width: '…'` / `invalid precision: '…'` (負の精度は
   範囲外でも「指定なし」)。書式に書いた幅・精度が `INT_MAX` を超える場合と `*` の幅が `INT_MIN` の場合は、
-  glibc と同じくその指定は何も出力せず、最後に `write error` で終了コード 1。
+  glibc と同じくその指定は何も出力せず、最後に `write error` で終了コード 1。1 つの変換の出力が
+  `INT_MAX - 1` (2147483646) バイト以上になる場合 (`%2147483646s`、`%.2147483644f` 等) も、glibc の
+  `EOVERFLOW` と同じくその変換だけを捨てて処理を続け、最後に `write error` で終了コード 1。
 - `'` (桁区切り) と `I` (ロケールの数字) は C ロケールと同じく何もしない。
 
 ### 数値の引数
@@ -44,7 +46,8 @@ GNU の `vstrtoimax` / `vstrtoumax` / `vstrtold` と同じ規則で解釈する�
 - 整数は `strtoimax (s, &end, 0)` と同じ (先頭の空白・符号、`0x` の 16 進、`0` の 8 進、glibc 2.38 以降と同じ
   `0b` の 2 進)。浮動小数点数は C ロケールの `strtold` と同じ (`1e3`、`0x1p-3`、`inf`、`nan(...)` 等)。
 - `'c` / `"c` は文字コード。マルチバイト (UTF-8) のロケールで引用符の後ろに 2 バイト以上あれば 1 文字を
-  UTF-8 として読み (不正なら先頭のバイト)、C ロケールではバイトの値。後ろに余分な文字があると
+  glibc の `mbrtowc` と同じ規則の UTF-8 として読み (5・6 バイトの古い形式を含めて U+7FFFFFFF まで。
+  最短でない符号化・サロゲートなど不正なら先頭のバイト)、C ロケールではバイトの値。後ろに余分な文字があると
   `warning: X: character(s) following character constant have been ignored` (終了コードは変えない。
   `POSIXLY_CORRECT` があれば出さない)。
 - 数値でなければ `'X': expected a numeric value`、途中までなら `'X': value not completely converted`、
@@ -129,8 +132,6 @@ C のプログラム (`execargs`) から起動した (シェルの起動と展�
 - **浮動小数点数**: すべてのプラットフォームで x86-64 Linux の 80 ビット `long double` と同じ結果にする。
   `long double` が 128 ビットの aarch64 Linux や 64 ビット (`double`) の Windows・macOS の GNU printf とは、
   精度の高い桁 (`%.20f 0.1` 等)、`%a` の形、範囲外になる値 (`1e400` 等) が異なる。
-- **出力が `INT_MAX` バイトを超える 1 つの変換** (`%.2147483647f` 等): glibc は `EOVERFLOW` で何も出力しないが、
-  本実装はそのまま出力する。
 - **Windows**: 引数は UTF-8 に変換して扱い (不正な UTF-16 は U+FFFD)、出力もそのバイト列を書く
   (コンソールのコードページへの変換はしない)。標準エラーのメッセージに含まれる UTF-8 として不正なバイト
   (C ロケールの `'é` の警告に出る `é` の 2 バイト目など) は U+FFFD に置き換えて書く

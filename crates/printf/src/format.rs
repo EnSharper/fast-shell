@@ -15,6 +15,9 @@ use crate::output::Output;
 /// `INT_MAX` (glibc の幅・精度の上限)。
 const INT_MAX: i64 = i32::MAX as i64;
 
+/// glibc の `printf` が 1 回の呼び出しで出力できる長さの上限 (この長さ以上は `EOVERFLOW`)。
+const MAX_CONVERSION_LEN: usize = i32::MAX as usize - 1;
+
 /// 処理を打ち切る理由。
 #[derive(Debug, PartialEq, Eq)]
 pub enum Exit {
@@ -654,14 +657,35 @@ impl<'o> Printer<'o> {
                 let (f, r) = &mut **fr;
                 f.spec = spec;
                 f.render(v, r);
-                r.write_to(self.out);
-                self.out.maybe_flush();
+                // `self.too_long` は `self.float` の借用と重なるため、フィールドを直接扱う
+                if r.len() >= MAX_CONVERSION_LEN {
+                    self.out.overflow = true;
+                } else {
+                    r.write_to(self.out);
+                    self.out.maybe_flush();
+                }
             }
         }
     }
 
+    /// 1 つの変換の出力が `len` バイトになるとき、glibc の `printf` が失敗する長さか。
+    ///
+    /// glibc 2.39 は 1 回の呼び出しの出力が `INT_MAX - 1` バイト以上になると `EOVERFLOW` で
+    /// 何も出力しない (GNU はその変換を捨てて続け、最後に `write error`)。その場合は
+    /// overflow を記録して真を返す。
+    fn too_long(&mut self, len: usize) -> bool {
+        if len >= MAX_CONVERSION_LEN {
+            self.out.overflow = true;
+            return true;
+        }
+        false
+    }
+
     /// `s` を幅 `width` に空白で埋めて出力する。
     fn padded(&mut self, s: &[u8], width: usize, left: bool) {
+        if self.too_long(s.len().max(width)) {
+            return;
+        }
         let pad = width.saturating_sub(s.len());
         if !left {
             self.out.repeat(b' ', pad);
@@ -717,6 +741,9 @@ impl<'o> Printer<'o> {
             prefix
         };
         let len = sign.len() + prefix.len() + zeros + body.len();
+        if self.too_long(len.max(width)) {
+            return;
+        }
         let pad = width.saturating_sub(len);
         if left {
             self.out.buf.extend_from_slice(sign);

@@ -411,3 +411,30 @@ fn write_error() {
         b"printf: write error: No space left on device\n"
     );
 }
+
+/// 1 つの変換の出力が `INT_MAX - 1` バイト以上なら、glibc と同じくその変換だけを捨てて続け、
+/// 最後に `write error` (出力は /dev/null に捨てる)。
+#[cfg(target_os = "linux")]
+#[test]
+fn conversion_too_long() {
+    let run = |args: &[&str]| {
+        let out = Command::new(BIN)
+            .args(args)
+            .env("LC_ALL", "C")
+            .stdout(std::fs::File::create("/dev/null").unwrap())
+            .output()
+            .unwrap();
+        (
+            String::from_utf8(out.stderr).unwrap(),
+            out.status.code().unwrap(),
+        )
+    };
+    for args in [
+        &["a%2147483646s|b", "1"][..],
+        &["%*d", "-2147483647", "1"],
+        &["%.2147483645d", "-1"],
+        &["%2147483646f", "1"],
+    ] {
+        assert_eq!(run(args), ("printf: write error\n".into(), 1), "{args:?}");
+    }
+}

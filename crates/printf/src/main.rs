@@ -26,6 +26,8 @@ mod printable;
 mod shquote;
 
 use crate::args::Args;
+#[cfg(all(unix, not(test)))]
+use crate::args::RawArgs;
 use crate::format::{Exit, Format, Printer};
 use crate::output::{Finish, Output};
 
@@ -94,7 +96,9 @@ pub unsafe extern "C" fn main(
             // プロセスの終了まで変更されない。
             unsafe { std::slice::from_raw_parts(argv, argc) }
         };
-        run(Args::Raw(raw).skip(1))
+        // SAFETY: argv の各要素はプロセスの終了まで有効な NUL 終端の文字列を指す
+        // (`argv[argc]` の NULL は含めていない)。
+        run(Args::Raw(unsafe { RawArgs::new(raw) }).skip(1))
     }
     #[cfg(windows)]
     {
