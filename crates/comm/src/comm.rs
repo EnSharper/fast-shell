@@ -255,12 +255,13 @@ impl<R: Read, W: Write> Comm<R, W> {
 
     /// バッファ `r` に読み足す。空きが少なければ詰め直し、足りなければ広げる。
     fn fill(&mut self, r: usize) -> Result<(), FillError> {
-        let (pos, end, cap) = {
+        let chunk = self.buf_size;
+        let (pos, end, len) = {
             let rd = &self.readers[r];
             (rd.pos, rd.end, rd.buf.len())
         };
-        // 最後の 1 バイトは区切りを補うために空けておく
-        if pos > 0 && cap - 1 - end < cap / 2 {
+        // 1 回に読む量の空きが無く、読み終えた部分が未処理の部分以上なら詰め直す
+        if pos > 0 && end + 1 + chunk > len && pos >= end - pos {
             self.release(r).map_err(FillError::Write)?;
             let rd = &mut self.readers[r];
             rd.buf.copy_within(pos..end, 0);
@@ -268,10 +269,12 @@ impl<R: Read, W: Write> Comm<R, W> {
             rd.scanned -= pos;
             rd.pos = 0;
         }
+        // 長い行ではバッファを広げる。初期化 (ページの確保) は読み込む部分だけにする。
+        // 最後の 1 バイトは区切りを補うために空けておく
         let rd = &mut self.readers[r];
-        if rd.end + 1 >= rd.buf.len() {
-            let new_len = rd.buf.len() * 2;
-            rd.buf.resize(new_len, 0);
+        let want = rd.end + 1 + chunk;
+        if rd.buf.len() < want {
+            rd.buf.resize(want, 0);
         }
         if rd.interactive {
             self.flush().map_err(FillError::Write)?;
