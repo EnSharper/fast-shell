@@ -169,6 +169,79 @@ mod tests {
         assert_eq!(got, &data[10..]);
     }
 
+    /// パイプを作り (読み取り側, 書き込み側) を返す。
+    fn pipe() -> (File, File) {
+        use std::os::fd::FromRawFd;
+        let mut fds = [0; 2];
+        // SAFETY: 長さ 2 の配列を渡す。成功すれば 2 つの記述子の所有権を得る。
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: pipe が返した有効な記述子で、他に所有者はいない。
+        unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) }
+    }
+
+    #[test]
+    fn file_to_pipe_and_pipe_to_file_with_splice() {
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
+        let input = temp_file("splice-in", &data);
+        let (mut rd, wr) = pipe();
+        let reader = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            rd.read_to_end(&mut got).unwrap();
+            got
+        });
+        assert_eq!(copy(&input, &wr), Outcome::Done);
+        drop(wr);
+        assert_eq!(reader.join().unwrap(), data);
+
+        let (rd, mut wr) = pipe();
+        let writer = std::thread::spawn({
+            let data = data.clone();
+            move || wr.write_all(&data).unwrap()
+        });
+        let mut output = temp_file("splice-out", b"");
+        assert_eq!(copy(&rd, &output), Outcome::Done);
+        writer.join().unwrap();
+        output.seek(SeekFrom::Start(0)).unwrap();
+        let mut got = Vec::new();
+        output.read_to_end(&mut got).unwrap();
+        assert_eq!(got, data);
+    }
+
+    #[test]
+    fn closed_pipe_is_broken_pipe() {
+        let input = temp_file("epipe-in", &[b'x'; 100_000]);
+        let (rd, wr) = pipe();
+        drop(rd);
+        assert_eq!(copy(&input, &wr), Outcome::BrokenPipe);
+    }
+
+    #[test]
+    fn file_to_dev_null_with_sendfile() {
+        let mut input = temp_file("sendfile-in", &[b'y'; 100_000]);
+        let null = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/null")
+            .unwrap();
+        assert_eq!(copy(&input, &null), Outcome::Done);
+        assert_eq!(input.stream_position().unwrap(), 100_000);
+    }
+
+    #[test]
+    fn append_mode_output_falls_back_without_consuming_input() {
+        let mut input = temp_file("append-in", b"hello");
+        let path =
+            std::env::temp_dir().join(format!("fsh-fastcopy-{}-append-out", std::process::id()));
+        std::fs::write(&path, b"").unwrap();
+        let output = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let _ = std::fs::remove_file(&path);
+        // copy_file_range は O_APPEND の出力先を受け付けない (EBADF)
+        assert_eq!(copy(&input, &output), Outcome::Fallback);
+        assert_eq!(input.stream_position().unwrap(), 0);
+    }
+
     #[test]
     fn empty_input_falls_back() {
         let input = temp_file("empty-in", b"");

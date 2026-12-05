@@ -127,7 +127,7 @@ fn squeeze_blank() {
 
 #[test]
 fn show_ends() {
-    // 改行の直前の CR は ^M と表示する (GNU 9.4)
+    // 改行の直前の CR は ^M と表示する (GNU 9.0 以降)
     assert_eq!(
         cat_stdin(&["-E"], b"a\r\nb\r\r\nc\r").0,
         b"a^M$\nb\r^M$\nc\r"
@@ -263,4 +263,27 @@ fn options_after_operands() {
         .unwrap();
     assert_eq!(out.stdout, b"x\n");
     assert_eq!(out.status.code(), Some(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn broken_pipe_exits_quietly() {
+    use std::io::Read;
+    let dir = workdir("epipe");
+    std::fs::write(dir.join("big"), vec![b'z'; 5_000_000]).unwrap();
+    for args in [&["big"][..], &["-n", "big"][..]] {
+        let mut child = Command::new(BIN)
+            .args(args)
+            .current_dir(&dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut first = [0u8; 1];
+        child.stdout.take().unwrap().read_exact(&mut first).unwrap();
+        // 読み手 (標準出力のパイプ) を閉じた後
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert!(out.stderr.is_empty(), "{}", stderr_of(&out));
+    }
 }

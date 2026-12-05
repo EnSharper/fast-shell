@@ -243,7 +243,7 @@ impl Formatter {
             }
         }
         if cfg.show_ends {
-            // 改行の直前の CR は ^M と表示する (GNU 9.4 以降。-v では CR は常に ^M)
+            // 改行の直前の CR は ^M と表示する (GNU 9.0 以降。-v では CR は常に ^M)
             if self.pending_cr {
                 self.put(b"^M");
                 self.pending_cr = false;
@@ -474,6 +474,141 @@ mod tests {
         expected.extend_from_slice(b"^A");
         expected.extend_from_slice(&[b'x'; 29]);
         check(cfg, &input, &expected);
+    }
+
+    /// 状態を 1 バイトずつ更新する素朴な参照実装 (GNU の `cat()` をそのまま移したもの)。
+    fn reference(cfg: Config, chunks: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut newlines = 0i32;
+        let mut pending_cr = false;
+        let mut num = LineNumber::new();
+        for chunk in chunks {
+            for (i, &ch) in chunk.iter().enumerate() {
+                if ch == b'\n' {
+                    newlines += 1;
+                    if newlines > 0 {
+                        if newlines >= 2 {
+                            newlines = 2;
+                            if cfg.squeeze_blank {
+                                continue;
+                            }
+                        }
+                        if cfg.number && !cfg.number_nonblank {
+                            num.increment();
+                            out.extend_from_slice(num.as_bytes());
+                        }
+                    }
+                    if cfg.show_ends {
+                        if pending_cr {
+                            out.extend_from_slice(b"^M");
+                            pending_cr = false;
+                        }
+                        out.push(b'$');
+                    }
+                    out.push(b'\n');
+                    continue;
+                }
+                if pending_cr {
+                    out.push(b'\r');
+                    pending_cr = false;
+                }
+                if newlines >= 0 && cfg.number {
+                    num.increment();
+                    out.extend_from_slice(num.as_bytes());
+                }
+                newlines = -1;
+                if !cfg.show_nonprinting && cfg.show_ends && ch == b'\r' {
+                    match chunk.get(i + 1) {
+                        Some(b'\n') => out.extend_from_slice(b"^M"),
+                        Some(_) => out.push(b'\r'),
+                        None => pending_cr = true,
+                    }
+                    continue;
+                }
+                let (v, len) = visible(ch, cfg);
+                out.extend_from_slice(&v[..usize::from(len)]);
+            }
+        }
+        if pending_cr {
+            out.push(b'\r');
+        }
+        out
+    }
+
+    /// 簡単な線形合同法の乱数 (テストを再現可能にするため)。
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+    }
+
+    #[test]
+    fn matches_reference_on_random_input() {
+        const ALPHABET: &[u8] = b"ab \n\n\n\r\t\x00\x01\x7f\x80\x9f\xa0\xff";
+        let mut rng = Lcg(1);
+        for case in 0..300 {
+            let bits = rng.next();
+            let cfg = Config {
+                number: bits & 1 != 0,
+                number_nonblank: bits & 2 != 0,
+                squeeze_blank: bits & 4 != 0,
+                show_ends: bits & 8 != 0,
+                show_nonprinting: bits & 16 != 0,
+                show_tabs: bits & 32 != 0,
+            };
+            let cfg = Config {
+                number: cfg.number || cfg.number_nonblank,
+                ..cfg
+            };
+            // バイナリ風 (改行の無い長い区間) とテキスト風を混ぜる
+            let len = (rng.next() % 40_000) as usize;
+            let dense = rng.next() % 2 == 0;
+            let input: Vec<u8> = (0..len)
+                .map(|_| {
+                    if dense && rng.next() % 50 != 0 {
+                        (rng.next() % 256) as u8
+                    } else {
+                        ALPHABET[(rng.next() % ALPHABET.len() as u64) as usize]
+                    }
+                })
+                .collect();
+            // ランダムな位置で区切って渡す
+            let mut chunks = Vec::new();
+            let mut rest = &input[..];
+            while !rest.is_empty() {
+                let n = ((rng.next() % 70_000) as usize + 1).min(rest.len());
+                chunks.push(&rest[..n]);
+                rest = &rest[n..];
+            }
+            assert_eq!(
+                format(cfg, &chunks),
+                reference(cfg, &chunks),
+                "case={case} cfg={cfg:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cr_lf_across_part_boundary() {
+        let cfg = Config {
+            show_ends: true,
+            number: true,
+            ..Config::default()
+        };
+        for at in [PART_SIZE - 1, PART_SIZE, 2 * PART_SIZE - 1] {
+            let mut input = vec![b'x'; at];
+            input.extend_from_slice(b"\r\ny\r");
+            let mut expected = b"     1\t".to_vec();
+            expected.extend_from_slice(&input[..at]);
+            expected.extend_from_slice(b"^M$\n     2\ty\r");
+            assert_eq!(format(cfg, &[&input]), expected, "at={at}");
+        }
     }
 
     #[test]
