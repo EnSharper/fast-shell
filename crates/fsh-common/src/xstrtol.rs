@@ -1,7 +1,8 @@
-//! 接尾辞付きの数値引数の解析 (gnulib の `xstrtoumax` / `xdectoumax` 相当)。
+//! 接尾辞付きの数値引数の解析 (gnulib の `xstrtoumax` / `xdectoumax`、glibc の `strtoumax` 相当)。
 //!
 //! `head -n 5k` や `tail -c +1MiB` のような、GNU coreutils の数値オプションと
-//! 同じ意味で 10 進数を解析する。結果は `u64` (`uintmax_t` 相当)。
+//! 同じ意味で数値を解析する。既定は 10 進数 ([`xstrtoumax`])。基数を指定する場合は
+//! [`xstrtoumax_base`] / [`strtoumax`] を使う。結果は `u64` (`uintmax_t` 相当)。
 //!
 //! # 使い方
 //!
@@ -44,7 +45,9 @@
 //!
 //! - 先頭の空白 (C ロケールの `isspace`: 空白・`\t` `\n` `\v` `\f` `\r`) は読み飛ばす。
 //!   空白の後に `-` が来たら無効 ([`Status::Invalid`])。`+` は 1 個だけ許す。
-//! - 常に 10 進数。`0x10` は `0` の後ろに不正な接尾辞 `x`、`010` は 10。
+//! - [`xstrtoumax`] は常に 10 進数。`0x10` は `0` の後ろに不正な接尾辞 `x`、`010` は 10。
+//!   基数を指定する場合は [`xstrtoumax_base`] を使う (0 なら前置で基数を決める。
+//!   数字列の規則は [`strtoumax`] を参照)。
 //! - 数字が無くても、文字列の**先頭文字**が有効な接尾辞なら数値を 1 とみなす (`k` = 1024)。
 //! - 接尾辞の意味: `b`=512、`B`=1024、`c`=1、`w`=2、`k`/`K`=1024、`M`/`m`=1024²、
 //!   `G`/`g`=1024³、`T`/`t`=1024⁴、`P`=1024⁵、`E`=1024⁶、`Z`=1024⁷、`Y`=1024⁸、
@@ -61,8 +64,6 @@
 //! - `errno` の文字列は glibc の文言 (`Value too large for defined data type`、
 //!   `Numerical result out of range`) に固定している。macOS / Windows の GNU 版が出す
 //!   `strerror` の文言とは異なる場合がある。
-//! - gnulib の `xstrtol` は基数を指定できるが、ここでは coreutils の head / tail が使う
-//!   10 進数だけを扱う。
 
 use crate::quote;
 
@@ -156,12 +157,160 @@ impl Parsed {
     }
 }
 
+/// [`strtoumax`] の結果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Strtoumax {
+    /// 変換した値。あふれた場合は `u64::MAX`、変換できなければ 0。
+    /// `-` で始まる場合は C と同じく符号を反転した値 (`u64` での 2 の補数) になる。
+    pub value: u64,
+    /// 解析を終えた位置 (C の `*endptr` に相当するバイト位置)。
+    /// 変換できなければ 0 (先頭の空白・符号も読まなかったことになる)。
+    pub end: usize,
+    /// 値が `u64` に収まらなかったか (`errno` が `ERANGE` になる)。
+    pub overflow: bool,
+}
+
+/// glibc の `strtoumax(s, &end, base)` と同じ規則で `s` を解析する。
+///
+/// - 先頭の空白 (C ロケールの `isspace`) を読み飛ばし、`+` か `-` を 1 個だけ許す。
+///   `-` なら値の符号を反転する (C と同じく `-1` は `u64::MAX`)。
+/// - `base` は 0 または 2〜36。英字の数字は大文字・小文字を区別しない。
+/// - `base` が 16 なら `0x` / `0X` の前置を読み飛ばす。0 なら前置で基数を決める
+///   (`0x` / `0X` なら 16、`0b` / `0B` なら 2、それ以外の `0` なら 8、そうでなければ 10)。
+/// - `0b` / `0B` の前置 (`base` が 0 か 2 のとき) は、C23 の規則に従う glibc 2.38 以降
+///   (`_GNU_SOURCE` でビルドした GNU coreutils を含む) の挙動に合わせている。GNU 9.4 では
+///   od・ls・install・mknod・stty などが基数 0 で解析するため、この違いは出力に表れる。
+///   macOS・Windows や古い glibc でビルドした GNU 版は `0b10` を `0` と接尾辞 `b` として扱うので、
+///   それらと比べる場合はコマンドのドキュメントに差異として書く。
+/// - 前置の後ろに数字が無い場合 (`0x`、`0xg` 等) は、先頭の `0` だけを読んで 0 を返し、
+///   [`Strtoumax::end`] は `x` / `b` の位置になる (glibc と同じ)。
+/// - あふれた場合も数字を最後まで読み、値は `u64::MAX` になる。
+/// - C 文字列と同じく、NUL バイトで解析を終える。
+///
+/// # Panics
+///
+/// `base` が 0 でも 2〜36 でもない場合。基数 1 は glibc では `EINVAL`、37 以上や負の値は
+/// gnulib の `xstrtol` の `assure` で異常終了になる。どちらも呼び出し側の誤りなのでパニックにする。
+pub fn strtoumax(s: &[u8], base: u32) -> Strtoumax {
+    assert!(
+        base == 0 || (2..=36).contains(&base),
+        "strtoumax: invalid base {base}"
+    );
+    let at = |i: usize| s.get(i).copied().unwrap_or(0);
+    let no_conversion = Strtoumax {
+        value: 0,
+        end: 0,
+        overflow: false,
+    };
+
+    let mut i = 0;
+    while is_c_space(at(i)) {
+        i += 1;
+    }
+    let negative = at(i) == b'-';
+    if matches!(at(i), b'+' | b'-') {
+        i += 1;
+    }
+
+    // 前置 (`0x` / `0b`) と基数を決める
+    let mut base = base;
+    let mut prefixed = false;
+    if at(i) == b'0' {
+        let prefix = at(i + 1).to_ascii_lowercase();
+        if (base == 0 || base == 16) && prefix == b'x' {
+            base = 16;
+            prefixed = true;
+        } else if (base == 0 || base == 2) && prefix == b'b' {
+            base = 2;
+            prefixed = true;
+        } else if base == 0 {
+            base = 8;
+        }
+    } else if base == 0 {
+        base = 10;
+    }
+    if prefixed {
+        i += 2;
+    }
+
+    let digits_start = i;
+    let mut value: u64 = 0;
+    let mut overflow = false;
+    while let Some(d) = digit_value(at(i), base) {
+        match value
+            .checked_mul(u64::from(base))
+            .and_then(|v| v.checked_add(u64::from(d)))
+        {
+            Some(v) => value = v,
+            None => overflow = true,
+        }
+        i += 1;
+    }
+
+    if i == digits_start {
+        // `0x` / `0b` の後ろに数字が無ければ、`0` だけを読んだことにする (glibc と同じ)
+        if prefixed {
+            return Strtoumax {
+                value: 0,
+                end: i - 1,
+                overflow: false,
+            };
+        }
+        return no_conversion;
+    }
+
+    let value = if overflow {
+        u64::MAX
+    } else if negative {
+        value.wrapping_neg()
+    } else {
+        value
+    };
+    Strtoumax {
+        value,
+        end: i,
+        overflow,
+    }
+}
+
+/// `c` を基数 `base` の数字として読んだ値。数字でなければ `None`。
+fn digit_value(c: u8, base: u32) -> Option<u32> {
+    char::from(c).to_digit(base)
+}
+
 /// gnulib の `xstrtoumax(s, &end, 10, &val, valid_suffixes)` と同じ意味で `s` を解析する。
 ///
 /// `valid_suffixes` が `None` なら gnulib の `NULL` と同じく任意の後続文字を許し、
 /// 数字列の直後で解析を終える ([`Parsed::end`] で位置がわかる)。
 /// `Some("")` なら接尾辞を一切許さない。
+///
+/// 10 以外の基数で解析する場合は [`xstrtoumax_base`] を使う。
 pub fn xstrtoumax(s: &[u8], valid_suffixes: Option<&str>) -> Parsed {
+    xstrtoumax_base(s, 10, valid_suffixes)
+}
+
+/// gnulib の `xstrtoumax(s, &end, base, &val, valid_suffixes)` と同じ意味で `s` を解析する。
+///
+/// 数字列の解析は [`strtoumax`] と同じ規則 (`base` は 0 または 2〜36、`0x` 等の前置を含む)。
+/// 空白の後の `-` は無効 ([`Status::Invalid`])。接尾辞の扱いは [`xstrtoumax`] と同じ。
+///
+/// ```
+/// use fsh_common::xstrtol::{xstrtoumax_base, Status};
+///
+/// // tr の `[c*n]` の繰り返し回数: 0 で始まれば 8 進数、そうでなければ 10 進数
+/// let n = b"017]";
+/// let base = if n[0] == b'0' { 8 } else { 10 };
+/// let r = xstrtoumax_base(n, base, None);
+/// assert_eq!((r.value, r.status, r.end), (15, Status::Ok, 3));
+///
+/// // 基数 16 では `0x` を読み飛ばす
+/// assert_eq!(xstrtoumax_base(b"0x1f", 16, Some("")).value, 31);
+/// ```
+///
+/// # Panics
+///
+/// `base` が 0 でも 2〜36 でもない場合 ([`strtoumax`] と同じ)。
+pub fn xstrtoumax_base(s: &[u8], base: u32, valid_suffixes: Option<&str>) -> Parsed {
     // C 文字列と同じく NUL で終わるものとして扱う
     let s = match s.iter().position(|&c| c == 0) {
         Some(n) => &s[..n],
@@ -184,28 +333,12 @@ pub fn xstrtoumax(s: &[u8], valid_suffixes: Option<&str>) -> Parsed {
         return invalid;
     }
 
-    // strtoumax(s, &p, 10) 相当
-    if at(i) == b'+' {
-        i += 1;
-    }
-    let digits_start = i;
-    let mut value: u64 = 0;
-    let mut digits_overflow = false;
-    while at(i).is_ascii_digit() {
-        let d = u64::from(at(i) - b'0');
-        match value.checked_mul(10).and_then(|v| v.checked_add(d)) {
-            Some(v) => value = v,
-            None => {
-                value = u64::MAX;
-                digits_overflow = true;
-            }
-        }
-        i += 1;
-    }
-
+    let r = strtoumax(s, base);
+    let mut value = r.value;
+    let digits_overflow = r.overflow;
     let mut p;
     let mut overflow = false;
-    if i == digits_start {
+    if r.end == 0 {
         // 数字が無くても先頭文字が有効な接尾辞なら 1 とみなす
         // (gnulib では変換失敗時に *p == s となるため、空白を飛ばす前の先頭文字を見る)
         match valid_suffixes {
@@ -216,7 +349,7 @@ pub fn xstrtoumax(s: &[u8], valid_suffixes: Option<&str>) -> Parsed {
             _ => return invalid,
         }
     } else {
-        p = i;
+        p = r.end;
         overflow = digits_overflow;
     }
 
@@ -683,6 +816,162 @@ mod tests {
             xdectoumax(b"\0", 0, u64::MAX, SIZE_SUFFIXES),
             Err(NumError::Invalid)
         );
+    }
+
+    /// glibc 2.39 (`_GNU_SOURCE` 付きでビルド) の `strtoumax` の実測値。
+    #[test]
+    fn strtoumax_matches_glibc() {
+        const MAX: u64 = u64::MAX;
+        // (文字列, 基数, 値, 終了位置, ERANGE)
+        let cases: &[(&str, u32, u64, usize, bool)] = &[
+            ("0x1f", 0, 31, 4, false),
+            ("0X1F", 0, 31, 4, false),
+            ("0x", 0, 0, 1, false),
+            ("0xg", 0, 0, 1, false),
+            ("  0x10", 0, 16, 6, false),
+            ("0b101", 0, 5, 5, false),
+            ("0B2", 0, 0, 1, false),
+            ("0b", 0, 0, 1, false),
+            ("010", 0, 8, 3, false),
+            ("08", 0, 0, 1, false),
+            ("0", 0, 0, 1, false),
+            ("  -1", 0, MAX, 4, false),
+            ("-0x10", 0, MAX - 15, 5, false),
+            ("+0x10", 0, 16, 5, false),
+            ("-18446744073709551616", 0, MAX, 21, true),
+            ("18446744073709551616", 0, MAX, 20, true),
+            ("0xffffffffffffffff", 0, MAX, 18, false),
+            ("0x10000000000000000", 0, MAX, 19, true),
+            ("777777777777777777777", 0, MAX, 21, true),
+            ("z", 0, 0, 0, false),
+            ("-", 0, 0, 0, false),
+            ("+-1", 0, 0, 0, false),
+            ("0x-1", 0, 0, 1, false),
+            ("0x1f", 2, 0, 1, false),
+            ("  0x10", 2, 0, 3, false),
+            ("0b101", 2, 5, 5, false),
+            ("010", 2, 2, 3, false),
+            ("-0x10", 2, 0, 2, false),
+            ("-18446744073709551616", 2, MAX, 2, false),
+            ("0x1f", 8, 0, 1, false),
+            ("0b101", 8, 0, 1, false),
+            ("010", 8, 8, 3, false),
+            ("08", 8, 0, 1, false),
+            ("  -1", 8, MAX, 4, false),
+            ("777777777777777777777", 8, 9223372036854775807, 21, false),
+            ("1777777777777777777777", 8, MAX, 22, false),
+            ("2000000000000000000000", 8, MAX, 22, true),
+            ("0x1f", 10, 0, 1, false),
+            ("010", 10, 10, 3, false),
+            ("ff", 10, 0, 0, false),
+            ("0x1f", 16, 31, 4, false),
+            ("0x", 16, 0, 1, false),
+            ("0xg", 16, 0, 1, false),
+            ("0b101", 16, 45313, 5, false),
+            ("0B2", 16, 178, 3, false),
+            ("0b", 16, 11, 2, false),
+            ("08", 16, 8, 2, false),
+            ("fF", 16, 255, 2, false),
+            ("-0x10", 16, MAX - 15, 5, false),
+            ("0x10000000000000000", 16, MAX, 19, true),
+            ("zZ", 36, 35 * 36 + 35, 2, false),
+            ("0x", 36, 33, 2, false),
+        ];
+        for &(s, base, value, end, overflow) in cases {
+            assert_eq!(
+                strtoumax(s.as_bytes(), base),
+                Strtoumax {
+                    value,
+                    end,
+                    overflow
+                },
+                "{s:?} base {base}"
+            );
+        }
+    }
+
+    #[test]
+    fn strtoumax_stops_at_nul() {
+        assert_eq!(strtoumax(b"12\x003", 10).value, 12);
+        assert_eq!(strtoumax(b"0x\x001", 16).end, 1);
+        assert_eq!(strtoumax(b"", 0).end, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid base")]
+    fn strtoumax_rejects_invalid_base() {
+        let _ = strtoumax(b"1", 1);
+    }
+
+    /// gnulib の `xstrtoumax` (coreutils 9.4 の lib/xstrtol.c を glibc 2.39 でビルド) の実測値。
+    #[test]
+    fn xstrtoumax_base_matches_gnulib() {
+        use Status::{Invalid, InvalidSuffixChar as Suffix, Ok as Good, Overflow};
+        const MAX: u64 = u64::MAX;
+        // (文字列, 基数, 接尾辞, 値, 状態, 終了位置)
+        type Case = (&'static str, u32, Option<&'static str>, u64, Status, usize);
+        let cases: &[Case] = &[
+            ("017", 8, None, 15, Good, 3),
+            ("017]", 8, None, 15, Good, 3),
+            ("019", 8, None, 1, Good, 2),
+            ("18", 8, None, 1, Good, 1),
+            ("0x1f", 16, Some(""), 31, Good, 4),
+            ("0x1fk", 16, Some("k"), 31 * 1024, Good, 5),
+            ("1fk", 16, Some("k"), 31 * 1024, Good, 3),
+            ("0x", 16, Some(""), 0, Suffix, 1),
+            ("0xk", 16, Some("k"), 0, Suffix, 1),
+            ("0x", 0, Some("x"), 0, Suffix, 1),
+            ("k", 16, Some("k"), 1024, Good, 1),
+            ("0b11", 0, Some(""), 3, Good, 4),
+            ("010", 0, Some(""), 8, Good, 3),
+            ("0x10", 0, Some(""), 16, Good, 4),
+            ("10", 0, Some(""), 10, Good, 2),
+            (" -0x1", 16, Some(""), 0, Invalid, 0),
+            ("+0x1", 16, Some(""), 1, Good, 4),
+            ("ffffffffffffffffff", 16, Some(""), MAX, Overflow, 18),
+            ("ffffffffffffffffffk", 16, Some("k"), MAX, Overflow, 19),
+            ("1777777777777777777777", 8, Some(""), MAX, Good, 22),
+            ("2000000000000000000000", 8, Some(""), MAX, Overflow, 22),
+            ("7k", 8, Some("k0"), 7 * 1024, Good, 2),
+            ("7kB", 8, Some("k0"), 7000, Good, 3),
+            ("zz", 36, Some(""), 1295, Good, 2),
+            // 数字として読める文字は接尾辞より優先する
+            ("b", 16, Some("b"), 11, Good, 1),
+            ("b", 10, Some("b"), 512, Good, 1),
+            ("Z", 36, Some("Z"), 35, Good, 1),
+            ("", 8, None, 0, Invalid, 0),
+            ("08", 0, None, 0, Good, 1),
+            ("08", 0, Some(""), 0, Suffix, 1),
+        ];
+        for &(s, base, valid, value, status, end) in cases {
+            let r = xstrtoumax_base(s.as_bytes(), base, valid);
+            assert_eq!(
+                (r.value, r.status, r.end),
+                (value, status, end),
+                "{s:?} base {base} suffixes {valid:?}"
+            );
+        }
+        let r = xstrtoumax_base(b"2000000000000000000000", 8, Some(""));
+        assert!(r.digits_overflow);
+    }
+
+    #[test]
+    fn xstrtoumax_is_base_10() {
+        for s in [
+            "0x10",
+            "010",
+            "12kB",
+            " +7",
+            "-1",
+            "99999999999999999999999x",
+            "k",
+        ] {
+            assert_eq!(
+                xstrtoumax(s.as_bytes(), Some(SIZE_SUFFIXES)),
+                xstrtoumax_base(s.as_bytes(), 10, Some(SIZE_SUFFIXES)),
+                "{s}"
+            );
+        }
     }
 
     #[test]
