@@ -1,0 +1,120 @@
+# shellcheck shell=bash
+# fast-shell を現在のシェル (bash / zsh) で有効にする。
+#
+#   source <展開したフォルダ>/activate
+#
+# このフォルダの bin/ を PATH の先頭に追加し、プロンプトに "(fast-shell) " を付ける。
+# 元に戻すには fast-shell-deactivate (または deactivate) を実行する。
+# システムのコマンドは置き換えず、このシェルの中でだけ有効になる。
+#
+# プロンプトを変えたくない場合は FAST_SHELL_DISABLE_PROMPT を空でない値にしてから読み込む。
+
+# 実行された (source されていない) 場合は PATH を変えられないので案内して終了する
+if [ -n "${ZSH_VERSION:-}" ]; then
+    case ${ZSH_EVAL_CONTEXT:-} in
+        *:file*) ;;
+        *)
+            echo "fast-shell: this script must be sourced: source ${0}" >&2
+            exit 1
+            ;;
+    esac
+elif [ -n "${BASH_VERSION:-}" ]; then
+    if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+        echo "fast-shell: this script must be sourced: source ${0}" >&2
+        exit 1
+    fi
+else
+    echo "fast-shell: activate supports bash and zsh (use activate.fish for fish)" >&2
+    # source された場合は return、実行された場合は exit で終える
+    # shellcheck disable=SC2317
+    return 1 2>/dev/null || exit 1
+fi
+
+# 有効化済みなら先に無効にする (二重に有効にしても PATH に重複させない)
+if command -v fast-shell-deactivate >/dev/null 2>&1; then
+    fast-shell-deactivate
+fi
+
+# PATH から DIR を取り除いた値を表示する (区切りの ":" を両端に付けて比較する)
+_fast_shell_path_without() {
+    _fast_shell_p=":${PATH}:"
+    while :; do
+        case $_fast_shell_p in
+            *":$1:"*) _fast_shell_p=${_fast_shell_p%%":$1:"*}:${_fast_shell_p#*":$1:"} ;;
+            *) break ;;
+        esac
+    done
+    _fast_shell_p=${_fast_shell_p#:}
+    printf '%s\n' "${_fast_shell_p%:}"
+    unset _fast_shell_p
+}
+
+# 有効化済みのシェルから起動した子シェルでは、関数は無く PATH と FAST_SHELL_HOME だけが
+# 引き継がれているので、そのフォルダ (別のバージョンのこともある) の bin を PATH から取り除く
+if [ -n "${FAST_SHELL_HOME:-}" ]; then
+    PATH=$(_fast_shell_path_without "$FAST_SHELL_HOME/bin")
+    export PATH
+fi
+
+# このスクリプトのあるフォルダ (シンボリックリンクは解決する)
+if [ -n "${ZSH_VERSION:-}" ]; then
+    # zsh の ${(%):-%x} は bash では構文エラーになるため eval で隠す
+    eval '_fast_shell_src=${(%):-%x}'
+else
+    _fast_shell_src=${BASH_SOURCE[0]}
+fi
+# (CDPATH が設定されていると cd が別の場所に移動したり移動先を表示したりするため外す)
+_fast_shell_root=$(CDPATH='' cd -P -- "$(dirname -- "$_fast_shell_src")" >/dev/null 2>&1 && pwd -P) || _fast_shell_root=
+unset _fast_shell_src
+if [ -z "$_fast_shell_root" ] || [ ! -d "$_fast_shell_root/bin" ]; then
+    echo "fast-shell: bin directory not found next to activate" >&2
+    unset _fast_shell_root
+    return 1
+fi
+
+# 元に戻す。引数 nondestructive (Python venv の activate が既存の deactivate を呼ぶときの形) の
+# 場合は、関数の定義とプロンプトを残したまま何もしない (venv と同時に使うため)。
+fast-shell-deactivate() {
+    if [ "${1:-}" = nondestructive ]; then
+        return 0
+    fi
+    if [ -n "${FAST_SHELL_HOME:-}" ]; then
+        PATH=$(_fast_shell_path_without "$FAST_SHELL_HOME/bin")
+        export PATH
+    fi
+    if [ -n "${_FAST_SHELL_OLD_PS1+set}" ]; then
+        PS1=$_FAST_SHELL_OLD_PS1
+        unset _FAST_SHELL_OLD_PS1
+    fi
+    unset FAST_SHELL_HOME
+    hash -r 2>/dev/null
+    # deactivate は自分が定義したもの (venv 等に上書きされていないもの) だけを消す
+    case $(typeset -f deactivate 2>/dev/null) in
+        *fast-shell-deactivate*) unset -f deactivate ;;
+    esac
+    unset -f fast-shell-deactivate _fast_shell_path_without
+}
+
+# 同じフォルダが PATH の途中に残っていれば取り除いてから先頭に追加する
+PATH=$(_fast_shell_path_without "$_fast_shell_root/bin")
+PATH="$_fast_shell_root/bin${PATH:+:$PATH}"
+export PATH
+FAST_SHELL_HOME=$_fast_shell_root
+export FAST_SHELL_HOME
+unset _fast_shell_root
+
+# 既に "(fast-shell) " で始まる場合 (venv の deactivate が有効化中のプロンプトを戻した場合等) は
+# 重ねず、無効化ではそれを除いたものに戻す
+if [ -z "${FAST_SHELL_DISABLE_PROMPT:-}" ]; then
+    _FAST_SHELL_OLD_PS1=${PS1-}
+    _FAST_SHELL_OLD_PS1=${_FAST_SHELL_OLD_PS1#"(fast-shell) "}
+    PS1="(fast-shell) $_FAST_SHELL_OLD_PS1"
+fi
+
+# deactivate は Python venv 等も定義するため、他で定義済みなら上書きしない
+if ! command -v deactivate >/dev/null 2>&1; then
+    deactivate() { fast-shell-deactivate "$@"; }
+fi
+
+# 以前に解決したコマンドの場所の記憶を消し、bin/ のコマンドを使わせる
+hash -r 2>/dev/null
