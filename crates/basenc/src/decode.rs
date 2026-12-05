@@ -748,9 +748,10 @@ mod tests {
         let (n, ok) = d.decode(b"Zm9v!\r\nYm Fy=", &mut out);
         assert!(ok);
         assert_eq!(&out[..n], b"foobar");
-        // '=' は取り除かない
-        let (_, ok) = d.decode(b"!=", &mut out);
-        assert!(!ok || !d.finish(&mut out).1);
+        // '=' は取り除かないので、1 文字の組が残り、入力の終わりで不正になる
+        let (n, ok) = d.decode(b"!=", &mut out);
+        assert_eq!((n, ok), (0, true));
+        assert_eq!(d.finish(&mut out), (0, false));
     }
 
     #[test]

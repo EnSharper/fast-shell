@@ -19,17 +19,15 @@ mod imp {
     #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64 as arch;
 
-    use std::sync::OnceLock;
-
     use arch::{
         __m128i, _mm_add_epi8, _mm_and_si128, _mm_cmpgt_epi8, _mm_loadu_si128, _mm_mulhi_epu16,
         _mm_mullo_epi16, _mm_or_si128, _mm_set1_epi32, _mm_set1_epi8, _mm_setr_epi8,
         _mm_shuffle_epi8, _mm_storeu_si128, _mm_subs_epu8,
     };
 
+    /// SSSE3 が使えるか (`is_x86_feature_detected!` は結果をキャッシュする)。
     fn has_ssse3() -> bool {
-        static SSSE3: OnceLock<bool> = OnceLock::new();
-        *SSSE3.get_or_init(|| std::arch::is_x86_feature_detected!("ssse3"))
+        std::arch::is_x86_feature_detected!("ssse3")
     }
 
     /// `input` の先頭から 12 バイトずつ符号化して `out` に 16 文字ずつ書く。
@@ -74,14 +72,24 @@ mod imp {
     ) -> (usize, usize) {
         let line_bytes = width / 4 * 3;
         let blocks = line_bytes.div_ceil(12);
+        // 1 行で読むバイト数と SIMD で書くバイト数 (溢れるほど大きな幅は扱わない)
+        let Some(need_in) = blocks.checked_mul(12).and_then(|n| n.checked_add(4)) else {
+            return (0, 0);
+        };
+        let Some(need_out) = blocks.checked_mul(16) else {
+            return (0, 0);
+        };
         let mut i = 0;
         let mut o = 0;
-        // SAFETY: SSSE3 は呼び出し元で確かめている。1 行で読むのは
-        // `input[i..i + blocks * 12 + 4]`、書くのは `out[o..o + blocks * 16 + 1]` の範囲で
-        // (ループの条件で確かめる)、境界の揃っていない `loadu` / `storeu` を使う。
+        // SAFETY: SSSE3 は呼び出し元で確かめている。1 行で `loadu` で読むのは
+        // `input[i..i + need_in]`、`storeu` で書くのは `out[o..o + need_out]` の範囲で、
+        // どちらもループの条件で確かめる (掛け算と足し算は上で溢れないことを確かめている。
+        // `i + need_in` と `o + need_out` はそれぞれ `input.len()`・`out.len()` 以下の値に
+        // 行の大きさを足したものなので溢れない)。改行の `out[o + width]`
+        // (`width <= need_out` なので `o + width < out.len()`) は境界を確かめる添字で書く。
         unsafe {
             let lut = shift_lut(url);
-            while i + blocks * 12 + 4 <= input.len() && o + blocks * 16 < out.len() {
+            while need_in <= input.len() - i && need_out < out.len() - o {
                 for k in 0..blocks {
                     let v = _mm_loadu_si128(input.as_ptr().add(i + k * 12).cast::<__m128i>());
                     let res = encode_block(v, lut);
@@ -184,4 +192,18 @@ pub fn encode_base64_lines(
     _url: bool,
 ) -> (usize, usize) {
     (0, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn huge_width_does_nothing() {
+        let input = [0u8; 64];
+        let mut out = [0u8; 128];
+        for width in [usize::MAX - 3, usize::MAX / 16 * 4, usize::MAX / 12 * 4] {
+            assert_eq!(encode_base64_lines(&input, &mut out, width, false), (0, 0));
+        }
+    }
 }

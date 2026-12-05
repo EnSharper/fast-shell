@@ -106,12 +106,17 @@ fn encode_to(encoding: Encoding, input: &[u8], dst: &mut [u8]) {
 }
 
 fn base64(pairs: &[[u8; 2]; 4096], alphabet: &[u8; 64], input: &[u8], dst: &mut [u8]) {
+    // SIMD で符号化できる部分 (12 バイトずつ) を先に処理する
+    let full = input.len() / 3 * 3;
+    let done = crate::simd::encode_base64(&input[..full], dst, alphabet[62] == b'-');
+    base64_scalar(pairs, alphabet, &input[done..], &mut dst[done / 3 * 4..]);
+}
+
+/// 表引きによる base64 の符号化 (パディングを含む)。
+fn base64_scalar(pairs: &[[u8; 2]; 4096], alphabet: &[u8; 64], input: &[u8], dst: &mut [u8]) {
     let full = input.len() / 3 * 3;
     let (body, tail) = input.split_at(full);
     let (dst_body, dst_tail) = dst.split_at_mut(full / 3 * 4);
-    // SIMD で符号化できる部分 (12 バイトずつ) を先に処理する
-    let done = crate::simd::encode_base64(body, dst_body, alphabet[62] == b'-');
-    let (body, dst_body) = (&body[done..], &mut dst_body[done / 3 * 4..]);
     // 残りを 12 バイトずつ (16 文字) 処理する
     let mut src = body.chunks_exact(12);
     let mut out = dst_body.chunks_exact_mut(16);
@@ -366,6 +371,58 @@ mod tests {
         assert_eq!(long, pieces);
         let long = enc(Encoding::Base64Url, &input);
         assert_eq!(long, pieces.replace('+', "-").replace('/', "_"));
+    }
+
+    /// 1 組ずつ符号化する素朴な base64 (パディングあり)。
+    fn naive_base64(alphabet: &[u8; 64], input: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for g in input.chunks(3) {
+            let b = [g[0], *g.get(1).unwrap_or(&0), *g.get(2).unwrap_or(&0)];
+            let v = u32::from(b[0]) << 16 | u32::from(b[1]) << 8 | u32::from(b[2]);
+            for k in 0..4 {
+                if k <= g.len() {
+                    out.push(alphabet[(v >> (18 - 6 * k)) as usize & 0x3f]);
+                } else {
+                    out.push(b'=');
+                }
+            }
+        }
+        out
+    }
+
+    /// SIMD の部分・12 バイト単位の表引き・残りの組・パディングを、ランダムな長さと
+    /// 位置で素朴な実装と比べる (SIMD を使わない表引きの部分は、SIMD の範囲の後ろの
+    /// 16 バイト未満と、入力の先頭をずらした場合に通る)。
+    #[test]
+    fn base64_matches_naive() {
+        // 線形合同法による擬似乱数
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize
+        };
+        let data: Vec<u8> = (0..4096).map(|_| next() as u8).collect();
+        for _ in 0..500 {
+            let start = next() % 64;
+            let len = next() % 300;
+            let input = &data[start..start + len];
+            for (e, alphabet) in [(Encoding::Base64, B64_STD), (Encoding::Base64Url, B64_URL)] {
+                let mut out = Vec::new();
+                encode(e, input, &mut out);
+                assert_eq!(out, naive_base64(alphabet, input), "{e:?} {start} {len}");
+                // SIMD を使わない表引きだけの場合
+                let mut scalar = vec![0u8; e.encoded_len(input.len())];
+                let pairs = if e == Encoding::Base64 {
+                    &B64_STD_PAIRS
+                } else {
+                    &B64_URL_PAIRS
+                };
+                base64_scalar(pairs, alphabet, input, &mut scalar);
+                assert_eq!(scalar, out, "{e:?} {start} {len}");
+            }
+        }
     }
 
     #[test]

@@ -309,12 +309,13 @@ fn do_decode(opts: &Options, input: &mut Input, out: &mut Out) -> Result<(), Sto
             return Err(read_error(&e));
         }
         let data = &buf[..n];
-        let blocks = if reject_std_chars {
-            data.chunks(URL_BLOCK).collect::<Vec<_>>()
+        // base64url では 5600 バイトのブロックごとに確かめる。それ以外はまとめて復号する
+        let block_len = if reject_std_chars {
+            URL_BLOCK
         } else {
-            vec![data]
+            DEC_CHUNK
         };
-        for block in blocks {
+        for block in data.chunks(block_len) {
             if reject_std_chars && block.iter().any(|&c| c == b'+' || c == b'/') {
                 return Err(invalid());
             }
