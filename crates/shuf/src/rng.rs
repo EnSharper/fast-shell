@@ -210,16 +210,14 @@ impl Rand for OsRng {
 
 /// OS の乱数から 256 ビットの種を作る。
 ///
-/// Unix では `/dev/urandom` を読む。読めなければ (Windows を含む)、標準ライブラリの
-/// `RandomState` (OS の乱数で初期化される SipHash の鍵) から作る。
+/// Linux では `getrandom(2)`、その他の Unix では `/dev/urandom` を読む。読めなければ
+/// (Windows を含む)、標準ライブラリの `RandomState` (OS の乱数で初期化される SipHash の鍵)
+/// から作る。
 fn os_seed() -> [u64; 4] {
     #[cfg(unix)]
     {
         let mut bytes = [0u8; 32];
-        if File::open("/dev/urandom")
-            .and_then(|mut f| f.read_exact(&mut bytes))
-            .is_ok()
-        {
+        if fill_os_random(&mut bytes) {
             let mut s = [0u64; 4];
             for (w, chunk) in s.iter_mut().zip(bytes.chunks_exact(8)) {
                 *w = u64::from_le_bytes(chunk.try_into().unwrap_or([0; 8]));
@@ -228,6 +226,33 @@ fn os_seed() -> [u64; 4] {
         }
     }
     hasher_seed()
+}
+
+/// `buf` を OS の乱数で埋める。読めたら真。
+#[cfg(unix)]
+fn fill_os_random(buf: &mut [u8]) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let mut filled = 0;
+        while filled < buf.len() {
+            let rest = &mut buf[filled..];
+            // SAFETY: `rest` は書き込み可能な `rest.len()` バイトの領域。
+            let r = unsafe { libc::getrandom(rest.as_mut_ptr().cast(), rest.len(), 0) };
+            if r > 0 {
+                filled += r as usize;
+            } else if r < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            } else {
+                break;
+            }
+        }
+        if filled == buf.len() {
+            return true;
+        }
+    }
+    File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(buf))
+        .is_ok()
 }
 
 /// 標準ライブラリの `RandomState` から種を作る。
