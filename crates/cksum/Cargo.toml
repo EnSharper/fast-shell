@@ -1,0 +1,23 @@
+[package]
+name = "cksum"
+description = "cksum: ファイルのチェックサム・ダイジェストを計算・検証する (GNU coreutils 互換)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fsh-common = { path = "../fsh-common" }
+# ダイジェストは RustCrypto のクレートを使う (理由は README を参照)
+blake2 = "0.10"
+digest = "0.10"
+md-5 = "0.10"
+sha1 = "0.10"
+sha2 = "0.10"
+sm3 = "0.4"

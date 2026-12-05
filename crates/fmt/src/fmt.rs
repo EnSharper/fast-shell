@@ -13,11 +13,13 @@
 //! `isspace`、句読点は `ispunct` (C・UTF-8 ロケールではどちらも ASCII の範囲だけ)。
 
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read};
 
+use fsh_common::ctype::is_space;
+use fsh_common::out::StickyOut;
+
 use crate::args::Options;
-use crate::out::{Out, SLACK};
 
 /// コスト (GNU の `COST`。64 ビットの `long int`)。
 type Cost = i64;
@@ -83,11 +85,9 @@ const EOF: i32 = -1;
 /// 読み込みバッファの大きさ。
 const BUF_SIZE: usize = fsh_common::IN_BUF_SIZE;
 
-/// `c_isspace`。
-#[inline(always)]
-fn is_space(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
-}
+/// 入力と段落のバッファの後ろの余白。語は 8 バイト単位で写し ([`copy_word`])、出力は
+/// 32 バイト単位でコピーする ([`StickyOut::write_range`]) ため、長さより後ろも読み書きする。
+const SLACK: usize = 32;
 
 /// [`is_space`] の `i32` 版 (`EOF` は偽)。
 #[inline(always)]
@@ -194,7 +194,7 @@ pub struct Fmt<'a> {
     opts: &'a Options,
     /// 接頭辞の前後の空白を除いた長さ。
     prefix_length: i64,
-    out: &'a mut Out,
+    out: &'a mut StickyOut,
 
     // 入力
     file: Option<File>,
@@ -234,7 +234,7 @@ pub struct Fmt<'a> {
 }
 
 impl<'a> Fmt<'a> {
-    pub fn new(opts: &'a Options, out: &'a mut Out) -> Self {
+    pub fn new(opts: &'a Options, out: &'a mut StickyOut) -> Self {
         Fmt {
             opts,
             prefix_length: opts.prefix.len() as i64,
@@ -274,7 +274,7 @@ impl<'a> Fmt<'a> {
 
     /// `name` (`-` は標準入力) を整形して出力する (GNU の `fmt`)。
     pub fn fmt_file(&mut self, name: &OsStr) -> Outcome {
-        let file = match open(name) {
+        let file = match fsh_common::open_input(name) {
             Ok(f) => f,
             Err(e) => return Outcome::Open(e),
         };
@@ -855,9 +855,9 @@ impl<'a> Fmt<'a> {
     #[inline]
     fn put_word(&mut self, w: usize) {
         let word = &self.word[w];
-        let len = word.length as usize;
+        let text = word.text as usize;
         self.out
-            .write_padded(&self.parabuf[word.text as usize..], len);
+            .write_range(&self.parabuf, text, text + word.length as usize);
         self.out_column += i64::from(word.length);
     }
 
@@ -874,30 +874,9 @@ impl<'a> Fmt<'a> {
             }
         }
         if self.out_column < space_target {
-            self.out.spaces((space_target - self.out_column) as usize);
+            self.out.spaces((space_target - self.out_column) as u64);
             self.out_column = space_target;
         }
-    }
-}
-
-/// `name` (`-` は標準入力) を開く。Windows ではディレクトリを開くとアクセス拒否になるため、
-/// Unix (開けるが読むと EISDIR) と同じく読み込みエラーになる入力 (`None`) にする。
-fn open(name: &OsStr) -> io::Result<Option<File>> {
-    let opened = if name == "-" {
-        fsh_common::stdin_file()
-    } else {
-        File::open(name)
-    };
-    match opened {
-        Ok(file) => Ok(Some(file)),
-        Err(e)
-            if cfg!(windows)
-                && e.kind() == io::ErrorKind::PermissionDenied
-                && fs::metadata(name).is_ok_and(|m| m.is_dir()) =>
-        {
-            Ok(None)
-        }
-        Err(e) => Err(e),
     }
 }
 

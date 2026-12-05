@@ -8,7 +8,7 @@
 //! GNU 9.4 の expand はマルチバイト文字を扱わず、ロケールによらず 1 バイトを 1 桁と数える。
 //! 空白 (`isblank`) も空白とタブだけ (UTF-8 ロケールでは 0x80 以上の 1 バイトは空白ではない)。
 
-use crate::input::{Filter, Stop};
+use fsh_common::filter::{Filter, Stop};
 use fsh_common::out::Out;
 use fsh_common::scan;
 use fsh_common::tabstops::TabStops;

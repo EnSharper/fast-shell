@@ -104,28 +104,19 @@ fn is_dash(name: &OsStr) -> bool {
 /// 入力を開く。Windows ではディレクトリを開くとアクセス拒否になるため、
 /// Unix (開けるが読むと EISDIR) と同じく読み込みエラーとして報告する。
 fn open_input(name: &OsStr, utf8: bool) -> Result<File, String> {
-    let opened = if is_dash(name) {
-        fsh_common::stdin_file()
-    } else {
-        File::open(name)
-    };
-    opened.map_err(|e| {
-        if cfg!(windows)
-            && e.kind() == io::ErrorKind::PermissionDenied
-            && std::fs::metadata(name).is_ok_and(|m| m.is_dir())
-        {
-            format!(
-                "error reading {}: Is a directory",
-                shell_quote_os(name, Style::Always, utf8)
-            )
-        } else {
-            format!(
-                "{}: {}",
-                shell_quote_os(name, Style::IfNeeded, utf8),
-                io_error_message(&e)
-            )
-        }
-    })
+    match fsh_common::open_input(name) {
+        Ok(Some(f)) => Ok(f),
+        Ok(None) => Err(format!(
+            "error reading {}: {}",
+            shell_quote_os(name, Style::Always, utf8),
+            io_error_message(&fsh_common::is_a_directory())
+        )),
+        Err(e) => Err(format!(
+            "{}: {}",
+            shell_quote_os(name, Style::IfNeeded, utf8),
+            io_error_message(&e)
+        )),
+    }
 }
 
 /// コマンド本体 (GNU の `check_file`)。

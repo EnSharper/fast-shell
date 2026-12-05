@@ -2,7 +2,6 @@
 
 mod args;
 mod comm;
-mod scan;
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -106,21 +105,15 @@ fn file_error(name: &OsStr, msg: &str, utf8: bool) -> String {
 /// 入力を開く。Windows ではディレクトリを開くとアクセス拒否になるため、
 /// Unix (開けるが読むと EISDIR) と同じ文面にする。
 fn open_input(name: &OsStr, utf8: bool) -> Result<File, String> {
-    let opened = if is_dash(name) {
-        fsh_common::stdin_file()
-    } else {
-        File::open(name)
-    };
-    opened.map_err(|e| {
-        if cfg!(windows)
-            && e.kind() == io::ErrorKind::PermissionDenied
-            && std::fs::metadata(name).is_ok_and(|m| m.is_dir())
-        {
-            file_error(name, "Is a directory", utf8)
-        } else {
-            file_error(name, &io_error_message(&e), utf8)
-        }
-    })
+    match fsh_common::open_input(name) {
+        Ok(Some(f)) => Ok(f),
+        Ok(None) => Err(file_error(
+            name,
+            &io_error_message(&fsh_common::is_a_directory()),
+            utf8,
+        )),
+        Err(e) => Err(file_error(name, &io_error_message(&e), utf8)),
+    }
 }
 
 fn is_interactive(file: &File) -> bool {

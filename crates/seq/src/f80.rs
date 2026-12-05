@@ -11,6 +11,8 @@
 
 use std::cmp::Ordering;
 
+use fsh_common::ctype::is_space;
+
 use crate::bignum::{self, BigUint};
 
 /// 最小の指数 (最小の非正規化数は `1 × 2^-16445`、最小の正規化数は `2^63 × 2^-16445`)。
@@ -318,11 +320,6 @@ pub fn xstrtold(s: &[u8]) -> Option<F80> {
     let r = strtold(s);
     let bad = r.len == 0 || r.len != s.len() || (!r.value.is_zero() && r.range_error);
     (!bad).then_some(r.value)
-}
-
-/// C ロケールの `isspace`。
-pub fn is_space(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
 }
 
 fn starts_with_ignore_case(s: &[u8], prefix: &[u8]) -> bool {

@@ -6,8 +6,6 @@ mod input;
 mod output;
 
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io;
 use std::process::ExitCode;
 
 use args::{ArgError, Command, Options};
@@ -126,22 +124,10 @@ fn run(opts: &Options, out: &mut Output, utf8: bool) -> Result<bool, Fatal> {
         } else {
             osstr::to_bytes(name)
         };
-        let opened = if is_stdin {
-            fsh_common::stdin_file()
-        } else {
-            File::open(name)
-        };
-        let mut input = match opened {
-            Ok(f) => Input::new(f),
-            // Windows ではディレクトリを開くとアクセス拒否になる。Unix (開けるが読むと EISDIR) と
-            // 同じ結果にする
-            Err(e)
-                if cfg!(windows)
-                    && e.kind() == io::ErrorKind::PermissionDenied
-                    && fs::metadata(name).is_ok_and(|m| m.is_dir()) =>
-            {
-                Input::directory()
-            }
+        let mut input = match fsh_common::open_input(name) {
+            Ok(Some(f)) => Input::new(f),
+            // Windows のディレクトリ。Unix (開けるが読むと EISDIR) と同じ結果にする
+            Ok(None) => Input::directory(),
             Err(e) => {
                 out.report_error(format!(
                     "cannot open {} for reading: {}",
