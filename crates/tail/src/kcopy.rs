@@ -13,7 +13,13 @@ use std::fs::File;
 
 /// [`copy`] の結果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "Linux 以外ではカーネル内コピーを使わず、Fallback しか返さない"
+    )
+)]
 pub enum Outcome {
     /// 上限まで、または入力の終わりまでコピーした。
     Done,

@@ -7,7 +7,13 @@ use std::time::SystemTime;
 
 /// ファイルの種類。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(
+    windows,
+    expect(
+        dead_code,
+        reason = "Windows ではソケット・ブロックデバイス・シンボリックリンクを判別しない"
+    )
+)]
 pub enum Kind {
     Regular,
     Directory,

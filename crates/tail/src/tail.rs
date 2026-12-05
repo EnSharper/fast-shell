@@ -235,18 +235,36 @@ fn tail_lines(
     Ok((ok, read_pos))
 }
 
+/// `block` 内の `delim` の位置を順に返す。
+///
+/// 区切りの数は `count_byte` (SIMD) で数え済みで、これは位置が決まる最後の 1 ブロックだけに使う。
+/// memchr クレートの `memchr_iter` / `memrchr_iter` と比べて速度に差が無かった
+/// (改行が密な入力ではこちらが速い) ため、依存を増やさずに標準のイテレータで探す。
+fn positions(block: &[u8], delim: u8) -> impl DoubleEndedIterator<Item = usize> + '_ {
+    block
+        .iter()
+        .enumerate()
+        .filter(move |&(_, &b)| b == delim)
+        .map(|(i, _)| i)
+}
+
 /// `block` の末尾から数えて `nth` 番目 (0 始まり) の `delim` の位置。
 fn nth_from_end(block: &[u8], delim: u8, nth: u64) -> Option<usize> {
-    memchr::memrchr_iter(delim, block).nth(usize::try_from(nth).ok()?)
+    positions(block, delim)
+        .rev()
+        .nth(usize::try_from(nth).ok()?)
 }
 
 /// `block` の先頭から数えて `nth` 番目 (0 始まり) の `delim` の位置。
 fn nth_from_start(block: &[u8], delim: u8, nth: u64) -> Option<usize> {
-    memchr::memchr_iter(delim, block).nth(usize::try_from(nth).ok()?)
+    positions(block, delim).nth(usize::try_from(nth).ok()?)
 }
 
 /// 通常ファイルの `start_pos..end_pos` の最後の `n` 行を出力する (GNU の `file_lines`)。
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "GNU の同名の関数に合わせた引数で、まとめると対応が追いにくくなる"
+)]
 fn file_lines(
     out: &mut Out,
     file: &mut File,
@@ -444,7 +462,6 @@ fn write_chunks(
 }
 
 /// パイプ等の最後の `n` 行を出力する (GNU の `pipe_lines`)。
-#[allow(clippy::too_many_arguments)]
 fn pipe_lines(
     out: &mut Out,
     file: &mut File,
@@ -542,7 +559,6 @@ fn start_bytes(
 }
 
 /// 先頭の `n` 行を読んで捨て、読み過ぎた分を出力する (GNU の `start_lines`)。
-#[allow(clippy::too_many_arguments)]
 fn start_lines(
     out: &mut Out,
     file: &mut File,

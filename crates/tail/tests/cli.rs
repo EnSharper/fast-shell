@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_tail");
@@ -381,6 +382,8 @@ struct Follower {
     child: Child,
     stdout: Arc<Mutex<Vec<u8>>>,
     stderr: Arc<Mutex<Vec<u8>>>,
+    /// 出力を集めるスレッド (パイプの終わりまで読むと終了する)。
+    readers: Vec<JoinHandle<()>>,
 }
 
 impl Follower {
@@ -394,7 +397,7 @@ impl Follower {
         let collect = |mut r: Box<dyn Read + Send>| {
             let buf = Arc::new(Mutex::new(Vec::new()));
             let b = Arc::clone(&buf);
-            std::thread::spawn(move || {
+            let handle = std::thread::spawn(move || {
                 let mut chunk = [0u8; 4096];
                 while let Ok(n) = r.read(&mut chunk) {
                     if n == 0 {
@@ -403,14 +406,15 @@ impl Follower {
                     b.lock().unwrap().extend_from_slice(&chunk[..n]);
                 }
             });
-            buf
+            (buf, handle)
         };
-        let stdout = collect(Box::new(child.stdout.take().unwrap()));
-        let stderr = collect(Box::new(child.stderr.take().unwrap()));
+        let (stdout, out_reader) = collect(Box::new(child.stdout.take().unwrap()));
+        let (stderr, err_reader) = collect(Box::new(child.stderr.take().unwrap()));
         Follower {
             child,
             stdout,
             stderr,
+            readers: vec![out_reader, err_reader],
         }
     }
 
@@ -449,8 +453,10 @@ impl Follower {
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        // 出力を集めるスレッドが読み終えるのを待つ
-        std::thread::sleep(Duration::from_millis(100));
+        // 出力を集めるスレッドがパイプの終わりまで読み終えるのを待つ
+        for reader in self.readers.drain(..) {
+            reader.join().unwrap();
+        }
         let out = self.stdout.lock().unwrap().clone();
         let err = String::from_utf8_lossy(&self.stderr.lock().unwrap()).into_owned();
         (out, err, status.code())

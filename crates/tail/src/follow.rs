@@ -272,7 +272,9 @@ pub fn recheck(out: &mut Out, f: &mut FileSpec, blocking: bool, fl: &Follow) -> 
     let was_tailable = f.tailable;
     let prev_errnum = f.errnum;
     let opened = open_input(f, !blocking);
-    f.tailable = !(fl.reopen && opened.is_err());
+    // Windows ではディレクトリを開けない。Unix (開けて種類で判定する) と同じ結果にする
+    let directory = matches!(&opened, Err(e) if is_directory_open_error(e, f));
+    f.tailable = !(fl.reopen && opened.is_err() && !directory);
 
     let mut ok = true;
     let mut new: Option<(File, Stat)> = None;
@@ -287,8 +289,14 @@ pub fn recheck(out: &mut Out, f: &mut FileSpec, blocking: bool, fl: &Follow) -> 
         );
         out.error(msg)?;
     } else {
-        match opened.and_then(|file| sys::fstat(&file).map(|st| (file, st))) {
-            Err(e) => {
+        let probed = if directory {
+            None
+        } else {
+            Some(opened.and_then(|file| sys::fstat(&file).map(|st| (file, st))))
+        };
+        match probed {
+            None => ok = untailable(out, f, was_tailable, prev_errnum, fl)?,
+            Some(Err(e)) => {
                 ok = false;
                 f.errnum = errno_of(&e);
                 if !f.tailable {
@@ -305,24 +313,9 @@ pub fn recheck(out: &mut Out, f: &mut FileSpec, blocking: bool, fl: &Follow) -> 
                     out.error(msg)?;
                 }
             }
-            Ok((file, st)) => {
+            Some(Ok((file, st))) => {
                 if !st.kind.is_tailable() {
-                    ok = false;
-                    f.errnum = -1;
-                    f.tailable = false;
-                    f.ignore = !(fl.reopen && fl.mode == FollowMode::Name);
-                    if was_tailable || prev_errnum != f.errnum {
-                        let msg = format!(
-                            "{} has been replaced with an untailable file{}",
-                            out.quoteaf(&f.pretty),
-                            if f.ignore {
-                                "; giving up on this name"
-                            } else {
-                                ""
-                            }
-                        );
-                        out.error(msg)?;
-                    }
+                    ok = untailable(out, f, was_tailable, prev_errnum, fl)?;
                 } else {
                     f.remote = fremote(out, &file, &f.pretty)?;
                     if f.remote && !fl.disable_inotify {
@@ -379,6 +372,33 @@ pub fn recheck(out: &mut Out, f: &mut FileSpec, blocking: bool, fl: &Follow) -> 
         }
     }
     Ok(())
+}
+
+/// `recheck` で名前が tail で扱えない種類 (ディレクトリ等) に置き換わっていた場合。
+/// 常に `Ok(false)` (正常に開けなかった) を返す。
+fn untailable(
+    out: &mut Out,
+    f: &mut FileSpec,
+    was_tailable: bool,
+    prev_errnum: i32,
+    fl: &Follow,
+) -> Result<bool, Fatal> {
+    f.errnum = -1;
+    f.tailable = false;
+    f.ignore = !(fl.reopen && fl.mode == FollowMode::Name);
+    if was_tailable || prev_errnum != f.errnum {
+        let msg = format!(
+            "{} has been replaced with an untailable file{}",
+            out.quoteaf(&f.pretty),
+            if f.ignore {
+                "; giving up on this name"
+            } else {
+                ""
+            }
+        );
+        out.error(msg)?;
+    }
+    Ok(false)
 }
 
 /// 調べ続ける入力が残っているか (GNU の `any_live_files`)。
