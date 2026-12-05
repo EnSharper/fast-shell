@@ -189,55 +189,6 @@ const LONG_OPTS: [LongOpt<Opt>; 15] = [
 /// `PID_T_MAX`。
 const PID_T_MAX: u64 = i32::MAX as u64;
 
-/// 環境変数 `_POSIX2_VERSION` から POSIX のバージョンを得る (gnulib の `posix2_version`)。
-///
-/// 未設定・空・数値として不正なら glibc の既定値 200809 にする。
-pub fn posix2_version_from(value: Option<&[u8]>) -> i32 {
-    const DEFAULT: i64 = 200809;
-    let mut v = DEFAULT;
-    if let Some(s) = value.filter(|s| !s.is_empty()) {
-        if let Some(i) = strtol_whole(s) {
-            v = i;
-        }
-    }
-    v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
-}
-
-/// `strtol (s, &e, 10)` で `*e == '\0'` となる場合の値 (あふれは飽和させる)。
-fn strtol_whole(s: &[u8]) -> Option<i64> {
-    let mut i = 0;
-    while i < s.len() && matches!(s[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
-        i += 1;
-    }
-    let negative = match s.get(i) {
-        Some(b'-') => {
-            i += 1;
-            true
-        }
-        Some(b'+') => {
-            i += 1;
-            false
-        }
-        _ => false,
-    };
-    let digits = &s[i..];
-    if digits.is_empty() {
-        // 変換できない場合 e は先頭を指すので、空文字列でなければ不正
-        return None;
-    }
-    let mut v: i64 = 0;
-    for &c in digits {
-        if !c.is_ascii_digit() {
-            return None;
-        }
-        let d = i64::from(c - b'0');
-        v = v
-            .saturating_mul(10)
-            .saturating_add(if negative { -d } else { d });
-    }
-    Some(v)
-}
-
 /// 旧形式の解析結果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Obsolete {
@@ -342,7 +293,7 @@ fn parse_obsolete(
 /// 引数 (プログラム名を除く) を解析する。
 ///
 /// - `posixly_correct`: 環境変数 `POSIXLY_CORRECT` が設定されているか。
-/// - `posix_ver`: [`posix2_version_from`] の値 (旧形式の解釈に影響する)。
+/// - `posix_ver`: [`fsh_common::posixver::posix2_version`] の値 (旧形式の解釈に影響する)。
 /// - `utf8`: エラーメッセージの引用符の種類。
 pub fn parse(
     args: Vec<OsString>,
@@ -710,20 +661,6 @@ mod tests {
             run_with(&["-c"], false, 200809),
             Err(ParseError::Usage(_))
         ));
-    }
-
-    #[test]
-    fn posix2_version_env() {
-        assert_eq!(posix2_version_from(None), 200809);
-        assert_eq!(posix2_version_from(Some(b"")), 200809);
-        assert_eq!(posix2_version_from(Some(b"199209")), 199209);
-        assert_eq!(posix2_version_from(Some(b" 200112")), 200112);
-        assert_eq!(posix2_version_from(Some(b"2001x")), 200809);
-        assert_eq!(posix2_version_from(Some(b"-5")), -5);
-        assert_eq!(
-            posix2_version_from(Some(b"99999999999999999999999")),
-            i32::MAX
-        );
     }
 
     #[test]
