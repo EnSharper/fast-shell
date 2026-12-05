@@ -14,7 +14,7 @@ use args::{Command, Options, ParseError};
 use fsh_common::out::Out;
 use fsh_common::quote::{shell_quote, Style};
 use fsh_common::{io_error_message, locale, osstr};
-use input::Lines;
+use input::{Lines, ReadError};
 use perm::{prefetch, randperm, Idx, PermError};
 use rng::{FileRng, OsRng, Rand, RandError};
 
@@ -201,8 +201,10 @@ fn run(opts: Options, utf8: bool) -> Result<(), Fatal> {
             || head == usize::MAX
             || input::size_hint(file.as_ref()) <= RESERVOIR_MIN_INPUT
         {
-            let lines = Lines::read(file, opts.eol)
-                .map_err(|e| Fatal::Msg(format!("read error: {}", io_error_message(&e))))?;
+            let lines = Lines::read(file, opts.eol).map_err(|e| match e {
+                ReadError::Io(e) => Fatal::Msg(format!("read error: {}", io_error_message(&e))),
+                ReadError::NoMemory => Fatal::Msg("memory exhausted".into()),
+            })?;
             let n = lines.len();
             (Input::Lines(lines), n)
         } else {

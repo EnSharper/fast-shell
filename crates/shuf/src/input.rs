@@ -16,23 +16,19 @@ pub struct Lines {
 }
 
 impl Lines {
-    /// `data` を `eol` で行に分ける。
+    /// `data` (空か、`eol` で終わる) を `eol` で行に分ける。
     ///
     /// # Errors
     ///
-    /// メモリを確保できなかった場合 ([`io::ErrorKind::OutOfMemory`])。
-    fn new(mut data: Vec<u8>, eol: u8) -> io::Result<Self> {
-        if data.last().is_some_and(|&b| b != eol) {
-            data.try_reserve(1).map_err(|_| no_memory())?;
-            data.push(eol);
-        }
+    /// 行の位置の配列を確保できなかった場合 ([`ReadError::NoMemory`])。
+    fn new(data: Vec<u8>, eol: u8) -> Result<Self, ReadError> {
         let n_lines = fsh_common::bytes::count_byte(&data, eol);
         let mut starts = Vec::new();
         usize::try_from(n_lines)
             .ok()
             .and_then(|n| n.checked_add(1))
             .and_then(|n| starts.try_reserve_exact(n).ok())
-            .ok_or_else(no_memory)?;
+            .ok_or(ReadError::NoMemory)?;
         advise_huge_pages(starts.spare_capacity_mut());
         starts.push(0);
         starts.extend(memchr::memchr_iter(eol, &data).map(|p| p + 1));
@@ -56,9 +52,14 @@ impl Lines {
     }
 
     /// `file` (`None` は Windows のディレクトリ) の残りをすべて読む。
-    pub fn read(file: Option<File>, eol: u8) -> io::Result<Self> {
+    ///
+    /// # Errors
+    ///
+    /// 読み込み (読み込み用のバッファの確保を含む) に失敗した場合は [`ReadError::Io`]、
+    /// 読めた後に行の位置の配列を確保できなかった場合は [`ReadError::NoMemory`]。
+    pub fn read(file: Option<File>, eol: u8) -> Result<Self, ReadError> {
         let Some(mut file) = file else {
-            return Err(fsh_common::is_a_directory());
+            return Err(ReadError::Io(fsh_common::is_a_directory()));
         };
         let mut data = Vec::new();
         let hint = size_hint(Some(&file));
@@ -67,13 +68,23 @@ impl Lines {
                 .ok()
                 .and_then(|n| n.checked_add(1))
                 .and_then(|n| data.try_reserve_exact(n).ok())
-                .ok_or_else(no_memory)?;
+                .ok_or_else(no_memory)
+                .map_err(ReadError::Io)?;
             advise_huge_pages(data.spare_capacity_mut());
         }
         match file.read_to_end(&mut data) {
             Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::OutOfMemory => return Err(no_memory()),
-            Err(e) => return Err(e),
+            Err(e) if e.kind() == io::ErrorKind::OutOfMemory => {
+                return Err(ReadError::Io(no_memory()))
+            }
+            Err(e) => return Err(ReadError::Io(e)),
+        }
+        // GNU の fread_file は末尾に 1 バイトの余裕を確保するので、区切りを補う分の確保の
+        // 失敗は読み込みの失敗として扱う
+        if data.last().is_some_and(|&b| b != eol) {
+            data.try_reserve(1)
+                .map_err(|_| ReadError::Io(no_memory()))?;
+            data.push(eol);
         }
         Lines::new(data, eol)
     }
@@ -119,6 +130,20 @@ pub fn advise_huge_pages<T>(region: &mut [T]) {
     }
     #[cfg(not(target_os = "linux"))]
     let _ = region;
+}
+
+/// [`Lines::read`] のエラー。
+#[derive(Debug)]
+pub enum ReadError {
+    /// 読み込みの失敗 (GNU の `read error: ...`)。
+    Io(io::Error),
+    /// 行の位置の配列を確保できなかった (GNU の `xnmalloc` の失敗: `memory exhausted`)。
+    NoMemory,
+}
+
+/// [`Arena`] 等で確保できなかったときのエラー (GNU の `xalloc_die`)。
+fn memory_exhausted() -> RandError {
+    RandError("memory exhausted".into())
 }
 
 /// メモリを確保できなかったときのエラー (GNU の `fread_file` が `ENOMEM` で失敗したときの
@@ -193,7 +218,7 @@ pub fn reservoir<R: Rand>(
             if len == buf.len() {
                 // GNU は行のバッファを確保できなければ xalloc_die で終了する
                 buf.try_reserve_exact(buf.len())
-                    .map_err(|_| RandError("memory exhausted".into()))?;
+                    .map_err(|_| memory_exhausted())?;
                 buf.resize(buf.len() * 2, 0);
             }
             match file.read(&mut buf[len..]) {
@@ -233,10 +258,12 @@ pub fn reservoir<R: Rand>(
             }
             j as usize
         };
-        slots.put(target, &buf[line], (!has_eol).then_some(eol));
+        slots.put(target, &buf[line], (!has_eol).then_some(eol))?;
         n += 1;
     }
-    Ok(slots.into_lines())
+    // 読み込み用のバッファを先に解放してから詰め直す
+    drop(buf);
+    slots.into_lines()
 }
 
 /// reservoir の行の置き場所。行は `data` の末尾に追記し、置き換えられた行の分は
@@ -258,8 +285,15 @@ impl Arena {
 
     /// `index` の行を `line` (と `extra` の 1 バイト) にする。`index` が `usize::MAX` なら
     /// 新しい行として加える。
-    fn put(&mut self, index: usize, line: &[u8], extra: Option<u8>) {
+    ///
+    /// # Errors
+    ///
+    /// メモリを確保できなかった場合 (`memory exhausted`)。
+    fn put(&mut self, index: usize, line: &[u8], extra: Option<u8>) -> Result<(), RandError> {
         let start = self.data.len();
+        self.data
+            .try_reserve(line.len() + 1)
+            .map_err(|_| memory_exhausted())?;
         self.data.extend_from_slice(line);
         if let Some(b) = extra {
             self.data.push(b);
@@ -267,37 +301,49 @@ impl Arena {
         let range = (start, self.data.len());
         self.live += range.1 - range.0;
         if index == usize::MAX {
+            self.slots.try_reserve(1).map_err(|_| memory_exhausted())?;
             self.slots.push(range);
         } else {
             let old = std::mem::replace(&mut self.slots[index], range);
             self.live -= old.1 - old.0;
             if self.data.len() > (1 << 20) && self.data.len() / 2 > self.live {
-                self.compact();
+                // 詰めた後も追記するので、使っている分の 2 倍を確保する
+                self.compact(self.live.saturating_mul(2))?;
             }
         }
+        Ok(())
     }
 
-    /// 置き換えられた行の分を詰める。
-    fn compact(&mut self) {
-        let mut data = Vec::with_capacity(self.live * 2);
+    /// 置き換えられた行の分を、`capacity` バイトの新しい領域に詰める。
+    fn compact(&mut self, capacity: usize) -> Result<(), RandError> {
+        let mut data = Vec::new();
+        data.try_reserve_exact(capacity.max(self.live))
+            .map_err(|_| memory_exhausted())?;
         for r in &mut self.slots {
             let start = data.len();
             data.extend_from_slice(&self.data[r.0..r.1]);
             *r = (start, data.len());
         }
         self.data = data;
+        Ok(())
     }
 
     /// 行の位置の順に並べた [`Lines`] にする。
-    fn into_lines(mut self) -> Lines {
-        self.compact();
-        let mut starts = Vec::with_capacity(self.slots.len() + 1);
+    fn into_lines(mut self) -> Result<Lines, RandError> {
+        // 置き換えが無ければ、行は追加した順に隙間なく並んでいるので詰め直さない
+        if self.data.len() != self.live {
+            self.compact(self.live)?;
+        }
+        let mut starts = Vec::new();
+        starts
+            .try_reserve_exact(self.slots.len() + 1)
+            .map_err(|_| memory_exhausted())?;
         starts.push(0);
         starts.extend(self.slots.iter().map(|r| r.1));
-        Lines {
+        Ok(Lines {
             data: self.data,
             starts,
-        }
+        })
     }
 }
 
@@ -307,7 +353,7 @@ mod tests {
 
     #[test]
     fn split_lines() {
-        let l = Lines::new(b"a\nbb\nc".to_vec(), b'\n').unwrap();
+        let l = Lines::new(b"a\nbb\nc\n".to_vec(), b'\n').unwrap();
         assert_eq!(l.len(), 3);
         assert_eq!(l.data(), b"a\nbb\nc\n");
         assert_eq!(l.starts(), [0, 2, 5, 7]);
