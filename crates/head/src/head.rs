@@ -552,9 +552,14 @@ fn find_nth(hay: &[u8], byte: u8, n: u64) -> Result<usize, u64> {
     for (i, block) in hay.chunks(COUNT_BLOCK).enumerate() {
         let count = bytes::count_byte(block, byte);
         if count >= left {
-            let pos = memchr::memchr_iter(byte, block)
+            // ブロック (4 KiB) 内だけの走査なので単純なループで十分
+            let pos = block
+                .iter()
+                .enumerate()
+                .filter(|&(_, &b)| b == byte)
                 .nth((left - 1) as usize)
-                .expect("数えた個数の範囲内");
+                .expect("数えた個数の範囲内")
+                .0;
             return Ok(i * COUNT_BLOCK + pos);
         }
         left -= count;
@@ -572,9 +577,14 @@ fn rfind_nth(hay: &[u8], byte: u8, skip: u64) -> Result<usize, u64> {
         let block = &hay[start..end];
         let count = bytes::count_byte(block, byte);
         if count > left {
-            let pos = memchr::memrchr_iter(byte, block)
+            let pos = block
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|&(_, &b)| b == byte)
                 .nth(left as usize)
-                .expect("数えた個数の範囲内");
+                .expect("数えた個数の範囲内")
+                .0;
             return Ok(start + pos);
         }
         left -= count;

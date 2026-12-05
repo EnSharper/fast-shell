@@ -39,7 +39,9 @@ pub fn copy(input: &File, output: &File) -> Outcome {
 /// 入力から読み進めるのは転送した分だけなので、パイプから読む場合も
 /// `limit` を超えて消費することはない。
 ///
-/// - [`Outcome::Done`] … `limit` バイトを転送したか、入力の終わりに達した。
+/// - [`Outcome::Done`] … `limit` バイトを転送したか、入力の終わりに達した。ただし最初の
+///   呼び出しで 0 バイトだった場合は、空のファイルとは限らない (procfs 等) ため、確認のため
+///   `Fallback` を返す。
 /// - [`Outcome::Fallback`] … カーネル内でコピーできない。転送済みの分を除いた残り
 ///   (`limit - 転送したバイト数`) を read/write で処理すること。
 /// - [`Outcome::BrokenPipe`] … 出力先のパイプの読み手が終了した。

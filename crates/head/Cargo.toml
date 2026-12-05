@@ -14,4 +14,3 @@ workspace = true
 
 [dependencies]
 fsh-common = { path = "../fsh-common" }
-memchr = "2"
