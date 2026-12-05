@@ -56,6 +56,12 @@ fn tac_locale(args: &[&str], stdin: &[u8], locale: &str) -> Vec<u8> {
     out.stdout
 }
 
+/// 存在しないファイルのエラーの文言 (OS による)。
+fn not_found() -> String {
+    // ENOENT (Unix) と ERROR_FILE_NOT_FOUND (Windows) はどちらも 2
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2))
+}
+
 fn stderr_of(out: &Output) -> String {
     String::from_utf8(out.stderr.clone()).unwrap()
 }
@@ -138,7 +144,9 @@ fn regex_multibyte() {
 
 #[test]
 fn regex_errors() {
-    let cases: [(&[&str], &str); 7] = [
+    let cases: [(&[&str], &str); 9] = [
+        (&["-r", "-s", "["], "tac: Invalid regular expression\n"),
+        (&["-r", "-s", "a[^"], "tac: Invalid regular expression\n"),
         (&["-r", "-s", ""], "tac: separator cannot be empty\n"),
         (&["-r", "-s", "\\("], "tac: Unmatched ( or \\(\n"),
         (&["-r", "-s", "a\\)"], "tac: Unmatched ) or \\)\n"),
@@ -171,7 +179,10 @@ fn files_and_errors() {
     assert_eq!(out.stdout, b"x\nzy\n");
     assert_eq!(
         stderr_of(&out),
-        "tac: failed to open 'nonexist' for reading: No such file or directory\n"
+        format!(
+            "tac: failed to open 'nonexist' for reading: {}\n",
+            not_found()
+        )
     );
     assert_eq!(out.status.code(), Some(1));
 }
@@ -205,7 +216,7 @@ fn posixly_correct() {
     assert_eq!(out.stdout, b"b\na\n");
     assert_eq!(
         stderr_of(&out),
-        "tac: failed to open '-b' for reading: No such file or directory\n"
+        format!("tac: failed to open '-b' for reading: {}\n", not_found())
     );
 }
 

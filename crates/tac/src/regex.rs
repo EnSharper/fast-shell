@@ -22,11 +22,13 @@
 //! - 文字単位: 範囲・否定・非 ASCII を含む角括弧式、`\w` 等、単語のアンカーを含む場合。
 //!   開始位置は文字の先頭だけで、`.` や角括弧式は 1 文字に一致し、不正なバイトには一致しない。
 
+use std::collections::HashSet;
 use std::fmt;
 
 /// パターンのエラー (glibc の `re_compile_pattern` の文言)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
+    BadPat,
     Collate,
     Escape,
     Subreg,
@@ -39,6 +41,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Error::BadPat => "Invalid regular expression",
             Error::Collate => "Invalid collation character",
             Error::Escape => "Trailing backslash",
             Error::Subreg => "Invalid back reference",
@@ -98,10 +101,6 @@ impl ByteSet {
         for a in &mut self.0 {
             *a = !*a;
         }
-    }
-
-    fn len(&self) -> u32 {
-        self.0.iter().map(|w| w.count_ones()).sum()
     }
 }
 
@@ -209,6 +208,8 @@ enum Inst {
     Mark(usize),
     /// 繰り返しの本体が空でなかったことを確認する。
     Check(usize),
+    /// 繰り返しを抜けたので、記録した位置を消す (状態の数を減らす)。
+    Unmark(usize),
     Match,
 }
 
@@ -232,9 +233,11 @@ pub struct Regex {
     prog: Vec<Inst>,
     mode: Mode,
     has_backref: bool,
+    /// 後方参照されるグループのビット集合。
+    referenced: u32,
     n_marks: usize,
     /// 一致の先頭になりうるバイト (glibc の fastmap)。
-    first: ByteSet,
+    prefilter: Prefilter,
     /// 空文字列に一致しうるか (すべての位置が候補になる)。
     can_be_empty: bool,
     pike: std::cell::RefCell<Pike>,
@@ -251,6 +254,7 @@ impl Regex {
             completed: 0,
             needs_chars: false,
             has_backref: false,
+            referenced: 0,
         };
         let node = parser.parse_reg_exp(0)?;
         if parser.pos < pattern.len() {
@@ -281,8 +285,9 @@ impl Regex {
             prog: c.prog,
             mode,
             has_backref: parser.has_backref,
+            referenced: parser.referenced,
             n_marks: c.n_marks,
-            first,
+            prefilter: Prefilter::new(&first),
             can_be_empty,
             pike: std::cell::RefCell::new(Pike::new(n)),
         })
@@ -310,18 +315,11 @@ impl Regex {
     /// `s` 以下で先頭のバイトが一致しうる最大の位置。
     fn prev_candidate(&self, hay: &[u8], s: usize) -> Option<usize> {
         let window = &hay[..=s];
-        let f = &self.first;
-        match f.len() {
-            1 => {
-                let b = (0..=255u8).find(|&b| f.contains(b))?;
-                memchr::memrchr(b, window)
-            }
-            2 => {
-                let mut it = (0..=255u8).filter(|&b| f.contains(b));
-                let (a, b) = (it.next()?, it.next()?);
-                memchr::memrchr2(a, b, window)
-            }
-            _ => window.iter().rposition(|&b| f.contains(b)),
+        match &self.prefilter {
+            Prefilter::One(a) => memchr::memrchr(*a, window),
+            Prefilter::Two(a, b) => memchr::memrchr2(*a, *b, window),
+            Prefilter::Three(a, b, c) => memchr::memrchr3(*a, *b, *c, window),
+            Prefilter::Table(t) => window.iter().rposition(|&b| t[usize::from(b)]),
         }
     }
 
@@ -396,22 +394,27 @@ impl Regex {
     }
 
     /// 後方参照を含む場合の照合 (すべての経路を調べて最長の終端を求める)。
+    ///
+    /// 同じ状態 (命令・位置・後方参照されるグループの位置・繰り返しの開始位置) から
+    /// 到達できる終端は同じなので、一度調べた状態は記録しておき、たどり直さない
+    /// (`\(a*\)*b\1` のように分け方が指数個ある繰り返しでも多項式時間で終わる)。
     fn backtrack(&self, hay: &[u8], s: usize) -> Option<usize> {
+        const UNSET: usize = usize::MAX;
+        /// 状態。`slots` は後方参照されるグループの位置と繰り返しの開始位置。
         struct Thread {
             pc: usize,
             pos: usize,
-            caps: [usize; 2 * (MAX_REF_GROUPS + 1)],
-            marks: Vec<usize>,
+            slots: Vec<usize>,
         }
-        const UNSET: usize = usize::MAX;
+        let n_caps = 2 * (MAX_REF_GROUPS + 1);
+        let mut seen: HashSet<(usize, usize, Vec<usize>)> = HashSet::new();
         let mut stack = vec![Thread {
             pc: 0,
             pos: s,
-            caps: [UNSET; 2 * (MAX_REF_GROUPS + 1)],
-            marks: vec![UNSET; self.n_marks],
+            slots: vec![UNSET; n_caps + self.n_marks],
         }];
         let mut best: Option<usize> = None;
-        while let Some(mut t) = stack.pop() {
+        'threads: while let Some(mut t) = stack.pop() {
             loop {
                 match &self.prog[t.pc] {
                     Inst::Match => {
@@ -420,26 +423,33 @@ impl Regex {
                     }
                     Inst::Jmp(x) => t.pc = *x,
                     Inst::Split(x, y) => {
+                        if !seen.insert((t.pc, t.pos, t.slots.clone())) {
+                            break;
+                        }
                         stack.push(Thread {
                             pc: *y,
                             pos: t.pos,
-                            caps: t.caps,
-                            marks: t.marks.clone(),
+                            slots: t.slots.clone(),
                         });
                         t.pc = *x;
                     }
                     Inst::Save(slot) => {
-                        if let Some(c) = t.caps.get_mut(*slot) {
-                            *c = t.pos;
+                        // 後方参照されないグループの位置は結果に影響しないので記録しない
+                        if *slot < n_caps && self.referenced & (1 << (slot / 2)) != 0 {
+                            t.slots[*slot] = t.pos;
                         }
                         t.pc += 1;
                     }
                     Inst::Mark(k) => {
-                        t.marks[*k] = t.pos;
+                        t.slots[n_caps + k] = t.pos;
+                        t.pc += 1;
+                    }
+                    Inst::Unmark(k) => {
+                        t.slots[n_caps + k] = UNSET;
                         t.pc += 1;
                     }
                     Inst::Check(k) => {
-                        if t.marks[*k] == t.pos {
+                        if t.slots[n_caps + k] == t.pos {
                             break;
                         }
                         t.pc += 1;
@@ -451,7 +461,7 @@ impl Regex {
                         t.pc += 1;
                     }
                     Inst::Backref(g) => {
-                        let (a, b) = (t.caps[2 * g], t.caps[2 * g + 1]);
+                        let (a, b) = (t.slots[2 * g], t.slots[2 * g + 1]);
                         if a == UNSET || b == UNSET {
                             break;
                         }
@@ -472,10 +482,37 @@ impl Regex {
                 }
             }
             if best == Some(hay.len()) {
-                break;
+                break 'threads;
             }
         }
         best
+    }
+}
+
+/// 開始位置の候補を探す方法 (fastmap の要素はコンパイル時に求めておく)。
+#[derive(Debug)]
+enum Prefilter {
+    One(u8),
+    Two(u8, u8),
+    Three(u8, u8, u8),
+    Table(Box<[bool; 256]>),
+}
+
+impl Prefilter {
+    fn new(set: &ByteSet) -> Self {
+        let bytes: Vec<u8> = (0..=255u8).filter(|&b| set.contains(b)).collect();
+        match bytes[..] {
+            [a] => Prefilter::One(a),
+            [a, b] => Prefilter::Two(a, b),
+            [a, b, c] => Prefilter::Three(a, b, c),
+            _ => {
+                let mut t = Box::new([false; 256]);
+                for b in bytes {
+                    t[usize::from(b)] = true;
+                }
+                Prefilter::Table(t)
+            }
+        }
     }
 }
 
@@ -505,7 +542,9 @@ impl Pike {
         self.add(re, hay, s % LOOKAHEAD, 0, s, &mut best);
         let mut pos = s;
         let mut idle = 0;
-        while pos <= hay.len() && idle < LOOKAHEAD {
+        // 1 バイト = 1 文字なら、スレッドが無くなった時点で終わる
+        let max_idle = if re.mode == Mode::Bytes { 1 } else { LOOKAHEAD };
+        while pos <= hay.len() && idle < max_idle {
             let slot = pos % LOOKAHEAD;
             if self.sets[slot].is_empty() {
                 idle += 1;
@@ -547,7 +586,9 @@ impl Pike {
                     self.stack.push(*y);
                     self.stack.push(*x);
                 }
-                Inst::Save(_) | Inst::Mark(_) | Inst::Check(_) => self.stack.push(pc + 1),
+                Inst::Save(_) | Inst::Mark(_) | Inst::Check(_) | Inst::Unmark(_) => {
+                    self.stack.push(pc + 1)
+                }
                 Inst::Look(l) if re.look(*l, hay, pos) => self.stack.push(pc + 1),
                 _ => {}
             }
@@ -761,6 +802,7 @@ impl Compiler {
         self.prog.push(Inst::Check(mark));
         self.prog.push(Inst::Jmp(split));
         let end = self.prog.len();
+        self.prog.push(Inst::Unmark(mark));
         self.prog[split] = Inst::Split(split + 1, end);
     }
 }
@@ -797,7 +839,9 @@ fn first_bytes(prog: &[Inst], mode: Mode) -> (ByteSet, bool) {
                 stack.push(*x);
                 stack.push(*y);
             }
-            Inst::Save(_) | Inst::Mark(_) | Inst::Check(_) | Inst::Look(_) => stack.push(pc + 1),
+            Inst::Save(_) | Inst::Mark(_) | Inst::Check(_) | Inst::Unmark(_) | Inst::Look(_) => {
+                stack.push(pc + 1)
+            }
         }
     }
     (set, false)
@@ -836,6 +880,7 @@ struct ParserState<'a> {
     /// UTF-8 で文字単位の方式が必要か。
     needs_chars: bool,
     has_backref: bool,
+    referenced: u32,
 }
 
 impl ParserState<'_> {
@@ -982,6 +1027,7 @@ impl ParserState<'_> {
                     return Err(Error::Subreg);
                 }
                 self.has_backref = true;
+                self.referenced |= 1 << idx;
                 Node::Backref(idx)
             }
             Token::Anchor(look) => {
@@ -1087,8 +1133,9 @@ impl ParserState<'_> {
             negate = true;
             self.pos += 1;
         }
+        // glibc: `[` (`[^`) の直後がパターンの終わりなら REG_BADPAT
         if self.pos >= self.pat.len() {
-            return Err(Error::Brack);
+            return Err(Error::BadPat);
         }
         let mut bytes = ByteSet::default();
         // 非 ASCII の文字・範囲 (UTF-8)
@@ -1140,10 +1187,9 @@ impl ParserState<'_> {
                 }
                 None => match start {
                     Elem::Byte(b) | Elem::Equiv(b) => {
-                        if self.utf8 && b >= 0x80 {
-                            // 不正なバイト (文字単位の方式ではどの入力にも一致しない)
-                            self.needs_chars = true;
-                        } else {
+                        // UTF-8 では 0x80 以上の 1 バイトの要素は捨てる (glibc の
+                        // `bitset_mask (sbcset, dfa->sb_char)`。バイト単位の方式のまま)
+                        if !(self.utf8 && b >= 0x80) {
                             bytes.insert(b);
                         }
                     }
@@ -1303,6 +1349,16 @@ mod tests {
         assert_eq!(search("x\\(a*\\)b\\1", b"xaabaa", false), Some((0, 6)));
         assert_eq!(err("\\1"), Error::Subreg);
         assert_eq!(err("\\(\\1\\)"), Error::Subreg);
+        // 分け方が指数個ある繰り返しでも短時間で終わる (以前は事実上止まっていた)
+        let start = std::time::Instant::now();
+        let a30 = [b'a'; 30];
+        assert_eq!(search("\\(a*\\)*b\\1", &a30, false), None);
+        assert_eq!(search("\\(\\(a*\\)*\\)*\\1x", &a30, false), None);
+        assert_eq!(
+            search("\\(a*\\)*\\(a*\\)*\\(a*\\)*b\\1", &a30[..16], false),
+            None
+        );
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
         assert_eq!(err("\\(a\\)\\|\\1"), Error::Subreg);
         assert!(Regex::new(b"\\(a\\)\\|b\\1", false).is_err());
         assert!(Regex::new(b"\\(\\(a\\)\\|b\\)\\2", false).is_ok());
@@ -1322,6 +1378,9 @@ mod tests {
         assert_eq!(err("[]"), Error::Brack);
         assert_eq!(err("[^]"), Error::Brack);
         assert_eq!(err("[a"), Error::Brack);
+        assert_eq!(err("["), Error::BadPat);
+        assert_eq!(err("[^"), Error::BadPat);
+        assert_eq!(err("a["), Error::BadPat);
     }
 
     #[test]
@@ -1342,5 +1401,8 @@ mod tests {
         assert_eq!(search("\\w", hay, true), Some((3, 5)));
         assert_eq!(search("[^a]", b"b\xff", true), Some((0, 1)));
         assert_eq!(search("\\w", b"\xc3\xa9", false), None);
+        // 角括弧式の中の不正なバイトは捨て、バイト単位の方式のまま (文字の途中も開始位置になる)
+        let re = Regex::new(b"[\xff]*", true).unwrap();
+        assert_eq!(re.search_backward("aé".as_bytes()), Some((2, 2)));
     }
 }
