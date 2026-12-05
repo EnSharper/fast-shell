@@ -73,7 +73,25 @@ impl F80 {
     };
 
     pub fn from_u64(v: u64) -> F80 {
-        round(false, u128::from(v), 0, false).0
+        F80::from_magnitude(false, v)
+    }
+
+    /// `±v` (常に正確)。
+    fn from_magnitude(neg: bool, v: u64) -> F80 {
+        if v == 0 {
+            return F80 {
+                neg,
+                kind: Kind::Zero,
+            };
+        }
+        let lz = v.leading_zeros();
+        F80 {
+            neg,
+            kind: Kind::Finite {
+                mant: v << lz,
+                exp: -(lz as i32),
+            },
+        }
     }
 
     pub fn is_nan(self) -> bool {
@@ -159,7 +177,8 @@ impl F80 {
 
     /// 符号付き整数からの変換 (C の `(long double) i`。常に正確)。
     pub fn from_i64(v: i64) -> F80 {
-        round(v < 0, u128::from(v.unsigned_abs()), 0, false).0
+        // C の整数 0 は +0
+        F80::from_magnitude(v < 0, v.unsigned_abs())
     }
 
     /// 符号を反転する (C の `-x`)。
@@ -230,6 +249,11 @@ impl F80 {
                 kind: Kind::Zero,
             },
             (Kind::Finite { mant: ma, exp: ea }, Kind::Finite { mant: mb, exp: eb }) => {
+                // 2 のべき乗で割る場合は指数をずらすだけ (丸めは非正規化数の場合だけ起きる)
+                if mb.is_power_of_two() {
+                    let e = i64::from(ea) - i64::from(eb) - i64::from(mb.trailing_zeros());
+                    return round(neg, u128::from(ma), e, false).0;
+                }
                 // 仮数を正規化してから 128 ビットの商を 2 段階で求める
                 let la = ma.leading_zeros();
                 let lb = mb.leading_zeros();
@@ -238,15 +262,42 @@ impl F80 {
                 let num = u128::from(ma) << 64;
                 let den = u128::from(mb);
                 let q1 = num / den;
-                let r1 = num % den;
-                let num2 = r1 << 64;
-                let q2 = num2 / den;
-                let r2 = num2 % den;
-                let m = (q1 << 62) | (q2 >> 2);
-                let sticky = q2 & 3 != 0 || r2 != 0;
-                let e = i64::from(ea) - i64::from(la) - (i64::from(eb) - i64::from(lb)) - 126;
+                let r1 = num - q1 * den;
+                // 残りの 2 ビットと、割り切れないかどうか (r1 < den < 2^64 なので小さな割り算)
+                let mut num2 = r1 << 2;
+                let mut q2 = 0;
+                while num2 >= den {
+                    num2 -= den;
+                    q2 += 1;
+                }
+                let sticky = num2 != 0;
+                let m = (q1 << 2) | q2;
+                let e = i64::from(ea) - i64::from(la) - (i64::from(eb) - i64::from(lb)) - 66;
                 round(neg, m, e, sticky).0
             }
+        }
+    }
+
+    /// 近似値 (高速化の判定にだけ使う)。
+    pub fn to_f64_approx(self) -> f64 {
+        let m = match self.kind {
+            Kind::Zero => 0.0,
+            Kind::Finite { mant, exp } => {
+                // 最上位ビットが 2^(exp + 63) の正規化数は、ビット列を直接組み立てる
+                let top = i64::from(exp) + 63;
+                if mant >> 63 == 1 && (-1000..1000).contains(&top) {
+                    f64::from_bits((((top + 1023) as u64) << 52) | ((mant << 1) >> 12))
+                } else {
+                    (mant as f64) * 2f64.powi(exp)
+                }
+            }
+            Kind::Inf => f64::INFINITY,
+            Kind::Nan => f64::NAN,
+        };
+        if self.neg {
+            -m
+        } else {
+            m
         }
     }
 
@@ -334,6 +385,34 @@ pub fn round(neg: bool, m: u128, e: i64, sticky: bool) -> (F80, Flags) {
     let e = e - i64::from(lz);
     // 仮数を 64 ビットにしたときの指数
     let mut te = e + 64;
+    // 正規化数の範囲なら 1 回の丸めで済む (アンダーフローは起きない)
+    if te >= i64::from(MIN_EXP) {
+        let (mut rounded, _) = round_shift(m, 64, sticky);
+        if rounded >> 64 != 0 {
+            rounded >>= 1;
+            te += 1;
+        }
+        if te > i64::from(MAX_EXP) {
+            flags.overflow = true;
+            return (
+                F80 {
+                    neg,
+                    kind: Kind::Inf,
+                },
+                flags,
+            );
+        }
+        return (
+            F80 {
+                neg,
+                kind: Kind::Finite {
+                    mant: rounded as u64,
+                    exp: te as i32,
+                },
+            },
+            flags,
+        );
+    }
     // 指数の範囲を無制限として丸めた結果 (アンダーフローの判定用。glibc は丸めの後で判定する)
     let (unbounded, _) = round_shift(m, 64, sticky);
     let unbounded_top = te + 63 + i64::from(unbounded >> 64 != 0);

@@ -11,7 +11,7 @@ use fsh_common::out::Out;
 use fsh_common::quote::locale_quote_bytes;
 
 use crate::args::{Invalid, Options, Round, Scale};
-use crate::f80::F80;
+use crate::f80::{Kind, F80};
 use crate::fields;
 use crate::printf::{Formatter, Spec};
 
@@ -384,7 +384,7 @@ impl<'a> Converter<'a> {
     ) -> Result<bool, Stop> {
         let o = self.o;
         let precision_used = o.user_precision.unwrap_or(precision);
-        let (_, x) = expld(val, 10);
+        let x = expld10_count(val, &self.pow10);
         if o.scale_to == Scale::None && x.saturating_add(precision_used) > MAX_UNSCALED_DIGITS {
             let g = self.lg(val);
             if precision_used != 0 {
@@ -442,6 +442,11 @@ impl<'a> Converter<'a> {
 
     /// 値を `%.*Lf` で `self.num` に入れる。`zero_width` は `%0Nf` の幅。
     fn format_fixed(&mut self, v: F80, prec: usize, zero_width: u64) {
+        self.num.clear();
+        if zero_width == 0 && fast_fixed(v, prec, &mut self.num) {
+            return;
+        }
+        self.num.clear();
         self.fixed.spec.precision = Some(prec);
         self.fixed.spec.flags.zero = zero_width != 0;
         self.fixed.spec.width = zero_width as usize;
@@ -464,8 +469,12 @@ impl<'a> Converter<'a> {
         // 幅や精度が大きければ必ずバッファに収まらない
         let limit = (BUF_SIZE - 1) as u64;
         if o.scale_to == Scale::None {
-            let p = self.pow10(precision);
-            val = simple_round(val.mul(p), round).div(p);
+            if precision == 0 {
+                val = simple_round(val, round);
+            } else {
+                let p = self.pow10(precision);
+                val = simple_round(val.mul(p), round).div(p);
+            }
             // int への変換 (精度は 18 以下に制限済み)
             let prec = precision as usize;
             if o.zero_padding_width > limit {
@@ -490,8 +499,13 @@ impl<'a> Converter<'a> {
             Some(up) => (power * 3).min(up),
             None => u64::from(val.abs().lt(F80::from_u64(10))),
         };
-        let p = self.pow10(power_adjust);
-        val = simple_round(val.mul(p), round).div(p);
+        if power_adjust == 0 {
+            // 1 を掛けて 1 で割るのは何もしないのと同じ
+            val = simple_round(val, round);
+        } else {
+            let p = self.pow10(power_adjust);
+            val = simple_round(val.mul(p), round).div(p);
+        }
         if !val.abs().lt(base_f) {
             val = val.div(base_f);
             power += 1;
@@ -537,6 +551,21 @@ fn strtod_int(buf: &[u8], mut s: usize) -> (Sse, usize, F80, bool) {
     let mut small: u64 = 0;
     let mut big: Option<F80> = None;
     let ten = F80::from_u64(10);
+    // 18 桁までの高速な場合 (精度の警告もあふれも起きない)
+    while let Some(&c) = buf.get(end) {
+        let digit = c.wrapping_sub(b'0');
+        if digit > 9 {
+            break;
+        }
+        if small != 0 || digit != 0 {
+            if digits == 18 {
+                break;
+            }
+            digits += 1;
+        }
+        small = small * 10 + u64::from(digit);
+        end += 1;
+    }
     while at(buf, end).is_ascii_digit() {
         let digit = at(buf, end) - b'0';
         let nonzero = match big {
@@ -642,13 +671,35 @@ fn ceil_i64(v: F80) -> i64 {
 
 /// GNU の `simple_round`。
 fn simple_round(val: F80, t: Round) -> F80 {
+    // |val| < 2^62 なら `val / INTMAX_MAX` の整数部は 0 で、`val` から引く値も 0 になる
+    const TWO_62: F80 = F80 {
+        neg: false,
+        kind: Kind::Finite {
+            mant: 1 << 63,
+            exp: -1,
+        },
+    };
+    if val.abs().lt(TWO_62) {
+        return F80::from_i64(round_small(val, t));
+    }
     let imax = F80::from_i64(i64::MAX);
     let mul = val.div(imax).trunc_i64();
     let base = imax.mul(F80::from_i64(mul));
     let val = val.sub(base);
-    let half = F80::ONE.div(F80::from_u64(2));
+    base.add(F80::from_i64(round_small(val, t)))
+}
+
+/// `simple_round` の `switch` の部分 (整数に丸める)。
+fn round_small(val: F80, t: Round) -> i64 {
+    const HALF: F80 = F80 {
+        neg: false,
+        kind: Kind::Finite {
+            mant: 1 << 63,
+            exp: -64,
+        },
+    };
     let floor = |v: F80| ceil_i64(v.negate()).wrapping_neg();
-    let rval = match t {
+    match t {
         Round::Ceiling => ceil_i64(val),
         Round::Floor => floor(val),
         Round::FromZero => {
@@ -661,13 +712,114 @@ fn simple_round(val: F80, t: Round) -> F80 {
         Round::ToZero => val.trunc_i64(),
         Round::Nearest => {
             if val.lt(F80::ZERO) {
-                val.sub(half).trunc_i64()
+                val.sub(HALF).trunc_i64()
             } else {
-                val.add(half).trunc_i64()
+                val.add(HALF).trunc_i64()
             }
         }
+    }
+}
+
+/// `expld (val, 10, &x)` の `x` (10 未満になるまで 10 で割った回数)。
+///
+/// 10 のべき乗の境目から十分に離れていれば、割り算の丸めの誤差は回数に影響しないので、
+/// 正確な 10 のべき乗 (10^27 まで) との比較で求める。境目に近ければ GNU と同じく割り算を繰り返す。
+fn expld10_count(val: F80, pow10: &[F80]) -> u64 {
+    const EXACT: usize = 27;
+    if !val.is_finite() {
+        return 0;
+    }
+    let a = val.abs();
+    // pow10[k] は 10^k (27 乗までは正確)
+    let x = match a.kind {
+        Kind::Finite { mant, exp } if mant >> 63 == 1 && !a.lt(pow10[1]) => {
+            // a >= 2^b なので 10^floor(b × log10 2) <= a
+            let b = i64::from(exp) + 63;
+            let guess = ((b * 1233) >> 12) as usize;
+            if guess + 1 >= EXACT {
+                return expld(val, 10).1;
+            }
+            let mut x = guess;
+            while x + 1 < EXACT && !a.lt(pow10[x + 1]) {
+                x += 1;
+            }
+            x
+        }
+        _ if a.lt(pow10[1]) => 0,
+        _ => return expld(val, 10).1,
     };
-    base.add(F80::from_i64(rval))
+    let p = 10u128.pow(x as u32 + 1);
+    if x < EXACT {
+        let v = a.to_f64_approx();
+        let hi = p as f64;
+        let lo = (p / 10) as f64;
+        let near = v > hi * (1.0 - 1e-12) || (x > 0 && v < lo * (1.0 + 1e-12));
+        if !near {
+            return x as u64;
+        }
+    }
+    expld(val, 10).1
+}
+
+/// `%.{prec}Lf` の高速な場合 (精度 19 以下で、値 × 10^prec が 128 ビットで正確に計算できる)。
+/// 扱えなければ何もせずに `false` を返す。
+fn fast_fixed(v: F80, prec: usize, out: &mut Vec<u8>) -> bool {
+    if prec > 19 {
+        return false;
+    }
+    let (mant, exp) = match v.kind {
+        Kind::Zero => (0, 0),
+        Kind::Finite { mant, exp } => (mant, exp),
+        _ => return false,
+    };
+    let scale = 10u128.pow(prec as u32);
+    let q: u128 = if exp >= 0 {
+        if exp > 60 {
+            return false;
+        }
+        match (u128::from(mant) << exp).checked_mul(scale) {
+            Some(q) => q,
+            None => return false,
+        }
+    } else {
+        let s = exp.unsigned_abs();
+        if s >= 128 {
+            return false;
+        }
+        let prod = u128::from(mant) * scale;
+        let q = prod >> s;
+        let r = prod & ((1u128 << s) - 1);
+        let half = 1u128 << (s - 1);
+        if r > half || (r == half && q & 1 == 1) {
+            q + 1
+        } else {
+            q
+        }
+    };
+    if v.neg {
+        out.push(b'-');
+    }
+    let mut tmp = [0u8; 40];
+    let mut n = 0;
+    let mut q = q;
+    while q > u128::from(u64::MAX) {
+        tmp[n] = b'0' + (q % 10) as u8;
+        q /= 10;
+        n += 1;
+    }
+    let mut q = q as u64;
+    while q > 0 || n <= prec {
+        tmp[n] = b'0' + (q % 10) as u8;
+        q /= 10;
+        n += 1;
+    }
+    for i in (0..n).rev() {
+        out.push(tmp[i]);
+        if i == prec && prec > 0 {
+            out.push(b'.');
+        }
+    }
+    true
 }
 
 #[cfg(test)]
