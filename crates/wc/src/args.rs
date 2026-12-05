@@ -2,10 +2,11 @@
 
 use std::ffi::OsString;
 
+use fsh_common::argmatch::xargmatch;
 pub use fsh_common::getopt::UsageError;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt};
 use fsh_common::osstr;
-use fsh_common::quote::{locale_quote, locale_quote_bytes, shell_quote_os, Style};
+use fsh_common::quote::{shell_quote_os, Style};
 
 /// 合計行を出力するタイミング (`--total=WHEN`)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +127,8 @@ where
                 Opt::Files0From => opts.files0_from = value,
                 Opt::Total => {
                     let value = value.unwrap_or_default();
-                    opts.total = parse_total(&osstr::to_bytes(&value), utf8)?;
+                    opts.total =
+                        xargmatch("--total", &osstr::to_bytes(&value), &TOTAL_MODES, utf8)?;
                 }
                 Opt::Debug => {}
                 Opt::Help => return Ok(Command::Help),
@@ -151,35 +153,6 @@ where
     }
 
     Ok(Command::Run(opts))
-}
-
-/// `--total` の引数を解釈する (一意に定まる省略形を許す)。
-fn parse_total(value: &[u8], utf8: bool) -> Result<TotalMode, UsageError> {
-    if let Some(&(_, mode)) = TOTAL_MODES
-        .iter()
-        .find(|(name, _)| name.as_bytes() == value)
-    {
-        return Ok(mode);
-    }
-    let matches: Vec<_> = TOTAL_MODES
-        .iter()
-        .filter(|(name, _)| name.as_bytes().starts_with(value))
-        .collect();
-    let kind = match matches.as_slice() {
-        [&(_, mode)] => return Ok(mode),
-        [] => "invalid",
-        _ => "ambiguous",
-    };
-    let mut msg = format!(
-        "{kind} argument {} for {}\nValid arguments are:",
-        locale_quote_bytes(value, utf8),
-        locale_quote("--total", utf8)
-    );
-    for (name, _) in TOTAL_MODES {
-        msg.push_str("\n  - ");
-        msg.push_str(&locale_quote(name, utf8));
-    }
-    Err(UsageError(msg))
 }
 
 #[cfg(test)]

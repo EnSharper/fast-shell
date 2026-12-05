@@ -3,6 +3,11 @@
 //! - 短いオプションの連結 (`-lw`)、引数付きの短いオプション (`-n5`, `-n 5`)。
 //! - 長いオプションは一意に定まる範囲で省略できる (`--li` → `--lines`)。
 //!   引数は `--opt=VALUE` または `--opt VALUE`。
+//!   前方一致する候補が複数あっても、引数の有無と ID がすべて同じなら曖昧にしない
+//!   (同じ意味の別名。glibc と同じ)。
+//! - 省略可能な引数 ([`HasArg::Optional`]、glibc の `optional_argument`) は
+//!   `--opt=VALUE` (`--opt=` なら空の値) か `-xVALUE` の形のときだけ取る。
+//!   `--opt VALUE` / `-x VALUE` の `VALUE` は次の要素 (オペランド等) として扱う。
 //! - `--` 以降はすべてオペランド。`-` 単独はオペランド (標準入力)。
 //! - `POSIXLY_CORRECT` のときは最初のオペランド以降をすべてオペランドとして扱う。
 //!   そうでなければ、オペランドの後ろのオプションも解釈する (GNU の並べ替えと同じ結果になる)。
@@ -17,8 +22,12 @@ use crate::osstr;
 /// オプションが引数を取るかどうか。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HasArg {
+    /// 引数を取らない (`no_argument`)。
     No,
+    /// 引数を必ず取る (`required_argument`)。
     Required,
+    /// 引数を省略できる (`optional_argument`)。値は同じ要素の中に書いたときだけ取る。
+    Optional,
 }
 
 /// 短いオプションの定義 (`-x`)。
@@ -40,7 +49,7 @@ pub struct LongOpt<T> {
 /// 解析した 1 要素。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Arg<T> {
-    /// オプション (引数を取るものは `Some`)。
+    /// オプション。値は引数を取ったときだけ `Some` (省略可能な引数を省略したら `None`)。
     Opt(T, Option<OsString>),
     /// オペランド (ファイル名等)。
     Operand(OsString),
@@ -74,7 +83,7 @@ pub struct Parser<'a, T, I> {
     cluster: Option<(Vec<u8>, usize)>,
 }
 
-impl<'a, T: Copy, I: Iterator<Item = OsString>> Parser<'a, T, I> {
+impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
     /// `args` はプログラム名を除いた引数。
     pub fn new(
         args: impl IntoIterator<IntoIter = I>,
@@ -125,6 +134,11 @@ impl<'a, T: Copy, I: Iterator<Item = OsString>> Parser<'a, T, I> {
                 };
                 Some(Ok(Arg::Opt(opt.id, Some(value))))
             }
+            // 残りがあればそれを値にする。無ければ次の要素は取らない
+            HasArg::Optional => {
+                let value = (rest < bytes.len()).then(|| osstr::from_bytes(&bytes[rest..]));
+                Some(Ok(Arg::Opt(opt.id, value)))
+            }
         }
     }
 
@@ -137,12 +151,20 @@ impl<'a, T: Copy, I: Iterator<Item = OsString>> Parser<'a, T, I> {
         let opt: LongOpt<T> = match self.longs.iter().find(|o| o.name.as_bytes() == name) {
             Some(opt) => *opt,
             None => {
-                // 空の名前 (`--=x`) はすべてに前方一致する (glibc と同じ)
-                let candidates: Vec<&LongOpt<T>> = self
+                // 空の名前 (`--=x`) はすべてに前方一致する (glibc と同じ)。
+                // 最初の候補と引数の有無・ID が同じ候補 (同じ意味の別名) は数えない
+                let mut matching = self
                     .longs
                     .iter()
-                    .filter(|o| o.name.as_bytes().starts_with(name))
-                    .collect();
+                    .filter(|o| o.name.as_bytes().starts_with(name));
+                let candidates: Vec<&LongOpt<T>> = match matching.next() {
+                    Some(first) => std::iter::once(first)
+                        .chain(
+                            matching.filter(|o| !(o.has_arg == first.has_arg && o.id == first.id)),
+                        )
+                        .collect(),
+                    None => Vec::new(),
+                };
                 // 表示はオプション全体 (`=VALUE` を含む) にする (glibc と同じ)
                 let shown = String::from_utf8_lossy(long);
                 match candidates.as_slice() {
@@ -175,11 +197,12 @@ impl<'a, T: Copy, I: Iterator<Item = OsString>> Parser<'a, T, I> {
                     opt.name
                 ))),
             },
+            (HasArg::Optional, value) => Ok(Arg::Opt(opt.id, value.map(osstr::from_bytes))),
         }
     }
 }
 
-impl<T: Copy, I: Iterator<Item = OsString>> Iterator for Parser<'_, T, I> {
+impl<T: Copy + PartialEq, I: Iterator<Item = OsString>> Iterator for Parser<'_, T, I> {
     type Item = Result<Arg<T>, UsageError>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -367,6 +390,128 @@ mod tests {
         );
         assert_eq!(err(&["--h=1"]), "option '--help' doesn't allow an argument");
         assert_eq!(err(&["--number"]), "option '--number' requires an argument");
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Opt2 {
+        Color,
+        Follow,
+        Format,
+        Force,
+        Quiet,
+    }
+
+    /// 省略可能な引数と同じ意味の別名を含む定義。
+    const SHORTS2: &[ShortOpt<Opt2>] = &[
+        ShortOpt {
+            ch: b'c',
+            has_arg: HasArg::Optional,
+            id: Opt2::Color,
+        },
+        ShortOpt {
+            ch: b'q',
+            has_arg: HasArg::No,
+            id: Opt2::Quiet,
+        },
+    ];
+
+    const LONGS2: &[LongOpt<Opt2>] = &[
+        LongOpt {
+            name: "color",
+            has_arg: HasArg::Optional,
+            id: Opt2::Color,
+        },
+        LongOpt {
+            name: "colour",
+            has_arg: HasArg::Optional,
+            id: Opt2::Color,
+        },
+        LongOpt {
+            name: "follow",
+            has_arg: HasArg::Optional,
+            id: Opt2::Follow,
+        },
+        LongOpt {
+            name: "format",
+            has_arg: HasArg::Required,
+            id: Opt2::Format,
+        },
+        LongOpt {
+            name: "force",
+            has_arg: HasArg::No,
+            id: Opt2::Force,
+        },
+        // ID は同じだが引数の有無が違う (別名とはみなさない)
+        LongOpt {
+            name: "formats",
+            has_arg: HasArg::No,
+            id: Opt2::Format,
+        },
+    ];
+
+    fn parse2(args: &[&str]) -> Result<Vec<Arg<Opt2>>, UsageError> {
+        Parser::new(args.iter().map(OsString::from), SHORTS2, LONGS2, false).collect()
+    }
+
+    fn opt2(id: Opt2, v: Option<&str>) -> Arg<Opt2> {
+        Arg::Opt(id, v.map(OsString::from))
+    }
+
+    #[test]
+    fn optional_argument_long() {
+        // `--opt=VALUE` のときだけ値を取り、`--opt VALUE` の VALUE はオペランド
+        assert_eq!(
+            parse2(&["--follow=name", "--follow", "name", "--fol=x", "--follow="]).unwrap(),
+            [
+                opt2(Opt2::Follow, Some("name")),
+                opt2(Opt2::Follow, None),
+                Arg::Operand(OsString::from("name")),
+                opt2(Opt2::Follow, Some("x")),
+                opt2(Opt2::Follow, Some("")),
+            ]
+        );
+        // 最後の要素でも「引数が必要」のエラーにならない
+        assert_eq!(parse2(&["--follow"]).unwrap(), [opt2(Opt2::Follow, None)]);
+        // 値に `=` を含んでもよい
+        assert_eq!(
+            parse2(&["--follow=a=b"]).unwrap(),
+            [opt2(Opt2::Follow, Some("a=b"))]
+        );
+    }
+
+    #[test]
+    fn optional_argument_short() {
+        // `-cVALUE` のときだけ値を取る。連結の途中でも残り全体が値になる
+        assert_eq!(
+            parse2(&["-calways", "-c", "never", "-qc", "-qcq"]).unwrap(),
+            [
+                opt2(Opt2::Color, Some("always")),
+                opt2(Opt2::Color, None),
+                Arg::Operand(OsString::from("never")),
+                opt2(Opt2::Quiet, None),
+                opt2(Opt2::Color, None),
+                opt2(Opt2::Quiet, None),
+                opt2(Opt2::Color, Some("q")),
+            ]
+        );
+    }
+
+    #[test]
+    fn equivalent_abbreviations_are_not_ambiguous() {
+        // `--col` は color と colour に一致するが、同じ意味なので最初の候補になる
+        assert_eq!(
+            parse2(&["--col", "--colo=auto"]).unwrap(),
+            [opt2(Opt2::Color, None), opt2(Opt2::Color, Some("auto"))]
+        );
+        // 引数の有無が違えば曖昧。最初の候補と同じ意味の候補は一覧に出さない
+        assert_eq!(
+            parse2(&["--form"]).unwrap_err().0,
+            "option '--form' is ambiguous; possibilities: '--format' '--formats'"
+        );
+        assert_eq!(
+            parse2(&["--fo"]).unwrap_err().0,
+            "option '--fo' is ambiguous; possibilities: '--follow' '--format' '--force' '--formats'"
+        );
     }
 
     #[cfg(unix)]

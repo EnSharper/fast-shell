@@ -234,6 +234,46 @@ fn usage_errors() {
     );
 }
 
+/// `-s` の値 (期待値は GNU tail 9.4 の結果)。
+#[test]
+fn sleep_interval_values() {
+    for ok in [
+        "1",
+        "0.5",
+        "1e-1",
+        "0x1p-2",
+        "inf",
+        " 1",
+        "-0",
+        "1e-400",
+        "0x1p-1074",
+    ] {
+        for args in [vec!["-s", ok], vec!["--sleep-interval", ok]] {
+            assert_eq!(stdout_of(&args, b"x\n"), b"x\n", "{args:?}");
+        }
+    }
+    // 不正な値・あふれ・0 以外の値 (非正規化数) へのアンダーフロー
+    for bad in [
+        "1e-310",
+        "0x1.8p-1074",
+        "2.2250738585072012e-308",
+        "1e309",
+        "nan",
+        "-1",
+        "1 ",
+        "1x",
+        "",
+    ] {
+        let out = tail_in(Path::new("."), &["-s", bad], b"x\n");
+        assert_eq!(out.status.code(), Some(1), "{bad:?}");
+        assert!(out.stdout.is_empty(), "{bad:?}");
+        assert_eq!(
+            stderr_of(&out),
+            format!("tail: invalid number of seconds: '{bad}'\n")
+        );
+    }
+}
+
 #[test]
 fn help_and_version() {
     let out = tail_in(Path::new("."), &["--help"], b"");
