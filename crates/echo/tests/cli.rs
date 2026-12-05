@@ -126,8 +126,11 @@ fn closed_stdout_is_write_error() {
 fn closed_pipe_exits_quietly() {
     use std::io::Read;
     use std::process::Stdio;
-    // パイプの容量を超える出力の途中で読み手が閉じても、シグナルで終了せず終了コード 0
-    let args: Vec<String> = (0..200)
+    // パイプの容量を超える出力の途中で読み手が閉じても、シグナルで終了せず終了コード 0。
+    // Linux のパイプの容量は 64 KiB なので約 200 KB 出力する。Windows はコマンドライン全体が
+    // 32,767 文字までだが、匿名パイプの既定の容量が小さいため約 20 KB で足りる
+    let count = if cfg!(windows) { 20 } else { 200 };
+    let args: Vec<String> = (0..count)
         .map(|i| format!("{}{i}", "x".repeat(1000)))
         .collect();
     let mut child = Command::new(BIN)
