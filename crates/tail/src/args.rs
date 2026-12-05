@@ -9,7 +9,7 @@ use fsh_common::argmatch::xargmatch;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
-use fsh_common::xstrtod::strtod;
+use fsh_common::xstrtod::xstrtod;
 use fsh_common::xstrtol::{self, Status, SIZE_SUFFIXES};
 
 /// 既定の行数。
@@ -373,7 +373,8 @@ pub fn parse(
             }
             Opt::PresumeInputPipe => opts.presume_input_pipe = true,
             Opt::Quiet => opts.header_mode = HeaderMode::Never,
-            Opt::Sleep => match parse_seconds(value_bytes) {
+            // GNU の `xstrtod (optarg, nullptr, &s, cl_strtod) && 0 <= s`
+            Opt::Sleep => match xstrtod(value_bytes) {
                 Some(s) if s >= 0.0 => opts.sleep_interval = s,
                 _ => {
                     return Err(ParseError::Fatal(format!(
@@ -417,22 +418,6 @@ const FOLLOW_MODES: [(&str, FollowMode); 2] = [
     ("descriptor", FollowMode::Descriptor),
     ("name", FollowMode::Name),
 ];
-
-/// `-s` の秒数 (GNU の `xstrtod (s, nullptr, &d, cl_strtod)`)。
-///
-/// 文字列全体が数値として読め、あふれていなければ値を返す。
-///
-/// GNU は非正規化数へのアンダーフロー (`1e-310`、`0x1.8p-1074` 等) も不正とするが、
-/// ここでは従来の挙動を保つため受け付けている。`fsh_common::xstrtod::xstrtod` に
-/// 置き換えると GNU と一致する。
-fn parse_seconds(s: &[u8]) -> Option<f64> {
-    // C 文字列と同じく NUL 以降は無視する
-    let s = &s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())];
-    let r = strtod(s);
-    let whole = r.len != 0 && r.len == s.len();
-    let overflow = r.range_error && r.value.is_infinite();
-    (whole && !overflow).then_some(r.value)
-}
 
 #[cfg(test)]
 mod tests {
@@ -627,21 +612,6 @@ mod tests {
         match run_with(&["a", "-n", "1"], true, 200809) {
             Ok(Command::Run(o)) => assert_eq!(o.files, ["a", "-n", "1"]),
             other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn seconds() {
-        assert_eq!(parse_seconds(b"1"), Some(1.0));
-        assert_eq!(parse_seconds(b" .5"), Some(0.5));
-        assert_eq!(parse_seconds(b"0x1p-2"), Some(0.25));
-        assert_eq!(parse_seconds(b"INF"), Some(f64::INFINITY));
-        assert!(parse_seconds(b"nan").unwrap().is_nan());
-        assert_eq!(parse_seconds(b"1e-400"), Some(0.0));
-        // GNU は不正とする (従来の挙動を保っている。parse_seconds を参照)
-        assert_eq!(parse_seconds(b"1e-310"), Some(1e-310));
-        for bad in ["", "x", "1 ", "1x", "1e", "0x", "1e999", ".", "1.2.3"] {
-            assert_eq!(parse_seconds(bad.as_bytes()), None, "{bad:?}");
         }
     }
 }
