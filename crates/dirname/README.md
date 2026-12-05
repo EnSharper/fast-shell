@@ -35,7 +35,6 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
 
 - **Windows のパス**: Linux の GNU と同じく `/` だけを区切りとし、`\` やドライブ文字 (`C:`) は特別扱いしない
   (`dirname 'C:\dir\file'` は `.`)。理由は [basename の README](../basename/README.md) を参照。
-- **SIGPIPE**: GNU と同じくシグナルで終了する。SIGPIPE を無視した状態で起動され EPIPE になった場合は、
-  エラーを表示せずに終了コード 0 で終了する (GNU は `write error: Broken pipe` で 1)。
+- **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
 - **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示する (GNU は生のバイト)。
 - **ヘルプ・バージョン**: 文面は独自 (`dirname (fast-shell) <バージョン>`)。メッセージの翻訳には対応しない。

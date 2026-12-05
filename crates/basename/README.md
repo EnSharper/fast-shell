@@ -43,7 +43,6 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
   (`basename 'C:\dir\file'` は `C:\dir\file`)。GNU を Windows 向けにビルドした場合 (gnulib の `ISSLASH` が
   `\` を含み、`FILE_SYSTEM_PREFIX_LEN` がドライブ文字を扱う) とは異なるが、全プラットフォームで同じ結果になり、
   シェルスクリプトの互換性を優先した。ファイル名は UTF-8 に変換して扱う。
-- **SIGPIPE**: GNU と同じくシグナルで終了する。SIGPIPE を無視した状態で起動され EPIPE になった場合は、
-  エラーを表示せずに終了コード 0 で終了する (GNU は `write error: Broken pipe` で 1)。
+- **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
 - **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示する (GNU は生のバイト)。
 - **ヘルプ・バージョン**: 文面は独自 (`basename (fast-shell) <バージョン>`)。メッセージの翻訳には対応しない。

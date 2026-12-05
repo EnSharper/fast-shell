@@ -5,6 +5,11 @@
 
 #![cfg_attr(not(test), no_main)]
 
+// glibc 以外の Linux (musl 等) では、`#![no_main]` のとき std が引数を受け取らず
+// (`.init_array` で受け取るのは glibc のときだけ)、`args_os()` が黙って空になる
+#[cfg(all(target_os = "linux", not(target_env = "gnu")))]
+compile_error!("#![no_main] で引数を受け取れるのは Linux では glibc のときだけ");
+
 mod args;
 
 use std::io::Write;
@@ -43,12 +48,22 @@ pub extern "C" fn main(
     run()
 }
 
+/// 他のコマンドと同じく SIGPIPE を無視し、読み手が終了したら EPIPE で静かに終了する。
+fn ignore_sigpipe() {
+    #[cfg(unix)]
+    // SAFETY: SIGPIPE の処理を SIG_IGN (無視) にするだけで、ハンドラは登録しない。
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+}
+
 /// コマンド本体。終了コードを返す。
 #[cfg_attr(
     test,
-    allow(dead_code, reason = "単体テストでは C の main から呼ばれない")
+    expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
 )]
 fn run() -> i32 {
+    ignore_sigpipe();
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let utf8 = locale::ctype_is_utf8();
     let text = match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {

@@ -7,6 +7,7 @@ name = "basename"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "libc",
 ]
 
 [[package]]
@@ -28,6 +29,7 @@ name = "dirname"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "libc",
 ]
 
 [[package]]
@@ -50,6 +52,7 @@ name = "fsh-false"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "libc",
 ]
 
 [[package]]
@@ -57,6 +60,7 @@ name = "fsh-true"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "libc",
 ]
 
 [[package]]
@@ -84,6 +88,7 @@ name = "sleep"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "libc",
 ]
 
 [[package]]

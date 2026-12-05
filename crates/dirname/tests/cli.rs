@@ -109,3 +109,23 @@ fn write_error() {
         "dirname: write error: No space left on device\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn closed_pipe_exits_quietly() {
+    use std::io::Read;
+    use std::process::Stdio;
+    // パイプの容量を超える出力の途中で読み手が閉じても、シグナルで終了せず終了コード 0
+    let names: Vec<String> = (0..100_000).map(|i| format!("d/{i}")).collect();
+    let mut child = Command::new(BIN)
+        .args(&names)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = [0; 1];
+    child.stdout.take().unwrap().read_exact(&mut first).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+}
