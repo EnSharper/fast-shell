@@ -100,9 +100,9 @@ fn separator(opts: &Options, utf8: bool) -> Result<Separator, String> {
         Ok(Separator::Regex(Box::new(re)))
     } else if opts.separator.is_empty() {
         // GNU は空の文字列を長さ 1 (NUL) の区切りとして扱う
-        Ok(Separator::literal(vec![0]))
+        Ok(Separator::Literal(vec![0]))
     } else {
-        Ok(Separator::literal(opts.separator.clone()))
+        Ok(Separator::Literal(opts.separator.clone()))
     }
 }
 

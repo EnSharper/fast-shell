@@ -50,6 +50,7 @@ impl Output {
     }
 
     /// `data` を出力する。
+    #[inline]
     pub fn write(&mut self, data: &[u8]) -> Result<(), Fatal> {
         self.total += data.len() as u64;
         if self.failed.is_some() {

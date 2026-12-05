@@ -12,7 +12,6 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 use fsh_common::io_error_message;
 use fsh_common::quote::{shell_quote, Style};
-use memchr::memmem;
 
 use crate::output::{Fatal, Output};
 use crate::regex::Regex;
@@ -26,19 +25,9 @@ const FAST_READSIZE: usize = 1024 * 1024;
 /// 区切り。
 pub enum Separator {
     /// 文字列 (`-s`)。
-    Literal {
-        sep: Vec<u8>,
-        finder: memmem::FinderRev<'static>,
-    },
+    Literal(Vec<u8>),
     /// 正規表現 (`-r`)。
     Regex(Box<Regex>),
-}
-
-impl Separator {
-    pub fn literal(sep: Vec<u8>) -> Self {
-        let finder = memmem::FinderRev::new(&sep).into_owned();
-        Separator::Literal { sep, finder }
-    }
 }
 
 /// 複数のファイルにまたがって保つ状態 (GNU では大域変数)。
@@ -63,8 +52,8 @@ enum Found {
 impl Tac {
     pub fn new(sep: Separator, before: bool, utf8: bool) -> Self {
         let read_size = match &sep {
-            Separator::Literal { sep, .. } if !has_border(sep) => FAST_READSIZE,
-            Separator::Literal { sep, .. } => {
+            Separator::Literal(sep) if !has_border(sep) => FAST_READSIZE,
+            Separator::Literal(sep) => {
                 // GNU: sentinel_length (区切りの長さ) が read_size / 2 以上なら倍にする
                 let mut rs = GNU_INITIAL_READSIZE;
                 while sep.len() >= rs / 2 {
@@ -92,16 +81,18 @@ impl Tac {
         out: &mut Output,
     ) -> Result<bool, Fatal> {
         let sep_len = match &self.sep {
-            Separator::Literal { sep, .. } => sep.len(),
+            Separator::Literal(sep) => sep.len(),
             Separator::Regex(_) => 0,
         };
         let mut first_time = true;
-        self.ensure_capacity(self.read_size);
-
         // 最初の読み込みで端数を読み、残りを read_size の倍数にする
         let remainder = file_pos % self.read_size as u64;
+        // 最初の読み込みの量。端数がわかっていれば、それより 1 バイトだけ多く読めば足りる
+        // (小さなファイルで大きなバッファを確保しない)
+        let mut want = self.read_size;
         if remainder != 0 {
             file_pos -= remainder;
+            want = want.min(remainder as usize + 1);
             if let Err(e) = input.seek(SeekFrom::Start(file_pos)) {
                 self.seek_failed(out, name, &e)?;
             }
@@ -109,13 +100,15 @@ impl Tac {
 
         // 末尾を後ろから探す (サイズが目安でしかない proc 等のファイル向け)
         let mut saved = loop {
-            match safe_read(input, &mut self.buf[..self.read_size]) {
+            self.ensure_capacity(want);
+            match safe_read(input, &mut self.buf[..want]) {
                 Ok(0) if file_pos != 0 => {
                     let rs = self.read_size as i64;
                     if let Err(e) = input.seek(SeekFrom::Current(-rs)) {
                         self.seek_failed(out, name, &e)?;
                     }
                     file_pos -= self.read_size as u64;
+                    want = self.read_size;
                 }
                 other => break other,
             }
@@ -150,7 +143,45 @@ impl Tac {
         }
 
         loop {
-            match self.search(match_start, past_end, sep_len)? {
+            let found = match &self.sep {
+                // 文字列の区切りでは、バッファ内の一致をまとめて後ろからたどる
+                Separator::Literal(sep) => {
+                    if match_start >= 1 {
+                        // 開始位置が match_start - 1 以下で、past_end を超えない一致
+                        let end = (match_start as usize - 1 + sep_len).min(past_end);
+                        let mut limit = end;
+                        for start in memchr::memrchr_iter(sep[0], &self.buf[..end]) {
+                            // 直前に見つけた区切りと重ならないもの (GNU と同じ)
+                            if start + sep_len > limit
+                                || self.buf[start + 1..start + sep_len] != sep[1..]
+                            {
+                                continue;
+                            }
+                            emit_record(
+                                &self.buf,
+                                out,
+                                self.before,
+                                start,
+                                sep_len,
+                                &mut past_end,
+                                &mut first_time,
+                            )?;
+                            limit = start;
+                        }
+                    }
+                    Found::None
+                }
+                Separator::Regex(re) => {
+                    // glibc の regoff_t (int) に収まらない長さは扱えない
+                    let i = match_start as usize;
+                    if i > i32::MAX as usize {
+                        return Err(Fatal::Exit("record too large".into()));
+                    }
+                    re.search_backward(&self.buf[..i])
+                        .map_or(Found::None, |(s, e)| Found::At(s, e - s))
+                }
+            };
+            match found {
                 Found::None => {
                     if file_pos == 0 {
                         // ファイルの先頭に達した
@@ -198,53 +229,18 @@ impl Tac {
                     }
                 }
                 Found::At(start, len) => {
-                    if self.before {
-                        out.write(&self.buf[start..past_end])?;
-                        past_end = start;
-                    } else {
-                        let match_end = start + len;
-                        // ファイルの末尾の区切りなら空のレコードは出力しない
-                        if !first_time || match_end != past_end {
-                            out.write(&self.buf[match_end..past_end])?;
-                        }
-                        past_end = match_end;
-                        first_time = false;
-                    }
+                    emit_record(
+                        &self.buf,
+                        out,
+                        self.before,
+                        start,
+                        len,
+                        &mut past_end,
+                        &mut first_time,
+                    )?;
+                    // 正規表現では一致の開始位置より前から探す
                     match_start = start as isize;
-                    if sep_len > 0 {
-                        match_start -= len as isize - 1;
-                    }
                 }
-            }
-        }
-    }
-
-    /// `match_start - 1` 以下から区切りを後ろへ探す。
-    fn search(&self, match_start: isize, past_end: usize, sep_len: usize) -> Result<Found, Fatal> {
-        match &self.sep {
-            Separator::Literal { sep, finder } => {
-                if match_start < 1 {
-                    return Ok(Found::None);
-                }
-                // 開始位置が match_start - 1 以下で、past_end を超えない一致
-                let end = (match_start as usize - 1 + sep_len).min(past_end);
-                let hay = &self.buf[..end];
-                let found = if sep_len == 1 {
-                    memchr::memrchr(sep[0], hay)
-                } else {
-                    finder.rfind(hay)
-                };
-                Ok(found.map_or(Found::None, |s| Found::At(s, sep_len)))
-            }
-            Separator::Regex(re) => {
-                // glibc の regoff_t (int) に収まらない長さは扱えない
-                let i = match_start as usize;
-                if i > i32::MAX as usize {
-                    return Err(Fatal::Exit("record too large".into()));
-                }
-                Ok(re
-                    .search_backward(&self.buf[..i])
-                    .map_or(Found::None, |(s, e)| Found::At(s, e - s)))
             }
         }
     }
@@ -279,6 +275,32 @@ impl Tac {
         };
         out.report_error(msg)
     }
+}
+
+/// 位置 `start` の長さ `len` の区切りで終わる (`-b` なら始まる) レコードを出力する。
+#[inline]
+fn emit_record(
+    buf: &[u8],
+    out: &mut Output,
+    before: bool,
+    start: usize,
+    len: usize,
+    past_end: &mut usize,
+    first_time: &mut bool,
+) -> Result<(), Fatal> {
+    if before {
+        out.write(&buf[start..*past_end])?;
+        *past_end = start;
+    } else {
+        let match_end = start + len;
+        // ファイルの末尾の区切りなら空のレコードは出力しない
+        if !*first_time || match_end != *past_end {
+            out.write(&buf[match_end..*past_end])?;
+        }
+        *past_end = match_end;
+        *first_time = false;
+    }
+    Ok(())
 }
 
 /// 区切りが自分自身と重なりうるか (真の接頭辞と接尾辞が一致するか)。
