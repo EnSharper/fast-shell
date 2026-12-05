@@ -8,6 +8,12 @@ Linux の標準シェルコマンド (coreutils 等) を、より高速に動作
 - **互換性**: 主要なオプションと出力形式は GNU 版と互換にする。非互換な点は各コマンドのドキュメントに明記する。
 - **計測で判断**: 高速化の効果は必ず [hyperfine](https://github.com/sharkdp/hyperfine) で既存実装と比較する ([benches/README.md](benches/README.md))。
 
+## 導入
+
+[GitHub Releases](https://github.com/EnSharper/fast-shell/releases) で各プラットフォーム向けのポータブル版を配布しています
+(現在は α 版)。展開して同梱の起動スクリプトで有効にしたシェルの中でだけ使え、システムのコマンドは置き換えません。
+手順は [docs/install.md](docs/install.md) を参照してください。
+
 ## 対応プラットフォーム
 
 | OS | アーキテクチャ | Rust ターゲット | サポート |
@@ -30,6 +36,8 @@ crates/
   fsh-common/   # 各コマンドで共有するユーティリティ
   <command>/    # コマンドごとのクレート
 benches/        # ベンチマーク手順
+dist/           # ポータブル版の起動スクリプトとアーカイブの作成手順 (package.sh)
+docs/           # 導入手順など
 ```
 
 ### 共通の数値引数の解析 (`fsh_common::xstrtol`)
@@ -90,6 +98,23 @@ cargo clippy --workspace --all-targets -- -D warnings
 1. `main` から `feature/<機能名>` ブランチを作成 (例: `feature/wc`, `feature/cat`)
 2. 実装・テスト・ベンチマーク
 3. `main` 向けに PR を作成し、レビュー後にマージ
+
+## リリース
+
+1. `Cargo.toml` の `[workspace.package] version` を上げ (`cargo update --workspace` で `Cargo.lock` も更新)、`main` にマージする。
+2. GitHub Actions の Release ワークフローを手動実行 (workflow_dispatch) して、全ターゲットのアーカイブの作成と
+   起動スクリプトの確認が通ることを試す (成果物は artifacts に置かれ、Release は作られない)。
+3. `v<version>` のタグを push すると、Release ワークフローが全ターゲットのアーカイブと `SHA256SUMS` を作り、
+   GitHub Releases に公開する (`-alpha`・`-beta`・`-rc` を含むタグは pre-release)。
+   タグと `version` が一致しない場合は失敗する。
+
+アーカイブはローカルでも同じ手順で作れる。
+
+```bash
+cargo build --release --locked --workspace --target x86_64-unknown-linux-gnu
+bash dist/package.sh x86_64-unknown-linux-gnu          # target/dist/ に作る
+bash dist/test/smoke.sh target/dist/fast-shell-<version>-x86_64-unknown-linux-gnu
+```
 
 ## ライセンス
 
