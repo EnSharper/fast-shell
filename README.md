@@ -36,6 +36,7 @@ benches/        # ベンチマーク手順
 
 | コマンド | 内容 | 詳細 |
 |---|---|---|
+| `cat` | ファイルを連結して標準出力に書き出す | [crates/cat](crates/cat/README.md) |
 | `wc` | 行数・単語数・文字数・バイト数を数える | [crates/wc](crates/wc/README.md) |
 
 ## ビルド・テスト

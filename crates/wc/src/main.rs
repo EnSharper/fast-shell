@@ -8,7 +8,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, IsTerminal, Read, Write};
 use std::process::ExitCode;
 
-use args::{Command, Options, TotalMode, UsageError};
+use args::{Command, Options, TotalMode};
 use count::{Config, Counts};
 use fsh_common::osstr;
 use fsh_common::quote::{shell_quote_os, Style};
@@ -48,9 +48,8 @@ fn main() -> ExitCode {
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let cmd = match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {
         Ok(cmd) => cmd,
-        Err(UsageError(msg)) => {
-            fsh_common::report_error(PROG, msg);
-            eprintln!("Try '{PROG} --help' for more information.");
+        Err(e) => {
+            fsh_common::getopt::report_usage_error(PROG, &e);
             return ExitCode::FAILURE;
         }
     };

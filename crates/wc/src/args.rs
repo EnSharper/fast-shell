@@ -1,11 +1,9 @@
-//! コマンドライン引数の解析 (GNU getopt_long 互換)。
-//!
-//! - 短いオプションの連結 (`-lw`)、`--` による終端、`-` (標準入力) に対応する。
-//! - 長いオプションは一意に定まる範囲で省略できる (`--li` → `--lines`)。
-//! - 環境変数 `POSIXLY_CORRECT` が無ければ、ファイル名の後ろのオプションも解釈する。
+//! コマンドライン引数の解析 (`fsh_common::getopt` を使う GNU getopt_long 互換)。
 
 use std::ffi::OsString;
 
+pub use fsh_common::getopt::UsageError;
+use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt};
 use fsh_common::osstr;
 use fsh_common::quote::{locale_quote, locale_quote_bytes, shell_quote_os, Style};
 
@@ -48,13 +46,8 @@ pub enum Command {
     Version,
 }
 
-/// 引数のエラー。表示内容 (`wc: ` の後ろ、複数行可) を持つ。
-/// 呼び出し側で `Try 'wc --help' ...` を続けて出力し、終了コード 1 で終了する。
-#[derive(Debug, PartialEq, Eq)]
-pub struct UsageError(pub String);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LongOpt {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opt {
     Bytes,
     Chars,
     Lines,
@@ -68,23 +61,38 @@ enum LongOpt {
     Version,
 }
 
-impl LongOpt {
-    fn takes_arg(self) -> bool {
-        matches!(self, LongOpt::Files0From | LongOpt::Total)
+const fn short(ch: u8, id: Opt) -> ShortOpt<Opt> {
+    ShortOpt {
+        ch,
+        has_arg: HasArg::No,
+        id,
     }
 }
 
-const LONG_OPTS: [(&str, LongOpt); 10] = [
-    ("bytes", LongOpt::Bytes),
-    ("chars", LongOpt::Chars),
-    ("lines", LongOpt::Lines),
-    ("files0-from", LongOpt::Files0From),
-    ("max-line-length", LongOpt::MaxLineLength),
-    ("words", LongOpt::Words),
-    ("total", LongOpt::Total),
-    ("debug", LongOpt::Debug),
-    ("help", LongOpt::Help),
-    ("version", LongOpt::Version),
+const fn long(name: &'static str, has_arg: HasArg, id: Opt) -> LongOpt<Opt> {
+    LongOpt { name, has_arg, id }
+}
+
+const SHORT_OPTS: [ShortOpt<Opt>; 5] = [
+    short(b'c', Opt::Bytes),
+    short(b'm', Opt::Chars),
+    short(b'l', Opt::Lines),
+    short(b'L', Opt::MaxLineLength),
+    short(b'w', Opt::Words),
+];
+
+/// GNU と同じ並び (省略形が曖昧なときの候補の表示順になる)。
+const LONG_OPTS: [LongOpt<Opt>; 10] = [
+    long("bytes", HasArg::No, Opt::Bytes),
+    long("chars", HasArg::No, Opt::Chars),
+    long("lines", HasArg::No, Opt::Lines),
+    long("words", HasArg::No, Opt::Words),
+    long("debug", HasArg::No, Opt::Debug),
+    long("files0-from", HasArg::Required, Opt::Files0From),
+    long("max-line-length", HasArg::No, Opt::MaxLineLength),
+    long("total", HasArg::Required, Opt::Total),
+    long("help", HasArg::No, Opt::Help),
+    long("version", HasArg::No, Opt::Version),
 ];
 
 /// 引数 (プログラム名を除く) を解析する。
@@ -105,80 +113,25 @@ where
         files0_from: None,
         files: Vec::new(),
     };
-    let mut args = args.into_iter();
-    let mut only_operands = false;
 
-    while let Some(arg) = args.next() {
-        if only_operands {
-            opts.files.push(arg);
-            continue;
-        }
-        let bytes = arg.as_encoded_bytes();
-        if bytes == b"--" {
-            only_operands = true;
-        } else if let Some(long) = bytes.strip_prefix(b"--") {
-            let (name, value) = match long.iter().position(|&b| b == b'=') {
-                Some(eq) => (&long[..eq], Some(&long[eq + 1..])),
-                None => (long, None),
-            };
-            let name_str = String::from_utf8_lossy(name);
-            let opt = lookup_long(&name_str)?;
-            let (opt_name, opt) = opt;
-            let value: Option<OsString> = match (opt.takes_arg(), value) {
-                (false, Some(_)) => {
-                    return Err(UsageError(format!(
-                        "option '--{opt_name}' doesn't allow an argument"
-                    )));
-                }
-                (false, None) => None,
-                (true, Some(v)) => Some(osstr::from_bytes(v)),
-                (true, None) => match args.next() {
-                    Some(v) => Some(v),
-                    None => {
-                        return Err(UsageError(format!(
-                            "option '--{opt_name}' requires an argument"
-                        )));
-                    }
-                },
-            };
-            match opt {
-                LongOpt::Bytes => opts.bytes = true,
-                LongOpt::Chars => opts.chars = true,
-                LongOpt::Lines => opts.lines = true,
-                LongOpt::Words => opts.words = true,
-                LongOpt::MaxLineLength => opts.max_line_length = true,
-                LongOpt::Files0From => opts.files0_from = value,
-                LongOpt::Total => {
+    for arg in Parser::new(args, &SHORT_OPTS, &LONG_OPTS, posixly_correct) {
+        match arg? {
+            Arg::Operand(file) => opts.files.push(file),
+            Arg::Opt(opt, value) => match opt {
+                Opt::Bytes => opts.bytes = true,
+                Opt::Chars => opts.chars = true,
+                Opt::Lines => opts.lines = true,
+                Opt::Words => opts.words = true,
+                Opt::MaxLineLength => opts.max_line_length = true,
+                Opt::Files0From => opts.files0_from = value,
+                Opt::Total => {
                     let value = value.unwrap_or_default();
                     opts.total = parse_total(&osstr::to_bytes(&value), utf8)?;
                 }
-                LongOpt::Debug => {}
-                LongOpt::Help => return Ok(Command::Help),
-                LongOpt::Version => return Ok(Command::Version),
-            }
-        } else if bytes.len() > 1 && bytes[0] == b'-' {
-            for &c in &bytes[1..] {
-                match c {
-                    b'c' => opts.bytes = true,
-                    b'm' => opts.chars = true,
-                    b'l' => opts.lines = true,
-                    b'w' => opts.words = true,
-                    b'L' => opts.max_line_length = true,
-                    _ => {
-                        let shown = if c.is_ascii() {
-                            char::from(c).to_string()
-                        } else {
-                            format!("\\{c:03o}")
-                        };
-                        return Err(UsageError(format!("invalid option -- '{shown}'")));
-                    }
-                }
-            }
-        } else {
-            opts.files.push(arg);
-            if posixly_correct {
-                only_operands = true;
-            }
+                Opt::Debug => {}
+                Opt::Help => return Ok(Command::Help),
+                Opt::Version => return Ok(Command::Version),
+            },
         }
     }
 
@@ -198,32 +151,6 @@ where
     }
 
     Ok(Command::Run(opts))
-}
-
-/// 長いオプション名を (省略形も含めて) 解決する。
-fn lookup_long(name: &str) -> Result<(&'static str, LongOpt), UsageError> {
-    if let Some(&(full, opt)) = LONG_OPTS.iter().find(|(full, _)| *full == name) {
-        return Ok((full, opt));
-    }
-    let candidates: Vec<_> = if name.is_empty() {
-        Vec::new()
-    } else {
-        LONG_OPTS
-            .iter()
-            .filter(|(full, _)| full.starts_with(name))
-            .collect()
-    };
-    match candidates.as_slice() {
-        [] => Err(UsageError(format!("unrecognized option '--{name}'"))),
-        [&(full, opt)] => Ok((full, opt)),
-        many => {
-            let list: Vec<String> = many.iter().map(|(full, _)| format!("'--{full}'")).collect();
-            Err(UsageError(format!(
-                "option '--{name}' is ambiguous; possibilities: {}",
-                list.join(" ")
-            )))
-        }
-    }
 }
 
 /// `--total` の引数を解釈する (一意に定まる省略形を許す)。
@@ -355,6 +282,8 @@ mod tests {
         assert_eq!(err(&["-x"]), "invalid option -- 'x'");
         assert_eq!(err(&["-lx"]), "invalid option -- 'x'");
         assert_eq!(err(&["--bogus"]), "unrecognized option '--bogus'");
+        // glibc と同じく `=VALUE` を含めて表示する
+        assert_eq!(err(&["--bogus=1"]), "unrecognized option '--bogus=1'");
         assert_eq!(
             err(&["--lines=3"]),
             "option '--lines' doesn't allow an argument"
