@@ -79,7 +79,17 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 - `d1.txt`: 40 万種類のキーが 10 行ずつ (400 万行、46 MiB)。`d2.txt`: 各キー 1 行 (3.4 MiB)。
 - `s1.txt` / `s2.txt`: `f1.txt` / `f2.txt` の先頭 1 KiB。
 
-BENCH_TABLE
+| コマンド | GNU join | fast-shell join | 比 |
+|---|---|---|---|
+| `join s1.txt s2.txt` | 1.4 ms | 1.5 ms | 0.9 倍 (起動コストの差) |
+| `join f1.txt f2.txt` | 1.39 s | 683.0 ms | 2.0 倍 |
+| `join -t, c1.txt c2.txt` | 983.3 ms | 597.4 ms | 1.6 倍 |
+| `join -v1 f1.txt f2.txt` | 1.17 s | 585.1 ms | 2.0 倍 |
+| `join -t, -a1 -a2 -e X -o auto c1.txt c2.txt` | 1.24 s | 842.3 ms | 1.5 倍 |
+| `join -o 1.2,2.2,0 f1.txt f2.txt` | 1.08 s | 696.5 ms | 1.6 倍 |
+| `join -i f1.txt f2.txt` | 1.24 s | 773.0 ms | 1.6 倍 |
+| `join d1.txt d2.txt` | 467.3 ms | 278.3 ms | 1.7 倍 |
+| `cat f1.txt \| join - f2.txt` | 1.71 s | 711.0 ms | 2.4 倍 |
 
 小さい入力での差は Rust の実行ファイルの起動処理によるもので、他のコマンドと同じ。
 
