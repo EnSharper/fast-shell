@@ -16,6 +16,7 @@ pub mod out;
 pub mod posixver;
 pub mod quote;
 pub mod scan;
+pub mod sum;
 pub mod tabstops;
 pub mod xstrtod;
 pub mod xstrtol;
