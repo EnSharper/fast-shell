@@ -46,3 +46,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 1. `main` から `feature/<機能名>` ブランチを作成 (例: `feature/wc`, `feature/cat`)
 2. 実装・テスト・ベンチマーク
 3. `main` 向けに PR を作成し、レビュー後にマージ
+
+## ライセンス
+
+[MIT License](LICENSE) © 2026 DaikiKobayashi
+
+使用・改変・再配布・商用利用は自由です。ただし、ソフトウェアのコピーまたは主要部分には、上記の著作権表示と許諾表示を含めてください。
