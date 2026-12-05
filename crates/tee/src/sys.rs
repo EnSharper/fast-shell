@@ -154,13 +154,18 @@ pub fn close(file: File) -> io::Result<()> {
 ///
 /// Unix では GNU と同じく記述子 0 をそのまま使う (複製しないので、記述子が尽きていても
 /// 失敗しない)。返した `File` を閉じると記述子 0 も閉じる (GNU も終了前に閉じる)。
-pub fn stdin_file() -> io::Result<File> {
+///
+/// # Safety
+///
+/// プロセスで 1 回だけ呼ぶこと (2 回目は同じ記述子を二重に所有し、二重に閉じることになる)。
+/// また、返した `File` が生きている間は `std::io::stdin` を使わないこと。
+pub unsafe fn stdin_file() -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::fd::FromRawFd;
         // SAFETY: Rust の起動処理は記述子 0〜2 が開いていることを保証する (閉じていれば
-        // /dev/null を開き直す)。このプログラムは `std::io::stdin` を使わないので、
-        // 記述子 0 の所有権をこの `File` に移してよい。
+        // /dev/null を開き直す)。呼び出し側が 1 回だけ呼ぶことを保証するので、
+        // 記述子 0 の所有者はこの `File` だけになる。
         Ok(unsafe { File::from_raw_fd(0) })
     }
     #[cfg(not(unix))]
@@ -172,13 +177,17 @@ pub fn stdin_file() -> io::Result<File> {
 /// 標準出力を `File` として取得する。
 ///
 /// Unix では GNU と同じく記述子 1 をそのまま使う ([`stdin_file`] と同じ理由)。
-pub fn stdout_file() -> io::Result<File> {
+///
+/// # Safety
+///
+/// プロセスで 1 回だけ呼ぶこと (2 回目は同じ記述子を二重に所有し、二重に閉じることになる)。
+/// また、返した `File` が生きている間は `std::io::stdout` を使わないこと。
+pub unsafe fn stdout_file() -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::fd::FromRawFd;
-        // SAFETY: 記述子 1 が開いていることは Rust の起動処理が保証する。`run` の間は
-        // `std::io::stdout` を使わない (`--help` 等の出力は `run` を呼ばない経路) ので、
-        // 記述子 1 の所有権をこの `File` に移してよい。
+        // SAFETY: 記述子 1 が開いていることは Rust の起動処理が保証する。呼び出し側が
+        // 1 回だけ呼ぶことを保証するので、記述子 1 の所有者はこの `File` だけになる。
         Ok(unsafe { File::from_raw_fd(1) })
     }
     #[cfg(not(unix))]
