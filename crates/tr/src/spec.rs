@@ -83,7 +83,7 @@ impl CharClass {
         }
     }
 
-    /// 最初の要素以降で `c` より大きい最小のメンバー。
+    /// `from` 以上で最小のメンバー。
     fn next_member(self, from: usize) -> Option<u8> {
         (from..N_CHARS).map(|i| i as u8).find(|&c| self.contains(c))
     }

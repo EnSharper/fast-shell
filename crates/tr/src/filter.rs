@@ -3,7 +3,7 @@
 //! どれもバッファをその場で書き換え、残った長さを返す。圧縮の状態 (直前に出力したバイト) は
 //! バッファをまたいで引き継ぐ。
 //!
-//! x86-64 で AVX2 が使える場合は 32 バイトずつ処理する。削除・圧縮では、対象のバイトの位置を
+//! x86 / x86-64 で AVX2 が使える場合は 32 バイトずつ処理する。削除・圧縮では、対象のバイトの位置を
 //! ビットマスクにし、8 バイトごとに `pshufb` で残すバイトを前に詰める。
 //! それ以外の環境では 256 要素の表で 1 バイトずつ処理する。
 
@@ -65,7 +65,7 @@ fn few_members(set: &ByteSet) -> Option<Vec<u8>> {
 
 /// 変換表で 1 バイトずつ置き換える。
 fn translate(buf: &mut [u8], table: &[u8; N_CHARS]) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     if simd::translate(buf, table) {
         return;
     }
@@ -90,7 +90,7 @@ fn block_has_any(block: &[u8], members: &[u8]) -> bool {
 
 /// 集合に含まれるバイトを取り除き、残りを詰める。残りの長さを返す。
 fn delete(buf: &mut [u8], set: &ByteSet, few: Option<&[u8]>) -> usize {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     if let Some(n) = simd::delete(buf, set) {
         return n;
     }
@@ -136,7 +136,7 @@ fn squeeze_repeats(buf: &mut [u8], set: &ByteSet, prev: &mut Option<u8>) -> usiz
     let first = buf[0];
     let w = usize::from(!(Some(first) == *prev && set[usize::from(first)]));
     *prev = Some(last);
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     if let Some(n) = simd::squeeze(buf, set, first, w) {
         return n;
     }
@@ -189,8 +189,8 @@ fn squeeze_range(
     w
 }
 
-/// x86-64 の AVX2 による実装 (実行時に AVX2 が使えるか確かめる)。
-#[cfg(target_arch = "x86_64")]
+/// x86 / x86-64 の AVX2 による実装 (実行時に AVX2 が使えるか確かめる)。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 // Rust 1.86 以降は `target_feature` の関数内で intrinsics を unsafe ブロック無しで呼べるが、
 // MSRV (1.85) では必要になる。ツールチェーンにより lint が出たり出なかったりするため
 // `expect` ではなく `allow` にする
@@ -199,7 +199,12 @@ fn squeeze_range(
     reason = "MSRV 1.85 では intrinsics の呼び出しに unsafe が必要"
 )]
 mod simd {
-    use std::arch::x86_64::{
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86 as arch;
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64 as arch;
+
+    use arch::{
         __m128i, __m256i, _mm256_and_si256, _mm256_blendv_epi8, _mm256_cmpeq_epi8,
         _mm256_loadu_si256, _mm256_movemask_epi8, _mm256_set1_epi8, _mm256_setr_epi8,
         _mm256_shuffle_epi8, _mm256_srli_epi16, _mm256_storeu_si256, _mm_loadl_epi64,
@@ -213,6 +218,10 @@ mod simd {
     const MAX_ROWS: usize = 12;
 
     fn has_avx2() -> bool {
+        #[cfg(test)]
+        if super::tests::SCALAR_ONLY.with(std::cell::Cell::get) {
+            return false;
+        }
         static AVX2: OnceLock<bool> = OnceLock::new();
         *AVX2.get_or_init(|| std::arch::is_x86_feature_detected!("avx2"))
     }
@@ -499,6 +508,11 @@ mod simd {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// 真なら SIMD を使わない (スカラーの実装を確かめる)。
+        pub static SCALAR_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
     fn set_of(members: &[u8]) -> Box<ByteSet> {
         let mut set = Box::new([false; N_CHARS]);
         for &m in members {
@@ -582,6 +596,13 @@ mod tests {
             },
             Plan::Squeeze(set_of(b"ab \n\xff")),
         ]
+    }
+
+    #[test]
+    fn scalar_matches_reference() {
+        SCALAR_ONLY.with(|c| c.set(true));
+        matches_reference_for_any_chunking();
+        SCALAR_ONLY.with(|c| c.set(false));
     }
 
     #[test]
