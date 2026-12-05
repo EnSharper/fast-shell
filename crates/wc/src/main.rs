@@ -5,7 +5,7 @@ mod count;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, IsTerminal, Read, Write};
 use std::process::ExitCode;
 
 use args::{Command, Options, TotalMode, UsageError};
@@ -67,8 +67,9 @@ fn main() -> ExitCode {
         Ok(false) => ExitCode::FAILURE,
         // `wc ... | head` のように読み手が先に終了した場合は静かに終了する
         Err(e) if is_broken_pipe(&e) => ExitCode::SUCCESS,
-        Err(e) => {
-            fsh_common::report_error(PROG, format_args!("write error: {}", io_error_message(&e)));
+        // GNU (close_stream) と同じく原因は表示しない
+        Err(_) => {
+            fsh_common::report_error(PROG, "write error");
             ExitCode::FAILURE
         }
     }
@@ -92,20 +93,105 @@ enum Input {
     StdinInList,
 }
 
+/// 入力の列。`--files0-from` の一覧が通常ファイル以外 (パイプ等) なら、
+/// GNU と同様に名前を 1 つ読むたびに処理する (一覧全体を待たない)。
+enum Inputs {
+    List(std::vec::IntoIter<Input>),
+    Stream(Files0Stream),
+}
+
+impl Inputs {
+    /// 次の入力。`Err` は一覧の読み込みエラー (メッセージ)。
+    fn next(&mut self) -> Option<Result<Input, String>> {
+        match self {
+            Inputs::List(it) => it.next().map(Ok),
+            Inputs::Stream(stream) => stream.next(),
+        }
+    }
+}
+
+/// パイプ等から逐次読む `--files0-from` の一覧。
+struct Files0Stream {
+    reader: BufReader<File>,
+    from_stdin: bool,
+    /// エラーメッセージ用の一覧の名前
+    list_shown: String,
+    /// 読んだ名前の数 (エラーメッセージの位置表示用)
+    index: usize,
+    done: bool,
+    token: Vec<u8>,
+}
+
+impl Files0Stream {
+    fn next(&mut self) -> Option<Result<Input, String>> {
+        if self.done {
+            return None;
+        }
+        self.token.clear();
+        match self.reader.read_until(0, &mut self.token) {
+            Ok(0) => {
+                self.done = true;
+                None
+            }
+            Ok(_) => {
+                if self.token.last() == Some(&0) {
+                    self.token.pop();
+                } else {
+                    // NUL で終わらない最後の名前
+                    self.done = true;
+                }
+                self.index += 1;
+                Some(Ok(list_entry(
+                    &self.token,
+                    self.index,
+                    &self.list_shown,
+                    self.from_stdin,
+                )))
+            }
+            Err(e) => {
+                self.done = true;
+                Some(Err(format!(
+                    "{}: read error: {}",
+                    self.list_shown,
+                    io_error_message(&e)
+                )))
+            }
+        }
+    }
+}
+
+/// `--files0-from` の一覧の 1 要素 (`index` は 1 始まり) を入力に変換する。
+fn list_entry(name: &[u8], index: usize, list_shown: &str, from_stdin: bool) -> Input {
+    if name.is_empty() {
+        Input::ZeroLengthName(Some(format!("{list_shown}:{index}")))
+    } else if from_stdin && name == b"-" {
+        Input::StdinInList
+    } else {
+        Input::Named(osstr::from_bytes(name))
+    }
+}
+
 /// コマンド本体。全入力を正常に処理できたら `Ok(true)`。
 /// `Err` は標準出力への書き込みエラー。
 fn run(opts: Options, utf8: bool, posixly_correct: bool) -> io::Result<bool> {
     let mut ok = true;
-    let (inputs, list_is_streamed) = match &opts.files0_from {
-        Some(list) => match read_files0(list, utf8) {
-            Ok(r) => r,
+    let mut inputs = match &opts.files0_from {
+        Some(list) => match open_files0(list, utf8) {
+            Ok(inputs) => inputs,
             Err(msg) => {
                 fsh_common::report_error(PROG, msg);
                 return Ok(false);
             }
         },
-        None if opts.files.is_empty() => (vec![Input::StdinUnnamed], false),
-        None => (opts.files.iter().cloned().map(named_input).collect(), false),
+        None if opts.files.is_empty() => Inputs::List(vec![Input::StdinUnnamed].into_iter()),
+        None => Inputs::List(
+            opts.files
+                .iter()
+                .cloned()
+                .map(named_input)
+                .collect::<Vec<_>>()
+                .into_iter(),
+        ),
     };
 
     let cfg = Config {
@@ -127,20 +213,23 @@ fn run(opts: Options, utf8: bool, posixly_correct: bool) -> io::Result<bool> {
     .iter()
     .filter(|&&b| b)
     .count();
-    let width = if opts.total == TotalMode::Only
-        || list_is_streamed
-        || (inputs.len() == 1 && num_counts == 1)
-    {
-        1
-    } else {
-        number_width(&inputs)
+    // 一覧を逐次読む場合は入力の数が事前に分からないので桁揃えしない (GNU と同じ)
+    let width = match &inputs {
+        _ if opts.total == TotalMode::Only => 1,
+        Inputs::Stream(_) => 1,
+        Inputs::List(list) if list.len() == 1 && num_counts == 1 => 1,
+        Inputs::List(list) => number_width(list.as_slice()),
     };
 
     let stdout = io::stdout();
     let mut out = BufWriter::with_capacity(OUT_BUF_SIZE, stdout.lock());
     let mut buf = vec![0u8; IN_BUF_SIZE];
     let mut total = Counts::default();
+    let mut num_inputs = 0usize;
     let print_each = opts.total != TotalMode::Only;
+    // 端末への出力 (GNU の行バッファリングに相当) と、一覧を逐次読む場合は
+    // 1 行ごとに書き出す。後者は一覧を待つ間に結果が溜まったままにならないように。
+    let flush_each = io::stdout().is_terminal() || matches!(inputs, Inputs::Stream(_));
 
     // エラーを出す前に標準出力を書き出し、出力の順序を保つ
     let report = |out: &mut BufWriter<_>, msg: String| -> io::Result<()> {
@@ -149,8 +238,17 @@ fn run(opts: Options, utf8: bool, posixly_correct: bool) -> io::Result<bool> {
         Ok(())
     };
 
-    for input in &inputs {
-        let (name, file) = match input {
+    while let Some(input) = inputs.next() {
+        let input = match input {
+            Ok(input) => input,
+            Err(msg) => {
+                report(&mut out, msg)?;
+                ok = false;
+                break;
+            }
+        };
+        num_inputs += 1;
+        let (name, file) = match &input {
             Input::ZeroLengthName(pos) => {
                 let msg = match pos {
                     Some(pos) => format!("{pos}: invalid zero-length file name"),
@@ -172,36 +270,44 @@ fn run(opts: Options, utf8: bool, posixly_correct: bool) -> io::Result<bool> {
             Input::Named(name) if name == "-" => (Some(name), fsh_common::stdin_file()),
             Input::Named(name) => (Some(name), File::open(name)),
         };
+        // 名前の無い標準入力は GNU と同じく 'standard input' と表示する
+        let shown = || name.map_or_else(|| "'standard input'".to_owned(), |n| quote_name(n, utf8));
         let mut file = match file {
             Ok(f) => f,
+            // Windows ではディレクトリを開けない。Unix と同じく
+            // 「Is a directory」のエラーと 0 のカウントを出力する
+            Err(_) if name.is_some_and(|n| fs::metadata(n).is_ok_and(|m| m.is_dir())) => {
+                report(&mut out, format!("{}: Is a directory", shown()))?;
+                ok = false;
+                if print_each {
+                    let name = name.map(OsString::as_os_str);
+                    write_counts(&mut out, &Counts::default(), &cfg, width, name, utf8)?;
+                }
+                continue;
+            }
             Err(e) => {
-                let shown = name.map_or_else(|| "-".to_owned(), |n| quote_name(n, utf8));
-                report(&mut out, format!("{shown}: {}", io_error_message(&e)))?;
+                report(&mut out, format!("{}: {}", shown(), io_error_message(&e)))?;
                 ok = false;
                 continue;
             }
         };
         let (counts, err) = count::count(&mut file, &cfg, &mut buf);
         if let Some(e) = err {
-            let shown = name.map_or_else(|| "-".to_owned(), |n| quote_name(n, utf8));
-            report(&mut out, format!("{shown}: {}", io_error_message(&e)))?;
+            report(&mut out, format!("{}: {}", shown(), io_error_message(&e)))?;
             ok = false;
         }
         if print_each {
-            write_counts(
-                &mut out,
-                &counts,
-                &cfg,
-                width,
-                name.map(OsString::as_os_str),
-                utf8,
-            )?;
+            let name = name.map(OsString::as_os_str);
+            write_counts(&mut out, &counts, &cfg, width, name, utf8)?;
+            if flush_each {
+                out.flush()?;
+            }
         }
         total.add(&counts);
     }
 
     let print_total = match opts.total {
-        TotalMode::Auto => inputs.len() > 1,
+        TotalMode::Auto => num_inputs > 1,
         TotalMode::Always | TotalMode::Only => true,
         TotalMode::Never => false,
     };
@@ -226,9 +332,11 @@ fn quote_name(name: &OsStr, utf8: bool) -> String {
     shell_quote_os(name, Style::IfNeeded, utf8)
 }
 
-/// `--files0-from` の一覧を読む。戻り値の真偽値は、一覧が通常ファイル以外
-/// (パイプ等) から読まれたかどうか (GNU はこの場合に桁揃えを行わない)。
-fn read_files0(list: &OsStr, utf8: bool) -> Result<(Vec<Input>, bool), String> {
+/// `--files0-from` の一覧を開く。
+///
+/// 通常ファイルなら全体を読んで名前の一覧にする (桁揃えの計算に全ファイルが必要)。
+/// それ以外 (パイプ等) は逐次読む。
+fn open_files0(list: &OsStr, utf8: bool) -> Result<Inputs, String> {
     let from_stdin = list == "-";
     let cannot_open = |e: io::Error| {
         format!(
@@ -242,36 +350,32 @@ fn read_files0(list: &OsStr, utf8: bool) -> Result<(Vec<Input>, bool), String> {
     } else {
         File::open(list).map_err(cannot_open)?
     };
-    let is_regular = matches!(fsh_common::regular_file_metadata(&file), Ok(Some(_)));
-    let mut data = Vec::new();
-    file.read_to_end(&mut data).map_err(|e| {
-        format!(
-            "{}: read error: {}",
-            shell_quote_os(list, Style::IfNeeded, utf8),
-            io_error_message(&e)
-        )
-    })?;
-
     let list_shown = quote_name(list, utf8);
+    if !matches!(fsh_common::regular_file_metadata(&file), Ok(Some(_))) {
+        return Ok(Inputs::Stream(Files0Stream {
+            reader: BufReader::new(file),
+            from_stdin,
+            list_shown,
+            index: 0,
+            done: false,
+            token: Vec::new(),
+        }));
+    }
+
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)
+        .map_err(|e| format!("{list_shown}: read error: {}", io_error_message(&e)))?;
     let mut names: Vec<&[u8]> = data.split(|&b| b == 0).collect();
     // 末尾の NUL の後ろの空要素は名前ではない
     if names.last().is_some_and(|n| n.is_empty()) {
         names.pop();
     }
-    let inputs = names
+    let inputs: Vec<Input> = names
         .into_iter()
         .enumerate()
-        .map(|(i, name)| {
-            if name.is_empty() {
-                Input::ZeroLengthName(Some(format!("{list_shown}:{}", i + 1)))
-            } else if from_stdin && name == b"-" {
-                Input::StdinInList
-            } else {
-                Input::Named(osstr::from_bytes(name))
-            }
-        })
+        .map(|(i, name)| list_entry(name, i + 1, &list_shown, from_stdin))
         .collect();
-    Ok((inputs, !is_regular))
+    Ok(Inputs::List(inputs.into_iter()))
 }
 
 /// 数値の表示桁数を求める (GNU と同じ規則)。

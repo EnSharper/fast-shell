@@ -282,3 +282,93 @@ fn posixly_correct_disables_permutation() {
     assert_eq!(stderr_of(&out), "wc: -l: No such file or directory\n");
     assert_eq!(stdout_of(&out), "1 1 2 a.txt\n1 1 2 total\n");
 }
+
+#[test]
+fn bytes_from_page_aligned_stdin_respects_offset() {
+    // サイズがページサイズの倍数のファイルは、末尾付近を実際に読む経路を通る。
+    // GNU 9.4 はこの場合にオフセットを二重に数えて 7992 を返す (既知のバグ)。
+    let dir = workdir("offset-aligned");
+    let path = dir.join("aligned.bin");
+    std::fs::write(&path, vec![b'x'; 8192]).unwrap();
+    let mut file = std::fs::File::open(&path).unwrap();
+    use std::io::{Seek, SeekFrom};
+    file.seek(SeekFrom::Start(100)).unwrap();
+    let out = Command::new(BIN)
+        .arg("-c")
+        .env("LC_ALL", "C")
+        .stdin(file)
+        .output()
+        .unwrap();
+    assert_eq!(stdout_of(&out), "8092\n");
+}
+
+#[test]
+fn files0_from_pipe_is_processed_incrementally() {
+    // 一覧をパイプから読む場合、一覧の終わりを待たずに 1 件ずつ出力する
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = workdir("files0-stream");
+    std::fs::write(dir.join("a.txt"), "a b\n").unwrap();
+    let mut child = Command::new(BIN)
+        .args(["-l", "--files0-from=-"])
+        .current_dir(&dir)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"a.txt\0").unwrap();
+    stdin.flush().unwrap();
+
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut lines = BufReader::new(stdout).lines();
+        tx.send(lines.next().unwrap().unwrap()).unwrap();
+        lines.map(Result::unwrap).collect::<Vec<_>>()
+    });
+    let first = rx.recv_timeout(Duration::from_secs(10));
+    // 一覧を閉じてから結果を確認する (失敗時にプロセスが残らないように)
+    drop(stdin);
+    let rest = reader.join().unwrap();
+    child.wait().unwrap();
+    assert_eq!(first.as_deref(), Ok("1 a.txt"));
+    assert!(rest.is_empty(), "{rest:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn unnamed_stdin_error_is_reported_as_standard_input() {
+    let dir = workdir("stdin-dir");
+    let out = Command::new(BIN)
+        .arg("-c")
+        .env("LC_ALL", "C")
+        .stdin(std::fs::File::open(&dir).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(stderr_of(&out), "wc: 'standard input': Is a directory\n");
+    assert_eq!(stdout_of(&out), "0\n");
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn write_error_is_reported() {
+    let out = Command::new(BIN)
+        .arg("-c")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(stderr_of(&out), "wc: write error\n");
+    assert_eq!(out.status.code(), Some(1));
+}

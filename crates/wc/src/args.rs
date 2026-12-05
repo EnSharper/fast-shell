@@ -7,7 +7,7 @@
 use std::ffi::OsString;
 
 use fsh_common::osstr;
-use fsh_common::quote::{locale_quote, shell_quote_os, Style};
+use fsh_common::quote::{locale_quote, locale_quote_bytes, shell_quote_os, Style};
 
 /// 合計行を出力するタイミング (`--total=WHEN`)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +62,8 @@ enum LongOpt {
     MaxLineLength,
     Words,
     Total,
+    /// GNU の隠しオプション。受け付けて無視する。
+    Debug,
     Help,
     Version,
 }
@@ -72,7 +74,7 @@ impl LongOpt {
     }
 }
 
-const LONG_OPTS: [(&str, LongOpt); 9] = [
+const LONG_OPTS: [(&str, LongOpt); 10] = [
     ("bytes", LongOpt::Bytes),
     ("chars", LongOpt::Chars),
     ("lines", LongOpt::Lines),
@@ -80,6 +82,7 @@ const LONG_OPTS: [(&str, LongOpt); 9] = [
     ("max-line-length", LongOpt::MaxLineLength),
     ("words", LongOpt::Words),
     ("total", LongOpt::Total),
+    ("debug", LongOpt::Debug),
     ("help", LongOpt::Help),
     ("version", LongOpt::Version),
 ];
@@ -147,8 +150,9 @@ where
                 LongOpt::Files0From => opts.files0_from = value,
                 LongOpt::Total => {
                     let value = value.unwrap_or_default();
-                    opts.total = parse_total(&value.to_string_lossy(), utf8)?;
+                    opts.total = parse_total(&osstr::to_bytes(&value), utf8)?;
                 }
+                LongOpt::Debug => {}
                 LongOpt::Help => return Ok(Command::Help),
                 LongOpt::Version => return Ok(Command::Version),
             }
@@ -223,13 +227,16 @@ fn lookup_long(name: &str) -> Result<(&'static str, LongOpt), UsageError> {
 }
 
 /// `--total` の引数を解釈する (一意に定まる省略形を許す)。
-fn parse_total(value: &str, utf8: bool) -> Result<TotalMode, UsageError> {
-    if let Some(&(_, mode)) = TOTAL_MODES.iter().find(|(name, _)| *name == value) {
+fn parse_total(value: &[u8], utf8: bool) -> Result<TotalMode, UsageError> {
+    if let Some(&(_, mode)) = TOTAL_MODES
+        .iter()
+        .find(|(name, _)| name.as_bytes() == value)
+    {
         return Ok(mode);
     }
     let matches: Vec<_> = TOTAL_MODES
         .iter()
-        .filter(|(name, _)| name.starts_with(value))
+        .filter(|(name, _)| name.as_bytes().starts_with(value))
         .collect();
     let kind = match matches.as_slice() {
         [&(_, mode)] => return Ok(mode),
@@ -238,7 +245,7 @@ fn parse_total(value: &str, utf8: bool) -> Result<TotalMode, UsageError> {
     };
     let mut msg = format!(
         "{kind} argument {} for {}\nValid arguments are:",
-        locale_quote(value, utf8),
+        locale_quote_bytes(value, utf8),
         locale_quote("--total", utf8)
     );
     for (name, _) in TOTAL_MODES {
@@ -312,6 +319,8 @@ mod tests {
         assert!(o.lines && o.words && o.max_line_length && o.chars && o.bytes);
         assert_eq!(run(&["--he"]), Ok(Command::Help));
         assert_eq!(run(&["--version"]), Ok(Command::Version));
+        // GNU の隠しオプション --debug は受け付けて無視する
+        assert!(matches!(run(&["--debug", "--de"]), Ok(Command::Run(_))));
     }
 
     #[test]
@@ -326,6 +335,7 @@ mod tests {
         );
         assert!(err(&["--total=a"]).starts_with("ambiguous argument 'a' for '--total'"));
         assert_eq!(err(&["--total"]), "option '--total' requires an argument");
+        assert!(err(&["--total=a\nb"]).starts_with("invalid argument 'a\\nb' for '--total'"));
     }
 
     #[test]

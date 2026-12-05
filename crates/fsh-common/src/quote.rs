@@ -97,11 +97,24 @@ pub fn shell_quote_os(name: &OsStr, style: Style, utf8: bool) -> String {
 
 /// ロケールに応じた引用符で囲む (gnulib の `quote`)。UTF-8 では ‘…’、それ以外は '…'。
 pub fn locale_quote(s: &str, utf8: bool) -> String {
-    if utf8 {
-        format!("\u{2018}{s}\u{2019}")
-    } else {
-        format!("'{s}'")
+    locale_quote_bytes(s.as_bytes(), utf8)
+}
+
+/// [`locale_quote`] のバイト列版。制御文字等は C 言語形式 (`\n`, `\377`) で、
+/// `\` と (C ロケールでは) `'` はバックスラッシュでエスケープする (gnulib と同じ)。
+pub fn locale_quote_bytes(s: &[u8], utf8: bool) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push_str(if utf8 { "\u{2018}" } else { "'" });
+    for unit in split_units(s, utf8) {
+        match unit {
+            Unit::Text(b"\\") => out.push_str("\\\\"),
+            Unit::Text(b"'") if !utf8 => out.push_str("\\'"),
+            Unit::Text(t) => out.push_str(std::str::from_utf8(t).unwrap_or("")),
+            Unit::Escape(b) => push_escape(&mut out, b),
+        }
     }
+    out.push_str(if utf8 { "\u{2019}" } else { "'" });
+    out
 }
 
 /// クォート処理の単位。そのまま出力できる文字か、エスケープが必要な 1 バイトか。
@@ -208,9 +221,13 @@ fn decode_utf8(s: &[u8]) -> Option<(usize, char)> {
     Some((len, c))
 }
 
-/// 非 ASCII 文字のうち、そのまま表示してよいもの (C1 制御文字・行/段落区切りを除く)。
+/// 非 ASCII 文字のうち、そのまま表示してよいもの。
+///
+/// C1 制御文字・行/段落区切り・非文字 (noncharacter) を除く。未割り当ての
+/// コードポイントは (割り当て表を持たないため) 表示してよいものとして扱う。
 fn is_printable_non_ascii(c: char) -> bool {
-    !matches!(c, '\u{80}'..='\u{9f}' | '\u{2028}' | '\u{2029}')
+    let cp = u32::from(c);
+    !(matches!(cp, 0x80..=0x9f | 0x2028 | 0x2029 | 0xfdd0..=0xfdef) || cp & 0xfffe == 0xfffe)
 }
 
 #[cfg(test)]
@@ -287,5 +304,20 @@ mod tests {
     fn locale_quotes() {
         assert_eq!(locale_quote("x", false), "'x'");
         assert_eq!(locale_quote("x", true), "\u{2018}x\u{2019}");
+        // gnulib と同じエスケープ
+        assert_eq!(locale_quote_bytes(b"a\nb", false), "'a\\nb'");
+        assert_eq!(locale_quote_bytes(b"a\xff", false), "'a\\377'");
+        assert_eq!(locale_quote_bytes(b"a'b", false), "'a\\'b'");
+        assert_eq!(locale_quote_bytes(b"a\\b", false), "'a\\\\b'");
+        assert_eq!(locale_quote_bytes(b"a\tb", true), "\u{2018}a\\tb\u{2019}");
+        assert_eq!(locale_quote("日本", true), "\u{2018}日本\u{2019}");
+    }
+
+    #[test]
+    fn noncharacters_are_escaped() {
+        assert_eq!(
+            shell_quote("n\u{fffe}".as_bytes(), Style::IfNeeded, true),
+            "'n'$'\\357\\277\\276'"
+        );
     }
 }
