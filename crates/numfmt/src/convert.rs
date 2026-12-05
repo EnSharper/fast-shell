@@ -465,7 +465,6 @@ impl<'a> Converter<'a> {
         self.fixed.spec.precision = Some(prec);
         self.fixed.spec.flags.zero = zero_width != 0;
         self.fixed.spec.width = zero_width as usize;
-        self.num.clear();
         self.fixed.format(v, &mut self.num);
     }
 
@@ -697,6 +696,11 @@ fn simple_round(val: F80, t: Round) -> F80 {
     if val.abs().lt(TWO_62) {
         return F80::from_i64(round_small(val, t));
     }
+    simple_round_full(val, t)
+}
+
+/// `simple_round` を GNU と同じく常に `INTMAX_MAX` で分解して計算する。
+fn simple_round_full(val: F80, t: Round) -> F80 {
     let imax = F80::from_i64(i64::MAX);
     let mul = val.div(imax).trunc_i64();
     let base = imax.mul(F80::from_i64(mul));
@@ -879,5 +883,174 @@ mod tests {
         let v = F80::from_u64(1).div(F80::from_u64(3));
         assert_eq!(show(v, 20), "0.33333333333333333334");
         assert_eq!(expld(F80::from_u64(123_456), 10).1, 5);
+    }
+
+    /// 固定シードの擬似乱数 (xorshift64)。
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    fn finite(neg: bool, mant: u64, exp: i32) -> F80 {
+        crate::f80::round(neg, u128::from(mant), i64::from(exp), false).0
+    }
+
+    /// 境目の値と乱数の値。
+    fn samples() -> Vec<F80> {
+        let mut v = Vec::new();
+        let two62 = finite(false, 1, 62);
+        let ulp = finite(false, 1, 0);
+        for b in [two62, finite(false, 1, 63), finite(false, 1, 64)] {
+            v.extend([
+                b,
+                b.sub(ulp),
+                b.add(ulp),
+                b.add(F80::ONE.div(F80::from_u64(2))),
+            ]);
+        }
+        let ten = F80::from_u64(10);
+        let mut p = F80::ONE;
+        for _ in 0..40 {
+            let eps = F80::ONE.div(F80::from_u64(1 << 40));
+            v.extend([
+                p,
+                p.sub(F80::ONE),
+                p.add(F80::ONE),
+                p.mul(F80::ONE.sub(eps)),
+                p.mul(F80::ONE.add(eps)),
+                p.sub(F80::ONE.div(F80::from_u64(2))),
+            ]);
+            p = p.mul(ten);
+        }
+        // 19 桁・20 桁の整数と、exp > 60 の値
+        v.extend([
+            F80::from_u64(9_999_999_999_999_999_999),
+            F80::from_u64(10_000_000_000_000_000_000),
+            F80::from_u64(u64::MAX),
+            finite(false, u64::MAX, 61),
+            finite(false, 1 << 63, 60),
+        ]);
+        let mut rng = Rng(0x1234_5678_9abc_def0);
+        for _ in 0..20_000 {
+            let mant = rng.next() | 1 << 63;
+            let exp = (rng.next() % 160) as i32 - 100;
+            v.push(finite(false, mant, exp));
+        }
+        let neg: Vec<F80> = v.iter().map(|x| x.negate()).collect();
+        v.extend(neg);
+        v.push(F80::ZERO);
+        v.push(F80::ZERO.negate());
+        v
+    }
+
+    #[test]
+    fn fast_fixed_matches_formatter() {
+        let mut checked = 0;
+        for v in samples() {
+            for prec in [0, 1, 2, 3, 6, 18, 19] {
+                let mut fast = Vec::new();
+                if !fast_fixed(v, prec, &mut fast) {
+                    continue;
+                }
+                checked += 1;
+                let mut f = Formatter::new(Spec::fixed(Some(prec), None));
+                let mut slow = Vec::new();
+                f.format(v, &mut slow);
+                assert_eq!(fast, slow, "{v:?} prec={prec}");
+            }
+        }
+        assert!(checked > 100_000);
+    }
+
+    #[test]
+    fn expld10_count_matches_expld() {
+        let ten = F80::from_u64(10);
+        let mut pow10 = vec![F80::ONE];
+        for _ in 1..64 {
+            pow10.push(pow10[pow10.len() - 1].mul(ten));
+        }
+        for v in samples() {
+            assert_eq!(expld10_count(v, &pow10), expld(v, 10).1, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn simple_round_matches_full() {
+        for v in samples() {
+            for t in [
+                Round::Ceiling,
+                Round::Floor,
+                Round::FromZero,
+                Round::ToZero,
+                Round::Nearest,
+            ] {
+                assert_eq!(simple_round(v, t), simple_round_full(v, t), "{v:?} {t:?}");
+            }
+        }
+    }
+
+    /// GNU の `simple_strtod_int` を桁ごとに 80 ビットで計算する版。
+    fn strtod_int_slow(buf: &[u8], mut s: usize) -> (Sse, usize, F80, bool) {
+        let negative = at(buf, s) == b'-';
+        if negative {
+            s += 1;
+        }
+        let mut e = Sse::Ok;
+        let mut end = s;
+        let mut digits = 0u32;
+        let mut val = F80::ZERO;
+        while at(buf, end).is_ascii_digit() {
+            let digit = at(buf, end) - b'0';
+            if !val.is_zero() || digit != 0 {
+                digits += 1;
+            }
+            if u64::from(digits) > MAX_UNSCALED_DIGITS {
+                e = Sse::PrecisionLoss;
+            }
+            if digits > MAX_ACCEPTABLE_DIGITS {
+                return (Sse::Overflow, end, F80::ZERO, negative);
+            }
+            val = val
+                .mul(F80::from_u64(10))
+                .add(F80::from_u64(u64::from(digit)));
+            end += 1;
+        }
+        if end == s && at(buf, end) != b'.' {
+            return (Sse::InvalidNumber, end, F80::ZERO, negative);
+        }
+        if negative {
+            val = val.negate();
+        }
+        (e, end, val, negative)
+    }
+
+    #[test]
+    fn strtod_int_matches_slow() {
+        let mut inputs: Vec<String> = Vec::new();
+        for n in 1..=36 {
+            inputs.push("9".repeat(n));
+            inputs.push(format!("1{}", "0".repeat(n)));
+            inputs.push(format!("000{}", "7".repeat(n)));
+            inputs.push(format!("-{}5", "1".repeat(n)));
+        }
+        let mut rng = Rng(42);
+        for _ in 0..20_000 {
+            let len = 1 + (rng.next() % 36) as usize;
+            let digits: String = (0..len)
+                .map(|_| char::from(b'0' + (rng.next() % 10) as u8))
+                .collect();
+            inputs.push(digits);
+        }
+        for s in inputs {
+            let mut buf = s.clone().into_bytes();
+            buf.extend_from_slice(b"x\0\0");
+            assert_eq!(strtod_int(&buf, 0), strtod_int_slow(&buf, 0), "{s}");
+        }
     }
 }

@@ -278,7 +278,12 @@ impl LineReader {
             }
             scanned = self.end;
             if self.end == self.buf.len() {
-                self.buf.resize(self.buf.len() * 2, 0);
+                let add = self.buf.len();
+                if self.buf.try_reserve_exact(add).is_err() {
+                    out.report_error("memory exhausted");
+                    return Err(Stop::Exit(1));
+                }
+                self.buf.resize(self.buf.len() + add, 0);
             }
             if self.flush_before_read {
                 out.flush()?;
