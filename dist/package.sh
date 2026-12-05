@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# ポータブル版のアーカイブを作る (リリース用ワークフローとローカルでの再現に使う)。
+#
+#   dist/package.sh <target> [<出力先ディレクトリ>]
+#
+# 事前に `cargo build --release --locked --workspace --target <target>` でビルドしておく。
+# リポジトリのルートで実行する。出力先 (既定は target/dist) に次のものを作る。
+#
+#   fast-shell-<version>-<target>/             展開後と同じ構成のディレクトリ
+#     bin/                                     各コマンド (cat, head, ...。Windows は .exe)
+#     activate, activate.fish                  bash / zsh / fish 用 (Windows は activate のみ。Git Bash 用)
+#     fast-shell.cmd, fast-shell.ps1           Windows のみ
+#     README.txt, LICENSE
+#   fast-shell-<version>-<target>.tar.gz       Unix (Windows は .zip)
+#
+# 収録するコマンドは crates/ の下で src/main.rs を持つクレート (クレート名 = コマンド名) で、
+# コマンドを追加してもこのスクリプトや起動スクリプトの修正は要らない。
+set -euo pipefail
+
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+    echo "usage: $0 <target> [<out-dir>]" >&2
+    exit 2
+fi
+target=$1
+out=${2:-target/dist}
+
+if [ ! -f Cargo.toml ] || [ ! -d dist ]; then
+    echo "$0: run from the repository root" >&2
+    exit 2
+fi
+
+# [workspace.package] の version (Cargo.toml で最初に現れる version)
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+if [ -z "$version" ]; then
+    echo "$0: version not found in Cargo.toml" >&2
+    exit 1
+fi
+
+case $target in
+    *-windows-*) windows=1 exe=.exe ;;
+    *) windows=0 exe= ;;
+esac
+
+name=fast-shell-$version-$target
+stage=$out/$name
+release_dir=target/$target/release
+
+rm -rf "$stage"
+mkdir -p "$stage/bin"
+
+count=0
+for main in crates/*/src/main.rs; do
+    crate=${main#crates/}
+    crate=${crate%%/*}
+    bin=$release_dir/$crate$exe
+    if [ ! -f "$bin" ]; then
+        echo "$0: $bin not found (run cargo build --release --target $target first)" >&2
+        exit 1
+    fi
+    cp "$bin" "$stage/bin/"
+    count=$((count + 1))
+done
+if [ "$count" -eq 0 ]; then
+    echo "$0: no commands found under crates/" >&2
+    exit 1
+fi
+
+cp dist/activate "$stage/"
+if [ "$windows" = 1 ]; then
+    cp dist/fast-shell.cmd dist/fast-shell.ps1 "$stage/"
+else
+    cp dist/activate.fish "$stage/"
+    chmod 755 "$stage"/bin/*
+fi
+chmod 644 "$stage/activate"
+sed "s/@VERSION@/$version/g; s/@TARGET@/$target/g" dist/README.txt >"$stage/README.txt"
+cp LICENSE "$stage/"
+
+# アーカイブ (ディレクトリごと格納し、展開すると fast-shell-<version>-<target>/ ができる)
+if [ "$windows" = 1 ]; then
+    archive=$name.zip
+    rm -f "$out/$archive"
+    if command -v 7z >/dev/null 2>&1; then
+        (cd "$out" && 7z a -tzip -bso0 -bsp0 "$archive" "$name")
+    else
+        (cd "$out" && zip -qr "$archive" "$name")
+    fi
+else
+    archive=$name.tar.gz
+    # macOS の tar が拡張属性を ._* として格納しないようにする
+    (cd "$out" && COPYFILE_DISABLE=1 tar -czf "$archive" "$name")
+fi
+
+echo "$out/$archive"
