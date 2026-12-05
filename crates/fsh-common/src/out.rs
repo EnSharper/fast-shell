@@ -32,6 +32,18 @@ pub struct Out {
     deferred: Option<io::Error>,
 }
 
+impl std::fmt::Debug for Out {
+    /// バッファの中身は表示しない。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Out")
+            .field("prog", &self.prog)
+            .field("file", &self.file)
+            .field("len", &self.len)
+            .field("deferred", &self.deferred)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Out {
     /// `file` (通常は [`crate::stdout_file`]) に書き出す `Out` を作る。`prog` は
     /// [`Out::report_error`] でエラーメッセージに付けるプログラム名。
@@ -158,9 +170,14 @@ impl Out {
 
 /// 書き込みエラーを溜めておく標準出力。
 ///
-/// 書き込みの結果を返さず、最初の書き込みエラーを記録する (処理を続けてよいかは
-/// [`StickyOut::failed`] で確かめる)。GNU の stdio と同じく、エラーの後の書き込みも
-/// 試みる (2 つ目以降のエラーは捨てる)。
+/// 書き込みの結果を返さず、最初の書き込みエラーを記録して [`StickyOut::failed`] と
+/// [`StickyOut::finish`] で返す。役割は次のように分ける。
+///
+/// - `StickyOut`: エラーの後も、溜めている出力の書き出しは試みる (GNU の stdio と同じ。
+///   2 つ目以降のエラーは捨てる)。書き込みを止めることはしない。
+/// - 使う側: 読み込み (処理) を止めるかは、[`StickyOut::failed`] を見て決める (fmt は
+///   次の読み込みの前に確かめて止める)。
+#[derive(Debug)]
 pub struct StickyOut {
     out: Out,
     /// 最初の書き込みエラー。

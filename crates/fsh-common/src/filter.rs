@@ -21,6 +21,24 @@ pub enum Stop {
     Fatal(&'static str),
 }
 
+impl std::fmt::Display for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Stop::Write(e) => write!(f, "write error: {}", io_error_message(e)),
+            Stop::Fatal(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for Stop {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Stop::Write(e) => Some(e),
+            Stop::Fatal(_) => None,
+        }
+    }
+}
+
 impl From<io::Error> for Stop {
     fn from(e: io::Error) -> Self {
         Stop::Write(e)
@@ -131,6 +149,16 @@ mod tests {
             self.finished += 1;
             Ok(())
         }
+    }
+
+    #[test]
+    fn stop_display() {
+        let e = Stop::from(io::Error::new(io::ErrorKind::BrokenPipe, "Broken pipe"));
+        assert_eq!(e.to_string(), "write error: Broken pipe");
+        assert!(std::error::Error::source(&e).is_some());
+        let e = Stop::Fatal("input line is too long");
+        assert_eq!(e.to_string(), "input line is too long");
+        assert!(std::error::Error::source(&e).is_none());
     }
 
     #[test]

@@ -120,10 +120,17 @@ pub fn stdout_file() -> io::Result<File> {
 
 /// 入力のファイル `name` (`-` は標準入力) を開く。
 ///
-/// Windows ではディレクトリを開くとアクセス拒否になる (末尾に区切りの付いた `dir\` では
-/// `ERROR_PATH_NOT_FOUND` になる) ため、Unix (開けるが読むと `EISDIR`) と同じく読み込み
-/// エラーにできるよう `Ok(None)` を返す (読む側は [`is_a_directory`] のエラーとして扱う)。
-/// Unix では `None` を返さない。
+/// 開けたら `Ok(Some(file))`。Windows ではディレクトリを開くとアクセス拒否になる
+/// (末尾に区切りの付いた `dir\` では `ERROR_PATH_NOT_FOUND` になる) ため、Unix (開けるが
+/// 読むと `EISDIR`) と同じく読み込みエラーにできるよう、`name` がディレクトリなら
+/// `Ok(None)` を返す (読む側は [`is_a_directory`] のエラーとして扱う)。Unix では `None` を
+/// 返さない (ディレクトリも開ける)。
+///
+/// # Errors
+///
+/// 開けなかった場合 (存在しない・権限が無い等) に、`File::open` (`-` では標準入力の
+/// 複製) のエラーを返す。Windows でディレクトリを開けなかった場合はエラーにせず
+/// `Ok(None)` を返す。
 pub fn open_input(name: &OsStr) -> io::Result<Option<File>> {
     let opened = if name == "-" {
         stdin_file()
@@ -150,7 +157,7 @@ pub fn open_input(name: &OsStr) -> io::Result<Option<File>> {
 ///
 /// [`open_input`] が `None` を返した入力を読むときに使う。
 pub fn is_a_directory() -> io::Error {
-    io::Error::other("Is a directory")
+    io::Error::new(io::ErrorKind::IsADirectory, "Is a directory")
 }
 
 /// 開いているファイルのメタデータを取得し、通常ファイルなら `Some` を返す。
@@ -246,7 +253,10 @@ mod tests {
         let missing = dir.join(format!("fsh-common-missing-{}", std::process::id()));
         let e = open_input(missing.as_os_str()).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
-        assert_eq!(io_error_message(&is_a_directory()), "Is a directory");
+        let e = is_a_directory();
+        assert_eq!(e.kind(), io::ErrorKind::IsADirectory);
+        assert_eq!(io_error_message(&e), "Is a directory");
+        assert_eq!(e.to_string(), "Is a directory");
     }
 
     #[test]
