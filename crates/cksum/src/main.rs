@@ -208,7 +208,7 @@ fn show_crc_debug() {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fsh_common::report_error(
         PROG,
-        if crc::detect() == crc::Impl::Pclmul {
+        if crc::detect().is_pclmul() {
             "using pclmul hardware support"
         } else {
             "pclmul support not detected"

@@ -3,7 +3,7 @@
 //! GNU coreutils 9.4 の `cksum.c` / `cksum_pclmul.c` と同じ値を計算する。
 //!
 //! - 既定は 16 バイトずつ処理するテーブル (slice-by-16)。GNU は slice-by-8。
-//! - x86 / x86-64 で PCLMULQDQ・SSSE3・SSE4.1 が使えれば、GNU と同じ 128 ビットの
+//! - x86 / x86-64 で PCLMULQDQ・SSSE3 が使えれば、GNU と同じ 128 ビットの
 //!   畳み込み (Intel のホワイトペーパー "Fast CRC Computation for Generic Polynomials
 //!   Using PCLMULQDQ Instruction" の方法) を使う。定数も GNU と同じ。
 //! - aarch64 で PMULL が使えれば、同じ畳み込みを `vmull_p64` で行う。
@@ -143,17 +143,15 @@ mod x86 {
     use super::{update_bytes, update_table, FOUR_MULT, SINGLE_MULT};
 
     pub fn supported() -> bool {
-        is_x86_feature_detected!("pclmulqdq")
-            && is_x86_feature_detected!("ssse3")
-            && is_x86_feature_detected!("sse4.1")
+        is_x86_feature_detected!("pclmulqdq") && is_x86_feature_detected!("ssse3")
     }
 
     /// PCLMULQDQ による CRC の更新 (GNU の `cksum_pclmul` と同じ処理)。
     ///
     /// # Safety
     ///
-    /// CPU が PCLMULQDQ・SSSE3・SSE4.1 に対応していること ([`supported`] で確認する)。
-    #[target_feature(enable = "pclmulqdq,sse2,ssse3,sse4.1")]
+    /// CPU が PCLMULQDQ・SSSE3 に対応していること ([`supported`] で確認する)。
+    #[target_feature(enable = "pclmulqdq,sse2,ssse3")]
     pub unsafe fn update(crc: u32, data: &[u8]) -> u32 {
         if data.len() < 32 {
             return update_table(crc, data);
@@ -241,17 +239,20 @@ mod arm {
     use std::arch::aarch64::vmull_p64;
 
     pub fn supported() -> bool {
-        std::arch::is_aarch64_feature_detected!("pmull")
+        // PMULL (`vmull_p64`) は `aes` 機能に含まれる。`update` で有効にする機能と揃える
+        std::arch::is_aarch64_feature_detected!("neon")
+            && std::arch::is_aarch64_feature_detected!("aes")
     }
 
     /// PMULL による CRC の更新。
     ///
     /// # Safety
     ///
-    /// CPU が PMULL (`aes` 機能) に対応していること ([`supported`] で確認する)。
+    /// CPU が `neon`・`aes` 機能 (PMULL を含む) に対応していること ([`supported`] で確認する)。
     #[target_feature(enable = "neon,aes")]
     // Rust 1.87 以降では target_feature の関数内で `vmull_p64` が安全な関数になり、
     // MSRV (1.85) では unsafe が必要になるため、バージョンによって警告が出る
+    // TODO: MSRV を 1.87 以上に上げたらこの allow と下の unsafe ブロックを外す
     #[allow(unused_unsafe, reason = "unsafe が必要かは Rust のバージョンによる")]
     pub unsafe fn update(crc: u32, data: &[u8]) -> u32 {
         // SAFETY: 呼び出し元が CPU の対応を保証している。`vmull_p64` はメモリを読み書きしない。
@@ -259,14 +260,43 @@ mod arm {
     }
 }
 
-/// 使う実装。
+/// 使う実装の種類。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Impl {
+enum Kind {
     Table,
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     Pclmul,
     #[cfg(target_arch = "aarch64")]
     Pmull,
+}
+
+/// 使う実装。
+///
+/// 中身は非公開で、値を作れるのは [`detect`] (とテスト用の [`Impl::TABLE`]) だけにする。
+/// CPU が対応していない命令の実装を安全なコードから選べないようにするため。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Impl(Kind);
+
+impl Impl {
+    /// テーブルによる実装 (どの CPU でも使える)。
+    #[cfg(test)]
+    pub const TABLE: Impl = Impl(Kind::Table);
+
+    /// PCLMULQDQ による実装か (`--debug` の表示に使う)。
+    #[cfg_attr(
+        not(any(target_arch = "x86", target_arch = "x86_64")),
+        expect(dead_code, reason = "--debug の表示は x86 系だけ")
+    )]
+    pub fn is_pclmul(self) -> bool {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            self.0 == Kind::Pclmul
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        {
+            false
+        }
+    }
 }
 
 /// 実行時の CPU に合った実装 (一度だけ判定する)。
@@ -275,27 +305,29 @@ pub fn detect() -> Impl {
     *IMPL.get_or_init(|| {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if x86::supported() {
-            return Impl::Pclmul;
+            return Impl(Kind::Pclmul);
         }
         #[cfg(target_arch = "aarch64")]
         if arm::supported() {
-            return Impl::Pmull;
+            return Impl(Kind::Pmull);
         }
-        Impl::Table
+        Impl(Kind::Table)
     })
 }
 
 /// `imp` で CRC を更新する。
 #[inline]
 pub fn update(imp: Impl, crc: u32, data: &[u8]) -> u32 {
-    match imp {
-        Impl::Table => update_table(crc, data),
-        // SAFETY: `Impl::Pclmul` は `detect` が CPU の対応を確認したときだけ選ばれる。
+    match imp.0 {
+        Kind::Table => update_table(crc, data),
+        // SAFETY: `Kind::Pclmul` の `Impl` は `detect` が CPU の対応を確認したときだけ作られる
+        // (`Impl` の中身は非公開)。
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        Impl::Pclmul => unsafe { x86::update(crc, data) },
-        // SAFETY: `Impl::Pmull` は `detect` が CPU の対応を確認したときだけ選ばれる。
+        Kind::Pclmul => unsafe { x86::update(crc, data) },
+        // SAFETY: `Kind::Pmull` の `Impl` は `detect` が CPU の対応を確認したときだけ作られる
+        // (`Impl` の中身は非公開)。
         #[cfg(target_arch = "aarch64")]
-        Impl::Pmull => unsafe { arm::update(crc, data) },
+        Kind::Pmull => unsafe { arm::update(crc, data) },
     }
 }
 
@@ -341,9 +373,9 @@ mod tests {
 
     #[test]
     fn known_values() {
-        assert_eq!(cksum(Impl::Table, b""), 4_294_967_295);
-        assert_eq!(cksum(Impl::Table, b"abc"), 1_219_131_554);
-        assert_eq!(cksum(Impl::Table, b"hello\n"), 3_015_617_425);
+        assert_eq!(cksum(Impl::TABLE, b""), 4_294_967_295);
+        assert_eq!(cksum(Impl::TABLE, b"abc"), 1_219_131_554);
+        assert_eq!(cksum(Impl::TABLE, b"hello\n"), 3_015_617_425);
     }
 
     #[test]
@@ -362,6 +394,13 @@ mod tests {
                 assert_eq!(update(detect(), init, d), bytes, "len {len}");
             }
         }
+    }
+
+    /// CI の aarch64 のランナーはどれも PMULL を持つので、畳み込みの経路を必ず通す。
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn aarch64_uses_pmull() {
+        assert_eq!(detect().0, Kind::Pmull);
     }
 
     #[test]

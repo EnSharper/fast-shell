@@ -27,7 +27,7 @@ GNU の処理をそのまま移植しており、BSD 逆順形式の判定や、
 ## 実装
 
 - **CRC** (`src/crc.rs`): 16 バイトずつ処理するテーブル (slice-by-16。GNU は slice-by-8) を基本にし、
-  x86 / x86-64 で PCLMULQDQ・SSSE3・SSE4.1 が使えれば GNU と同じ 128 ビットの畳み込み
+  x86 / x86-64 で PCLMULQDQ・SSSE3 が使えれば GNU と同じ 128 ビットの畳み込み
   (4 本並列) を使う。aarch64 で PMULL が使えれば、同じ畳み込みを `vmull_p64` で行う。
   CPU の機能は実行時に判定する。畳み込みの処理は、ソフトウェアのキャリーレス乗算で
   テーブル版と一致することをテストしている。
@@ -83,7 +83,7 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 
 - **ロケールの判定**: `setlocale` を使わず、環境変数 `LC_ALL` → `LC_CTYPE` → `LANG` の
   最初に設定された値の文字コード名が UTF-8 かどうかだけで、エラーメッセージの引用符を選ぶ。
-- **`--debug`**: 表示は CRC の実装だけ (GNU 9.4 と同じ)。x86 系では PCLMULQDQ・SSSE3・SSE4.1 の有無で
+- **`--debug`**: 表示は CRC の実装だけ (GNU 9.4 と同じ)。x86 系では PCLMULQDQ・SSSE3 の有無で
   `using pclmul hardware support` / `pclmul support not detected` を表示する (GNU は PCLMUL と AVX の有無)。
   aarch64 では PMULL を使っても何も表示しない (GNU 9.4 の aarch64 版は PMULL を使わず、何も表示しない)。
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
@@ -96,3 +96,5 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 - **ヘルプ・バージョン**: 文面は独自 (`cksum (fast-shell) <バージョン>`)。メッセージの翻訳には対応しない。
 - **Windows**: ファイル名は UTF-8 に変換して表示する。エラーメッセージは OS の文言になる。
   GNU の Windows 版のようなテキストモードの読み込み (`-t`) はせず、常にバイナリとして読む。
+  また GNU の Windows 版は `O_BINARY` のため `--untagged` の 2 列目が既定で `*` になるが
+  (`-t` を付けると ` `)、本実装はどのプラットフォームでも既定で ` ` を出す (`-b` で `*`)。
