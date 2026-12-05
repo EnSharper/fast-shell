@@ -1,0 +1,711 @@
+//! 数値の読み取りと変換 (GNU coreutils 9.4 の numfmt.c の `simple_strtod_*`・
+//! `double_to_human`・`prepare_padded_number`・`process_line` など)。
+//!
+//! GNU は値を `long double` (x86-64 では 80 ビット) で計算するので、[`F80`] で同じ順序の
+//! 演算を行い、丸めや表示の結果を合わせる。行は GNU と同じく C の文字列として扱う
+//! (NUL より後ろは無視し、フィールドの区切りを NUL に置き換えて処理する)。
+
+use std::io;
+
+use fsh_common::out::Out;
+use fsh_common::quote::locale_quote_bytes;
+
+use crate::args::{Invalid, Options, Round, Scale};
+use crate::f80::F80;
+use crate::fields;
+use crate::printf::{Formatter, Spec};
+
+/// 精度を失わずに扱える桁数 (`LDBL_DIG`)。
+const MAX_UNSCALED_DIGITS: u64 = 18;
+/// 扱える最大の桁数 (999Q)。
+const MAX_ACCEPTABLE_DIGITS: u32 = 33;
+/// `double_to_human` の出力のバッファの大きさ。
+const BUF_SIZE: usize = 128;
+
+/// 処理を止める理由。
+#[derive(Debug)]
+pub enum Stop {
+    /// 書き込みエラー。
+    Write(io::Error),
+    /// メッセージを表示済みで、この終了コードで終了する。
+    Exit(u8),
+}
+
+impl From<io::Error> for Stop {
+    fn from(e: io::Error) -> Self {
+        Stop::Write(e)
+    }
+}
+
+/// GNU の `enum simple_strtod_error`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sse {
+    Ok,
+    PrecisionLoss,
+    Overflow,
+    InvalidNumber,
+    ForbiddenSuffix,
+    InvalidSuffix,
+    MissingISuffix,
+}
+
+impl Sse {
+    fn is_ok(self) -> bool {
+        matches!(self, Sse::Ok | Sse::PrecisionLoss)
+    }
+}
+
+fn is_blank(c: u8) -> bool {
+    c == b' ' || c == b'\t'
+}
+
+/// `buf[i]` (範囲外は NUL)。
+fn at(buf: &[u8], i: usize) -> u8 {
+    buf.get(i).copied().unwrap_or(0)
+}
+
+/// `buf[start..]` を C の文字列として見た部分。
+fn cstr(buf: &[u8], start: usize) -> &[u8] {
+    let s = buf.get(start..).unwrap_or_default();
+    s.iter().position(|&b| b == 0).map_or(s, |n| &s[..n])
+}
+
+/// 変換器。
+pub struct Converter<'a> {
+    o: &'a Options,
+    utf8: bool,
+    /// 失敗時に即座に終了するか (`--invalid=abort`)。
+    abort: bool,
+    /// 現在の埋める幅 (自動で埋める場合はフィールドごとに変わる)。
+    padding_width: u64,
+    auto_padding: bool,
+    fixed: Formatter,
+    general: Formatter,
+    /// `10^n` (GNU の `powerld (10, n)` と同じ順序で計算した値)。
+    pow10: Vec<F80>,
+    /// 出力する数値 (`padding_buffer`)。
+    padded: Vec<u8>,
+    num: Vec<u8>,
+}
+
+impl<'a> Converter<'a> {
+    pub fn new(o: &'a Options, utf8: bool) -> Self {
+        let ten = F80::from_u64(10);
+        let mut pow10 = vec![F80::ONE, ten];
+        for _ in 2..64 {
+            let last = pow10[pow10.len() - 1];
+            pow10.push(last.mul(ten));
+        }
+        Converter {
+            o,
+            utf8,
+            abort: o.invalid == Invalid::Abort,
+            padding_width: o.padding_width,
+            auto_padding: o.padding_width == 0 && o.delimiter.is_none(),
+            fixed: Formatter::new(Spec::fixed(Some(0), None)),
+            general: Formatter::new(Spec::general()),
+            pow10,
+            padded: Vec::with_capacity(BUF_SIZE),
+            num: Vec::with_capacity(BUF_SIZE),
+        }
+    }
+
+    /// `powerld (10, x)`。
+    fn pow10(&self, x: u64) -> F80 {
+        match usize::try_from(x) {
+            Ok(i) if i < self.pow10.len() => self.pow10[i],
+            _ => powerld(F80::from_u64(10), x),
+        }
+    }
+
+    /// 変換の失敗を報告する (GNU の `error (conv_exit_code, 0, ...)`)。
+    fn conv_error(&self, out: &mut Out, msg: impl std::fmt::Display) -> Result<(), Stop> {
+        if self.o.invalid == Invalid::Ignore {
+            return Ok(());
+        }
+        out.report_error(msg);
+        if self.abort {
+            return Err(Stop::Exit(2));
+        }
+        Ok(())
+    }
+
+    fn q(&self, s: &[u8]) -> String {
+        locale_quote_bytes(s, self.utf8)
+    }
+
+    /// 1 行を処理する (GNU の `process_line`)。`buf` は行の内容の後ろに NUL を 2 つ付けたもの。
+    pub fn process_line(
+        &mut self,
+        buf: &mut [u8],
+        newline: bool,
+        out: &mut Out,
+    ) -> Result<bool, Stop> {
+        let mut pos = 0;
+        let mut field = 0u64;
+        let mut valid = true;
+        loop {
+            field += 1;
+            let start = pos;
+            let end = self.next_field(buf, start);
+            if buf[end] != 0 {
+                buf[end] = 0;
+                if !self.process_field(buf, start, field, out)? {
+                    valid = false;
+                }
+                out.push(self.o.delimiter.unwrap_or(b' '))?;
+                pos = end + 1;
+            } else {
+                if !self.process_field(buf, start, field, out)? {
+                    valid = false;
+                }
+                break;
+            }
+        }
+        if newline {
+            out.push(self.o.line_delim)?;
+        }
+        Ok(valid)
+    }
+
+    /// GNU の `next_field`。フィールドの終わりの位置を返す。
+    fn next_field(&self, buf: &[u8], start: usize) -> usize {
+        let mut end = start;
+        match self.o.delimiter {
+            Some(d) => {
+                if buf[start] != d {
+                    while buf[end] != 0 && buf[end] != d {
+                        end += 1;
+                    }
+                }
+            }
+            None => {
+                let sep = |c: u8| is_blank(c) || c == b'\n';
+                while buf[end] != 0 && sep(buf[end]) {
+                    end += 1;
+                }
+                while buf[end] != 0 && !sep(buf[end]) {
+                    end += 1;
+                }
+            }
+        }
+        end
+    }
+
+    /// GNU の `process_field`。
+    fn process_field(
+        &mut self,
+        buf: &mut [u8],
+        start: usize,
+        field: u64,
+        out: &mut Out,
+    ) -> Result<bool, Stop> {
+        if !fields::includes(self.o.fields.as_deref(), field) {
+            out.write(cstr(buf, start))?;
+            return Ok(true);
+        }
+        let (mut valid, val, precision) = self.process_suffixed_number(buf, start, field, out)?;
+        if valid {
+            valid = self.prepare_padded_number(val, precision, out)?;
+        }
+        if valid {
+            out.write(&self.o.format_prefix)?;
+            out.write(&self.padded)?;
+            out.write(&self.o.format_suffix)?;
+        } else {
+            out.write(cstr(buf, start))?;
+        }
+        Ok(valid)
+    }
+
+    /// GNU の `process_suffixed_number`。
+    fn process_suffixed_number(
+        &mut self,
+        buf: &mut [u8],
+        start: usize,
+        field: u64,
+        out: &mut Out,
+    ) -> Result<(bool, F80, u64), Stop> {
+        let len = cstr(buf, start).len();
+        if let Some(suffix) = &self.o.suffix {
+            if len > suffix.len()
+                && &buf[start + len - suffix.len()..start + len] == suffix.as_slice()
+            {
+                buf[start + len - suffix.len()] = 0;
+            }
+        }
+        let mut p = start;
+        while buf[p] != 0 && is_blank(buf[p]) {
+            p += 1;
+        }
+        if self.auto_padding {
+            self.padding_width = if p > start || field > 1 {
+                cstr(buf, start).len() as u64
+            } else {
+                0
+            };
+        }
+        let (e, mut val, precision) = self.parse_human_number(buf, p, out)?;
+        if e == Sse::PrecisionLoss && self.o.debug {
+            out.report_error(format_args!(
+                "large input value {}: possible precision loss",
+                self.q(cstr(buf, p))
+            ));
+        }
+        if self.o.from_unit != 1 || self.o.to_unit != 1 {
+            val = val
+                .mul(F80::from_u64(self.o.from_unit))
+                .div(F80::from_u64(self.o.to_unit));
+        }
+        Ok((e.is_ok(), val, precision))
+    }
+
+    /// GNU の `parse_human_number`。
+    fn parse_human_number(
+        &mut self,
+        buf: &[u8],
+        p: usize,
+        out: &mut Out,
+    ) -> Result<(Sse, F80, u64), Stop> {
+        let (mut e, end, val, precision) = self.strtod_human(buf, p);
+        if !e.is_ok() {
+            let msg = match e {
+                Sse::Overflow => "value too large to be converted: ",
+                Sse::InvalidNumber => "invalid number: ",
+                Sse::ForbiddenSuffix => "rejecting suffix in input: ",
+                Sse::InvalidSuffix => "invalid suffix in input: ",
+                _ => "missing 'i' suffix in input: ",
+            };
+            let tail = match e {
+                Sse::ForbiddenSuffix => " (consider using --from)",
+                Sse::MissingISuffix => " (e.g Ki/Mi/Gi)",
+                _ => "",
+            };
+            let q = self.q(cstr(buf, p));
+            self.conv_error(out, format_args!("{msg}{q}{tail}"))?;
+            return Ok((e, val, precision));
+        }
+        if at(buf, end) != 0 {
+            let msg = format!(
+                "invalid suffix in input {}: {}",
+                self.q(cstr(buf, p)),
+                self.q(cstr(buf, end))
+            );
+            self.conv_error(out, msg)?;
+            e = Sse::InvalidSuffix;
+        }
+        Ok((e, val, precision))
+    }
+
+    /// GNU の `simple_strtod_human`。戻り値は (状態, 終わりの位置, 値, 精度)。
+    fn strtod_human(&self, buf: &[u8], s: usize) -> (Sse, usize, F80, u64) {
+        let scaling = self.o.scale_from;
+        let mut base: u64 = if matches!(scaling, Scale::Iec | Scale::IecI) {
+            1024
+        } else {
+            1000
+        };
+        let mut power = 0;
+        let (e, mut end, mut val, mut precision) = self.strtod_float(buf, s);
+        if !e.is_ok() {
+            return (e, end, val, precision);
+        }
+        if at(buf, end) != 0 {
+            while is_blank(at(buf, end)) {
+                end += 1;
+            }
+            let c = at(buf, end);
+            // `strchr (valid_suffixes, c)` は NUL にも一致する
+            let Some(pw) = suffix_power(c) else {
+                return (Sse::InvalidSuffix, end, val, precision);
+            };
+            if scaling == Scale::None {
+                return (Sse::ForbiddenSuffix, end, val, precision);
+            }
+            power = pw;
+            end += 1;
+            if scaling == Scale::Auto && at(buf, end) == b'i' {
+                base = 1024;
+                end += 1;
+            }
+            precision = 0;
+        }
+        if scaling == Scale::IecI {
+            if at(buf, end) == b'i' {
+                end += 1;
+            } else {
+                return (Sse::MissingISuffix, end, val, precision);
+            }
+        }
+        if power != 0 {
+            val = val.mul(powerld(F80::from_u64(base), power));
+        }
+        (e, end, val, precision)
+    }
+
+    /// GNU の `simple_strtod_float`。
+    fn strtod_float(&self, buf: &[u8], s: usize) -> (Sse, usize, F80, u64) {
+        let (mut e, mut end, mut val, negative) = strtod_int(buf, s);
+        if !e.is_ok() {
+            return (e, end, val, 0);
+        }
+        let mut precision = 0;
+        if at(buf, end) == b'.' {
+            end += 1;
+            let (e2, ptr2, mut frac, neg_frac) = strtod_int(buf, end);
+            if !e2.is_ok() {
+                return (e2, ptr2, val, 0);
+            }
+            if e2 == Sse::PrecisionLoss {
+                e = e2;
+            }
+            if neg_frac {
+                return (Sse::InvalidNumber, ptr2, val, 0);
+            }
+            let exponent = (ptr2 - end) as u64;
+            frac = frac.div(self.pow10(exponent));
+            val = if negative {
+                val.sub(frac)
+            } else {
+                val.add(frac)
+            };
+            precision = exponent;
+            end = ptr2;
+        }
+        (e, end, val, precision)
+    }
+
+    /// GNU の `prepare_padded_number`。`self.padded` に結果を入れる。
+    fn prepare_padded_number(
+        &mut self,
+        val: F80,
+        precision: u64,
+        out: &mut Out,
+    ) -> Result<bool, Stop> {
+        let o = self.o;
+        let precision_used = o.user_precision.unwrap_or(precision);
+        let (_, x) = expld(val, 10);
+        if o.scale_to == Scale::None && x.saturating_add(precision_used) > MAX_UNSCALED_DIGITS {
+            let g = self.lg(val);
+            if precision_used != 0 {
+                self.conv_error(
+                    out,
+                    format_args!(
+                        "value/precision too large to be printed: '{g}/{precision_used}' (consider using --to)"
+                    ),
+                )?;
+            } else {
+                self.conv_error(
+                    out,
+                    format_args!("value too large to be printed: '{g}' (consider using --to)"),
+                )?;
+            }
+            return Ok(false);
+        }
+        if x > u64::from(MAX_ACCEPTABLE_DIGITS) - 1 {
+            let g = self.lg(val);
+            self.conv_error(
+                out,
+                format_args!("value too large to be printed: '{g}' (cannot handle values > 999Q)"),
+            )?;
+            return Ok(false);
+        }
+        self.double_to_human(val, precision_used, out)?;
+        if let Some(suffix) = &o.suffix {
+            let room = BUF_SIZE - 1 - self.num.len();
+            self.num
+                .extend_from_slice(&suffix[..suffix.len().min(room)]);
+        }
+        self.padded.clear();
+        let len = self.num.len() as u64;
+        if self.padding_width != 0 && len < self.padding_width {
+            let fill = (self.padding_width - len) as usize;
+            if o.pad_left {
+                self.padded.extend_from_slice(&self.num);
+                self.padded.resize(self.padded.len() + fill, b' ');
+            } else {
+                self.padded.resize(fill, b' ');
+                self.padded.extend_from_slice(&self.num);
+            }
+        } else {
+            self.padded.extend_from_slice(&self.num);
+        }
+        Ok(true)
+    }
+
+    /// `%Lg`。
+    fn lg(&mut self, v: F80) -> String {
+        let mut s = Vec::new();
+        self.general.format(v, &mut s);
+        String::from_utf8_lossy(&s).into_owned()
+    }
+
+    /// 値を `%.*Lf` で `self.num` に入れる。`zero_width` は `%0Nf` の幅。
+    fn format_fixed(&mut self, v: F80, prec: usize, zero_width: u64) {
+        self.fixed.spec.precision = Some(prec);
+        self.fixed.spec.flags.zero = zero_width != 0;
+        self.fixed.spec.width = zero_width as usize;
+        self.num.clear();
+        self.fixed.format(v, &mut self.num);
+    }
+
+    /// 出力の準備に失敗した (GNU は終了コード 1 で終了する)。
+    fn prepare_failed(&mut self, val: F80, out: &mut Out) -> Stop {
+        self.format_fixed(val, 6, 0);
+        let s = String::from_utf8_lossy(&self.num).into_owned();
+        out.report_error(format_args!("failed to prepare value '{s}' for printing"));
+        Stop::Exit(1)
+    }
+
+    /// GNU の `double_to_human`。結果を `self.num` に入れる。
+    fn double_to_human(&mut self, mut val: F80, precision: u64, out: &mut Out) -> Result<(), Stop> {
+        let o = self.o;
+        let round = o.round;
+        // 幅や精度が大きければ必ずバッファに収まらない
+        let limit = (BUF_SIZE - 1) as u64;
+        if o.scale_to == Scale::None {
+            let p = self.pow10(precision);
+            val = simple_round(val.mul(p), round).div(p);
+            // int への変換 (精度は 18 以下に制限済み)
+            let prec = precision as usize;
+            if o.zero_padding_width > limit {
+                return Err(self.prepare_failed(val, out));
+            }
+            self.format_fixed(val, prec, o.zero_padding_width);
+            if self.num.len() >= BUF_SIZE {
+                return Err(self.prepare_failed(val, out));
+            }
+            return Ok(());
+        }
+
+        let base: u64 = if matches!(o.scale_to, Scale::Iec | Scale::IecI) {
+            1024
+        } else {
+            1000
+        };
+        let base_f = F80::from_u64(base);
+        let (v, mut power) = expld(val, base);
+        val = v;
+        let power_adjust = match o.user_precision {
+            Some(up) => (power * 3).min(up),
+            None => u64::from(val.abs().lt(F80::from_u64(10))),
+        };
+        let p = self.pow10(power_adjust);
+        val = simple_round(val.mul(p), round).div(p);
+        if !val.abs().lt(base_f) {
+            val = val.div(base_f);
+            power += 1;
+        }
+        let show_decimal_point = !val.is_zero() && val.abs().lt(F80::from_u64(10)) && power > 0;
+        // C の `int prec = user_precision` (下位 32 ビット。負なら printf の既定の 6)
+        let prec = match o.user_precision {
+            Some(up) => {
+                let p = up as u32 as i32;
+                if p < 0 {
+                    6
+                } else {
+                    p as u64
+                }
+            }
+            None => u64::from(show_decimal_point),
+        };
+        if prec >= limit || o.zero_padding_width >= limit {
+            return Err(self.prepare_failed(val, out));
+        }
+        self.format_fixed(val, prec as usize, o.zero_padding_width);
+        self.num.extend_from_slice(suffix_power_char(power));
+        if self.num.len() >= BUF_SIZE - 1 {
+            return Err(self.prepare_failed(val, out));
+        }
+        if o.scale_to == Scale::IecI && power > 0 {
+            self.num.push(b'i');
+        }
+        Ok(())
+    }
+}
+
+/// GNU の `simple_strtod_int`。戻り値は (状態, 終わりの位置, 値, 負か)。
+fn strtod_int(buf: &[u8], mut s: usize) -> (Sse, usize, F80, bool) {
+    let negative = at(buf, s) == b'-';
+    if negative {
+        s += 1;
+    }
+    let mut e = Sse::Ok;
+    let mut end = s;
+    let mut digits = 0u32;
+    // 19 桁までは u64 で正確に計算できる (80 ビットの仮数は 64 ビット)
+    let mut small: u64 = 0;
+    let mut big: Option<F80> = None;
+    let ten = F80::from_u64(10);
+    while at(buf, end).is_ascii_digit() {
+        let digit = at(buf, end) - b'0';
+        let nonzero = match big {
+            Some(v) => !v.is_zero(),
+            None => small != 0,
+        };
+        if nonzero || digit != 0 {
+            digits += 1;
+        }
+        if u64::from(digits) > MAX_UNSCALED_DIGITS {
+            e = Sse::PrecisionLoss;
+        }
+        if digits > MAX_ACCEPTABLE_DIGITS {
+            return (Sse::Overflow, end, F80::ZERO, negative);
+        }
+        match big {
+            Some(v) => big = Some(v.mul(ten).add(F80::from_u64(u64::from(digit)))),
+            None if digits < 19 => small = small * 10 + u64::from(digit),
+            None => {
+                big = Some(
+                    F80::from_u64(small)
+                        .mul(ten)
+                        .add(F80::from_u64(u64::from(digit))),
+                );
+            }
+        }
+        end += 1;
+    }
+    let found_digit = end > s;
+    if !found_digit && at(buf, end) != b'.' {
+        return (Sse::InvalidNumber, end, F80::ZERO, negative);
+    }
+    let mut val = big.unwrap_or_else(|| F80::from_u64(small));
+    if negative {
+        val = val.negate();
+    }
+    (e, end, val, negative)
+}
+
+/// GNU の `powerld`。`x == 0` なら 1。
+fn powerld(base: F80, x: u64) -> F80 {
+    if x == 0 {
+        return F80::ONE;
+    }
+    let mut result = base;
+    for _ in 1..x {
+        result = result.mul(base);
+        if !result.is_finite() {
+            break;
+        }
+    }
+    result
+}
+
+/// GNU の `expld`。`|val| < base` になるまで割り、(値, 割った回数) を返す。
+fn expld(mut val: F80, base: u64) -> (F80, u64) {
+    let mut power = 0;
+    if val.is_finite() {
+        let b = F80::from_u64(base);
+        while !val.abs().lt(b) {
+            power += 1;
+            val = val.div(b);
+        }
+    }
+    (val, power)
+}
+
+/// GNU の `suffix_power` (`valid_suffix` を満たさなければ `None`。NUL は 0 乗)。
+fn suffix_power(c: u8) -> Option<u64> {
+    Some(match c {
+        0 => 0,
+        b'K' => 1,
+        b'M' => 2,
+        b'G' => 3,
+        b'T' => 4,
+        b'P' => 5,
+        b'E' => 6,
+        b'Z' => 7,
+        b'Y' => 8,
+        b'R' => 9,
+        b'Q' => 10,
+        _ => return None,
+    })
+}
+
+/// GNU の `suffix_power_char`。
+fn suffix_power_char(power: u64) -> &'static [u8] {
+    const CHARS: [&[u8]; 11] = [
+        b"", b"K", b"M", b"G", b"T", b"P", b"E", b"Z", b"Y", b"R", b"Q",
+    ];
+    CHARS.get(power as usize).copied().unwrap_or(b"(error)")
+}
+
+/// C の `(intmax_t) v` の切り上げ (GNU の `simple_round_ceiling`)。
+fn ceil_i64(v: F80) -> i64 {
+    let i = v.trunc_i64();
+    if F80::from_i64(i).lt(v) {
+        i.wrapping_add(1)
+    } else {
+        i
+    }
+}
+
+/// GNU の `simple_round`。
+fn simple_round(val: F80, t: Round) -> F80 {
+    let imax = F80::from_i64(i64::MAX);
+    let mul = val.div(imax).trunc_i64();
+    let base = imax.mul(F80::from_i64(mul));
+    let val = val.sub(base);
+    let half = F80::ONE.div(F80::from_u64(2));
+    let floor = |v: F80| ceil_i64(v.negate()).wrapping_neg();
+    let rval = match t {
+        Round::Ceiling => ceil_i64(val),
+        Round::Floor => floor(val),
+        Round::FromZero => {
+            if val.lt(F80::ZERO) {
+                floor(val)
+            } else {
+                ceil_i64(val)
+            }
+        }
+        Round::ToZero => val.trunc_i64(),
+        Round::Nearest => {
+            if val.lt(F80::ZERO) {
+                val.sub(half).trunc_i64()
+            } else {
+                val.add(half).trunc_i64()
+            }
+        }
+    };
+    base.add(F80::from_i64(rval))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn show(v: F80, prec: usize) -> String {
+        let mut f = Formatter::new(Spec::fixed(Some(prec), None));
+        let mut s = Vec::new();
+        f.format(v, &mut s);
+        String::from_utf8(s).unwrap()
+    }
+
+    #[test]
+    fn rounding() {
+        let v = F80::from_u64(25).div(F80::from_u64(10));
+        assert_eq!(show(simple_round(v, Round::Nearest), 0), "3");
+        assert_eq!(show(simple_round(v, Round::FromZero), 0), "3");
+        assert_eq!(show(simple_round(v, Round::ToZero), 0), "2");
+        assert_eq!(show(simple_round(v.negate(), Round::Ceiling), 0), "-2");
+        assert_eq!(show(simple_round(v.negate(), Round::Floor), 0), "-3");
+    }
+
+    #[test]
+    fn int_parse() {
+        let (e, end, v, neg) = strtod_int(b"-1234x\0", 0);
+        assert_eq!((e, end, neg), (Sse::Ok, 5, true));
+        assert_eq!(show(v, 0), "-1234");
+        let (e, ..) = strtod_int(b"x\0", 0);
+        assert_eq!(e, Sse::InvalidNumber);
+        let (e, ..) = strtod_int(b"1234567890123456789\0", 0);
+        assert_eq!(e, Sse::PrecisionLoss);
+    }
+
+    #[test]
+    fn division() {
+        let v = F80::from_u64(1).div(F80::from_u64(3));
+        assert_eq!(show(v, 20), "0.33333333333333333334");
+        assert_eq!(expld(F80::from_u64(123_456), 10).1, 5);
+    }
+}

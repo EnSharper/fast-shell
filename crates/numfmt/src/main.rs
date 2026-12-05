@@ -1,0 +1,323 @@
+//! `numfmt`: 数値を人間が読みやすい形式に変換する (GNU coreutils 互換)。
+
+mod args;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "seq の bignum.rs の複製 (共通化するまで未使用の関数も残す)"
+    )
+)]
+mod bignum;
+mod convert;
+#[expect(
+    dead_code,
+    reason = "seq の f80.rs の複製 (共通化するまで未使用の関数も残す)"
+)]
+mod f80;
+mod fields;
+#[expect(
+    dead_code,
+    reason = "seq の printf.rs の複製 (共通化するまで未使用の関数も残す)"
+)]
+mod printf;
+
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+
+use args::{ArgError, Command, Invalid, Options};
+use convert::{Converter, Stop};
+use fsh_common::out::Out;
+use fsh_common::{io_error_message, is_broken_pipe, locale, osstr, IN_BUF_SIZE};
+
+const PROG: &str = "numfmt";
+
+const HELP: &str = "\
+Usage: numfmt [OPTION]... [NUMBER]...
+Reformat NUMBER(s), or the numbers from standard input if none are specified.
+
+Mandatory arguments to long options are mandatory for short options too.
+      --debug          print warnings about invalid input
+  -d, --delimiter=X    use X instead of whitespace for field delimiter
+      --field=FIELDS   replace the numbers in these input fields (default=1);
+                         see FIELDS below
+      --format=FORMAT  use printf style floating-point FORMAT;
+                         see FORMAT below for details
+      --from=UNIT      auto-scale input numbers to UNITs; default is 'none';
+                         see UNIT below
+      --from-unit=N    specify the input unit size (instead of the default 1)
+      --grouping       use locale-defined grouping of digits, e.g. 1,000,000
+                         (which means it has no effect in the C/POSIX locale)
+      --header[=N]     print (without converting) the first N header lines;
+                         N defaults to 1 if not specified
+      --invalid=MODE   failure mode for invalid numbers: MODE can be:
+                         abort (default), fail, warn, ignore
+      --padding=N      pad the output to N characters; positive N will
+                         right-align; negative N will left-align;
+                         padding is ignored if the output is wider than N;
+                         the default is to automatically pad if a whitespace
+                         is found
+      --round=METHOD   use METHOD for rounding when scaling; METHOD can be:
+                         up, down, from-zero (default), towards-zero, nearest
+      --suffix=SUFFIX  add SUFFIX to output numbers, and accept optional
+                         SUFFIX in input numbers
+      --to=UNIT        auto-scale output numbers to UNITs; see UNIT below
+      --to-unit=N      the output unit size (instead of the default 1)
+  -z, --zero-terminated    line delimiter is NUL, not newline
+      --help        display this help and exit
+      --version     output version information and exit
+
+UNIT options:
+  none       no auto-scaling is done; suffixes will trigger an error
+  auto       accept optional single/two letter suffix:
+               1K = 1000,
+               1Ki = 1024,
+               1M = 1000000,
+               1Mi = 1048576,
+  si         accept optional single letter suffix:
+               1K = 1000,
+               1M = 1000000,
+               ...
+  iec        accept optional single letter suffix:
+               1K = 1024,
+               1M = 1048576,
+               ...
+  iec-i      accept optional two-letter suffix:
+               1Ki = 1024,
+               1Mi = 1048576,
+               ...
+
+FIELDS supports cut(1) style field ranges:
+  N    N'th field, counted from 1
+  N-   from N'th field, to end of line
+  N-M  from N'th to M'th field (inclusive)
+  -M   from first to M'th field (inclusive)
+  -    all fields
+Multiple fields/ranges can be separated with commas
+
+FORMAT must be suitable for printing one floating-point argument '%f'.
+Optional quote (%'f) will enable --grouping (if supported by current locale).
+Optional width value (%10f) will pad output. Optional zero (%010f) width
+will zero pad the number. Optional negative values (%-10f) will left align.
+Optional precision (%.1f) will override the input determined precision.
+
+Exit status is 0 if all input numbers were successfully converted.
+By default, numfmt will stop at the first conversion error with exit status 2.
+With --invalid='fail' a warning is printed for each conversion error
+and the exit status is 2.  With --invalid='warn' each conversion error is
+diagnosed, but the exit status is 0.  With --invalid='ignore' conversion
+errors are not diagnosed and the exit status is 0.
+
+Examples:
+  $ numfmt --to=si 1000
+            -> \"1.0K\"
+  $ numfmt --to=iec 2048
+           -> \"2.0K\"
+  $ numfmt --to=iec-i 4096
+           -> \"4.0Ki\"
+  $ echo 1K | numfmt --from=si
+           -> \"1000\"
+  $ echo 1K | numfmt --from=iec
+           -> \"1024\"
+  $ df -B1 | numfmt --header --field 2-4 --to=si
+  $ ls -l  | numfmt --header --field 5 --to=iec
+  $ ls -lh | numfmt --header --field 5 --from=iec --padding=10
+  $ ls -lh | numfmt --header --field 5 --from=iec --format %10f
+
+fast-shell: <https://github.com/EnSharper/fast-shell>
+";
+
+/// 変換に失敗した数値があった場合の終了コード。
+const EXIT_CONVERSION_WARNINGS: u8 = 2;
+
+fn main() -> ExitCode {
+    let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
+    let utf8 = locale::ctype_is_utf8();
+    let opts = match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {
+        Ok(Command::Run(opts)) => opts,
+        Ok(Command::Help) => return write_stdout(HELP.as_bytes()),
+        Ok(Command::Version) => {
+            return write_stdout(
+                format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
+            )
+        }
+        Err(ArgError::Usage(e)) => {
+            fsh_common::getopt::report_usage_error(PROG, &e);
+            return ExitCode::FAILURE;
+        }
+        Err(ArgError::Fatal { warnings, msg }) => {
+            for w in warnings {
+                fsh_common::report_error(PROG, w);
+            }
+            fsh_common::report_error(PROG, msg);
+            return ExitCode::FAILURE;
+        }
+    };
+    for w in &opts.warnings {
+        fsh_common::report_error(PROG, w);
+    }
+    let mut out = match fsh_common::stdout_file() {
+        Ok(file) => Out::new(PROG, file),
+        Err(e) => {
+            fsh_common::report_error(PROG, format!("standard output: {}", io_error_message(&e)));
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = run(&opts, &mut out, utf8);
+    let flushed = out.flush();
+    match result {
+        Ok(valid) => {
+            if let Err(e) = flushed {
+                return write_failure(&e);
+            }
+            if opts.debug && !valid {
+                fsh_common::report_error(PROG, "failed to convert some of the input numbers");
+            }
+            if !valid && !matches!(opts.invalid, Invalid::Warn | Invalid::Ignore) {
+                ExitCode::from(EXIT_CONVERSION_WARNINGS)
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        Err(Stop::Exit(code)) => match flushed {
+            Err(e) if !is_broken_pipe(&e) => write_failure(&e),
+            _ => ExitCode::from(code),
+        },
+        Err(Stop::Write(e)) => write_failure(&e),
+    }
+}
+
+/// コマンド本体。全ての数値を変換できたら `Ok(true)`。
+fn run(opts: &Options, out: &mut Out, utf8: bool) -> Result<bool, Stop> {
+    let mut conv = Converter::new(opts, utf8);
+    let mut valid = true;
+    let mut line = Vec::new();
+    if !opts.operands.is_empty() {
+        for arg in &opts.operands {
+            line.clear();
+            line.extend_from_slice(&osstr::to_bytes(arg));
+            line.extend_from_slice(&[0, 0]);
+            valid &= conv.process_line(&mut line, true, out)?;
+        }
+        return Ok(valid);
+    }
+
+    let mut input = match fsh_common::stdin_file() {
+        Ok(f) => f,
+        Err(e) => return Err(read_error(out, &e)),
+    };
+    let mut reader = LineReader::new(opts.line_delim);
+    let mut header = opts.header;
+    while header > 0 {
+        header -= 1;
+        match reader.next_line(&mut input) {
+            Ok(Some(l)) => {
+                // fputs: NUL より前だけを出力する
+                let n = l.iter().position(|&b| b == 0).unwrap_or(l.len());
+                out.write(&l[..n])?;
+            }
+            Ok(None) => break,
+            Err(e) => return Err(read_error(out, &e)),
+        }
+    }
+    loop {
+        let l = match reader.next_line(&mut input) {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
+            Err(e) => return Err(read_error(out, &e)),
+        };
+        let newline = l.last() == Some(&opts.line_delim);
+        line.clear();
+        line.extend_from_slice(if newline { &l[..l.len() - 1] } else { l });
+        line.extend_from_slice(&[0, 0]);
+        valid &= conv.process_line(&mut line, newline, out)?;
+    }
+    Ok(valid)
+}
+
+fn read_error(out: &mut Out, e: &io::Error) -> Stop {
+    out.report_error(format_args!("error reading input: {}", io_error_message(e)));
+    Stop::Exit(1)
+}
+
+/// 区切り文字ごとに入力を返す (GNU の `getdelim`)。
+struct LineReader {
+    delim: u8,
+    buf: Vec<u8>,
+    /// `buf` の未処理の部分の先頭と終わり。
+    start: usize,
+    end: usize,
+    eof: bool,
+}
+
+impl LineReader {
+    fn new(delim: u8) -> Self {
+        LineReader {
+            delim,
+            buf: vec![0; IN_BUF_SIZE],
+            start: 0,
+            end: 0,
+            eof: false,
+        }
+    }
+
+    /// 次の行 (区切り文字を含む)。入力の終わりなら `None`。
+    fn next_line(&mut self, input: &mut impl Read) -> io::Result<Option<&[u8]>> {
+        let mut scanned = self.start;
+        loop {
+            if let Some(i) = fsh_common::scan::find(self.delim, &self.buf[scanned..self.end]) {
+                let s = self.start;
+                let e = scanned + i + 1;
+                self.start = e;
+                return Ok(Some(&self.buf[s..e]));
+            }
+            if self.eof {
+                if self.start == self.end {
+                    return Ok(None);
+                }
+                let s = self.start;
+                self.start = self.end;
+                return Ok(Some(&self.buf[s..self.end]));
+            }
+            // 未処理の部分を先頭に寄せ、足りなければ広げる
+            if self.start > 0 {
+                self.buf.copy_within(self.start..self.end, 0);
+                self.end -= self.start;
+                self.start = 0;
+            }
+            scanned = self.end;
+            if self.end == self.buf.len() {
+                self.buf.resize(self.buf.len() * 2, 0);
+            }
+            let n = loop {
+                match input.read(&mut self.buf[self.end..]) {
+                    Ok(n) => break n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            };
+            if n == 0 {
+                self.eof = true;
+            }
+            self.end += n;
+        }
+    }
+}
+
+fn write_stdout(data: &[u8]) -> ExitCode {
+    let mut out = io::stdout().lock();
+    match out.write_all(data).and_then(|()| out.flush()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => write_failure(&e),
+    }
+}
+
+/// 書き込みエラーの終了処理 (GNU の `close_stdout`)。
+fn write_failure(e: &io::Error) -> ExitCode {
+    // `numfmt ... | head` のように読み手が先に終了した場合は静かに終了する
+    if is_broken_pipe(e) {
+        return ExitCode::SUCCESS;
+    }
+    fsh_common::report_error(PROG, format!("write error: {}", io_error_message(e)));
+    ExitCode::FAILURE
+}
