@@ -90,7 +90,10 @@ const SINGLE_MULT: (u64, u64) = (0xC5B9_CD4C, 0xE8A4_5605);
 ///
 /// 16 バイトのブロックを大きい桁から並べた 128 ビットの値として扱う。aarch64 の実装と、
 /// テスト (ソフトウェアのキャリーレス乗算) で使う。
-#[cfg_attr(not(any(test, target_arch = "aarch64")), allow(dead_code))]
+#[cfg_attr(
+    not(any(test, target_arch = "aarch64")),
+    expect(dead_code, reason = "aarch64 とテストだけで使う")
+)]
 #[inline(always)]
 fn update_fold_generic(crc: u32, data: &[u8], clmul: impl Fn(u64, u64) -> u128) -> u32 {
     let fold = |x: u128, k: (u64, u64)| clmul((x >> 64) as u64, k.0) ^ clmul(x as u64, k.1);
@@ -160,17 +163,23 @@ mod x86 {
         // 呼び出し元が CPU の対応を保証している。
         unsafe {
             let shuffle = _mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-            let load = |i: usize| _mm_shuffle_epi8(_mm_loadu_si128(ptr.add(i).cast()), shuffle);
+            // クロージャは古い Rust では target_feature を引き継がず、組み込み関数が
+            // インライン展開されないため、マクロで書く
+            macro_rules! load {
+                ($i:expr) => {
+                    _mm_shuffle_epi8(_mm_loadu_si128(ptr.add($i).cast()), shuffle)
+                };
+            }
             let k4 = _mm_set_epi64x(FOUR_MULT.0 as i64, FOUR_MULT.1 as i64);
             let k1 = _mm_set_epi64x(SINGLE_MULT.0 as i64, SINGLE_MULT.1 as i64);
             let xor_crc = _mm_set_epi32(crc as i32, 0, 0, 0);
             let mut pos;
             let mut acc;
             if data.len() >= 128 {
-                let mut a0 = _mm_xor_si128(load(0), xor_crc);
-                let mut a1 = load(16);
-                let mut a2 = load(32);
-                let mut a3 = load(48);
+                let mut a0 = _mm_xor_si128(load!(0), xor_crc);
+                let mut a1 = load!(16);
+                let mut a2 = load!(32);
+                let mut a3 = load!(48);
                 pos = 64;
                 while data.len() - pos >= 64 {
                     let f0 = _mm_xor_si128(
@@ -189,10 +198,10 @@ mod x86 {
                         _mm_clmulepi64_si128(a3, k4, 0x11),
                         _mm_clmulepi64_si128(a3, k4, 0x00),
                     );
-                    a0 = _mm_xor_si128(f0, load(pos));
-                    a1 = _mm_xor_si128(f1, load(pos + 16));
-                    a2 = _mm_xor_si128(f2, load(pos + 32));
-                    a3 = _mm_xor_si128(f3, load(pos + 48));
+                    a0 = _mm_xor_si128(f0, load!(pos));
+                    a1 = _mm_xor_si128(f1, load!(pos + 16));
+                    a2 = _mm_xor_si128(f2, load!(pos + 32));
+                    a3 = _mm_xor_si128(f3, load!(pos + 48));
                     pos += 64;
                 }
                 acc = a0;
@@ -206,7 +215,7 @@ mod x86 {
                     );
                 }
             } else {
-                acc = _mm_xor_si128(load(0), xor_crc);
+                acc = _mm_xor_si128(load!(0), xor_crc);
                 pos = 16;
             }
             while data.len() - pos >= 16 {
@@ -215,7 +224,7 @@ mod x86 {
                         _mm_clmulepi64_si128(acc, k1, 0x11),
                         _mm_clmulepi64_si128(acc, k1, 0x00),
                     ),
-                    load(pos),
+                    load!(pos),
                 );
                 pos += 16;
             }

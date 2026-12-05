@@ -234,9 +234,9 @@ fn check_ok_and_failed() {
         "h: OK\ne: FAILED\nmissing: FAILED open or read\n"
     );
     let err = stderr_of(&out);
-    assert!(err.starts_with(
-        "cksum: sums: 4: improperly formatted MD5 checksum line\ncksum: missing: "
-    ));
+    assert!(
+        err.starts_with("cksum: sums: 4: improperly formatted MD5 checksum line\ncksum: missing: ")
+    );
     assert!(err.ends_with(
         "cksum: WARNING: 1 line is improperly formatted\n\
          cksum: WARNING: 1 listed file could not be read\n\
