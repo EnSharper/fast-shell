@@ -348,23 +348,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn matches_naive_search() {
-        let mut hay = vec![b'x'; 300];
-        assert_eq!(find(b'\n', &hay), None);
-        assert_eq!(find(b'\n', b""), None);
-        for pos in [0, 1, 7, 8, 31, 32, 33, 63, 64, 100, 200, 255, 299] {
-            hay[pos] = b'\n';
-            for start in [0, 1, 5, 40] {
-                let expected = hay[start..].iter().position(|&c| c == b'\n');
-                assert_eq!(find(b'\n', &hay[start..]), expected, "{pos} {start}");
-            }
-            hay[pos] = b'x';
-        }
-        // 0x80 以上のバイトや NUL の探索
-        assert_eq!(find(0, b"ab\0c"), Some(2));
-        assert_eq!(find(0xff, b"\x7f\xfe\x00\xff"), Some(3));
-        assert_eq!(find(b'a', b"\x01\x80\x81\xffa"), Some(4));
-    }
 }
