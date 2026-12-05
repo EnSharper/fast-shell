@@ -24,20 +24,23 @@ type Cost = i64;
 
 const MAXCOST: Cost = Cost::MAX;
 
+// コストの計算は、桁の差が極端に大きい入力 (数千万個のタブのインデント等) ではあふれる。
+// GNU でも結果が定まらない (`SHORT_COST` の `(n) * 10` が `int` であふれる) 範囲なので、
+// debug ビルドでもパニックしないよう、あふれは巻き戻す (`wrapping_*`)。
+
 /// GNU の `EQUIV(n)`。
 const fn equiv(n: i64) -> Cost {
-    n * n
+    n.wrapping_mul(n)
 }
 
 /// 目標の幅より `n` 桁短い (長い) 行のコスト (GNU の `SHORT_COST`)。
 const fn short_cost(n: i64) -> Cost {
-    equiv(n * 10)
+    equiv(n.wrapping_mul(10))
 }
 
 /// 隣り合う行の長さの差のコスト (GNU の `RAGGED_COST`)。
 const fn ragged_cost(n: i64) -> Cost {
-    // `short_cost` は負にならないので、2 で割るのは右シフトと同じ
-    short_cost(n) >> 1
+    short_cost(n) / 2
 }
 
 /// 1 行あたりの基本のコスト。
@@ -524,6 +527,7 @@ impl<'a> Fmt<'a> {
             let start = self.in_column;
             c = self.get_space(c);
             let w = &mut self.word[wl];
+            // GNU と同じく `int` に切り詰める (2^31 桁を超える空白は巻き戻る)
             w.space = (self.in_column - start) as i32;
             w.is_final = c == EOF || (w.period && (c == nl || w.space > 1));
             if c == nl || c == EOF || self.opts.uniform {
@@ -689,7 +693,9 @@ impl<'a> Fmt<'a> {
         let mut w = self.word[0].next_break as usize;
         while w != wl {
             let next = self.word[w].next_break as usize;
-            let diff = self.word[w].best_cost - self.word[next].best_cost;
+            let diff = self.word[w]
+                .best_cost
+                .wrapping_sub(self.word[next].best_cost);
             if diff < best_break {
                 split_point = w;
                 best_break = diff;
@@ -743,13 +749,13 @@ impl<'a> Fmt<'a> {
             // 最後の語の後ろ (w == wl) より前の位置
             let mut reached_end = true;
             for (w, word) in self.word[..wl].iter().enumerate().skip(start + 1) {
-                let mut wcost = word.best_cost + short_cost(goal_width - len);
+                let mut wcost = word.best_cost.wrapping_add(short_cost(goal_width - len));
                 // 次の行が段落の最後の行でなければ、長さの差のコストを加える
                 if word.next_break != wl32 {
-                    wcost += ragged_cost(len - i64::from(word.line_length));
+                    wcost = wcost.wrapping_add(ragged_cost(len - i64::from(word.line_length)));
                 }
                 if ragged_first {
-                    wcost += ragged_cost(len - last_line_length);
+                    wcost = wcost.wrapping_add(ragged_cost(len - last_line_length));
                 }
                 if wcost < best {
                     best = wcost;
@@ -779,8 +785,9 @@ impl<'a> Fmt<'a> {
             let base = self.base_cost(start);
             let s = &mut self.word[start];
             s.next_break = best_break as u32;
+            // GNU と同じく `int` に切り詰める
             s.line_length = best_len as i32;
-            s.best_cost = best + base;
+            s.best_cost = best.wrapping_add(base);
         }
 
         self.word[wl].length = saved_length;

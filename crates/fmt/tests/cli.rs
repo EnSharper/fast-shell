@@ -142,7 +142,8 @@ fn prefix() {
 
 #[test]
 fn long_paragraphs() {
-    // 語数 (1000) と文字数 (5000) の上限を超える段落も GNU と同じ位置で書き出す
+    // 語数 (1000) と文字数 (5000) の上限を超える段落も、語を失わずに幅に収める
+    // (書き出す位置が GNU と同じことは `flush_matches_gnu` で確かめる)
     let words: Vec<String> = (0..3000).map(|i| format!("w{}", i % 97)).collect();
     let input = words.join(" ") + "\n";
     let out = fmt(&[], input.as_bytes());
@@ -219,4 +220,33 @@ fn help_and_version() {
     assert!(help.starts_with(b"Usage: fmt [-WIDTH] [OPTION]... [FILE]...\n"));
     let version = fmt(&["--version"], b"");
     assert!(version.starts_with(b"fmt (fast-shell) "));
+}
+
+/// `fixtures/fmt/` の入力を整形し、GNU 9.4 の出力 (同じ場所の `.out`) とバイト単位で比べる。
+/// 語数 (1000) と文字数 (5000) の上限で段落の途中を書き出す位置 (GNU の `flush_paragraph`) と、
+/// その後の整形が GNU と同じことを確かめる。
+#[test]
+fn flush_matches_gnu() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/fmt");
+    let cases: [(&str, &[&str], &str); 9] = [
+        // 3000 語と 1500 語の段落 (文字数の上限で書き出す)
+        ("para.txt", &[], "para.out"),
+        ("para.txt", &["-w", "2500"], "para-w2500.out"),
+        ("para.txt", &["-u", "-w", "40"], "para-u-w40.out"),
+        // 短い語の 3000 語の段落 (語数の上限で書き出す)
+        ("shortwords.txt", &[], "shortwords.out"),
+        ("shortwords.txt", &["-w", "2500"], "shortwords-w2500.out"),
+        // 1 行目と 2 行目以降でインデントが違う 1500 語の段落
+        ("indent.txt", &["-t"], "indent-t.out"),
+        ("indent.txt", &["-c"], "indent-c.out"),
+        // タブと接頭辞の付いた 1200 語の段落
+        ("prefix.txt", &["-p", "#"], "prefix.out"),
+        // 5000 バイトを超える語
+        ("longword.txt", &[], "longword.out"),
+    ];
+    for (input, args, expected) in cases {
+        let data = std::fs::read(dir.join(input)).unwrap();
+        let want = std::fs::read(dir.join(expected)).unwrap();
+        assert!(fmt(args, &data) == want, "{input} {args:?} {expected}");
+    }
 }
