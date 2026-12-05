@@ -102,6 +102,11 @@ struct Out<W: Write> {
     w: W,
     /// 書き出していない入力バッファ内の範囲 (`readers` の添字, 開始, 終わり)。
     span: Option<(usize, usize, usize)>,
+    /// 読み込み前の書き出しで起きた失敗 (GNU の `ferror` に当たる)。[`Comm::flush`]
+    /// (終了前やエラーの表示の前) で報告する。GNU は読み込みの前に書き出さないため、
+    /// 失敗し続ける場合でも、その後の行の書き込みではなく出力のバッファが溢れたときか
+    /// 終了前にエラーになる点を合わせている。
+    failed: Option<io::Error>,
 }
 
 /// 突き合わせの状態。
@@ -172,7 +177,11 @@ impl<R: Read, W: Write> Comm<R, W> {
             cfg,
             readers: Vec::with_capacity(2),
             files: Default::default(),
-            out: Out { w: out, span: None },
+            out: Out {
+                w: out,
+                span: None,
+                failed: None,
+            },
             seen_unpairable: false,
             prefix: [prefix2, prefix3],
             summary: Summary::default(),
@@ -205,6 +214,9 @@ impl<R: Read, W: Write> Comm<R, W> {
 
     /// 出力を書き出す (エラーメッセージの前に呼ぶ。GNU の `error` と同じ)。
     pub fn flush(&mut self) -> io::Result<()> {
+        if let Some(e) = self.out.failed.take() {
+            return Err(e);
+        }
         self.flush_span()?;
         self.out.w.flush()
     }
@@ -277,11 +289,13 @@ impl<R: Read, W: Write> Comm<R, W> {
             rd.buf.resize(want, 0);
         }
         if rd.interactive {
-            // GNU は読み込みの前に書き出さないため、失敗 (EPIPE 以外) は後の書き込みや
-            // エラーの表示のときに報告する
-            match self.flush() {
-                Err(e) if is_broken_pipe(&e) => return Err(FillError::Write(e)),
-                _ => {}
+            // GNU は読み込みの前に書き出さないため、失敗 (EPIPE 以外) は覚えておき、
+            // 終了前の書き出しのときに報告する (出力が欠けたまま成功させない)
+            if let Err(e) = self.flush() {
+                if is_broken_pipe(&e) {
+                    return Err(FillError::Write(e));
+                }
+                self.out.failed.get_or_insert(e);
             }
         }
         let rd = &mut self.readers[r];
@@ -654,6 +668,92 @@ mod tests {
             assert_eq!(compare(&a, &b), a.cmp(&b), "{a:?} {b:?}");
             assert_eq!(compare(&b, &a), b.cmp(&a), "{a:?} {b:?}");
         }
+    }
+
+    /// `fail_at` 回目の `write` だけ失敗する出力。
+    struct FailOnce {
+        data: Vec<u8>,
+        calls: usize,
+        fail_at: usize,
+    }
+
+    impl Write for FailOnce {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.calls += 1;
+            if self.calls == self.fail_at {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.data.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_failure_before_read_is_not_lost() {
+        // 長い行を含む入力をパイプから読む (読み込みの前に書き出す)
+        let mut a = Vec::new();
+        for k in 0..40 {
+            a.extend(std::iter::repeat_n(b'a' + (k % 26) as u8, 1000 * k + 1));
+            a.push(b'\n');
+        }
+        let mut lines: Vec<&[u8]> = a.split(|&c| c == b'\n').filter(|l| !l.is_empty()).collect();
+        lines.sort();
+        let a = lines.iter().fold(Vec::new(), |mut v, l| {
+            v.extend_from_slice(l);
+            v.push(b'\n');
+            v
+        });
+        let mut failures = 0;
+        for fail_at in 1..30 {
+            let out = FailOnce {
+                data: Vec::new(),
+                calls: 0,
+                fail_at,
+            };
+            let mut c = cfg();
+            c.check_order = CheckOrder::Disabled;
+            let mut comm = Comm::new(c, io::BufWriter::with_capacity(4096, out));
+            comm.buf_size = 7000;
+            let res = comm
+                .open(
+                    0,
+                    Chunked {
+                        data: &a,
+                        chunk: 7000,
+                    },
+                    true,
+                )
+                .and_then(|()| {
+                    comm.open(
+                        1,
+                        Chunked {
+                            data: b"",
+                            chunk: 1,
+                        },
+                        true,
+                    )
+                })
+                .and_then(|()| comm.run().map(|_| ()))
+                .and_then(|()| comm.flush().map_err(Error::Write));
+            let written = comm.out.w.get_ref().data.len();
+            // 失敗した場合はエラーになり、成功した場合は出力が欠けない
+            match res {
+                Err(Error::Write(e)) => {
+                    assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+                    if written < a.len() {
+                        failures += 1;
+                    }
+                }
+                Ok(()) => assert_eq!(written, a.len(), "{fail_at}"),
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+        // 出力が欠けてエラーになる場合を含んでいる
+        assert!(failures > 0);
     }
 
     #[test]
