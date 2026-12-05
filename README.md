@@ -99,6 +99,10 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `expand` | タブを空白に変換する | [crates/expand](crates/expand/README.md) |
 | `unexpand` | 空白をタブに変換する | [crates/unexpand](crates/unexpand/README.md) |
 | `tac` | ファイルを行 (レコード) の逆順に出力する | [crates/tac](crates/tac/README.md) |
+| `join` | 2 つのファイルの行を共通のフィールドで結合する | [crates/join](crates/join/README.md) |
+| `echo` | 文字列を標準出力に書き出す | [crates/echo](crates/echo/README.md) |
+| `printenv` | 環境変数の値を出力する | [crates/printenv](crates/printenv/README.md) |
+| `pwd` | 現在のディレクトリの絶対パスを出力する | [crates/pwd](crates/pwd/README.md) |
 | `fmt` | 段落を整形する (指定の幅に収まるよう語を詰めて改行し直す) | [crates/fmt](crates/fmt/README.md) |
 
 ## ビルド・テスト
