@@ -111,6 +111,7 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `nl` | 行番号を付けて出力する | [crates/nl](crates/nl/README.md) |
 | `split` | ファイルを行数・バイト数・分割数で分割する | [crates/split](crates/split/README.md) |
 | `pr` | ファイルを印刷用にページ付け・段組みする | [crates/pr](crates/pr/README.md) |
+| `tsort` | 半順序からトポロジカルソートした全順序を出力する | [crates/tsort](crates/tsort/README.md) |
 
 ## ビルド・テスト
 
