@@ -256,10 +256,17 @@ fn command_errors() {
 #[cfg(target_os = "linux")]
 #[test]
 fn signals() {
+    // 親から引き継いだシグナルの状態 (nohup・trap 等) に依存しないよう、外側の env で
+    // すべてのシグナルを既定に戻し、ブロックを解除してから確かめる
+    let clean = |args: &[&str]| {
+        let mut all = vec!["--default-signal", BIN];
+        all.extend_from_slice(args);
+        result(&all)
+    };
     let status = |args: &[&str]| {
         let mut all = args.to_vec();
         all.extend(["grep", "-E", "^Sig(Blk|Ign)", "/proc/self/status"]);
-        result(&all)
+        clean(&all)
     };
     assert_eq!(
         status(&["--ignore-signal=INT,usr1", "--block-signal=sigterm,1"]),
@@ -269,7 +276,7 @@ fn signals() {
         status(&["--block-signal", "--default-signal=INT"]).0,
         "SigBlk:\tfffffffe7ffbfefd\nSigIgn:\t0000000000000000\n"
     );
-    let (_, err, code) = result(&[
+    let (_, err, code) = clean(&[
         "--ignore-signal=INT,PIPE",
         "--block-signal=PIPE",
         "--list-signal-handling",
@@ -281,14 +288,14 @@ fn signals() {
         "INT        ( 2): IGNORE\nPIPE       (13): BLOCK,IGNORE\n"
     );
     assert_eq!(
-        result(&["--default-signal=KILL", "true"]),
+        clean(&["--default-signal=KILL", "true"]),
         (
             String::new(),
             "env: failed to set signal action for signal 9: Invalid argument\n".into(),
             125
         )
     );
-    let (_, err, _) = result(&[
+    let (_, err, _) = clean(&[
         "-v",
         "--ignore-signal=RTMIN+1",
         "--block-signal=130",
@@ -306,11 +313,38 @@ fn signals() {
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error_exits_with_125() {
-    let full = std::fs::File::create("/dev/full").unwrap();
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
     let out = Command::new(BIN).stdout(full).output().unwrap();
     assert_eq!(out.status.code(), Some(125));
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
         "env: write error: No space left on device\n"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_commands() {
+    // コマンドの終了コードを引き継ぐ
+    assert_eq!(result(&["cmd", "/c", "exit 3"]).2, 3);
+    // 変数名の大文字・小文字を区別しない
+    let (out, _, code) = result(&["-u", "path"]);
+    assert_eq!(code, 0);
+    assert!(
+        !out.lines()
+            .any(|l| l.to_ascii_uppercase().starts_with("PATH=")),
+        "{out}"
+    );
+    assert_eq!(result(&["fsh_surely_missing_command"]).2, 127);
+    assert_eq!(
+        result(&["=x"]),
+        (
+            String::new(),
+            "env: cannot set '': Invalid argument\n".into(),
+            125
+        )
     );
 }
