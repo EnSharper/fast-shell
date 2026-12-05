@@ -4,3 +4,6 @@
 perf.data*
 /benches/results/
 .DS_Store
+
+# Claude Code の個人用設定
+.claude/settings.local.json
