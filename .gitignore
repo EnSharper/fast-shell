@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+*.profraw
+perf.data*
+/benches/results/
+.DS_Store

@@ -1,3 +1,33 @@
 # fast-shell
 
-Linux の標準シェルコマンドを、より高速に動作するよう再実装することを目指すプロジェクトです。
+Linux の標準シェルコマンド (coreutils 等) を、より高速に動作するよう Rust で再実装することを目指すプロジェクトです。
+
+## 方針
+
+- **高速性優先**: 大きなバッファでの I/O、不要なアロケーションの削減、SIMD (`memchr` 等) の活用、必要に応じた並列化。
+- **互換性**: 主要なオプションと出力形式は GNU 版と互換にする。非互換な点は各コマンドのドキュメントに明記する。
+- **計測で判断**: 高速化の効果は必ず [hyperfine](https://github.com/sharkdp/hyperfine) で既存実装と比較する ([benches/README.md](benches/README.md))。
+
+## 構成
+
+```
+crates/
+  fsh-common/   # 各コマンドで共有するユーティリティ
+  <command>/    # コマンドごとのクレート (今後追加)
+benches/        # ベンチマーク手順
+```
+
+## ビルド・テスト
+
+```bash
+cargo build --release
+cargo test --workspace
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+## 開発フロー
+
+1. `main` から `feature/<機能名>` ブランチを作成 (例: `feature/wc`, `feature/cat`)
+2. 実装・テスト・ベンチマーク
+3. `main` 向けに PR を作成し、レビュー後にマージ
