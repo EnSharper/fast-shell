@@ -536,7 +536,11 @@ impl Regex {
             }
         }
         if let Some(dfa) = &self.dfa {
-            return Ok(dfa.borrow_mut().any_match(self, hay));
+            let maybe = dfa.borrow_mut().any_match(self, hay);
+            // 後方参照を含むパターンでは一致しうるかだけがわかる
+            if !maybe || !self.has_backref {
+                return Ok(maybe);
+            }
         }
         if !self.has_backref {
             return Ok(self.pike.borrow_mut().any_match(self, hay));
@@ -822,14 +826,12 @@ const UNKNOWN: u32 = u32::MAX;
 const MAX_DFA_STATES: usize = 4096;
 
 impl Dfa {
-    /// `prog` が DFA で照合できるなら作る。
+    /// `prog` が DFA で照合できるなら作る。後方参照は任意のバイト列とみなす (後方参照を
+    /// 含むパターンでは、一致しない行を先に弾くために使う)。
     fn new(re: &Regex) -> Option<Dfa> {
-        if re.has_backref {
-            return None;
-        }
         for inst in &re.prog {
             match inst {
-                Inst::Class(_) | Inst::Backref(_) => return None,
+                Inst::Class(_) => return None,
                 Inst::Any if re.mode != Mode::Bytes => return None,
                 Inst::Look(
                     Look::WordBoundary | Look::NotWordBoundary | Look::WordStart | Look::WordEnd,
@@ -888,6 +890,11 @@ impl Dfa {
                         self.stack.push(pc + 1);
                     }
                 }
+                Inst::Backref(_) => {
+                    // 空にも、任意のバイト列にも一致するとみなす
+                    out.push(pc as u32);
+                    self.stack.push(pc + 1);
+                }
                 _ => out.push(pc as u32),
             }
         }
@@ -920,14 +927,12 @@ impl Dfa {
         }
         let mut targets = vec![0usize];
         for &pc in self.sets[s as usize].iter() {
-            let ok = match &re.prog[pc as usize] {
-                Inst::Byte(c) => *c == b,
-                Inst::Set(set) => set.contains(b),
-                Inst::Any => b != 0,
-                _ => false,
-            };
-            if ok {
-                targets.push(pc as usize + 1);
+            match &re.prog[pc as usize] {
+                Inst::Byte(c) if *c == b => targets.push(pc as usize + 1),
+                Inst::Set(set) if set.contains(b) => targets.push(pc as usize + 1),
+                Inst::Any if b != 0 => targets.push(pc as usize + 1),
+                Inst::Backref(_) => targets.push(pc as usize),
+                _ => {}
             }
         }
         let set = self.closure(re, &targets, false);
@@ -954,7 +959,7 @@ impl Dfa {
         }
         let mut stack: Vec<usize> = self.sets[s as usize]
             .iter()
-            .filter(|&&pc| matches!(re.prog[pc as usize], Inst::Look(_)))
+            .filter(|&&pc| matches!(re.prog[pc as usize], Inst::Look(_) | Inst::Backref(_)))
             .map(|&pc| pc as usize)
             .collect();
         let mut seen = vec![false; re.prog.len()];
@@ -976,7 +981,7 @@ impl Dfa {
                 Inst::Save(_) | Inst::Mark(_) | Inst::Check(..) | Inst::Unmark(_) => {
                     stack.push(pc + 1)
                 }
-                Inst::Look(Look::LineEnd | Look::BufEnd) => stack.push(pc + 1),
+                Inst::Look(Look::LineEnd | Look::BufEnd) | Inst::Backref(_) => stack.push(pc + 1),
                 Inst::Look(Look::LineStart | Look::BufStart) if at_start => stack.push(pc + 1),
                 _ => {}
             }

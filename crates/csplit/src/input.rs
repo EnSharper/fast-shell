@@ -117,7 +117,13 @@ impl Input {
         &mut self,
         flush: &mut dyn FnMut(&[u8]) -> Result<(), crate::split::Exit>,
     ) -> Result<(), LoadError> {
-        if self.buf.len() - self.filled >= CHUNK {
+        // 小さな入力のために最初は小さく確保し、倍々に大きくする
+        let need = if self.buf.len() < CHUNK {
+            1 << 16
+        } else {
+            CHUNK
+        };
+        if self.buf.len() - self.filled >= need {
             return Ok(());
         }
         let dead = (self.head - self.base) as usize;
@@ -130,8 +136,8 @@ impl Input {
             self.filled -= dead;
             self.base = self.head;
         }
-        if self.buf.len() - self.filled < CHUNK {
-            let new_len = (self.filled + CHUNK).max(self.buf.len() * 2);
+        if self.buf.len() - self.filled < need {
+            let new_len = (self.filled + need).max(self.buf.len() * 2);
             self.buf.resize(new_len, 0);
         }
         Ok(())
