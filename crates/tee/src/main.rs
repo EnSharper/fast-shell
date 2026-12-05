@@ -1,6 +1,8 @@
 //! `tee`: 標準入力を標準出力とファイルに書き出す (GNU coreutils 互換)。
 
 mod args;
+#[cfg(target_os = "linux")]
+mod fast;
 mod sys;
 
 use std::ffi::{OsStr, OsString};
@@ -92,12 +94,8 @@ struct Tee {
     ok: bool,
 }
 
-/// 出力先のエラーの後の処理の続け方。
-enum Flow {
-    Continue,
-    /// 直ちに終了する。値は終了コードが成功か。
-    Exit(bool),
-}
+/// 直ちに終了することを表す。値は終了コードが成功か。
+struct Exit(bool);
 
 impl Tee {
     fn report(&self, name: Option<&OsStr>, e: &io::Error) {
@@ -113,28 +111,72 @@ impl Tee {
     }
 
     /// 書き込みに失敗した出力先を外す (GNU の `fail_output`)。
-    fn fail_output(&mut self, i: usize, e: &io::Error) -> Flow {
+    fn fail_output(&mut self, i: usize, e: &io::Error) -> Result<(), Exit> {
         let epipe = is_broken_pipe(e);
         if epipe && self.mode == OutputError::Sigpipe {
             // GNU は SIGPIPE で終了する。本実装はシグナルで終了せず、その時点で静かに終了する
-            return Flow::Exit(self.ok);
+            return Err(Exit(self.ok));
         }
         let fail = !epipe || matches!(self.mode, OutputError::Exit | OutputError::Warn);
         if fail {
             self.report(self.outputs[i].name.as_deref(), e);
             if self.mode.exits() {
-                return Flow::Exit(false);
+                return Err(Exit(false));
             }
             self.ok = false;
         }
         self.outputs[i].file = None;
         self.active -= 1;
-        Flow::Continue
+        Ok(())
     }
 
-    /// 最初のまだ書き込める出力先。
-    fn first_active(&self) -> Option<&Output> {
-        self.outputs.iter().find(|o| o.file.is_some())
+    /// 最初のまだ書き込める出力先の位置。
+    fn first_active(&self) -> Option<usize> {
+        self.outputs.iter().position(|o| o.file.is_some())
+    }
+
+    /// `from` 番目以降のまだ書き込める出力先に `data` を書き込む。
+    fn write_outputs(&mut self, from: usize, data: &[u8]) -> Result<(), Exit> {
+        for i in from..self.outputs.len() {
+            let Some(file) = self.outputs[i].file.as_ref() else {
+                continue;
+            };
+            if let Err(e) = write_all_wait(file, data) {
+                self.fail_output(i, &e)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `*-nopipe` モードで、入力を待つ間に最初の出力先のパイプが壊れていないか確かめる
+    /// (GNU の `iopoll` の呼び出し)。偽なら出力先を外したので、改めて確かめる必要がある。
+    fn poll_input(&mut self, input: &File) -> Result<bool, Exit> {
+        let Some(i) = self.first_active().filter(|&i| self.outputs[i].pollable) else {
+            return Ok(true);
+        };
+        let file = self.outputs[i]
+            .file
+            .as_ref()
+            .expect("active output has a file");
+        match sys::wait_input_or_broken_output(input, file) {
+            Ok(sys::PollEvent::InputReady) => {}
+            Ok(sys::PollEvent::BrokenOutput) => {
+                // write が EPIPE になったときと同じに扱う
+                self.fail_output(i, &io::Error::from(io::ErrorKind::BrokenPipe))?;
+                return Ok(false);
+            }
+            Err(e) => {
+                fsh_common::report_error(PROG, format!("iopoll error: {}", io_error_message(&e)));
+                self.ok = false;
+            }
+        }
+        Ok(true)
+    }
+
+    /// 読み込みエラーを報告する。
+    fn read_error(&mut self, e: &io::Error) {
+        fsh_common::report_error(PROG, format!("read error: {}", io_error_message(e)));
+        self.ok = false;
     }
 }
 
@@ -217,9 +259,8 @@ fn run(opts: &Options, utf8: bool) -> bool {
         }
     }
 
-    match copy(&mut tee, &input, pipe_check) {
-        Flow::Continue => {}
-        Flow::Exit(ok) => return ok,
+    if let Err(Exit(ok)) = copy(&mut tee, &input, pipe_check) {
+        return ok;
     }
 
     // 標準出力以外を閉じる
@@ -244,62 +285,32 @@ fn run(opts: &Options, utf8: bool) -> bool {
 }
 
 /// 標準入力を読み、読めた分をすぐにすべての出力先に書き込む (GNU の `tee_files` の本体)。
-fn copy(tee: &mut Tee, mut input: &File, pipe_check: bool) -> Flow {
-    let mut buf = vec![0u8; IN_BUF_SIZE];
+fn copy(tee: &mut Tee, mut input: &File, pipe_check: bool) -> Result<(), Exit> {
+    let mut buf = Vec::new();
+    #[cfg(target_os = "linux")]
+    if fast::copy(tee, input, pipe_check, &mut buf)? == fast::Fast::Finished {
+        return Ok(());
+    }
+    if buf.len() < IN_BUF_SIZE {
+        buf = vec![0u8; IN_BUF_SIZE];
+    }
     while tee.active > 0 {
-        if pipe_check {
-            if let Some(first) = tee.first_active().filter(|o| o.pollable) {
-                let file = first.file.as_ref().expect("active output has a file");
-                match sys::wait_input_or_broken_output(input, file) {
-                    Ok(sys::PollEvent::InputReady) => {}
-                    Ok(sys::PollEvent::BrokenOutput) => {
-                        let i = tee
-                            .outputs
-                            .iter()
-                            .position(|o| o.file.is_some())
-                            .expect("active output exists");
-                        // write が EPIPE になったときと同じに扱う
-                        let e = io::Error::from(io::ErrorKind::BrokenPipe);
-                        match tee.fail_output(i, &e) {
-                            Flow::Continue => continue,
-                            exit => return exit,
-                        }
-                    }
-                    Err(e) => {
-                        fsh_common::report_error(
-                            PROG,
-                            format!("iopoll error: {}", io_error_message(&e)),
-                        );
-                        tee.ok = false;
-                    }
-                }
-            }
+        if pipe_check && !tee.poll_input(input)? {
+            continue;
         }
-
         let n = match input.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => {
-                fsh_common::report_error(PROG, format!("read error: {}", io_error_message(&e)));
-                tee.ok = false;
+                tee.read_error(&e);
                 break;
             }
         };
         // 標準出力から順に書き込む
-        for i in 0..tee.outputs.len() {
-            let Some(file) = tee.outputs[i].file.as_ref() else {
-                continue;
-            };
-            if let Err(e) = write_all_wait(file, &buf[..n]) {
-                match tee.fail_output(i, &e) {
-                    Flow::Continue => {}
-                    exit => return exit,
-                }
-            }
-        }
+        tee.write_outputs(0, &buf[..n])?;
     }
-    Flow::Continue
+    Ok(())
 }
 
 /// すべて書き込む。非ブロッキングの出力先で EAGAIN になったら、書き込めるまで待って続ける

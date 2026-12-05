@@ -9,6 +9,7 @@ pub enum PollEvent {
     /// 入力がブロックせずに読める (データがあるか、終わりに達した)。
     InputReady,
     /// 出力先のパイプの読み手が終了した。
+    #[cfg_attr(not(unix), expect(dead_code, reason = "Unix 以外では poll を使わない"))]
     BrokenOutput,
 }
 

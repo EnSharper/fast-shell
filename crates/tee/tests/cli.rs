@@ -298,3 +298,22 @@ fn quotes_file_names() {
         "tee: nodir/\u{e9}: No such file or directory\n"
     );
 }
+
+/// 標準入力が通常ファイルの場合 (Linux ではファイルが無ければカーネル内コピーを使う)。
+#[test]
+fn regular_file_input() {
+    let dir = workdir("file-input");
+    let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(dir.join("in"), &data).unwrap();
+    for args in [&[][..], &["a"][..], &["a", "b"][..]] {
+        let out = command(&dir, args)
+            .stdin(std::fs::File::open(dir.join("in")).unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(out.stdout, data);
+        for name in args {
+            assert_eq!(read(dir.join(name)), data);
+        }
+    }
+}
