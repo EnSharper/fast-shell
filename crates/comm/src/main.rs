@@ -2,7 +2,6 @@
 
 mod args;
 mod comm;
-mod scan;
 
 use std::ffi::OsStr;
 use std::fs::File;
