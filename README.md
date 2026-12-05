@@ -116,6 +116,7 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `basenc` | データを base64url・base32hex・base16・base2・Z85 などで符号化・復号する | [crates/basenc](crates/basenc/README.md) |
 | `shuf` | 入力の行をランダムに並べ替えて出力する | [crates/shuf](crates/shuf/README.md) |
 | `printf` | 書式に従って引数を書式化して出力する | [crates/printf](crates/printf/README.md) |
+| `tsort` | 半順序からトポロジカルソートした全順序を出力する | [crates/tsort](crates/tsort/README.md) |
 
 ## ビルド・テスト
 
