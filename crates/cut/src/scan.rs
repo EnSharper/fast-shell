@@ -276,4 +276,22 @@ mod tests {
             assert_eq!(mask64_portable(&block, a, b), mask_scalar(&block, a, b));
         }
     }
+
+    /// SIMD を使わない版 (aarch64 などで使う) を、x86 上でも乱数のブロックで確かめる。
+    #[test]
+    fn portable_mask_matches_scalar_random() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        for (a, b) in PAIRS {
+            for _ in 0..500 {
+                let block: [u8; BLOCK] = std::array::from_fn(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    [a, b, b'q', 0x7f, 0x80, 0xff][(state % 6) as usize]
+                });
+                assert_eq!(mask64_portable(&block, a, b), mask_scalar(&block, a, b));
+                assert_eq!(mask64(&block, a, b), mask_scalar(&block, a, b));
+            }
+        }
+    }
 }
