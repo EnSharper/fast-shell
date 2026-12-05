@@ -27,6 +27,7 @@
 //!   一致しない。
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fmt;
 
 use memchr::memmem;
@@ -121,10 +122,6 @@ impl ByteSet {
         for a in &mut self.0 {
             *a = !*a;
         }
-    }
-
-    fn len(&self) -> u32 {
-        self.0.iter().map(|w| w.count_ones()).sum()
     }
 
     fn iter(&self) -> impl Iterator<Item = u8> + '_ {
@@ -299,10 +296,13 @@ enum Inst {
     Jmp(usize),
     Save(usize),
     Backref(usize),
-    /// 繰り返しの本体に入った位置を記録する (後方参照ありの探索で空の繰り返しを止める)。
+    /// 繰り返しの本体に入ったことを記録する (後方参照ありの探索で空の反復を止める)。
     Mark(usize),
-    /// 繰り返しの本体が空でなかったことを確認する。
-    Check(usize),
+    /// 繰り返しの本体が空でなかったことを確認する。空だった場合は、そこで得たグループの値を
+    /// 保ったまま繰り返しの出口 (2 つ目) へ進む (glibc と同じく空の反復を 1 回だけ許す)。
+    Check(usize, usize),
+    /// 繰り返しを抜けたので、記録を消す (バックトラックの状態の数を減らす)。
+    Unmark(usize),
     Match,
 }
 
@@ -342,6 +342,10 @@ pub struct Regex {
     n_marks: usize,
     /// 一致の先頭になりうるバイト (glibc の fastmap)。
     first: ByteSet,
+    /// `first` の探し方 (コンパイル時に求めておく)。
+    prefilter: Prefilter,
+    /// 後方参照されるグループのビット集合。
+    referenced: u32,
     /// 空文字列に一致しうるか (すべての位置が候補になる)。
     can_be_empty: bool,
     /// 一致は行頭からしか始まらない (パターンが `^` や `` \` `` で始まる)。
@@ -363,6 +367,7 @@ impl Regex {
             completed: 0,
             needs_chars: false,
             has_backref: false,
+            referenced: 0,
         };
         let node = parser.parse_reg_exp(0, true)?;
         debug_assert_eq!(parser.pos, pattern.len());
@@ -405,7 +410,9 @@ impl Regex {
             mode,
             has_backref: parser.has_backref,
             n_marks: c.n_marks,
+            prefilter: Prefilter::new(&first),
             first,
+            referenced: parser.referenced,
             can_be_empty,
             anchored,
             fast,
@@ -415,31 +422,35 @@ impl Regex {
     }
 
     /// `hay` (改行を含まない 1 行) の中に一致する部分があるか (glibc の `re_search` が
-    /// -1 以外を返すか)。
-    pub fn is_match(&self, hay: &[u8]) -> bool {
-        match &self.fast {
-            Some(Fast::Always) => return true,
+    /// -1 以外を返すか)。後方参照の照合で調べる状態が多すぎる場合は [`SearchError`]
+    /// (glibc の `re_search` が -2 を返す場合に当たる)。
+    pub fn is_match(&self, hay: &[u8]) -> Result<bool, SearchError> {
+        Ok(match &self.fast {
+            Some(Fast::Always) => return Ok(true),
             Some(Fast::Literal { finder, start, end }) => {
                 let needle = finder.needle();
-                return match (start, end) {
+                match (start, end) {
                     (false, false) => finder.find(hay).is_some(),
                     (true, false) => hay.starts_with(needle),
                     (false, true) => hay.ends_with(needle),
                     (true, true) => hay == needle,
-                };
+                }
             }
-            None => {}
-        }
-        if let Some(dfa) = &self.dfa {
-            if let Some(m) = dfa.borrow_mut().search(self, hay) {
-                return m;
+            None => {
+                if let Some(dfa) = &self.dfa {
+                    if let Some(m) = dfa.borrow_mut().search(self, hay) {
+                        return Ok(m);
+                    }
+                }
+                let approx = self.pike.borrow_mut().search(self, hay);
+                if !self.has_backref || !approx {
+                    // 後方参照があっても、任意のバイト列とみなした照合 (本来の一致を必ず含む) で
+                    // 一致しなければ一致しない
+                    return Ok(approx);
+                }
+                return self.backtrack_search(hay);
             }
-        }
-        if self.has_backref {
-            self.backtrack_search(hay)
-        } else {
-            self.pike.borrow_mut().search(self, hay)
-        }
+        })
     }
 
     /// 位置 `pos` から一致を始められるか (文字の途中でなく、先頭のバイトが候補か)。
@@ -460,12 +471,11 @@ impl Regex {
     /// `pos` 以降で先頭のバイトが一致しうる最初の位置。
     fn next_candidate(&self, hay: &[u8], pos: usize) -> Option<usize> {
         let window = &hay[pos..];
-        let mut it = self.first.iter();
-        let found = match self.first.len() {
-            1 => memchr::memchr(it.next()?, window),
-            2 => memchr::memchr2(it.next()?, it.next()?, window),
-            3 => memchr::memchr3(it.next()?, it.next()?, it.next()?, window),
-            _ => window.iter().position(|&b| self.first.contains(b)),
+        let found = match self.prefilter {
+            Prefilter::One(a) => memchr::memchr(a, window),
+            Prefilter::Two(a, b) => memchr::memchr2(a, b, window),
+            Prefilter::Three(a, b, c) => memchr::memchr3(a, b, c, window),
+            Prefilter::Set => window.iter().position(|&b| self.first.contains(b)),
         };
         found.map(|k| pos + k)
     }
@@ -488,6 +498,8 @@ impl Regex {
                 Some((c, n)) if class.matches(c) => Some(n),
                 _ => None,
             },
+            // Pike VM の近似の照合でだけ使う (後方参照を任意のバイト列とみなす)
+            Inst::Backref(_) => Some(1),
             _ => None,
         }
     }
@@ -531,81 +543,124 @@ impl Regex {
         }
     }
 
-    /// 後方参照を含む場合の照合 (開始位置ごとにすべての経路を調べる)。
-    fn backtrack_search(&self, hay: &[u8]) -> bool {
-        let mut stack = Vec::new();
-        (0..=hay.len()).any(|s| self.can_start(hay, s) && self.backtrack_at(hay, s, &mut stack))
-    }
-
-    fn backtrack_at(&self, hay: &[u8], s: usize, stack: &mut Vec<Thread>) -> bool {
-        stack.clear();
-        stack.push(Thread {
-            pc: 0,
-            pos: s,
-            caps: [UNSET; 2 * (MAX_REF_GROUPS + 1)],
-            marks: vec![UNSET; self.n_marks],
-        });
-        while let Some(mut t) = stack.pop() {
-            loop {
-                match &self.prog[t.pc] {
-                    Inst::Match => return true,
-                    Inst::Jmp(x) => t.pc = *x,
-                    Inst::Split(x, y) => {
-                        stack.push(Thread {
-                            pc: *y,
-                            pos: t.pos,
-                            caps: t.caps,
-                            marks: t.marks.clone(),
-                        });
-                        t.pc = *x;
-                    }
-                    Inst::Save(slot) => {
-                        if let Some(c) = t.caps.get_mut(*slot) {
-                            *c = t.pos;
+    /// 後方参照を含む場合の照合 (すべての開始位置・経路を調べる)。
+    ///
+    /// 同じ状態 (命令・位置・後方参照されるグループの位置・繰り返しの本体が空かどうか) から
+    /// 一致に届くかは同じなので、一度調べた状態は記録しておき、たどり直さない
+    /// (`\(a*\)*b\1` のように分け方が指数個ある繰り返しでも多項式時間で終わる)。
+    /// 開始位置は状態に影響しないので、記録はすべての開始位置で共有する。
+    fn backtrack_search(&self, hay: &[u8]) -> Result<bool, SearchError> {
+        let n_caps = 2 * (MAX_REF_GROUPS + 1);
+        let n_words = self.n_marks.div_ceil(64);
+        let mut seen: HashSet<Box<[usize]>> = HashSet::new();
+        let mut stack: Vec<Thread> = Vec::new();
+        let mut key = Vec::new();
+        for s in 0..=hay.len() {
+            if !self.can_start(hay, s) {
+                continue;
+            }
+            stack.push(Thread {
+                pc: 0,
+                pos: s,
+                caps: [UNSET; 2 * (MAX_REF_GROUPS + 1)],
+                // ビットが立っていれば「本体に入ってから進んだ」(または記録なし)
+                marks: vec![u64::MAX; n_words],
+            });
+            while let Some(mut t) = stack.pop() {
+                loop {
+                    match &self.prog[t.pc] {
+                        Inst::Match => return Ok(true),
+                        Inst::Jmp(x) => t.pc = *x,
+                        Inst::Split(x, y) => {
+                            key.clear();
+                            key.extend_from_slice(&[t.pc, t.pos]);
+                            for g in 1..=MAX_REF_GROUPS {
+                                if self.referenced & (1 << g) != 0 {
+                                    key.extend_from_slice(&t.caps[2 * g..2 * g + 2]);
+                                }
+                            }
+                            key.extend(t.marks.iter().map(|&w| w as usize));
+                            if seen.contains(key.as_slice()) {
+                                break;
+                            }
+                            if seen.len() >= MAX_BACKTRACK_STATES {
+                                return Err(SearchError);
+                            }
+                            seen.insert(key.clone().into_boxed_slice());
+                            stack.push(Thread {
+                                pc: *y,
+                                pos: t.pos,
+                                caps: t.caps,
+                                marks: t.marks.clone(),
+                            });
+                            t.pc = *x;
                         }
-                        t.pc += 1;
-                    }
-                    Inst::Mark(k) => {
-                        t.marks[*k] = t.pos;
-                        t.pc += 1;
-                    }
-                    Inst::Check(k) => {
-                        if t.marks[*k] == t.pos {
-                            break;
-                        }
-                        t.pc += 1;
-                    }
-                    Inst::Look(l) => {
-                        if !self.look(*l, hay, t.pos) {
-                            break;
-                        }
-                        t.pc += 1;
-                    }
-                    Inst::Backref(g) => {
-                        let (a, b) = (t.caps[2 * g], t.caps[2 * g + 1]);
-                        if a == UNSET || b == UNSET {
-                            break;
-                        }
-                        let len = b - a;
-                        if hay.len() - t.pos < len || hay[a..b] != hay[t.pos..t.pos + len] {
-                            break;
-                        }
-                        t.pos += len;
-                        t.pc += 1;
-                    }
-                    inst => match self.step(inst, hay, t.pos) {
-                        Some(n) => {
-                            t.pos += n;
+                        Inst::Save(slot) => {
+                            // 後方参照されないグループの位置は結果に影響しないので記録しない
+                            if *slot < n_caps && self.referenced & (1 << (slot / 2)) != 0 {
+                                t.caps[*slot] = t.pos;
+                            }
                             t.pc += 1;
                         }
-                        None => break,
-                    },
+                        Inst::Mark(k) => {
+                            t.marks[k / 64] &= !(1 << (k % 64));
+                            t.pc += 1;
+                        }
+                        Inst::Unmark(k) => {
+                            t.marks[k / 64] |= 1 << (k % 64);
+                            t.pc += 1;
+                        }
+                        Inst::Check(k, exit) => {
+                            if t.marks[k / 64] & (1 << (k % 64)) == 0 {
+                                // 空の反復: 繰り返しを抜ける (グループの値は空のまま確定する)
+                                t.pc = *exit;
+                            } else {
+                                t.pc += 1;
+                            }
+                        }
+                        Inst::Look(l) => {
+                            if !self.look(*l, hay, t.pos) {
+                                break;
+                            }
+                            t.pc += 1;
+                        }
+                        Inst::Backref(g) => {
+                            let (a, b) = (t.caps[2 * g], t.caps[2 * g + 1]);
+                            if a == UNSET || b == UNSET {
+                                break;
+                            }
+                            let len = b - a;
+                            if hay.len() - t.pos < len || hay[a..b] != hay[t.pos..t.pos + len] {
+                                break;
+                            }
+                            if len > 0 {
+                                t.marks.fill(u64::MAX);
+                            }
+                            t.pos += len;
+                            t.pc += 1;
+                        }
+                        inst => match self.step(inst, hay, t.pos) {
+                            Some(n) => {
+                                t.marks.fill(u64::MAX);
+                                t.pos += n;
+                                t.pc += 1;
+                            }
+                            None => break,
+                        },
+                    }
                 }
             }
         }
-        false
+        Ok(false)
     }
 }
+
+/// 後方参照の照合で調べる状態の数の上限 (超えたら [`SearchError`] にする)。
+const MAX_BACKTRACK_STATES: usize = 1 << 20;
+
+/// 照合に必要な資源が多すぎる (glibc の `re_search` が -2 を返す場合に当たる)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchError;
 
 const UNSET: usize = usize::MAX;
 
@@ -614,11 +669,36 @@ struct Thread {
     pc: usize,
     pos: usize,
     caps: [usize; 2 * (MAX_REF_GROUPS + 1)],
-    marks: Vec<usize>,
+    /// 繰り返しごとに、本体に入ってから進んだか (1 ビット)。
+    marks: Vec<u64>,
+}
+
+/// 開始位置の候補を探す方法 (一致の先頭になりうるバイトをコンパイル時に求めておく)。
+#[derive(Clone, Copy, Debug)]
+enum Prefilter {
+    One(u8),
+    Two(u8, u8),
+    Three(u8, u8, u8),
+    Set,
+}
+
+impl Prefilter {
+    fn new(set: &ByteSet) -> Self {
+        let bytes: Vec<u8> = set.iter().take(4).collect();
+        match bytes[..] {
+            [a] => Prefilter::One(a),
+            [a, b] => Prefilter::Two(a, b),
+            [a, b, c] => Prefilter::Three(a, b, c),
+            _ => Prefilter::Set,
+        }
+    }
 }
 
 /// DFA の状態の数の上限 (超えたら作り直す)。
 const DFA_MAX_STATES: usize = 2048;
+
+/// DFA を作り直す回数の上限 (超えたらその正規表現では DFA を使わない)。
+const DFA_MAX_RESETS: u32 = 4;
 
 /// 遷移が未計算であることを表す値。
 const UNKNOWN: u32 = u32::MAX;
@@ -642,6 +722,8 @@ struct Dfa {
     idle: Option<u32>,
     stack: Vec<usize>,
     seen: Vec<bool>,
+    /// 状態数の上限に達して作り直した回数。
+    resets: u32,
 }
 
 impl Dfa {
@@ -654,6 +736,7 @@ impl Dfa {
             idle: None,
             stack: Vec::new(),
             seen: Vec::new(),
+            resets: 0,
         }
     }
 
@@ -690,7 +773,9 @@ impl Dfa {
                     self.stack.push(*y);
                     self.stack.push(*x);
                 }
-                Inst::Save(_) | Inst::Mark(_) | Inst::Check(_) => self.stack.push(pc + 1),
+                Inst::Save(_) | Inst::Mark(_) | Inst::Check(..) | Inst::Unmark(_) => {
+                    self.stack.push(pc + 1)
+                }
                 Inst::Look(l) => {
                     let ok = match l {
                         Look::LineStart | Look::BufStart => at_start,
@@ -744,6 +829,11 @@ impl Dfa {
     /// `hay` の中に一致があるか。状態が多すぎて作り直しが続く場合は `None` (Pike VM に任せる)。
     fn search(&mut self, re: &Regex, hay: &[u8]) -> Option<bool> {
         if self.sets.len() > DFA_MAX_STATES {
+            if self.resets >= DFA_MAX_RESETS {
+                // 作り直しが続くパターンでは DFA を使わない (Pike VM に任せる)
+                return None;
+            }
+            self.resets += 1;
             self.reset();
         }
         let empty = usize::from(hay.is_empty());
@@ -890,7 +980,11 @@ impl Pike {
                     self.stack.push(*y);
                     self.stack.push(*x);
                 }
-                Inst::Save(_) | Inst::Mark(_) | Inst::Check(_) => self.stack.push(pc + 1),
+                Inst::Save(_) | Inst::Mark(_) | Inst::Check(..) | Inst::Unmark(_) => {
+                    self.stack.push(pc + 1)
+                }
+                // 後方参照は任意のバイト列 (空を含む) とみなす。集合に残して 1 バイトずつ進める
+                Inst::Backref(_) => self.stack.push(pc + 1),
                 Inst::Look(l) if re.look(*l, hay, pos) => self.stack.push(pc + 1),
                 _ => {}
             }
@@ -1166,10 +1260,13 @@ impl Compiler {
         self.push(Inst::Split(split + 1, 0))?;
         self.push(Inst::Mark(mark))?;
         self.compile(n)?;
-        self.push(Inst::Check(mark))?;
+        let check = self.prog.len();
+        self.push(Inst::Check(mark, 0))?;
         self.push(Inst::Jmp(split))?;
         let end = self.prog.len();
+        self.push(Inst::Unmark(mark))?;
         self.prog[split] = Inst::Split(split + 1, end);
+        self.prog[check] = Inst::Check(mark, end);
         Ok(())
     }
 }
@@ -1204,7 +1301,9 @@ fn first_bytes(prog: &[Inst], mode: Mode) -> (ByteSet, bool) {
                 stack.push(*x);
                 stack.push(*y);
             }
-            Inst::Save(_) | Inst::Mark(_) | Inst::Check(_) | Inst::Look(_) => stack.push(pc + 1),
+            Inst::Save(_) | Inst::Mark(_) | Inst::Check(..) | Inst::Unmark(_) | Inst::Look(_) => {
+                stack.push(pc + 1)
+            }
         }
     }
     (set, false)
@@ -1257,6 +1356,8 @@ struct ParserState<'a> {
     /// UTF-8 で文字単位の方式が必要か。
     needs_chars: bool,
     has_backref: bool,
+    /// 後方参照されるグループのビット集合。
+    referenced: u32,
 }
 
 impl ParserState<'_> {
@@ -1384,6 +1485,7 @@ impl ParserState<'_> {
                     return Err(Error::Subreg);
                 }
                 self.has_backref = true;
+                self.referenced |= 1 << idx;
                 Node::Backref(idx)
             }
             Token::Anchor(look) => {
@@ -1399,6 +1501,8 @@ impl ParserState<'_> {
             Token::Word(neg) => self.char_class(Pred::Word, neg),
             Token::Space(neg) => self.char_class(Pred::Space, neg),
         };
+        // 繰り返しを重ねた木の深さ (必要になったときに求める)
+        let mut depth = None;
         loop {
             let (t, len) = self.peek(false);
             let (min, max) = match t {
@@ -1413,6 +1517,11 @@ impl ParserState<'_> {
             };
             if t != Token::OpenDup {
                 self.pos += len;
+            }
+            let d = depth.get_or_insert_with(|| node_depth(&node));
+            *d += 1;
+            if *d > MAX_DEPTH {
+                return Err(Error::Size);
             }
             node = repeat(node, min, max);
         }
@@ -1491,6 +1600,10 @@ impl ParserState<'_> {
 
     /// `\(` の後ろのグループ (glibc の `parse_sub_exp`)。
     fn parse_sub_exp(&mut self, nest: usize) -> Result<Node, Error> {
+        if nest > MAX_NEST {
+            // 再帰が深くなりすぎないようにする (glibc は 1 万段程度まで受け付ける)
+            return Err(Error::Size);
+        }
         self.n_groups += 1;
         let idx = self.n_groups;
         let inner = if self.peek(true).0 == Token::CloseGroup {
@@ -1712,6 +1825,27 @@ impl ParserState<'_> {
     }
 }
 
+/// グループの入れ子の上限 (構文解析の再帰の深さ)。
+const MAX_NEST: usize = 500;
+
+/// 繰り返しを重ねた構文木の深さの上限 (コンパイル・破棄の再帰の深さ)。
+const MAX_DEPTH: usize = 1500;
+
+/// 構文木の深さ (再帰を使わずに求める)。
+fn node_depth(node: &Node) -> usize {
+    let mut max = 0;
+    let mut stack = vec![(node, 1)];
+    while let Some((n, d)) = stack.pop() {
+        max = max.max(d);
+        match n {
+            Node::Group(inner, _) | Node::Repeat(inner, _, _) => stack.push((inner, d + 1)),
+            Node::Concat(v) | Node::Alt(v) => stack.extend(v.iter().map(|m| (m, d + 1))),
+            _ => {}
+        }
+    }
+    max
+}
+
 /// 繰り返しを付ける (glibc と同じく `{0}` と `{0,0}` は空になる)。
 fn repeat(node: Node, min: u32, max: Option<u32>) -> Node {
     if matches!(node, Node::Empty) || (min == 0 && max == Some(0)) {
@@ -1748,11 +1882,17 @@ mod tests {
     use super::*;
 
     fn m(pat: &str, hay: &[u8]) -> bool {
-        Regex::new(pat.as_bytes(), false).unwrap().is_match(hay)
+        Regex::new(pat.as_bytes(), false)
+            .unwrap()
+            .is_match(hay)
+            .unwrap()
     }
 
     fn mu(pat: &str, hay: &[u8]) -> bool {
-        Regex::new(pat.as_bytes(), true).unwrap().is_match(hay)
+        Regex::new(pat.as_bytes(), true)
+            .unwrap()
+            .is_match(hay)
+            .unwrap()
     }
 
     fn err(pat: &str) -> Error {
@@ -1843,6 +1983,38 @@ mod tests {
         assert_eq!(err("\\(a\\)\\2"), Error::Subreg);
         assert_eq!(err("\\(\\1\\)"), Error::Subreg);
         assert_eq!(err("\\(a\\)\\|\\1"), Error::Subreg);
+    }
+
+    #[test]
+    fn empty_iteration_fixes_group() {
+        // glibc は空の反復を 1 回だけ認め、そのときのグループの値 (空) を確定させる
+        assert!(m("^\\(a*\\)*\\1x$", b"x"));
+        assert!(m("\\(a*\\)*\\1x", b"x"));
+        assert!(m("^\\(b*\\)*a\\1$", b"a"));
+        assert!(m("^\\(a\\|\\)*\\1b", b"b"));
+        assert!(m("^\\(a\\|\\)*\\1b", b"ab"));
+        assert!(mu("^\\(a\\|\\)*\\1b", b"ab"));
+    }
+
+    #[test]
+    fn backrefs_do_not_explode() {
+        let a24 = vec![b'a'; 24];
+        assert!(!m("\\(a*\\)*b\\1", &a24));
+        assert!(!m("\\(a*\\)*\\(a*\\)*b\\1", &a24));
+        let a2000 = vec![b'a'; 2000];
+        assert!(!m("\\(a*\\)\\(a*\\)\\(a*\\)x\\1\\2\\3", &a2000));
+        let mut hay = vec![b'a'; 30];
+        hay.push(b'b');
+        hay.extend_from_slice(&[b'a'; 10]);
+        assert!(m("\\(a*\\)*b\\1", &hay));
+    }
+
+    #[test]
+    fn deep_nesting_is_rejected() {
+        assert_eq!(err(&"\\(".repeat(MAX_NEST + 1)), Error::Size);
+        let stars = format!("a{}", "*".repeat(MAX_DEPTH + 1));
+        assert_eq!(err(&stars), Error::Size);
+        assert!(Regex::new(b"a**\\{2\\}", false).is_ok());
     }
 
     #[test]

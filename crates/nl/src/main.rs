@@ -198,6 +198,15 @@ fn nl_file(
             fsh_common::report_error(PROG, "line number overflow");
             Err(ExitCode::FAILURE)
         }
+        Err(nl::Error::RegexSearch) => {
+            // GNU は errno (メモリ不足の ENOMEM。文言は glibc のもの) を付けて終了する
+            flush_before_error(out);
+            fsh_common::report_error(
+                PROG,
+                "error in regular expression search: Cannot allocate memory",
+            );
+            Err(ExitCode::FAILURE)
+        }
     }
 }
 

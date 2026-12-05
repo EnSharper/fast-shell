@@ -13,6 +13,8 @@ pub enum Error {
     Write(io::Error),
     /// 行番号があふれた (`line number overflow`)。
     Overflow,
+    /// 正規表現の照合に必要な資源が多すぎる (GNU の `re_search` が -2 を返した場合)。
+    RegexSearch,
 }
 
 impl From<io::Error> for Error {
@@ -198,7 +200,7 @@ impl<'a> Numberer<'a> {
             }
             Style::NonEmpty => !line.is_empty(),
             Style::None => false,
-            Style::Regex(re) => re.is_match(line),
+            Style::Regex(re) => re.is_match(line).map_err(|_| Error::RegexSearch)?,
         };
         if number {
             self.print_number(out)?;
