@@ -79,33 +79,36 @@ impl<'a> Graph<'a> {
         let mut interner = Interner::new();
         let mut edges: Vec<(u32, u32)> = Vec::new();
         let mut pending = NONE;
-        let len = data.len();
-        let mut i = 0;
+        let mut tokens = Tokens { data, pos: 0 };
+        // ハッシュ表の参照はキャッシュミスが律速になるため、BATCH 個ずつまとめて先に
+        // 表と文字列を読み込んでおき (メモリの読み込みを並行させる)、それから番号を引く
+        let mut keys: [&'a [u8]; BATCH] = [&[]; BATCH];
+        let mut hashes = [0u64; BATCH];
         loop {
-            while i < len && CLASS[data[i] as usize] == CLASS_DELIM {
-                i += 1;
+            let mut m = 0;
+            while m < BATCH {
+                let Some(key) = tokens.next() else { break };
+                keys[m] = key;
+                hashes[m] = hash(key);
+                m += 1;
             }
-            if i == len {
+            if m == 0 {
                 break;
             }
-            let start = i;
-            while i < len && CLASS[data[i] as usize] == 0 {
-                i += 1;
-            }
-            let key = &data[start..i];
-            if i < len && data[i] == 0 {
-                while i < len && CLASS[data[i] as usize] != CLASS_DELIM {
-                    i += 1;
+            interner.warm(&hashes[..m]);
+            for (&key, &h) in keys[..m].iter().zip(&hashes[..m]) {
+                let id = interner.intern(key, h)?;
+                if pending == NONE {
+                    pending = id;
+                } else {
+                    if pending != id {
+                        edges.push((pending, id));
+                    }
+                    pending = NONE;
                 }
             }
-            let id = interner.intern(key)?;
-            if pending == NONE {
-                pending = id;
-            } else {
-                if pending != id {
-                    edges.push((pending, id));
-                }
-                pending = NONE;
+            if m < BATCH {
+                break;
             }
         }
         if pending != NONE {
@@ -296,6 +299,45 @@ fn prefix(key: &[u8]) -> u64 {
     u64::from_be_bytes(b)
 }
 
+/// まとめて番号を引くトークンの数。
+const BATCH: usize = 64;
+
+/// 入力のトークン (NUL より前の部分) を順に返す。
+struct Tokens<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Iterator for Tokens<'a> {
+    type Item = &'a [u8];
+
+    #[inline]
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let data = self.data;
+        let len = data.len();
+        let mut i = self.pos;
+        while i < len && CLASS[data[i] as usize] == CLASS_DELIM {
+            i += 1;
+        }
+        if i == len {
+            self.pos = i;
+            return None;
+        }
+        let start = i;
+        while i < len && CLASS[data[i] as usize] == 0 {
+            i += 1;
+        }
+        let key = &data[start..i];
+        if i < len && data[i] == 0 {
+            while i < len && CLASS[data[i] as usize] != CLASS_DELIM {
+                i += 1;
+            }
+        }
+        self.pos = i;
+        Some(key)
+    }
+}
+
 /// 文字列に出現順の番号を振るハッシュ表 (開番地法)。
 struct Interner<'a> {
     keys: Vec<&'a [u8]>,
@@ -316,10 +358,29 @@ impl<'a> Interner<'a> {
         }
     }
 
-    /// `key` の番号 (無ければ追加する)。
+    /// ハッシュ値が `hashes` の文字列を引く前に、表の位置とそこにある文字列を読み込んでおく。
     #[inline]
-    fn intern(&mut self, key: &'a [u8]) -> Result<u32, ParseError> {
-        let h = hash(key);
+    fn warm(&self, hashes: &[u64]) {
+        let mut acc = 0u64;
+        for &h in hashes {
+            acc = acc.wrapping_add(self.slots[h as usize & self.mask]);
+        }
+        std::hint::black_box(acc);
+        let mut acc = 0u8;
+        for &h in hashes {
+            let slot = self.slots[h as usize & self.mask];
+            if slot != EMPTY && slot >> 32 == h >> 32 {
+                if let Some(&b) = self.keys[slot as u32 as usize].first() {
+                    acc = acc.wrapping_add(b);
+                }
+            }
+        }
+        std::hint::black_box(acc);
+    }
+
+    /// `key` (ハッシュ値 `h`) の番号 (無ければ追加する)。
+    #[inline]
+    fn intern(&mut self, key: &'a [u8], h: u64) -> Result<u32, ParseError> {
         let tag = h >> 32;
         let mut i = h as usize & self.mask;
         loop {
