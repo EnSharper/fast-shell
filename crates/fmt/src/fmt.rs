@@ -13,7 +13,7 @@
 //! `isspace`、句読点は `ispunct` (C・UTF-8 ロケールではどちらも ASCII の範囲だけ)。
 
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read};
 
 use fsh_common::ctype::is_space;
@@ -270,7 +270,7 @@ impl<'a> Fmt<'a> {
 
     /// `name` (`-` は標準入力) を整形して出力する (GNU の `fmt`)。
     pub fn fmt_file(&mut self, name: &OsStr) -> Outcome {
-        let file = match open(name) {
+        let file = match fsh_common::open_input(name) {
             Ok(f) => f,
             Err(e) => return Outcome::Open(e),
         };
@@ -873,27 +873,6 @@ impl<'a> Fmt<'a> {
             self.out.spaces((space_target - self.out_column) as usize);
             self.out_column = space_target;
         }
-    }
-}
-
-/// `name` (`-` は標準入力) を開く。Windows ではディレクトリを開くとアクセス拒否になるため、
-/// Unix (開けるが読むと EISDIR) と同じく読み込みエラーになる入力 (`None`) にする。
-fn open(name: &OsStr) -> io::Result<Option<File>> {
-    let opened = if name == "-" {
-        fsh_common::stdin_file()
-    } else {
-        File::open(name)
-    };
-    match opened {
-        Ok(file) => Ok(Some(file)),
-        Err(e)
-            if cfg!(windows)
-                && e.kind() == io::ErrorKind::PermissionDenied
-                && fs::metadata(name).is_ok_and(|m| m.is_dir()) =>
-        {
-            Ok(None)
-        }
-        Err(e) => Err(e),
     }
 }
 

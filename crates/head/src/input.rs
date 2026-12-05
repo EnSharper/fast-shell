@@ -26,7 +26,6 @@ impl Input {
     }
 
     /// 読むと `Is a directory` のエラーになる入力 (Windows でディレクトリを指定した場合)。
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn directory() -> Self {
         Input { file: None }
     }
@@ -39,7 +38,7 @@ impl Input {
     /// 割り込み (EINTR) なら読み直す `read`。
     pub fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let Some(file) = self.file.as_mut() else {
-            return Err(is_a_directory());
+            return Err(fsh_common::is_a_directory());
         };
         loop {
             match file.read(buf) {
@@ -80,7 +79,7 @@ impl Input {
 
     fn read_at(&mut self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
         let Some(file) = self.file.as_mut() else {
-            return Err(is_a_directory());
+            return Err(fsh_common::is_a_directory());
         };
         #[cfg(unix)]
         {
@@ -141,8 +140,3 @@ impl Input {
 
 /// `st_blksize` が無い環境での値。
 const DEFAULT_BLKSIZE: u64 = 4096;
-
-/// Unix でディレクトリを読んだときと同じエラー。
-fn is_a_directory() -> io::Error {
-    io::Error::other("Is a directory")
-}

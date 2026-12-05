@@ -117,6 +117,37 @@ pub fn stdout_file() -> io::Result<File> {
     }
 }
 
+/// 入力のファイル `name` (`-` は標準入力) を開く。
+///
+/// Windows ではディレクトリを開くとアクセス拒否になるため、Unix (開けるが読むと `EISDIR`) と
+/// 同じく読み込みエラーにできるよう `Ok(None)` を返す (読む側は [`is_a_directory`] の
+/// エラーとして扱う)。Unix では `None` を返さない。
+pub fn open_input(name: &OsStr) -> io::Result<Option<File>> {
+    let opened = if name == "-" {
+        stdin_file()
+    } else {
+        File::open(name)
+    };
+    match opened {
+        Ok(file) => Ok(Some(file)),
+        Err(e)
+            if cfg!(windows)
+                && e.kind() == io::ErrorKind::PermissionDenied
+                && std::fs::metadata(name).is_ok_and(|m| m.is_dir()) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// ディレクトリを読んだときのエラー (Unix の `EISDIR` と同じ `Is a directory` のメッセージ)。
+///
+/// [`open_input`] が `None` を返した入力を読むときに使う。
+pub fn is_a_directory() -> io::Error {
+    io::Error::other("Is a directory")
+}
+
 /// 開いているファイルのメタデータを取得し、通常ファイルなら `Some` を返す。
 ///
 /// 通常ファイル以外 (パイプ・端末・ディレクトリ等) なら `Ok(None)`。
@@ -192,6 +223,18 @@ mod tests {
         assert!(!msg.is_empty());
         #[cfg(unix)]
         assert_eq!(msg, "No such file or directory");
+    }
+
+    #[test]
+    fn open_input_opens_files_and_directories() {
+        let dir = std::env::temp_dir();
+        // Unix ではディレクトリも開ける (読むと EISDIR)。Windows では None になる
+        let opened = open_input(dir.as_os_str()).unwrap();
+        assert_eq!(opened.is_none(), cfg!(windows));
+        let missing = dir.join(format!("fsh-common-missing-{}", std::process::id()));
+        let e = open_input(missing.as_os_str()).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert_eq!(io_error_message(&is_a_directory()), "Is a directory");
     }
 
     #[test]

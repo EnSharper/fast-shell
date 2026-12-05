@@ -7,7 +7,6 @@
 //! expand と unexpand で同じ内容のファイルを置いている (共通化の候補)。
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
 use std::io::{self, Read};
 
 use fsh_common::io_error_message;
@@ -44,27 +43,6 @@ pub trait Filter {
     }
 }
 
-/// `name` (`-` は標準入力) を開く。Windows ではディレクトリを開くとアクセス拒否になるため、
-/// Unix (開けるが読むと EISDIR) と同じく読み込みエラーになる入力 (`None`) にする。
-fn open(name: &OsStr) -> io::Result<Option<File>> {
-    let opened = if name == "-" {
-        fsh_common::stdin_file()
-    } else {
-        File::open(name)
-    };
-    match opened {
-        Ok(file) => Ok(Some(file)),
-        Err(e)
-            if cfg!(windows)
-                && e.kind() == io::ErrorKind::PermissionDenied
-                && fs::metadata(name).is_ok_and(|m| m.is_dir()) =>
-        {
-            Ok(None)
-        }
-        Err(e) => Err(e),
-    }
-}
-
 /// `files` を順に読んで `filter` に渡す。すべて正常に読めたら `Ok(true)`。
 pub fn run(
     files: &[OsString],
@@ -83,7 +61,7 @@ pub fn run(
         ));
     };
     for name in files {
-        let mut file = match open(name) {
+        let mut file = match fsh_common::open_input(name) {
             Ok(f) => f,
             Err(e) => {
                 report(out, name, &e);
@@ -104,7 +82,7 @@ pub fn run(
                 out.flush()?;
             }
             let result = match file.as_mut() {
-                None => Err(io::Error::other("Is a directory")),
+                None => Err(fsh_common::is_a_directory()),
                 Some(f) => loop {
                     match f.read(&mut buf) {
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
