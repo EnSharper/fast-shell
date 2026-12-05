@@ -347,8 +347,16 @@ mod tests {
         let tabs = parse(&["5,+18446744073709551615"]).unwrap();
         let mut index = 0;
         assert_eq!(tabs.next_tab_column(7, &mut index), Some(4));
-        let tabs = parse(&["18446744073709551615"]).unwrap();
-        assert_eq!(tabs.next_tab_column(1, &mut 0), Some(u64::MAX));
+        // 32 ビット環境では、間隔が SIZE_MAX を超えるため GNU と同じくエラーになる
+        if cfg!(target_pointer_width = "64") {
+            let tabs = parse(&["18446744073709551615"]).unwrap();
+            assert_eq!(tabs.next_tab_column(1, &mut 0), Some(u64::MAX));
+        } else {
+            assert_eq!(
+                errors(&["18446744073709551615"]),
+                ["tabs are too far apart"]
+            );
+        }
     }
 
     #[test]
@@ -386,10 +394,17 @@ mod tests {
                 "tab size contains invalid character(s): 'x'"
             ]
         );
-        assert_eq!(
-            errors(&["99999999999999999999,3"]),
-            ["tab stop is too large '99999999999999999999'"]
-        );
+        // `,` で (あふれる前の) 値をタブ位置に加える。32 ビット環境では間隔が SIZE_MAX を
+        // 超えるため、GNU と同じくその場でエラーになる
+        let too_large = "tab stop is too large '99999999999999999999'";
+        if cfg!(target_pointer_width = "64") {
+            assert_eq!(errors(&["99999999999999999999,3"]), [too_large]);
+        } else {
+            assert_eq!(
+                errors(&["99999999999999999999,3"]),
+                [too_large, "tabs are too far apart"]
+            );
+        }
     }
 
     #[test]
