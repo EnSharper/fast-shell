@@ -174,12 +174,17 @@ fn print_and_exit(text: &[u8]) -> ExitCode {
 }
 
 fn report_arg_error(e: &ArgError) -> ExitCode {
+    print_arg_error(e);
+    ExitCode::FAILURE
+}
+
+/// 引数のエラーを表示する (`ArgError::Abort` なら異常終了する)。
+fn print_arg_error(e: &ArgError) {
     match e {
         ArgError::Usage(u) => fsh_common::getopt::report_usage_error(PROG, u),
         ArgError::Fatal(msg) => fsh_common::report_error_bytes(PROG, msg),
         ArgError::Abort => std::process::abort(),
     }
-    ExitCode::FAILURE
 }
 
 /// コマンド本体。読み込みエラー等が無ければ `Ok(true)`。
@@ -195,7 +200,7 @@ fn run(opts: Options, out: &mut Output, utf8: bool) -> Result<bool, Exit> {
     let operands = match args::resolve_operands(opts.files, opts.modern, opts.traditional, utf8) {
         Ok(o) => o,
         Err(e) => {
-            report_arg_error(&e);
+            print_arg_error(&e);
             return Err(Exit::Failure);
         }
     };

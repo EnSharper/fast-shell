@@ -208,7 +208,7 @@ impl Input {
     pub fn finish(&mut self) {
         let unread = (self.len - self.pos) as i64;
         if let Some(cur) = self.cur.as_mut() {
-            if cur.is_stdin && unread > 0 {
+            if cur.is_stdin && unread > 0 && can_seek(&cur.file) {
                 let _ = cur.file.seek(SeekFrom::Current(-unread));
             }
         }
@@ -239,7 +239,10 @@ impl Input {
                             }
                             n = 0;
                         }
-                    } else if !regular && seek_forward(&mut cur.file, n).is_ok() {
+                    } else if !regular
+                        && can_seek(&cur.file)
+                        && seek_forward(&mut cur.file, n).is_ok()
+                    {
                         n = 0;
                     } else {
                         let mut scratch = vec![0u8; SKIP_CHUNK];
@@ -273,6 +276,22 @@ impl Input {
             return Err(());
         }
         Ok(())
+    }
+}
+
+/// シークを試してよいか。
+///
+/// Windows ではパイプ等に対するシークが失敗せずに何もしない (位置が進まない) ため、
+/// ディスク上のファイル以外はシークできないとみなす。Unix では `lseek` の結果に任せる。
+fn can_seek(file: &File) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(fsh_common::regular_file_metadata(file), Ok(Some(_)))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file;
+        true
     }
 }
 

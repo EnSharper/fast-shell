@@ -66,10 +66,11 @@ fn od_full(dir: &Path, args: &[&str], stdin: &[u8]) -> (String, String, Option<i
     )
 }
 
-/// 存在しないファイル・ディレクトリの読み込みのエラーの文言 (OS による)。
+/// 存在しないファイルを開いたときのエラーの文言 (OS による。Unix の ENOENT、Windows の
+/// ERROR_FILE_NOT_FOUND はどちらも 2)。
 fn os_message(kind: &str) -> String {
     let err = match kind {
-        "not found" => std::fs::File::open("/nonexistent/od-test").unwrap_err(),
+        "not found" => std::io::Error::from_raw_os_error(2),
         _ => unreachable!(),
     };
     let msg = err.to_string();
