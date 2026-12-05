@@ -1,0 +1,148 @@
+//! 入力ファイル。
+
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+
+/// 入力ファイル (標準入力を含む)。
+pub struct Input {
+    /// `None` は Windows で開けなかったディレクトリ (読むと `Is a directory` になる)。
+    file: Option<File>,
+}
+
+/// [`Input::info`] の結果。
+#[derive(Clone, Copy, Debug)]
+pub struct Info {
+    /// 通常ファイル (サイズが意味を持つ) か。
+    pub regular: bool,
+    /// ファイルサイズ (通常ファイルのとき)。
+    pub size: u64,
+    /// I/O の推奨サイズ (GNU の `ST_BLKSIZE`)。
+    pub blksize: u64,
+}
+
+impl Input {
+    pub fn new(file: File) -> Self {
+        Input { file: Some(file) }
+    }
+
+    /// 読むと `Is a directory` のエラーになる入力 (Windows でディレクトリを指定した場合)。
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn directory() -> Self {
+        Input { file: None }
+    }
+
+    /// カーネル内コピーに使うファイル。
+    pub fn file(&self) -> Option<&File> {
+        self.file.as_ref()
+    }
+
+    /// 割り込み (EINTR) なら読み直す `read`。
+    pub fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let Some(file) = self.file.as_mut() else {
+            return Err(is_a_directory());
+        };
+        loop {
+            match file.read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                r => return r,
+            }
+        }
+    }
+
+    /// `buf` がいっぱいになるか入力の終わりまで読む (GNU の `full_read`)。
+    /// 戻り値は読んだバイト数と、途中で起きたエラー。
+    pub fn read_full(&mut self, buf: &mut [u8]) -> (usize, Option<io::Error>) {
+        let mut filled = 0;
+        while filled < buf.len() {
+            match self.read(&mut buf[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) => return (filled, Some(e)),
+            }
+        }
+        (filled, None)
+    }
+
+    /// 位置 `offset` から `buf` がいっぱいになるか入力の終わりまで読む。
+    /// ファイル位置は変わる場合がある (Windows) ので、呼び出し側で設定し直すこと。
+    pub fn read_full_at(&mut self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        let mut filled = 0;
+        while filled < buf.len() {
+            match self.read_at(&mut buf[filled..], offset + filled as u64) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(filled)
+    }
+
+    fn read_at(&mut self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        let Some(file) = self.file.as_mut() else {
+            return Err(is_a_directory());
+        };
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::FileExt::read_at(file, buf, offset)
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::FileExt::seek_read(file, buf, offset)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            file.seek(SeekFrom::Start(offset))?;
+            file.read(buf)
+        }
+    }
+
+    pub fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        match self.file.as_mut() {
+            Some(file) => file.seek(pos),
+            None => Err(io::Error::from(io::ErrorKind::Unsupported)),
+        }
+    }
+
+    /// 種類とサイズ (GNU の `fstat`)。
+    pub fn info(&self) -> io::Result<Info> {
+        let Some(file) = self.file.as_ref() else {
+            return Ok(Info {
+                regular: false,
+                size: 0,
+                blksize: DEFAULT_BLKSIZE,
+            });
+        };
+        let meta = file.metadata()?;
+        #[cfg(unix)]
+        let (regular, blksize) = {
+            use std::os::unix::fs::MetadataExt;
+            // gnulib の ST_BLKSIZE と同じく、異常な値なら DEV_BSIZE (512)
+            let b = meta.blksize();
+            let blksize = if b > 0 && b <= (usize::MAX / 8 + 1) as u64 {
+                b
+            } else {
+                512
+            };
+            (meta.is_file(), blksize)
+        };
+        #[cfg(not(unix))]
+        let (regular, blksize) = (
+            fsh_common::regular_file_metadata(file)?.is_some(),
+            DEFAULT_BLKSIZE,
+        );
+        Ok(Info {
+            regular,
+            size: meta.len(),
+            blksize,
+        })
+    }
+}
+
+/// `st_blksize` が無い環境での値。
+const DEFAULT_BLKSIZE: u64 = 4096;
+
+/// Unix でディレクトリを読んだときと同じエラー。
+fn is_a_directory() -> io::Error {
+    io::Error::other("Is a directory")
+}
