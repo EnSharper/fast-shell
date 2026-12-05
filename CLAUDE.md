@@ -59,7 +59,7 @@ Linux の標準シェルコマンドを Rust で高速に再実装するプロ�
 ## コーディング規約
 
 - 各コマンドは `crates/<command>/` に独立したクレートとして追加し、共通処理は `crates/fsh-common` に置く。
-- 新しいクレートの Cargo.toml には `license.workspace = true`、`authors.workspace = true`、`publish.workspace = true` を指定する (ライセンスは MIT、作者は DaikiKobayashi。crates.io へは公開しない)。
+- 新しいクレートの Cargo.toml には `license.workspace = true`、`authors.workspace = true`、`publish.workspace = true` を指定する (ライセンスは MIT、作者は DaikiKobayashi。crates.io へは公開しない)。あわせて `edition.workspace = true`・`rust-version.workspace = true` と `[lints] workspace = true` でワークスペースの設定を継承する。
 - crates.io に公開する場合は、配布物に著作権表示が含まれるよう各クレートのディレクトリに `LICENSE` を同梱してから `publish` を有効にする。
 - Unix 専用 API (`std::os::unix`, `libc` 等) を使う場合は `#[cfg(unix)]` / `#[cfg(windows)]` で分岐し、全ターゲットでビルドが通るようにする。
 - 32bit ターゲットがあるため、ファイルサイズやオフセットは `usize` ではなく `u64` で扱う。
@@ -75,9 +75,10 @@ Linux の標準シェルコマンドを Rust で高速に再実装するプロ�
 - `rust-best-practices`: Rust のコードを書く・直すときに従う。
 - `rust-review`: PR の差分をレビューするときの観点として使う。報告は日本語で書き、レビューを依頼したときの指示の形式に従う。
 
-スキルは一般的な Rust の指針なので、このプロジェクトの方針と食い違うときは次を優先する (CLAUDE.md > GNU 互換 > 性能 > スキル)。
+スキルは一般的な Rust の指針なので、食い違うときは CLAUDE.md の規則 (特に GNU 互換、次に性能) をスキルより優先する。主な食い違いは次のとおり。
 
-- **GNU 互換**: 出力・終了コード・エラーメッセージ・オプションの解釈は GNU coreutils 9.4 に合わせる。`strtol` 系 (`fsh_common::xstrtol`) や getopt (`fsh_common::getopt`) のように C 側の挙動を再現する処理は、スキルの「元の言語の実行時ライブラリを再実装しない」より優先する。
+- **GNU 互換**: 出力・終了コード・エラーメッセージ・オプションの解釈は GNU coreutils (9.4 で検証) に合わせ、合わせられない点は各コマンドのドキュメントに明記する。`strtol` 系 (`fsh_common::xstrtol`) や getopt (`fsh_common::getopt`) のように C 側の挙動を再現する処理は、`str::parse` などの標準の手段に置き換えない (`rust-port` スキルを取り込まなかった理由も同じ。`.claude/skills/README.md` を参照)。
 - **性能**: ホットパスでの固定長バッファ、`unsafe` (SIMD・システムコール)、手書きのループは、計測で効果があれば使ってよい。`unsafe` には必ず `// SAFETY:` コメントを付ける。
-- **依存クレート**: `anyhow`・`thiserror` などはスキルが勧めても追加しない。依存の追加は起動時間とバイナリサイズを見て判断し、PR に理由を書く。
-- **lints**: 設定はワークスペースの `[workspace.lints]` に置いている。MSRV が 1.80 なので `#[expect]` と `#[allow]` の `reason = "..."` は使えない (1.81 以降)。抑制が必要なら狭い範囲に `#[allow(...)]` を付け、理由をコメントに書く。スキルが勧める BeautifulRust の lints 設定は取り込んでいない。
+- **依存クレート**: スキルが勧めるという理由だけで `anyhow`・`thiserror` などを追加しない。追加する場合は起動時間とバイナリサイズを見て判断し、PR に理由を書く。
+- **edition と MSRV**: スキルが新しいクレートに最新の edition (2024) を勧めていても従わない。新しいクレートはワークスペースの設定を継承し (コーディング規約を参照)、edition を 2024 にしたり MSRV (1.80) を上げたりしない。
+- **lints**: 設定はワークスペースの `[workspace.lints]` に置いている。MSRV が 1.80 なので `#[expect]` と `#[allow]` の `reason = "..."` は使えない (1.81 以降)。抑制が必要なら狭い範囲に `#[allow(...)]` を付け、理由をコメントに書く。理由がコメントにある `#[allow]` はレビューで指摘しない。スキルが勧める BeautifulRust の lints 設定は取り込んでおらず、レビューでもその導入や MSRV の引き上げは提案しない。
