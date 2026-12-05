@@ -9,6 +9,8 @@
 //!   `--opt=VALUE` (`--opt=` なら空の値) か `-xVALUE` の形のときだけ取る。
 //!   `--opt VALUE` / `-x VALUE` の `VALUE` は次の要素 (オペランド等) として扱う。
 //! - `--` 以降はすべてオペランド。`-` 単独はオペランド (標準入力)。
+//!   オペランドが `--` より後ろにあったかは [`Parser::after_double_dash`] で判別できる
+//!   (sort・uniq の旧形式 `+N` のように、`--` の後ろでは特別扱いしない場合に使う)。
 //! - `POSIXLY_CORRECT` のときは最初のオペランド以降をすべてオペランドとして扱う。
 //!   そうでなければ、オペランドの後ろのオプションも解釈する (GNU の並べ替えと同じ結果になる)。
 //!
@@ -79,6 +81,8 @@ pub struct Parser<'a, T, I> {
     longs: &'a [LongOpt<T>],
     posixly_correct: bool,
     only_operands: bool,
+    /// 区切りの `--` を読んだか。
+    double_dash: bool,
     /// 解析途中の短いオプションの連結 (`-abc` の残り) と次の位置。
     cluster: Option<(Vec<u8>, usize)>,
 }
@@ -97,8 +101,39 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
             longs,
             posixly_correct,
             only_operands: false,
+            double_dash: false,
             cluster: None,
         }
+    }
+
+    /// これまでに区切りの `--` を読んだか。
+    ///
+    /// [`Iterator::next`] が [`Arg::Operand`] を返した直後に呼ぶと、そのオペランドが
+    /// `--` より後ろにあったかがわかる (GNU で `getopt_long` が -1 を返した後に
+    /// `argv[optind]` から読むオペランドに当たる)。オプションの引数として取った `--`
+    /// (`-n --` 等) は区切りとみなさない。`POSIXLY_CORRECT` で最初のオペランド以降が
+    /// すべてオペランドになった場合も、`--` を読んでいなければ偽のまま。
+    ///
+    /// ```
+    /// use std::ffi::OsString;
+    /// use fsh_common::getopt::{Arg, Parser, ShortOpt};
+    ///
+    /// let args = ["+1", "--", "+2"].map(OsString::from);
+    /// let shorts: &[ShortOpt<()>] = &[];
+    /// let mut parser = Parser::new(args, shorts, &[], false);
+    /// let mut seen = Vec::new();
+    /// while let Some(arg) = parser.next() {
+    ///     if let Ok(Arg::Operand(s)) = arg {
+    ///         seen.push((s, parser.after_double_dash()));
+    ///     }
+    /// }
+    /// assert_eq!(
+    ///     seen,
+    ///     [(OsString::from("+1"), false), (OsString::from("+2"), true)]
+    /// );
+    /// ```
+    pub fn after_double_dash(&self) -> bool {
+        self.double_dash
     }
 
     fn next_short(&mut self) -> Option<Result<Arg<T>, UsageError>> {
@@ -217,6 +252,7 @@ impl<T: Copy + PartialEq, I: Iterator<Item = OsString>> Iterator for Parser<'_, 
             let bytes = osstr::to_bytes(&arg);
             if bytes.as_ref() == b"--" {
                 self.only_operands = true;
+                self.double_dash = true;
                 continue;
             }
             if let Some(long) = bytes.strip_prefix(b"--") {
@@ -512,6 +548,61 @@ mod tests {
             parse2(&["--fo"]).unwrap_err().0,
             "option '--fo' is ambiguous; possibilities: '--follow' '--format' '--force' '--formats'"
         );
+    }
+
+    /// オペランドと、それが `--` より後ろにあったかを集める。
+    fn operands_with_double_dash(args: &[&str], posixly_correct: bool) -> Vec<(String, bool)> {
+        let mut parser = Parser::new(
+            args.iter().map(OsString::from),
+            SHORTS,
+            LONGS,
+            posixly_correct,
+        );
+        let mut seen = Vec::new();
+        while let Some(arg) = parser.next() {
+            if let Arg::Operand(s) = arg.unwrap() {
+                seen.push((s.into_string().unwrap(), parser.after_double_dash()));
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn after_double_dash() {
+        let own = |v: &[(&str, bool)]| -> Vec<(String, bool)> {
+            v.iter().map(|&(s, b)| (s.to_owned(), b)).collect()
+        };
+        assert_eq!(
+            operands_with_double_dash(&["+1", "-a", "x", "--", "+2", "--", "-b"], false),
+            own(&[
+                ("+1", false),
+                ("x", false),
+                ("+2", true),
+                ("--", true),
+                ("-b", true)
+            ])
+        );
+        // オプションの引数の `--` は区切りではない
+        assert_eq!(
+            operands_with_double_dash(&["-n", "--", "+1", "--number", "--", "+2"], false),
+            own(&[("+1", false), ("+2", false)])
+        );
+        // POSIXLY_CORRECT で最初のオペランド以降がオペランドになっても `--` は読んでいない
+        assert_eq!(
+            operands_with_double_dash(&["+1", "--", "+2"], true),
+            own(&[("+1", false), ("--", false), ("+2", false)])
+        );
+        assert_eq!(
+            operands_with_double_dash(&["-a", "--", "+1"], true),
+            own(&[("+1", true)])
+        );
+        // 区切りの前はまだ偽
+        let mut parser = Parser::new(["-a", "--"].map(OsString::from), SHORTS, LONGS, false);
+        assert!(!parser.after_double_dash());
+        assert_eq!(parser.next(), Some(Ok(opt(Id::A, None))));
+        assert!(!parser.after_double_dash());
+        assert_eq!(parser.next(), None);
+        assert!(parser.after_double_dash());
     }
 
     #[cfg(unix)]
