@@ -60,6 +60,7 @@ Get-FileHash .\fast-shell-<version>-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 ## Linux
 
 ```bash
+mkdir -p ~/opt
 tar -xzf fast-shell-<version>-x86_64-unknown-linux-gnu.tar.gz -C ~/opt
 source ~/opt/fast-shell-<version>-x86_64-unknown-linux-gnu/activate   # bash / zsh
 cat --version    # cat (fast-shell) <version>
@@ -74,6 +75,7 @@ fish では `source <dir>/activate.fish` を使います。
 実行を止められます (fast-shell のバイナリは署名・公証していません)。展開した後に属性を外してください。
 
 ```bash
+mkdir -p ~/opt
 tar -xzf fast-shell-<version>-aarch64-apple-darwin.tar.gz -C ~/opt
 xattr -dr com.apple.quarantine ~/opt/fast-shell-<version>-aarch64-apple-darwin
 source ~/opt/fast-shell-<version>-aarch64-apple-darwin/activate      # zsh (既定のシェル) / bash
@@ -112,7 +114,8 @@ cmd の注意点:
   fast-shell の方を使うには `mkdir.exe` のように拡張子を付けて実行します。
 - `C:\Windows\System32` にある同名のコマンド (`sort.exe`・`find.exe`・`more.com` 等) は、fast-shell の `bin`
   を `PATH` の先頭に置くため、有効にしている間は fast-shell の方が優先されます。
-- フォルダのパスに `!`・`%`・`=` を含む場所には置かないでください (cmd の制約で正しく動きません)。
+- フォルダのパスに `!`・`%`・`=`・`^` を含む場所には置かないでください (cmd の制約で正しく動きません)。
+  空白や `&`・`(`・`)` を含むパス (`C:\Program Files (x86)\...` 等) は使えます。
 
 ### PowerShell (Windows PowerShell 5.1 / PowerShell 7)
 
@@ -173,11 +176,16 @@ fast-shell-deactivate
   空でない値にしてください。プロンプトを毎回組み立て直すテーマ (oh-my-zsh 等) では表示されないことがあります。
 - 有効にしたシェルから起動したシェル (子プロセス) にも `PATH` が引き継がれるため、そこでも fast-shell の
   コマンドが使われます (プロンプトの表示と `fast-shell-deactivate` は引き継がれません)。
-- 二重に有効にしても `PATH` に重複して追加されません (別のバージョンのフォルダで有効にし直すと入れ替わります)。
+- 二重に有効にしても `PATH` に重複して追加されません (別のバージョンのフォルダで有効にし直すと入れ替わります。
+  有効にしたシェルから起動した子シェルで別のフォルダを有効にした場合も、引き継いだ方の `bin` は取り除かれます)。
 - 無効にすると、`PATH` から fast-shell の `bin` だけを取り除きます (有効にした後に `PATH` に加えた変更は残ります)。
 - **Python の venv と併用する場合**: venv も `deactivate` を定義するため、先に有効にした方の `deactivate` が残り、
   後から有効にした方は `deactivate` を上書きしません。fast-shell を無効にするには `fast-shell-deactivate` を
   使ってください。
+  **無効にするときは、後から有効にした方を先に無効にしてください。** venv の `deactivate` は有効にした時点の
+  `PATH` とプロンプトをそのまま戻すため、fast-shell → venv の順に有効にして fast-shell を先に無効にすると、
+  venv を無効にしたときに fast-shell の `bin` とプロンプトの `(fast-shell) ` が戻ってしまいます
+  (エラーにはならず、もう一度有効にして無効にすれば元に戻ります)。
 
 ## 削除
 
