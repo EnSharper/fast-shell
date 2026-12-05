@@ -2,7 +2,6 @@
 
 mod args;
 mod input;
-mod out;
 mod tabstops;
 mod unexpand;
 
@@ -10,9 +9,9 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use args::{ArgError, Command};
+use fsh_common::out::Out;
 use fsh_common::{io_error_message, is_broken_pipe, locale};
 use input::Stop;
-use out::Out;
 use unexpand::Unexpander;
 
 const PROG: &str = "unexpand";

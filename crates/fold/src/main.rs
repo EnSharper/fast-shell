@@ -2,16 +2,15 @@
 
 mod args;
 mod fold;
-mod out;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
 
 use args::{ArgError, Command, Options};
 use fold::Outcome;
+use fsh_common::out::Out;
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::{io_error_message, is_broken_pipe, locale};
-use out::Out;
 
 const PROG: &str = "fold";
 
@@ -73,11 +72,14 @@ fn run(opts: &Options, out: &mut Out, utf8: bool) -> io::Result<bool> {
             Outcome::Ok => continue,
             Outcome::Open(e) | Outcome::Read(e) => e,
         };
-        out.report_error(&format!(
-            "{}: {}",
-            shell_quote_os(name, Style::IfNeeded, utf8),
-            io_error_message(&e)
-        ));
+        out.report_error(
+            PROG,
+            &format!(
+                "{}: {}",
+                shell_quote_os(name, Style::IfNeeded, utf8),
+                io_error_message(&e)
+            ),
+        );
         ok = false;
     }
     Ok(ok)

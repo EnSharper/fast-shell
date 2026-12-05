@@ -1,16 +1,16 @@
-//! 標準出力。
+//! 標準出力のバッファ ([`Out`])。
 //!
-//! `fsh_common::OUT_BUF_SIZE` のバッファに溜めて書き出す。`BufWriter` と同じ役割だが、
-//! 短いデータは長さによらず 32 バイト単位でコピーし (余分にコピーした部分は次の書き込みで
-//! 上書きする)、`memcpy` の呼び出しを避ける。エラーメッセージを表示する前には溜めた出力を
-//! 書き出す (GNU の `error()` が `stdout` を `fflush` するのと同じ順序にする)。
-//!
-//! expand と unexpand で同じ内容のファイルを置いている (共通化の候補)。
+//! [`OUT_BUF_SIZE`] のバッファに溜めて書き出す。`BufWriter` と同じ役割だが、
+//! 1 バイトの追加 ([`Out::push`]) やバッファより大きいデータの直接の書き込みを分岐の少ない
+//! 形で行う。短いデータ ([`Out::write_range`]・[`Out::spaces`]) は長さによらず 32 バイト単位で
+//! コピーし (余分にコピーした部分は次の書き込みで上書きする)、`memcpy` の呼び出しを避ける。
+//! エラーメッセージを表示する前には溜めた出力を書き出す ([`Out::report_error`]。GNU の
+//! `error()` が `stdout` を `fflush` するのと同じ順序にする)。
 
 use std::fs::File;
 use std::io::{self, Write};
 
-use fsh_common::OUT_BUF_SIZE;
+use crate::OUT_BUF_SIZE;
 
 /// 短いデータとみなす長さ (この単位でコピーする)。
 const SMALL: usize = 32;
@@ -27,6 +27,7 @@ pub struct Out {
 }
 
 impl Out {
+    /// `file` (通常は [`crate::stdout_file`]) に書き出す `Out` を作る。
     pub fn new(file: File) -> Self {
         Out {
             file,
@@ -74,10 +75,6 @@ impl Out {
     }
 
     /// 1 バイトを書く。
-    #[allow(
-        dead_code,
-        reason = "unexpand だけが使う (expand と同じ内容のファイルを置いているため expect は使えない)"
-    )]
     #[inline(always)]
     pub fn push(&mut self, b: u8) -> io::Result<()> {
         if self.len >= OUT_BUF_SIZE {
@@ -89,10 +86,6 @@ impl Out {
     }
 
     /// `data` の先頭の `n` (2 以下) バイトを書く。
-    #[allow(
-        dead_code,
-        reason = "unexpand だけが使う (expand と同じ内容のファイルを置いているため expect は使えない)"
-    )]
     #[inline(always)]
     pub fn push2(&mut self, data: [u8; 2], n: usize) -> io::Result<()> {
         if self.len + 2 > OUT_BUF_SIZE {
@@ -139,13 +132,14 @@ impl Out {
         r
     }
 
-    /// 溜めている出力を書き出してから、エラーメッセージを `PROG: MSG` の形で表示する。
-    /// 書き出しのエラーは次の書き込み (か終了時の [`Out::flush`]) で返す。
-    pub fn report_error(&mut self, msg: &str) {
+    /// 溜めている出力を書き出してから、エラーメッセージを `prog: msg` の形で表示する
+    /// ([`crate::report_error`])。書き出しのエラーは次の書き込み (か終了時の [`Out::flush`])
+    /// で返す。
+    pub fn report_error(&mut self, prog: &str, msg: &str) {
         if let Err(e) = self.flush() {
             self.deferred = Some(e);
         }
-        fsh_common::report_error(crate::PROG, msg);
+        crate::report_error(prog, msg);
     }
 }
 
@@ -169,7 +163,7 @@ mod tests {
     fn small_and_large_writes() {
         let src: Vec<u8> = (0..100u8).collect();
         let mut expected = Vec::new();
-        let data = written(crate::PROG, |out| {
+        let data = written("fsh-common", |out| {
             for i in 0..5000usize {
                 let (s, e) = (i % 70, i % 70 + i % 31);
                 out.write_range(&src, s, e).unwrap();

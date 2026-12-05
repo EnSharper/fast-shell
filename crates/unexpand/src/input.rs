@@ -13,7 +13,7 @@ use std::io::{self, Read};
 use fsh_common::io_error_message;
 use fsh_common::quote::{shell_quote_os, Style};
 
-use crate::out::Out;
+use fsh_common::out::Out;
 
 /// 変換を止める理由。
 #[derive(Debug)]
@@ -76,11 +76,14 @@ pub fn run(
     let mut started = false;
     let mut buf = vec![0; fsh_common::IN_BUF_SIZE];
     let report = |out: &mut Out, name: &OsStr, e: &io::Error| {
-        out.report_error(&format!(
-            "{}: {}",
-            shell_quote_os(name, Style::IfNeeded, utf8),
-            io_error_message(e)
-        ));
+        out.report_error(
+            crate::PROG,
+            &format!(
+                "{}: {}",
+                shell_quote_os(name, Style::IfNeeded, utf8),
+                io_error_message(e)
+            ),
+        );
     };
     for name in files {
         let mut file = match open(name) {

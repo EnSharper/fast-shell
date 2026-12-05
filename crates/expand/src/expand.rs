@@ -9,8 +9,8 @@
 //! 空白 (`isblank`) も空白とタブだけ (UTF-8 ロケールでは 0x80 以上の 1 バイトは空白ではない)。
 
 use crate::input::{Filter, Stop};
-use crate::out::Out;
 use crate::tabstops::TabStops;
+use fsh_common::out::Out;
 use fsh_common::scan;
 
 const TOO_LONG: &str = "input line is too long";

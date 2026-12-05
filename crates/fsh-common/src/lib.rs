@@ -10,6 +10,7 @@ pub mod fastcopy;
 pub mod getopt;
 pub mod locale;
 pub mod osstr;
+pub mod out;
 pub mod posixver;
 pub mod quote;
 pub mod scan;

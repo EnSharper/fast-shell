@@ -18,7 +18,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 
 use crate::args::{Options, TAB_WIDTH};
-use crate::out::Out;
+use fsh_common::out::Out;
 use fsh_common::scan;
 
 /// 桁の数え方が特別なバイト (`\b` `\t` `\n` `\r`)。

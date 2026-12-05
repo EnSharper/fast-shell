@@ -2,15 +2,14 @@
 
 mod args;
 mod input;
-mod out;
 mod paste;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
 
 use args::{ArgError, Command};
+use fsh_common::out::Out;
 use fsh_common::{io_error_message, is_broken_pipe, locale};
-use out::Out;
 use paste::Fatal;
 
 const PROG: &str = "paste";
@@ -74,7 +73,7 @@ fn main() -> ExitCode {
         Err(Fatal::Write(e)) => write_failure(&e),
         Err(Fatal::Exit(msg)) => {
             // GNU の error() は表示の前に stdout を書き出す
-            out.report_error(&msg);
+            out.report_error(PROG, &msg);
             match out.flush() {
                 Err(e) if !is_broken_pipe(&e) => {
                     fsh_common::report_error(
