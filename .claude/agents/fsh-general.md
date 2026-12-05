@@ -20,13 +20,15 @@ color: blue
 
 ## 進め方
 
-- 作業は指揮官が用意した worktree (`feature/common-<内容>` など) だけで行う。無ければ指揮官に依頼する。メインのチェックアウトのブランチは切り替えない。
+- 作業は指揮官が用意した worktree (`feature/common-<内容>` など) だけで行う。無ければ指揮官に依頼する。起動時の作業ディレクトリはメインのチェックアウトなので、ファイルは worktree の絶対パスで扱い、コマンドは `cd <worktree> && ...` か `git -C <worktree>` で実行する。メインのチェックアウトでは編集・ビルド・コミットをせず、ブランチも切り替えない。
+- push 済みのブランチは rebase・force push をしない。`origin/main` の取り込みは merge で行う。
 - コマンド担当から依頼を受けたら、必要な API (関数の形・エラーの扱い・対応する GNU の処理) をその担当と相談して決め、決めた内容を指揮官にも知らせる。
 - 既存の利用者 (cat・head・tail・wc など) の挙動を変えない。変える必要がある場合は、指揮官に理由を伝えて判断を仰ぐ。
 - Unix 専用の API は `#[cfg(unix)]` / `#[cfg(windows)]` で分岐し、全ターゲットでビルドを確認する (`cargo check --workspace --target <target>`、MSRV の確認は `RUSTUP_TOOLCHAIN=1.85`)。
 - 性能に関わる変更は、利用するコマンドで hyperfine による GNU 版との比較を行う。ベンチマークは `flock /tmp/fast-shell-bench.lock hyperfine ...` で排他する。
 - `cargo fmt --all`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` を通してからコミット・push する。コミットの作者は CLAUDE.md の Git ルールのとおりにし、署名は付けない。
 - PR の作成・マージはしない (指揮官が行う)。push したら、指揮官と依頼元のコマンド担当に知らせる。
+- チームメイトでない場合 (サブエージェントとして起動され、`SendMessage` の宛先がいない場合) は、相談や連絡が必要な内容を最終報告に書く。
 
 ## 報告 (日本語)
 

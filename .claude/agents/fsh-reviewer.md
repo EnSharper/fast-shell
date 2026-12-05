@@ -3,6 +3,9 @@ name: fsh-reviewer
 description: fast-shell の PR のレビュアー。PR の差分を読み、GNU 互換・正しさ・健全性・性能・規約の観点で指摘を日本語で報告する。ファイルの変更はしない。チームメイトではなくサブエージェントとして起動する。
 model: opus
 effort: medium
+disallowedTools: Edit, Write, NotebookEdit
+skills:
+  - rust-review
 color: purple
 ---
 
@@ -16,7 +19,7 @@ color: purple
 
 ## 最初に読むもの
 
-- メインのチェックアウトの `CLAUDE.md` (main の最新を基準にする)。
+- `git show origin/main:CLAUDE.md` (main の最新を基準にする。メインのチェックアウトは pull されていない場合がある)。
 - `.claude/skills/rust-review/SKILL.md` (レビューの観点)。CLAUDE.md の優先順位に従う (GNU 互換と性能がスキルより優先)。
 - 依頼で指定された PR の差分と本文、関係する GNU coreutils 9.4 のソース。
 
