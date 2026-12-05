@@ -6,6 +6,7 @@
 
 use fsh_common::quote::locale_quote_bytes;
 
+use crate::args::Args;
 use crate::f80::F80;
 use crate::float::{Flags as FloatFlags, Formatter, Rendered, Spec};
 use crate::number::{self, Warning};
@@ -419,10 +420,10 @@ impl<'o> Printer<'o> {
     }
 
     /// 書式を 1 回実行し、使った引数の数を返す (GNU の `print_formatted`)。
-    pub fn run_once(&mut self, fmt: &Format, args: &[&[u8]]) -> Result<usize, Exit> {
+    pub fn run_once(&mut self, fmt: &Format, args: Args<'_>) -> Result<usize, Exit> {
         let mut used = 0;
         let next = |used: &mut usize| -> Option<&[u8]> {
-            let a = args.get(*used).copied();
+            let a = args.get(*used);
             if a.is_some() {
                 *used += 1;
             }
@@ -528,8 +529,12 @@ impl<'o> Printer<'o> {
 
     /// `%q`: シェルの入力として使える形で出力する (gnulib の `shell_escape_quoting_style`)。
     fn quoted(&mut self, arg: &[u8]) {
-        let q = crate::shquote::shell_escape(arg, self.utf8);
-        self.out.buf.extend_from_slice(&q);
+        if crate::shquote::is_plain(arg) {
+            self.out.buf.extend_from_slice(arg);
+        } else {
+            let q = crate::shquote::shell_escape(arg, self.utf8);
+            self.out.buf.extend_from_slice(&q);
+        }
         self.out.maybe_flush();
     }
 

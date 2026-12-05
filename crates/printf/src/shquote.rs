@@ -169,6 +169,14 @@ impl Pass {
     }
 }
 
+/// 引用せずにそのまま出力できる文字 (どの位置でも特別な意味を持たない ASCII) だけからなるか。
+pub fn is_plain(arg: &[u8]) -> bool {
+    !arg.is_empty()
+        && arg.iter().all(|&c| {
+            matches!(c, b'%' | b'+' | b',' | b'-' | b'.' | b'/' | b'0'..=b'9' | b':' | b'A'..=b'Z' | b']' | b'_' | b'a'..=b'z')
+        })
+}
+
 /// `quotearg_style (shell_escape_quoting_style, arg)`。
 pub fn shell_escape(arg: &[u8], utf8: bool) -> Vec<u8> {
     let mut pass = Pass {

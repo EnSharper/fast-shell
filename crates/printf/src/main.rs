@@ -15,6 +15,7 @@
 ))]
 compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
+mod args;
 mod bignum;
 mod f80;
 mod float;
@@ -24,10 +25,7 @@ mod output;
 mod printable;
 mod shquote;
 
-use std::borrow::Cow;
-
-use fsh_common::osstr;
-
+use crate::args::Args;
 use crate::format::{Exit, Format, Printer};
 use crate::output::{Finish, Output};
 
@@ -75,13 +73,39 @@ fast-shell: <https://github.com/EnSharper/fast-shell>
 ";
 
 /// C の `main`。標準の起動処理を経ずに呼ばれる。
+///
+/// # Safety
+///
+/// C の起動処理から、`argc` 個の有効な NUL 終端の文字列へのポインタを持つ `argv` を渡して
+/// 呼ばれること (Windows では引数を使わない)。
 #[cfg(not(test))]
 #[no_mangle]
-pub extern "C" fn main(
-    _argc: std::ffi::c_int,
-    _argv: *const *const std::ffi::c_char,
+pub unsafe extern "C" fn main(
+    argc: std::ffi::c_int,
+    argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
-    run()
+    #[cfg(unix)]
+    {
+        let argc = usize::try_from(argc).unwrap_or(0);
+        let raw: &[*const std::ffi::c_char] = if argv.is_null() || argc == 0 {
+            &[]
+        } else {
+            // SAFETY: C の起動処理が渡す argv は argc 個の有効なポインタを持ち、
+            // プロセスの終了まで変更されない。
+            unsafe { std::slice::from_raw_parts(argv, argc) }
+        };
+        run(Args::Raw(raw).skip(1))
+    }
+    #[cfg(windows)]
+    {
+        // C ランタイムの argv は ANSI コードページなので使わない
+        let _ = (argc, argv);
+        let owned: Vec<Vec<u8>> = std::env::args_os()
+            .skip(1)
+            .map(|a| fsh_common::osstr::to_bytes(&a).into_owned())
+            .collect();
+        run(Args::Owned(&owned))
+    }
 }
 
 /// 他のコマンドと同じく SIGPIPE を無視し、読み手が終了したら EPIPE で静かに終了する。
@@ -98,15 +122,13 @@ fn ignore_sigpipe() {
     test,
     expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
 )]
-fn run() -> i32 {
+fn run(args: Args<'_>) -> i32 {
     ignore_sigpipe();
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let args: Vec<Cow<'_, [u8]>> = args.iter().map(|a| osstr::to_bytes(a)).collect();
     let mut out = Output::new();
 
     // getopt を使わず、`--help` / `--version` は引数がちょうど 1 つのときだけ (省略形は不可)
-    if let [arg] = args.as_slice() {
-        match arg.as_ref() {
+    if args.len() == 1 {
+        match args.get(0).unwrap_or_default() {
             b"--help" => {
                 out.buf.extend_from_slice(HELP.as_bytes());
                 return finish(&mut out, 0);
@@ -119,22 +141,22 @@ fn run() -> i32 {
             _ => {}
         }
     }
-    let mut rest: &[Cow<'_, [u8]>] = &args;
-    if rest.first().is_some_and(|a| a.as_ref() == b"--") {
-        rest = &rest[1..];
+    let mut rest = args;
+    if rest.get(0) == Some(b"--") {
+        rest = rest.skip(1);
     }
-    let Some((format, rest)) = rest.split_first() else {
+    let Some(format) = rest.get(0) else {
         fsh_common::report_error(PROG, "missing operand");
         eprintln!("Try '{PROG} --help' for more information.");
         return 1;
     };
-    let rest: Vec<&[u8]> = rest.iter().map(|a| a.as_ref()).collect();
+    let rest = rest.skip(1);
 
     let utf8 = fsh_common::locale::ctype_is_utf8();
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let format = Format::parse(format, utf8);
     let mut printer = Printer::new(&mut out, utf8, posixly_correct);
-    let result = print_all(&mut printer, &format, &rest);
+    let result = print_all(&mut printer, &format, rest);
     let status = match result {
         Ok(()) => printer.status,
         Err(Exit::Stop) => 0,
@@ -144,16 +166,16 @@ fn run() -> i32 {
 }
 
 /// 引数がなくなるまで書式を繰り返し実行する (GNU の `main` のループ)。
-fn print_all(printer: &mut Printer<'_>, format: &Format, args: &[&[u8]]) -> Result<(), Exit> {
+fn print_all(printer: &mut Printer<'_>, format: &Format, args: Args<'_>) -> Result<(), Exit> {
     let mut args = args;
     loop {
         let used = printer.run_once(format, args)?;
-        args = &args[used..];
+        args = args.skip(used);
         if used == 0 || args.is_empty() {
             break;
         }
     }
-    if let Some(first) = args.first() {
+    if let Some(first) = args.get(0) {
         let msg = format!(
             "warning: ignoring excess arguments, starting with {}",
             fsh_common::quote::locale_quote_bytes(first, printer.utf8)
