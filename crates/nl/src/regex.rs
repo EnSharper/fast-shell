@@ -501,8 +501,6 @@ impl Regex {
                 Some((c, n)) if class.matches(c) => Some(n),
                 _ => None,
             },
-            // Pike VM の近似の照合でだけ使う (後方参照を任意のバイト列とみなす)
-            Inst::Backref(_) => Some(1),
             _ => None,
         }
     }
@@ -574,7 +572,7 @@ impl Regex {
         let caps_at = marks_at + n_words;
         let width = caps_at + 2 * n_refs;
         let key_len = caps_at;
-        let limit = backtrack_limit(hay.len(), key_len);
+        let limit = backtrack_limit(hay.len());
         let mut scratch = self.backtrack.borrow_mut();
         let Backtrack {
             seen,
@@ -617,7 +615,9 @@ impl Regex {
                             if seen.contains(&t[..key_len]) {
                                 break;
                             }
-                            if seen.len() >= limit {
+                            if seen.len() >= limit
+                                || seen.bytes() + stack.len() * 8 > MAX_BACKTRACK_BYTES
+                            {
                                 if own == seen.len() {
                                     // 1 つの開始位置だけで上限を超えた
                                     return Err(SearchError);
@@ -783,6 +783,11 @@ impl StateSet {
         self.len
     }
 
+    /// 使用中の大きさ (バイト)。
+    fn bytes(&self) -> usize {
+        self.keys.len() * 8 + self.table.len() * 4
+    }
+
     fn clear(&mut self) {
         self.keys.clear();
         if self.table.len() != STATE_SET_INITIAL {
@@ -845,24 +850,24 @@ impl StateSet {
     }
 }
 
-/// 長さ `len` の行の後方参照の照合で記録する状態 (1 個 `key_len` 語) の数の上限
-/// (1 つの開始位置だけで超えたら [`SearchError`] にする)。
+/// 長さ `len` の行の後方参照の照合で記録する状態の数の上限 (1 つの開始位置だけで超えたら
+/// [`SearchError`] にする)。
 ///
-/// 行の長さに比例させ (GNU が普通に処理する長い行を拒否しないため)、記録の大きさが
-/// [`MAX_BACKTRACK_BYTES`] を超えない範囲にする。
-fn backtrack_limit(len: usize, key_len: usize) -> usize {
-    // 1 個あたり: キーの語数 + ハッシュ表 (使用率 1/2 以下の u32) の 8 バイト
-    let max = MAX_BACKTRACK_BYTES / (key_len * 8 + 8);
+/// 行の長さに比例させる (GNU が普通に処理する長い行を拒否しないため)。別に、作業領域の大きさを
+/// [`MAX_BACKTRACK_BYTES`] で抑える。
+fn backtrack_limit(len: usize) -> usize {
     len.saturating_mul(BACKTRACK_STATES_PER_BYTE)
-        .clamp(MIN_BACKTRACK_STATES, max.max(MIN_BACKTRACK_STATES))
+        .max(MIN_BACKTRACK_STATES)
 }
 
 /// 状態の数の上限の下限。
 const MIN_BACKTRACK_STATES: usize = 1 << 20;
 /// 状態の数の上限の、行の 1 バイトあたりの数。
 const BACKTRACK_STATES_PER_BYTE: usize = 8;
-/// 状態の記録の大きさの上限 (32 ビット環境でもアドレス空間に収まる大きさ)。
-const MAX_BACKTRACK_BYTES: usize = 512 << 20;
+/// 後方参照の照合の作業領域 (状態の記録・ハッシュ表・調べ残した経路のスタック) の使用中の
+/// 大きさの上限。`Vec` は倍々に確保するので、実際の確保はこの 2 倍程度まで (32 ビットの
+/// Windows のユーザー空間 2 GiB にも収まる)。
+const MAX_BACKTRACK_BYTES: usize = 256 << 20;
 /// 閉じたグループを中身の文字列で区別する長さの上限 (長い中身は位置で区別する)。
 const MAX_CONTENT_KEY: usize = 64;
 /// 状態の記録で、グループが開いていることを表す値 (行の中の位置にはならない)。
@@ -1137,6 +1142,16 @@ impl Pike {
                 let cur = std::mem::replace(&mut self.sets[slot], SparseSet::new(0));
                 let mut found = false;
                 for &pc in cur.iter() {
+                    if let Inst::Backref(_) = re.prog[pc] {
+                        // 後方参照は任意のバイト列とみなす: 1 バイト進めて同じ命令に留まる
+                        // (先へ進む空遷移は `add` で加えてある)
+                        if pos < hay.len() && self.add(re, hay, (pos + 1) % LOOKAHEAD, pc, pos + 1)
+                        {
+                            found = true;
+                            break;
+                        }
+                        continue;
+                    }
                     if let Some(n) = re.step(&re.prog[pc], hay, pos) {
                         if self.add(re, hay, (pos + n) % LOOKAHEAD, pc + 1, pos + n) {
                             found = true;
@@ -1187,7 +1202,8 @@ impl Pike {
                 Inst::Save(_) | Inst::Mark(_) | Inst::Check(..) | Inst::Unmark(_) => {
                     self.stack.push(pc + 1)
                 }
-                // 後方参照は任意のバイト列 (空を含む) とみなす。集合に残して 1 バイトずつ進める
+                // 後方参照は任意のバイト列 (空を含む) とみなす。集合に残し、`search` で
+                // 1 バイトずつ進めて同じ命令に留まる。ここでは空として先へ進む
                 Inst::Backref(_) => self.stack.push(pc + 1),
                 Inst::Look(l) if re.look(*l, hay, pos) => self.stack.push(pc + 1),
                 _ => {}
@@ -2211,6 +2227,18 @@ mod tests {
         hay.push(b'b');
         hay.extend_from_slice(&[b'a'; 10]);
         assert!(m("\\(a*\\)*b\\1", &hay));
+    }
+
+    #[test]
+    fn approximation_keeps_long_backrefs() {
+        // 近似の照合が 2 バイト以上の後方参照の一致を落とさない
+        assert!(m("\\(ab\\)x\\1$", b"abxab"));
+        assert!(!m("\\(ab\\)x\\1$", b"abxac"));
+        assert!(m("\\(.*\\)x\\1$", b"abxab"));
+        assert!(m("\\(.*\\)x\\1$", b"bbaxbba"));
+        assert!(m("^\\([ab]*\\)x\\1$", b"abbabaxabbaba"));
+        assert!(!m("^\\([ab]*\\)x\\1$", b"abbabaxabbab"));
+        assert!(mu("\\(.*\\)x\\1$", "éaxéa".as_bytes()));
     }
 
     #[test]
