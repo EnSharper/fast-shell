@@ -17,6 +17,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fold"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+]
+
+[[package]]
 name = "fsh-common"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -44,6 +51,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "paste"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+]
+
+[[package]]
 name = "tac"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -53,6 +67,15 @@ dependencies = [
 
 [[package]]
 name = "tail"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
+name = "tee"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
