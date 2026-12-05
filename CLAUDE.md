@@ -6,7 +6,7 @@ Linux の標準シェルコマンドを Rust で高速に再実装するプロ�
   - ユーザーが読む文 (返事・途中報告・まとめ・質問) はすべて日本語で書く。短い途中報告も例外ではない。
   - コード・コマンド・ファイルパス・識別子・ログやエラーの原文は英語のままでよい。
   - 直前のツール出力・サブエージェントの報告・CI ログ・GitHub の通知が英語でも、ユーザー向けの文は日本語を維持する。
-  - `.claude/settings.json` で `language` を `japanese` にし、Stop フック (`.claude/hooks/japanese-guard.py`) で英語主体の応答を差し戻している。これらの設定は削除・変更しないこと。
+  - `.claude/settings.json` で `language` を `japanese` にし、Stop フックと PreToolUse フック (`wrap_up`) で `.claude/hooks/japanese-guard.py` を実行し、英語主体の応答を差し戻している。これらの設定は削除・変更しないこと。
 
 ## Git ルール (必ず守ること)
 

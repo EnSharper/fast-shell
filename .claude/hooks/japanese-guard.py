@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # このファイルは claude-code-japanese-guard (https://github.com/minorun365/claude-code-japanese-guard)
-# の hooks/japanese-guard.py を無改変で取り込んだもの。
+# の hooks/japanese-guard.py (コミット 4434ef4b65f8 時点) を取り込んだもの。
+# 変更点: 出典・ライセンス表示のこのコメント (2〜6 行目) を追加した。それ以外は無改変。
 # Copyright 2026 Minoru Onda. Apache License 2.0 (japanese-guard.LICENSE, japanese-guard.NOTICE を参照)。
 # 本リポジトリの他のファイル (MIT) とはライセンスが異なる。
 """Claude Code の Stop hook。ターンの本文が英語主体なら、終了させずに日本語で書き直させる。
