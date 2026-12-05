@@ -1,0 +1,225 @@
+//! `paste` バイナリを実際に起動して出力を確認する結合テスト。
+//!
+//! 期待値は GNU coreutils 9.4 の `paste` の出力に合わせている。
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+const BIN: &str = env!("CARGO_BIN_EXE_paste");
+
+/// テストごとの作業ディレクトリ (`target/tmp` 以下)。`a` `b` `nonl` `empty` `z` と
+/// ディレクトリ `d` を置く。
+fn workdir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("paste-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("d")).unwrap();
+    std::fs::write(dir.join("a"), "1\n2\n3\n").unwrap();
+    std::fs::write(dir.join("b"), "x\ny\n").unwrap();
+    std::fs::write(dir.join("nonl"), "p\nq").unwrap();
+    std::fs::write(dir.join("empty"), "").unwrap();
+    std::fs::write(dir.join("z"), "z1\0z2\0z3").unwrap();
+    dir
+}
+
+/// 標準入力をパイプで与えて実行する。
+fn run(dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
+    let mut child = Command::new(BIN)
+        .args(args)
+        .current_dir(dir)
+        .env_remove("POSIXLY_CORRECT")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut child_stdin = child.stdin.take().unwrap();
+    let stdin = stdin.to_vec();
+    let writer = std::thread::spawn(move || {
+        let _ = child_stdin.write_all(&stdin);
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    out
+}
+
+/// 標準出力を返す (標準エラーが空で終了コード 0 であることを確認する)。
+fn ok(dir: &Path, args: &[&str], stdin: &[u8]) -> Vec<u8> {
+    let out = run(dir, args, stdin);
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0));
+    out.stdout
+}
+
+/// OS のエラーメッセージ (ENOENT / ERROR_FILE_NOT_FOUND はどちらも 2)。
+fn not_found() -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2))
+}
+
+#[test]
+fn parallel() {
+    let dir = workdir("parallel");
+    assert_eq!(
+        ok(&dir, &["a", "b", "nonl"], b""),
+        b"1\tx\tp\n2\ty\tq\n3\t\t\n"
+    );
+    assert_eq!(ok(&dir, &["b", "a"], b""), b"x\t1\ny\t2\n\t3\n");
+    assert_eq!(ok(&dir, &["a", "empty"], b""), b"1\t\n2\t\n3\t\n");
+    assert_eq!(ok(&dir, &["empty", "empty"], b""), b"");
+    // 最後のファイルの行末が無くても改行を付ける
+    assert_eq!(ok(&dir, &["nonl"], b""), b"p\nq\n");
+}
+
+#[test]
+fn delimiters() {
+    let dir = workdir("delimiters");
+    // 区切りは順に繰り返して使い、行ごとに最初から使う
+    assert_eq!(
+        ok(&dir, &["-d", ":,", "a", "b", "a"], b""),
+        b"1:x,1\n2:y,2\n3:,3\n"
+    );
+    assert_eq!(ok(&dir, &["-d", "", "a", "b"], b""), b"1x\n2y\n3\n");
+    assert_eq!(ok(&dir, &["-d", r"\0", "a", "b"], b""), b"1x\n2y\n3\n");
+    assert_eq!(
+        ok(&dir, &["-d", r"\n\t\\\b\f\r\v\q", "a", "b", "a"], b""),
+        b"1\nx\t1\n2\ny\t2\n3\n\t3\n"
+    );
+    // バイト単位で使う (GNU 9.4 はマルチバイト文字を区別しない)
+    assert_eq!(
+        ok(&dir, &["-d", "\u{3042}", "a", "b", "a", "b"], b""),
+        b"1\xe3x\x811\x82x\n2\xe3y\x812\x82y\n3\xe3\x813\x82\n"
+    );
+}
+
+#[test]
+fn unescaped_backslash() {
+    let dir = workdir("backslash");
+    for (arg, shown) in [
+        (r"a\", r"a\"),
+        (r"\\\", r"\\\"),
+        (r"a:b\", r#""a:b\\""#),
+        ("\t\\", r#""\t\\""#),
+    ] {
+        let out = run(&dir, &["-d", arg, "nofile"], b"");
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            format!("paste: delimiter list ends with an unescaped backslash: {shown}\n")
+        );
+    }
+}
+
+#[test]
+fn serial() {
+    let dir = workdir("serial");
+    assert_eq!(
+        ok(&dir, &["-s", "a", "nonl", "empty"], b""),
+        b"1\t2\t3\np\tq\n\n"
+    );
+    assert_eq!(ok(&dir, &["-s", "-d", r"\t\0", "a"], b""), b"1\t23\n");
+    assert_eq!(
+        ok(&dir, &["-s", "-d", ",;", "a", "a"], b""),
+        b"1,2;3\n1,2;3\n"
+    );
+    // 空行も 1 行として区切りに置き換える
+    assert_eq!(ok(&dir, &["-s", "-d", "ab"], b"x\n\n\ny"), b"xabay\n");
+    assert_eq!(ok(&dir, &["-s", "-", "-"], b"x"), b"x\n\n");
+}
+
+#[test]
+fn zero_terminated() {
+    let dir = workdir("zero");
+    assert_eq!(
+        ok(&dir, &["-z", "z", "a"], b""),
+        b"z1\t1\n2\n3\n\0z2\t\0z3\t\0"
+    );
+    assert_eq!(ok(&dir, &["-sz", "z"], b""), b"z1\tz2\tz3\0");
+}
+
+#[test]
+fn stdin_shared_between_operands() {
+    let dir = workdir("stdin");
+    assert_eq!(
+        ok(&dir, &["-", "-"], b"1\n2\n3\n4\n5"),
+        b"1\t2\n3\t4\n5\t\n"
+    );
+    assert_eq!(
+        ok(&dir, &["-", "a", "-"], b"1\n2\n3\n4\n5\n"),
+        b"1\t1\t2\n3\t2\t4\n5\t3\t\n"
+    );
+    assert_eq!(ok(&dir, &[], b"in\n"), b"in\n");
+}
+
+#[test]
+fn missing_file_is_fatal_in_parallel_mode() {
+    let dir = workdir("missing");
+    let out = run(&dir, &["a", "nofile", "b"], b"");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        out.stderr,
+        format!("paste: nofile: {}\n", not_found()).as_bytes()
+    );
+    // -s ではファイルごとに報告して続ける
+    let out = run(&dir, &["-s", "a", "nofile", "b"], b"");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"1\t2\t3\nx\ty\n");
+    assert_eq!(
+        out.stderr,
+        format!("paste: nofile: {}\n", not_found()).as_bytes()
+    );
+}
+
+// Windows でも Unix と同じ文言の読み込みエラーにしている
+#[test]
+fn directory_is_read_error() {
+    let dir = workdir("directory");
+    let out = run(&dir, &["a", "d", "b"], b"");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"1\t\tx\n2\t\ty\n3\t\t\n");
+    assert_eq!(out.stderr, b"paste: d: Is a directory\n".as_slice());
+    let out = run(&dir, &["-s", "a", "d", "b"], b"");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"1\t2\t3\n\nx\ty\n");
+    assert_eq!(out.stderr, b"paste: d: Is a directory\n".as_slice());
+}
+
+#[test]
+fn long_lines() {
+    let dir = workdir("long");
+    let line = vec![b'L'; 1 << 20];
+    std::fs::write(dir.join("long"), [&line[..], b"\n", &line[..]].concat()).unwrap();
+    let out = ok(&dir, &["long", "a"], b"");
+    let expected = [&line[..], b"\t1\n", &line[..], b"\t2\n\t3\n"].concat();
+    assert!(out == expected);
+    let out = ok(&dir, &["-s", "-d", "+", "long"], b"");
+    assert!(out == [&line[..], b"+", &line[..], b"\n"].concat());
+}
+
+#[test]
+fn usage_errors() {
+    let dir = workdir("usage");
+    let out = run(&dir, &["-x"], b"");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "paste: invalid option -- 'x'\nTry 'paste --help' for more information.\n"
+    );
+    let out = run(&dir, &["--delimiters"], b"");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "paste: option '--delimiters' requires an argument\n\
+         Try 'paste --help' for more information.\n"
+    );
+    let help = ok(&dir, &["--help"], b"");
+    assert!(help.starts_with(b"Usage: paste [OPTION]... [FILE]...\n"));
+    let version = ok(&dir, &["--version"], b"");
+    assert!(version.starts_with(b"paste (fast-shell) "));
+}
