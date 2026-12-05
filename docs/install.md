@@ -33,7 +33,7 @@ fast-shell は GitHub Releases でポータブル版 (展開するだけで使�
 
 ```
 fast-shell-<version>-<target>/
-  bin/             各コマンド (cat, head, tail, wc。Windows は .exe)
+  bin/             各コマンド (Windows は .exe。一覧は下記)
   activate         bash / zsh 用の起動スクリプト (Windows 版にも Git Bash 用に同梱)
   activate.fish    fish 用 (Linux・macOS 版のみ)
   fast-shell.cmd   コマンドプロンプト (cmd) 用 (Windows 版のみ)
@@ -41,6 +41,10 @@ fast-shell-<version>-<target>/
   README.txt       この手順の要約
   LICENSE
 ```
+
+収録しているコマンドの一覧はリポジトリのルートの [README](../README.md) の「実装済みのコマンド」を参照してください。
+`true`・`false` などシェルの組み込みコマンドと同じ名前のものは、起動スクリプトで有効にしても
+シェルの組み込みコマンドが優先されます (fast-shell 版は `env true` や `find -exec` などから実行したときに使われます)。
 
 チェックサムは Release の `SHA256SUMS` にあります。
 

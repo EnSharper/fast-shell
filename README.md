@@ -89,6 +89,12 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `paste` | ファイルの対応する行をつないで出力する | [crates/paste](crates/paste/README.md) |
 | `fold` | 長い行を指定の幅で折り返す | [crates/fold](crates/fold/README.md) |
 | `tee` | 標準入力を標準出力とファイルに書き出す | [crates/tee](crates/tee/README.md) |
+| `true` | 何もせず成功の終了コードで終了する | [crates/true](crates/true/README.md) |
+| `false` | 何もせず失敗の終了コードで終了する | [crates/false](crates/false/README.md) |
+| `yes` | 文字列を繰り返し出力する | [crates/yes](crates/yes/README.md) |
+| `basename` | ファイル名からディレクトリ部分と接尾辞を取り除く | [crates/basename](crates/basename/README.md) |
+| `dirname` | ファイル名からディレクトリ部分を取り出す | [crates/dirname](crates/dirname/README.md) |
+| `sleep` | 指定した時間だけ待つ | [crates/sleep](crates/sleep/README.md) |
 | `tac` | ファイルを行 (レコード) の逆順に出力する | [crates/tac](crates/tac/README.md) |
 
 ## ビルド・テスト
