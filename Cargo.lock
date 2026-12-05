@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "basename"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
 name = "cat"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -14,6 +22,14 @@ name = "cut"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+]
+
+[[package]]
+name = "dirname"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
 ]
 
 [[package]]
@@ -39,6 +55,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsh-false"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
+name = "fsh-true"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
 name = "head"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -56,6 +88,21 @@ name = "paste"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+]
+
+[[package]]
+name = "seq"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+]
+
+[[package]]
+name = "sleep"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
 ]
 
 [[package]]
@@ -124,4 +171,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
 dependencies = [
  "windows-link",
+]
+
+[[package]]
+name = "yes"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
 ]
