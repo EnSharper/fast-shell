@@ -54,7 +54,15 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 - `longlines.txt`: 255 MiB / 64 万行 (1 行 20〜120 語)。
 - `small.txt`: `big.txt` の先頭 1 KiB。
 
-BENCH_TABLE
+| コマンド | GNU paste | fast-shell paste | 比 |
+|---|---|---|---|
+| `paste small.txt small.txt` | 1.1 ms | 1.2 ms | 0.9 倍 (起動コストの差) |
+| `paste big.txt longlines.txt` | 1.36 s | 389.5 ms | 3.5 倍 |
+| `paste -d ,: big.txt big.txt big.txt` | 2.14 s | 441.5 ms | 4.8 倍 |
+| `paste - - < big.txt` | 589.0 ms | 231.4 ms | 2.5 倍 |
+| `paste -s big.txt` | 477.9 ms | 73.6 ms | 6.5 倍 |
+| `paste -s -d ,; big.txt` | 471.8 ms | 175.4 ms | 2.7 倍 |
+| `paste -s < big.txt` | 531.8 ms | 122.4 ms | 4.3 倍 |
 
 小さい入力での差は Rust の実行ファイルの起動処理によるもので、他のコマンドと同じ。
 

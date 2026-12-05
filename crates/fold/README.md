@@ -48,7 +48,15 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 - `longlines.txt`: 255 MiB / 64 万行 (1 行 20〜120 語。ほとんどの行を折り返す)。
 - `small.txt`: `big.txt` の先頭 1 KiB。
 
-BENCH_TABLE
+| コマンド | GNU fold | fast-shell fold | 比 |
+|---|---|---|---|
+| `fold small.txt` | 0.9 ms | 1.0 ms | 1.0 倍 (起動コストの差) |
+| `fold big.txt` | 1.05 s | 250.6 ms | 4.2 倍 |
+| `fold longlines.txt` | 849.6 ms | 168.6 ms | 5.0 倍 |
+| `fold -s longlines.txt` | 993.4 ms | 245.0 ms | 4.1 倍 |
+| `fold -b longlines.txt` | 870.3 ms | 134.6 ms | 6.5 倍 |
+| `fold -bs -w 40 longlines.txt` | 1.23 s | 269.2 ms | 4.6 倍 |
+| `fold -w 20 < longlines.txt` | 1.24 s | 237.1 ms | 5.2 倍 |
 
 小さい入力での差は Rust の実行ファイルの起動処理によるもので、他のコマンドと同じ。
 
