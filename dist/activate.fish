@@ -44,9 +44,15 @@ else
             functions -e _fast_shell_old_fish_prompt
         else if functions -q fish_prompt; and string match -q '*_fast_shell_old_fish_prompt*' -- (functions fish_prompt)
             # 元のプロンプトが失われた fast-shell のプロンプト (venv の deactivate が戻したもの等) は
-            # fish の既定のプロンプトに戻す
+            # fish のプロンプトの関数ファイル (ユーザーのものがあればそれ) に戻す
             functions -e fish_prompt
-            test -f $__fish_data_dir/functions/fish_prompt.fish; and source $__fish_data_dir/functions/fish_prompt.fish
+            # 関数の検索パスの先頭から探す (ユーザーの ~/.config/fish/functions を既定のものより優先する)
+            for d in $fish_function_path
+                if test -f $d/fish_prompt.fish
+                    source $d/fish_prompt.fish
+                    break
+                end
+            end
         end
         # deactivate は自分が定義したもの (venv 等に上書きされていないもの) だけを消す
         if functions -q deactivate; and string match -q '*fast-shell-deactivate*' -- (functions deactivate)
@@ -64,10 +70,16 @@ else
 
     if test -z "$FAST_SHELL_DISABLE_PROMPT"; and functions -q fish_prompt
         # 今のプロンプトが fast-shell のもの (venv の deactivate が戻したもの等) なら、元のものとして
-        # 保存すると自分自身を呼び続けるため、fish の既定のプロンプトを元のものとする
+        # 保存すると自分自身を呼び続けるため、fish のプロンプトの関数ファイル (ユーザーのものがあればそれ) を元のものとする
         if string match -q '*_fast_shell_old_fish_prompt*' -- (functions fish_prompt)
             functions -e fish_prompt
-            test -f $__fish_data_dir/functions/fish_prompt.fish; and source $__fish_data_dir/functions/fish_prompt.fish
+            # 関数の検索パスの先頭から探す (ユーザーの ~/.config/fish/functions を既定のものより優先する)
+            for d in $fish_function_path
+                if test -f $d/fish_prompt.fish
+                    source $d/fish_prompt.fish
+                    break
+                end
+            end
         end
         if functions -q fish_prompt
             functions -c fish_prompt _fast_shell_old_fish_prompt

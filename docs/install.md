@@ -185,7 +185,9 @@ fast-shell-deactivate
   **無効にするときは、後から有効にした方を先に無効にしてください。** venv の `deactivate` は有効にした時点の
   `PATH` とプロンプトをそのまま戻すため、fast-shell → venv の順に有効にして fast-shell を先に無効にすると、
   venv を無効にしたときに fast-shell の `bin` とプロンプトの `(fast-shell) ` が戻ってしまいます
-  (エラーにはならず、もう一度有効にして無効にすれば元に戻ります)。
+  (エラーにはならず、もう一度有効にして無効にすれば `PATH` は元に戻ります。プロンプトは、bash・zsh では元に戻り、
+  fish では関数ファイルのもの (`~/.config/fish/functions/fish_prompt.fish` があればそれ、無ければ既定のもの)、
+  PowerShell では既定の `PS <場所>> ` になります)。
 
 ## 削除
 

@@ -11,10 +11,7 @@ set "BEFORE=%PATH%"
 set "PROMPT=orig$G"
 
 call "%ROOT%\fast-shell.cmd"
-if errorlevel 1 goto :fail_root
-echo smoke.cmd: fast-shell.cmd not found in "%ROOT%"
-exit /b 1
-:fail_enable
+if errorlevel 1 goto :fail_enable
 
 set "FIRST="
 for /f "delims=" %%i in ('where cat') do if not defined FIRST set "FIRST=%%i"
