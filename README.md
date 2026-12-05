@@ -88,6 +88,7 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `cut` | 各行から選択した部分 (バイト・フィールド) を出力する | [crates/cut](crates/cut/README.md) |
 | `paste` | ファイルの対応する行をつないで出力する | [crates/paste](crates/paste/README.md) |
 | `fold` | 長い行を指定の幅で折り返す | [crates/fold](crates/fold/README.md) |
+| `tee` | 標準入力を標準出力とファイルに書き出す | [crates/tee](crates/tee/README.md) |
 
 ## ビルド・テスト
 
