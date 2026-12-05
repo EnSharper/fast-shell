@@ -105,6 +105,8 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `pwd` | 現在のディレクトリの絶対パスを出力する | [crates/pwd](crates/pwd/README.md) |
 | `comm` | ソート済みの 2 つのファイルを行ごとに比較する | [crates/comm](crates/comm/README.md) |
 | `fmt` | 段落を整形する (指定の幅に収まるよう語を詰めて改行し直す) | [crates/fmt](crates/fmt/README.md) |
+| `cksum` | チェックサム・ダイジェスト (CRC・MD5・SHA 系・BLAKE2b・SM3 等) を計算・検証する | [crates/cksum](crates/cksum/README.md) |
+| `sum` | 16 ビットチェックサム (BSD・System V) とブロック数を出力する | [crates/sum](crates/sum/README.md) |
 
 ## ビルド・テスト
 
