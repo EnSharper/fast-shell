@@ -24,7 +24,9 @@ fn command(dir: &Path, args: &[&str]) -> Command {
     cmd.args(args)
         .current_dir(dir)
         .env_remove("POSIXLY_CORRECT")
-        .env("LC_ALL", "C");
+        .env("LC_ALL", "C")
+        // --filter のテストのシェルを固定する
+        .env("SHELL", "/bin/sh");
     cmd
 }
 
@@ -375,4 +377,95 @@ fn filter() {
         &[b'x'; 300_000],
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+}
+
+/// 256 KiB を超える通常ファイル (先頭を読み直す経路とカーネル内コピーの経路)。
+#[test]
+fn chunks_of_large_regular_file() {
+    let dir = workdir("large-chunks");
+    let input: Vec<u8> = (0..1_000_003u32).map(|i| (i % 253) as u8).collect();
+    fs::write(dir.join("in"), &input).unwrap();
+    let f = split_ok(&dir, &["-n", "5", "in"], b"");
+    // 1000003 = 5 * 200000 + 3: 最初の 3 個は 1 バイト多い
+    assert_eq!(sizes(&f), [200_001, 200_001, 200_001, 200_000, 200_000]);
+    assert_eq!(f.values().flatten().copied().collect::<Vec<u8>>(), input);
+
+    for (k, start, end) in [
+        (1, 0, 200_001),
+        (4, 600_003, 800_003),
+        (5, 800_003, 1_000_003),
+    ] {
+        let out = command(&dir, &["-n", &format!("{k}/5"), "in"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(out.stdout, &input[start..end], "{k}/5");
+    }
+
+    // 途中の位置にある標準入力は、その位置からのサイズで分ける
+    let mut file = File::open(dir.join("in")).unwrap();
+    file.seek(SeekFrom::Start(300_000)).unwrap();
+    let out = command(&dir, &["-n", "2/2"]).stdin(file).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    // 残り 700003 バイト: 1 個目が 350002、2 個目が 350001
+    assert_eq!(out.stdout, &input[650_002..]);
+    let mut file = File::open(dir.join("in")).unwrap();
+    file.seek(SeekFrom::Start(300_000)).unwrap();
+    let sub = workdir("large-chunks-offset");
+    let out = command(&sub, &["-n", "3"]).stdin(file).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let f = files(&sub);
+    assert_eq!(sizes(&f), [233_335, 233_334, 233_334]);
+    assert_eq!(
+        f.values().flatten().copied().collect::<Vec<u8>>(),
+        &input[300_000..]
+    );
+}
+
+/// ファイル記述子が足りない場合は、閉じて追記で開き直す (`-n r/N`)。
+#[cfg(unix)]
+#[test]
+fn round_robin_reopens_on_emfile() {
+    let dir = workdir("emfile");
+    fs::write(dir.join("in"), numbered_lines(1000)).unwrap();
+    let out = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("ulimit -n 12 && exec '{BIN}' -n r/40 in"))
+        .current_dir(&dir)
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    let f = files(&dir);
+    assert_eq!(f.len(), 40);
+    for (i, data) in f.values().enumerate() {
+        let want: Vec<u8> = (1..=1000)
+            .filter(|n| (n - 1) % 40 == i)
+            .flat_map(|n| format!("{n}\n").into_bytes())
+            .collect();
+        assert_eq!(data, &want, "file {i}");
+    }
+}
+
+/// `--verbose` の出力先のパイプが閉じられたら、その場で静かに終了する (GNU は SIGPIPE で終了)。
+#[cfg(unix)]
+#[test]
+fn verbose_broken_pipe_stops() {
+    use std::os::fd::FromRawFd;
+    let dir = workdir("verbose-epipe");
+    fs::write(dir.join("in"), numbered_lines(1000)).unwrap();
+    let mut fds = [0; 2];
+    // SAFETY: `fds` は 2 要素の配列で、pipe が書き込む。
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    // SAFETY: pipe が返した記述子で、ここで所有権を移す。
+    let (read_end, write_end) = unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
+    drop(read_end);
+    let out = command(&dir, &["--verbose", "-l", "1", "in"])
+        .stdout(write_end)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty(), "{}", stderr_of(&out));
+    let n = files(&dir).len();
+    assert!(n < 1000, "{n} files");
 }

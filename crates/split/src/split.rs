@@ -184,10 +184,17 @@ impl<'a> Splitter<'a> {
 
     /// `--verbose` の表示。GNU と同じく fprintf の失敗はその場では報告せず、
     /// 終了時 (close_stdout) に報告する。
-    fn verbose(&mut self, msg: String) {
+    ///
+    /// ただしフィルタを使わない場合の EPIPE は、GNU では SIGPIPE で終了する場面なので、
+    /// その場で静かに終了する。
+    fn verbose(&mut self, msg: String) -> Result<(), Fatal> {
         if let Err(e) = self.stdout.write(msg.as_bytes()) {
+            if self.opts.filter.is_none() && fsh_common::is_broken_pipe(&e) {
+                return Err(Fatal::BrokenPipe);
+            }
             self.stdout_error.get_or_insert(e);
         }
+        Ok(())
     }
 
     /// GNU の `create`。ファイルを作成する (またはフィルタを起動する)。
@@ -198,7 +205,7 @@ impl<'a> Splitter<'a> {
                     "creating file {}\n",
                     shell_quote(name, Style::Always, self.utf8)
                 );
-                self.verbose(msg);
+                self.verbose(msg)?;
             }
             let path = os_from_bytes(name);
             let file = match OpenOptions::new().write(true).create_new(true).open(&path) {
@@ -244,7 +251,7 @@ impl<'a> Splitter<'a> {
         let shell = shell_program();
         if self.opts.verbose {
             let msg = format!("executing with FILE={}\n", self.quotef(name));
-            self.verbose(msg);
+            self.verbose(msg)?;
         }
         let mut cmd = Command::new(&shell);
         #[cfg(unix)]
@@ -265,6 +272,10 @@ impl<'a> Splitter<'a> {
                     target: stdin,
                     child: ChildState::Running(child),
                 })
+            }
+            Err(e) if sys::is_fd_exhausted(&e) => {
+                // パイプを作れない (GNU の `pipe` の失敗)
+                Err(Fatal::new(format!("failed to create pipe: {}", io_error_message(&e))).into())
             }
             Err(e) => {
                 // GNU では fork した子が exec に失敗してエラーを表示し、終了コード 1 で終わる
@@ -299,7 +310,8 @@ impl<'a> Splitter<'a> {
             msg.extend_from_slice(&filter());
             Fatal::Exit {
                 msg,
-                code: code as u8,
+                // Windows では 255 を超える終了コードもあるため、u8 に収まらなければ 1 にする
+                code: u8::try_from(code).ok().filter(|&c| c != 0).unwrap_or(1),
             }
         };
         let mut child = match child {
@@ -342,6 +354,7 @@ impl<'a> Splitter<'a> {
         match status.code() {
             Some(0) => Ok(()),
             Some(ex) => Err(exit_msg(ex)),
+            // 実際には到達しない (GNU は状態の値を ` (0x%X)` で付けるが、ここでは付けない)
             None => Err(Fatal::new("unknown status from command")),
         }
     }
@@ -1066,12 +1079,6 @@ impl<'a> Splitter<'a> {
         if k != 0 {
             return self.lines_rr_extract(k, n);
         }
-        let eol = self.opts.eolchar;
-        let unbuffered = self.opts.unbuffered;
-        let mut wrapped = false;
-        let mut wrote = false;
-        let mut file_limit = false;
-        let mut i_file = 0usize;
 
         // 出力ファイル名をすべて先に作る
         let count = usize::try_from(n)
@@ -1091,6 +1098,27 @@ impl<'a> Splitter<'a> {
             });
         }
 
+        let r = self.lines_rr_files(&mut files, n);
+        if r.is_err() {
+            // GNU は error() の exit で stdio を書き出すので、それまでに書いた分は残す
+            for file in &mut files {
+                if let RrState::Open(stream) = &mut file.state {
+                    let _ = stream.flush();
+                }
+            }
+        }
+        r
+    }
+
+    /// [`Self::lines_rr`] の本体 (K が 0 の場合)。
+    fn lines_rr_files(&mut self, files: &mut [RrFile], n: i64) -> Result<(), Fatal> {
+        let eol = self.opts.eolchar;
+        let unbuffered = self.opts.unbuffered;
+        let mut wrapped = false;
+        let mut wrote = false;
+        let mut file_limit = false;
+        let mut i_file = 0usize;
+
         'read: loop {
             let n_read = self.read_input(usize::MAX)?;
             if n_read == 0 {
@@ -1103,7 +1131,7 @@ impl<'a> Splitter<'a> {
                     None => (n_read, false),
                 };
 
-                file_limit |= self.ofile_open(&mut files, i_file)?;
+                file_limit |= self.ofile_open(files, i_file)?;
                 let RrState::Open(stream) = &mut files[i_file].state else {
                     unreachable!("file is open");
                 };
@@ -1153,7 +1181,7 @@ impl<'a> Splitter<'a> {
         let ceiling = if wrapped { files.len() } else { i_file };
         for i in 0..files.len() {
             if i >= ceiling && !self.opts.elide_empty_files {
-                self.ofile_open(&mut files, i)?;
+                self.ofile_open(files, i)?;
             }
             if matches!(files[i].state, RrState::Open(_)) {
                 self.rr_closeout(&mut files[i])?;
@@ -1180,6 +1208,20 @@ fn eoverflow() -> i32 {
 /// 名前の無い一時ファイルを作る (`$TMPDIR` 等。Unix では作成直後に削除する)。
 fn temp_file() -> io::Result<File> {
     let dir = std::env::temp_dir();
+    // Linux では名前の無いファイル (O_TMPFILE) を先に試す
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(f) = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_TMPFILE)
+            .open(&dir)
+        {
+            return Ok(f);
+        }
+    }
     let pid = std::process::id();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1190,6 +1232,11 @@ fn temp_file() -> io::Result<File> {
         let path = dir.join(format!("split{pid:x}{nanos:x}{attempt}.tmp"));
         let mut opts = OpenOptions::new();
         opts.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
