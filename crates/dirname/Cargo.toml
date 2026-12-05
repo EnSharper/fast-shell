@@ -1,0 +1,16 @@
+[package]
+name = "dirname"
+description = "dirname: ファイル名からディレクトリ部分を取り出す (GNU coreutils 互換)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fsh-common = { path = "../fsh-common" }
