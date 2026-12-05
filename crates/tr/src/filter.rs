@@ -57,7 +57,7 @@ impl Filter {
         match &self.plan {
             Plan::Translate { table, squeeze } => {
                 match &self.translator {
-                    Some(t) => t.translate(buf, table),
+                    Some(t) => t.translate(buf),
                     None => translate_scalar(buf, table),
                 }
                 match squeeze {
@@ -119,7 +119,7 @@ fn delete(
     few: Option<&[u8]>,
 ) -> usize {
     if let Some(mask) = mask {
-        return mask.delete(buf, set);
+        return mask.delete(buf);
     }
     let len = buf.len();
     let mut w = 0;
@@ -166,19 +166,21 @@ fn squeeze_repeats(
     let last = buf[len - 1];
     // 先頭は前のバッファの最後の出力と比べる
     let first = buf[0];
-    let w = usize::from(!(Some(first) == *prev && set[usize::from(first)]));
+    let keep_first = !(Some(first) == *prev && set[usize::from(first)]);
     *prev = Some(last);
     match mask {
-        Some(mask) => mask.squeeze(buf, set, first, w),
-        None => squeeze_scalar(buf, set, first, w),
+        Some(mask) => mask.squeeze(buf, keep_first),
+        None => squeeze_scalar(buf, set, keep_first),
     }
 }
 
-/// `buf[1..]` を圧縮して `buf[w..]` に詰める (`buf[0]` は処理済みで、その値が `first`)。
-fn squeeze_scalar(buf: &mut [u8], set: &ByteSet, first: u8, mut w: usize) -> usize {
+/// 空でない `buf` の `buf[1..]` を圧縮して詰め、残りの長さを返す。
+/// 先頭のバイトは前のバッファとの比較で決めた `keep_first` に従って残すか取り除く。
+fn squeeze_scalar(buf: &mut [u8], set: &ByteSet, keep_first: bool) -> usize {
     let len = buf.len();
+    let mut w = usize::from(keep_first);
     let mut r = 1;
-    let mut p = first;
+    let mut p = buf[0];
     while r + BLOCK <= len {
         // 隣り合う同じバイトが無いブロックは取り除くものが無い。
         // (詰めて書き込んでも、`buf[r - 1]` は元の値のままになる)
@@ -330,6 +332,8 @@ mod simd {
     /// バイトの下位 4 ビットで `lo_rows*` を引くと、上位 4 ビットの各値 (0〜7 と 8〜15) が
     /// 集合に含まれるかのビット列が得られる。上位 4 ビットに対応するビットと比べる。
     pub struct SetMask {
+        /// 元の集合 (32 バイトに満たない末尾と、先頭のバイトの判定に使う)。
+        set: Box<ByteSet>,
         lo_rows_low: __m256i,
         lo_rows_high: __m256i,
         bits: __m256i,
@@ -362,6 +366,7 @@ mod simd {
             // SAFETY: AVX2 が使える (この関数の前提)。
             unsafe {
                 SetMask {
+                    set: Box::new(*set),
                     lo_rows_low: lut16(&low),
                     lo_rows_high: lut16(&high),
                     bits: lut16(&bits),
@@ -391,17 +396,17 @@ mod simd {
             }
         }
 
-        /// 集合 (`set` はこの表の元の集合) に含まれるバイトを取り除いて残りの長さを返す。
-        pub fn delete(&self, buf: &mut [u8], set: &ByteSet) -> usize {
+        /// 集合に含まれるバイトを取り除いて残りの長さを返す。
+        pub fn delete(&self, buf: &mut [u8]) -> usize {
             // SAFETY: `SetMask` は AVX2 が使える場合にだけ作られる。
-            unsafe { self.delete_avx2(buf, set) }
+            unsafe { self.delete_avx2(buf) }
         }
 
         /// # Safety
         ///
         /// AVX2 が使えること。
         #[target_feature(enable = "avx2")]
-        unsafe fn delete_avx2(&self, buf: &mut [u8], set: &ByteSet) -> usize {
+        unsafe fn delete_avx2(&self, buf: &mut [u8]) -> usize {
             let len = buf.len();
             let ptr = buf.as_mut_ptr();
             let (mut r, mut w) = (0, 0);
@@ -423,31 +428,31 @@ mod simd {
                 }
                 r += 32;
             }
-            super::delete_range(buf, set, r, len, w)
+            super::delete_range(buf, &self.set, r, len, w)
         }
 
-        /// `buf[1..]` を圧縮して残りの長さを返す
-        /// (`buf[0]` は処理済みで、その値が `first`、出力の位置が `w`)。
-        pub fn squeeze(&self, buf: &mut [u8], set: &ByteSet, first: u8, w: usize) -> usize {
+        /// `buf[1..]` を圧縮して詰め、残りの長さを返す。先頭のバイトは前のバッファとの
+        /// 比較で決めた `keep_first` に従って残すか取り除く。
+        pub fn squeeze(&self, buf: &mut [u8], keep_first: bool) -> usize {
+            if buf.is_empty() {
+                return 0;
+            }
             // SAFETY: `SetMask` は AVX2 が使える場合にだけ作られる。
-            unsafe { self.squeeze_avx2(buf, set, first, w) }
+            // 書き込みの開始位置は `usize::from(keep_first) <= 1` で、`buf` は空でない。
+            unsafe { self.squeeze_avx2(buf, usize::from(keep_first)) }
         }
 
         /// # Safety
         ///
-        /// AVX2 が使えること。`buf` が空でないこと。
+        /// AVX2 が使えること。`buf` が空でなく、`w <= 1` であること
+        /// (書き込みが読み込みの位置を追い越さないことに依存している)。
         #[target_feature(enable = "avx2")]
-        unsafe fn squeeze_avx2(
-            &self,
-            buf: &mut [u8],
-            set: &ByteSet,
-            first: u8,
-            mut w: usize,
-        ) -> usize {
+        unsafe fn squeeze_avx2(&self, buf: &mut [u8], mut w: usize) -> usize {
+            let set = &*self.set;
             let len = buf.len();
             let ptr = buf.as_mut_ptr();
             let mut r = 1;
-            let mut p = first;
+            let mut p = buf[0];
             while r + 32 <= len {
                 // SAFETY: `r >= 1` かつ `r + 32 <= len` なので読み込みは範囲内。書き込みは
                 // `w <= r` から 32 バイト以内で範囲内。`buf[r - 1]` は前の書き込みで
@@ -509,6 +514,8 @@ mod simd {
     pub struct Translator {
         /// 書き換わる行ごとの (表, 上位 4 ビットの値)。
         luts: Vec<(__m256i, __m256i)>,
+        /// 元の変換表 (32 バイトに満たない末尾の変換に使う)。
+        table: Box<[u8; N_CHARS]>,
         nibble: __m256i,
     }
 
@@ -542,20 +549,24 @@ mod simd {
             }
             // SAFETY: AVX2 が使える (この関数の前提)。
             let nibble = unsafe { _mm256_set1_epi8(0x0f) };
-            Translator { luts, nibble }
+            Translator {
+                luts,
+                table: Box::new(*table),
+                nibble,
+            }
         }
 
-        /// `buf` を変換する (`table` はこの表の元の変換表)。
-        pub fn translate(&self, buf: &mut [u8], table: &[u8; N_CHARS]) {
+        /// `buf` を変換する。
+        pub fn translate(&self, buf: &mut [u8]) {
             // SAFETY: `Translator` は AVX2 が使える場合にだけ作られる。
-            unsafe { self.translate_avx2(buf, table) }
+            unsafe { self.translate_avx2(buf) }
         }
 
         /// # Safety
         ///
         /// AVX2 が使えること。
         #[target_feature(enable = "avx2")]
-        unsafe fn translate_avx2(&self, buf: &mut [u8], table: &[u8; N_CHARS]) {
+        unsafe fn translate_avx2(&self, buf: &mut [u8]) {
             let len = buf.len();
             let ptr = buf.as_mut_ptr();
             let mut i = 0;
@@ -576,7 +587,7 @@ mod simd {
                 i += 32;
             }
             // 32 バイトに満たない末尾は表で変換する
-            super::translate_scalar(&mut buf[i..], table);
+            super::translate_scalar(&mut buf[i..], &self.table);
         }
     }
 }
@@ -593,11 +604,11 @@ mod simd {
             None
         }
 
-        pub fn delete(&self, _buf: &mut [u8], _set: &ByteSet) -> usize {
+        pub fn delete(&self, _buf: &mut [u8]) -> usize {
             match *self {}
         }
 
-        pub fn squeeze(&self, _buf: &mut [u8], _set: &ByteSet, _first: u8, _w: usize) -> usize {
+        pub fn squeeze(&self, _buf: &mut [u8], _keep_first: bool) -> usize {
             match *self {}
         }
     }
@@ -609,7 +620,7 @@ mod simd {
             None
         }
 
-        pub fn translate(&self, _buf: &mut [u8], _table: &[u8; N_CHARS]) {
+        pub fn translate(&self, _buf: &mut [u8]) {
             match *self {}
         }
     }
