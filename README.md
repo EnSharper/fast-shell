@@ -97,3 +97,5 @@ cargo clippy --workspace --all-targets -- -D warnings
 使用・改変・再配布・商用利用は自由です。ただし、ソフトウェアのコピーまたは主要部分には、上記の著作権表示と許諾表示を含めてください。
 
 `.claude/hooks/japanese-guard.*` は第三者のソフトウェア ([claude-code-japanese-guard](https://github.com/minorun365/claude-code-japanese-guard)) を取り込んだもので、[Apache License 2.0](.claude/hooks/japanese-guard.LICENSE) が適用されます。
+
+`.claude/skills/` の `rust-best-practices`・`rust-review` は [BeautifulRust](https://github.com/morganlinton/BeautifulRust) を取り込んだもので、[MIT License](.claude/skills/LICENSE-BeautifulRust) (© 2026 Morgan Linton) が適用されます。
