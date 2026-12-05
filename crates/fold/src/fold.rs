@@ -286,7 +286,7 @@ mod tests {
         let dir = std::env::temp_dir();
         let path = dir.join(format!("fold-test-{}-{chunk}", std::process::id()));
         let file = File::create(&path).unwrap();
-        let mut out = Out::new(file);
+        let mut out = Out::new(crate::PROG, file);
         let mut st = State {
             buf: vec![0; chunk],
             end: 0,

@@ -332,7 +332,7 @@ mod tests {
             "unexpand-test-{}-{chunk}-{entire_line}",
             std::process::id()
         ));
-        let mut out = Out::new(std::fs::File::create(&path).unwrap());
+        let mut out = Out::new(crate::PROG, std::fs::File::create(&path).unwrap());
         let mut un = Unexpander::new(tabs.clone(), entire_line);
         un.start().unwrap();
         for part in input.chunks(chunk) {

@@ -76,14 +76,11 @@ pub fn run(
     let mut started = false;
     let mut buf = vec![0; fsh_common::IN_BUF_SIZE];
     let report = |out: &mut Out, name: &OsStr, e: &io::Error| {
-        out.report_error(
-            crate::PROG,
-            &format!(
-                "{}: {}",
-                shell_quote_os(name, Style::IfNeeded, utf8),
-                io_error_message(e)
-            ),
-        );
+        out.report_error(format_args!(
+            "{}: {}",
+            shell_quote_os(name, Style::IfNeeded, utf8),
+            io_error_message(e)
+        ));
     };
     for name in files {
         let mut file = match open(name) {

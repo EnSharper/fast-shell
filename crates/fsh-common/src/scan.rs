@@ -108,8 +108,10 @@ fn scan_in<const C: usize, F: Fn(&[u8; C]) -> u64>(
     stride: u32,
     mask: F,
 ) -> Option<usize> {
+    if start > buf.len() || len > buf.len() - start {
+        out_of_range(start, len, buf.len());
+    }
     let stop = start + len;
-    debug_assert!(stop <= buf.len());
     let mut i = start;
     while i < stop {
         let m = match buf.get(i..i + C) {
@@ -134,6 +136,14 @@ fn scan_in<const C: usize, F: Fn(&[u8; C]) -> u64>(
         i += C;
     }
     None
+}
+
+/// [`scan_in`] の範囲がバッファを超える場合のパニック。
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn out_of_range(start: usize, len: usize, buf_len: usize) -> ! {
+    panic!("範囲 {start} + {len} がバッファの長さ {buf_len} を超える")
 }
 
 /// `hay` の中で `mask` が示す最初の位置 ([`scan_in`] の、範囲がスライス全体の場合)。
@@ -170,7 +180,7 @@ pub fn find(a: u8, hay: &[u8]) -> Option<usize> {
 ///
 /// # Panics
 ///
-/// `start + len` が `buf.len()` を超える場合。
+/// `start + len` が `buf.len()` を超える場合 (あふれる場合を含む)。
 #[inline]
 pub fn find_in(a: u8, buf: &[u8], start: usize, len: usize) -> Option<usize> {
     find_set_in(buf, start, len, &[a])
@@ -190,7 +200,7 @@ pub fn find_set<const N: usize>(hay: &[u8], set: &[u8; N]) -> Option<usize> {
 ///
 /// # Panics
 ///
-/// `start + len` が `buf.len()` を超える場合。
+/// `start + len` が `buf.len()` を超える場合 (あふれる場合を含む)。
 #[inline]
 pub fn find_set_in<const N: usize>(
     buf: &[u8],
@@ -255,7 +265,7 @@ pub mod portable {
     /// 64 バイトのうち `a` か `b` のバイトの位置のビットを立てる ([`super::PairScanner`] で
     /// SSE2 が無い環境で使う)。
     #[inline(always)]
-    pub fn pair_mask64(block: &[u8; super::BLOCK], a: u8, b: u8) -> u64 {
+    pub fn pair_mask64(block: &[u8; 64], a: u8, b: u8) -> u64 {
         // 16 バイトずつ組み立てる (64 バイトを一度に組み立てるより速い)
         let mut m = 0u64;
         for (j, part) in block.chunks_exact(16).enumerate() {
@@ -277,6 +287,7 @@ const BLOCK: usize = 64;
 /// 64 バイトごとに該当する位置のビットマスクを作り、ビットを順に取り出す。探索の結果を
 /// 待たずに次のブロックを調べられるため、短いフィールドが続く場合に区切りごとに
 /// [`find_set`] を呼ぶより速い (x86 / x86-64 では SSE2 でマスクを作る)。
+#[derive(Debug, Clone)]
 pub struct PairScanner<'a> {
     hay: &'a [u8],
     a: u8,
@@ -490,6 +501,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "バッファの長さ")]
+    fn find_in_out_of_range_panics() {
+        find_in(0, &[1u8; 10], 0, 20);
+    }
+
+    #[test]
+    #[should_panic(expected = "バッファの長さ")]
+    fn find_set_in_overflow_panics() {
+        find_set_in(&[1u8; 10], 5, usize::MAX, b"ab");
+    }
+
+    #[test]
+    #[should_panic(expected = "バッファの長さ")]
+    fn portable_find_set_in_out_of_range_panics() {
+        portable::find_set_in(&[1u8; 10], 3, 8, b"a");
     }
 
     #[test]

@@ -17,6 +17,8 @@ const SMALL: usize = 32;
 
 /// 標準出力。
 pub struct Out {
+    /// エラーメッセージに付けるプログラム名。
+    prog: &'static str,
     file: File,
     /// 出力のバッファ。`OUT_BUF_SIZE` の後ろに、余分にコピーする分の余白を持つ。
     buf: Box<[u8]>,
@@ -27,9 +29,11 @@ pub struct Out {
 }
 
 impl Out {
-    /// `file` (通常は [`crate::stdout_file`]) に書き出す `Out` を作る。
-    pub fn new(file: File) -> Self {
+    /// `file` (通常は [`crate::stdout_file`]) に書き出す `Out` を作る。`prog` は
+    /// [`Out::report_error`] でエラーメッセージに付けるプログラム名。
+    pub fn new(prog: &'static str, file: File) -> Self {
         Out {
+            prog,
             file,
             buf: vec![0; OUT_BUF_SIZE + SMALL].into_boxed_slice(),
             len: 0,
@@ -51,6 +55,10 @@ impl Out {
 
     /// `src[start..end]` を書く。短ければ `src` の `end` より後ろも 32 バイト単位で
     /// コピーする (書いたことにはならない)。
+    ///
+    /// # Panics
+    ///
+    /// `start > end` か `end > src.len()` の場合。
     #[inline(always)]
     pub fn write_range(&mut self, src: &[u8], start: usize, end: usize) -> io::Result<()> {
         let n = end - start;
@@ -88,6 +96,7 @@ impl Out {
     /// `data` の先頭の `n` (2 以下) バイトを書く。
     #[inline(always)]
     pub fn push2(&mut self, data: [u8; 2], n: usize) -> io::Result<()> {
+        debug_assert!(n <= 2);
         if self.len + 2 > OUT_BUF_SIZE {
             self.flush()?;
         }
@@ -135,11 +144,11 @@ impl Out {
     /// 溜めている出力を書き出してから、エラーメッセージを `prog: msg` の形で表示する
     /// ([`crate::report_error`])。書き出しのエラーは次の書き込み (か終了時の [`Out::flush`])
     /// で返す。
-    pub fn report_error(&mut self, prog: &str, msg: &str) {
+    pub fn report_error(&mut self, msg: impl std::fmt::Display) {
         if let Err(e) = self.flush() {
             self.deferred = Some(e);
         }
-        crate::report_error(prog, msg);
+        crate::report_error(self.prog, msg);
     }
 }
 
@@ -150,7 +159,7 @@ mod tests {
     /// `f` で書いた出力をファイルから読み戻す。
     fn written(name: &str, f: impl FnOnce(&mut Out)) -> Vec<u8> {
         let path = std::env::temp_dir().join(format!("{name}-out-{}", std::process::id()));
-        let mut out = Out::new(File::create(&path).unwrap());
+        let mut out = Out::new("fsh-common", File::create(&path).unwrap());
         f(&mut out);
         out.flush().unwrap();
         drop(out);

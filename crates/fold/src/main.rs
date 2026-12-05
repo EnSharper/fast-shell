@@ -51,7 +51,7 @@ fn main() -> ExitCode {
         }
     };
     let mut out = match fsh_common::stdout_file() {
-        Ok(file) => Out::new(file),
+        Ok(file) => Out::new(PROG, file),
         Err(e) => {
             fsh_common::report_error(PROG, format!("standard output: {}", io_error_message(&e)));
             return ExitCode::FAILURE;
@@ -72,14 +72,11 @@ fn run(opts: &Options, out: &mut Out, utf8: bool) -> io::Result<bool> {
             Outcome::Ok => continue,
             Outcome::Open(e) | Outcome::Read(e) => e,
         };
-        out.report_error(
-            PROG,
-            &format!(
-                "{}: {}",
-                shell_quote_os(name, Style::IfNeeded, utf8),
-                io_error_message(&e)
-            ),
-        );
+        out.report_error(format_args!(
+            "{}: {}",
+            shell_quote_os(name, Style::IfNeeded, utf8),
+            io_error_message(&e)
+        ));
         ok = false;
     }
     Ok(ok)

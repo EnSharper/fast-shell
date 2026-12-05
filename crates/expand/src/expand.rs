@@ -198,7 +198,7 @@ mod tests {
             "expand-test-{}-{chunk}-{entire_line}",
             std::process::id()
         ));
-        let mut out = Out::new(std::fs::File::create(&path).unwrap());
+        let mut out = Out::new(crate::PROG, std::fs::File::create(&path).unwrap());
         let mut ex = Expander::new(tabs.clone(), entire_line);
         for part in input.chunks(chunk) {
             ex.process(part, &mut out).unwrap();

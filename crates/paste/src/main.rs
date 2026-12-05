@@ -52,7 +52,7 @@ fn main() -> ExitCode {
         }
     };
     let mut out = match fsh_common::stdout_file() {
-        Ok(file) => Out::new(file),
+        Ok(file) => Out::new(PROG, file),
         Err(e) => {
             fsh_common::report_error(PROG, format!("standard output: {}", io_error_message(&e)));
             return ExitCode::FAILURE;
@@ -73,7 +73,7 @@ fn main() -> ExitCode {
         Err(Fatal::Write(e)) => write_failure(&e),
         Err(Fatal::Exit(msg)) => {
             // GNU の error() は表示の前に stdout を書き出す
-            out.report_error(PROG, &msg);
+            out.report_error(&msg);
             match out.flush() {
                 Err(e) if !is_broken_pipe(&e) => {
                     fsh_common::report_error(

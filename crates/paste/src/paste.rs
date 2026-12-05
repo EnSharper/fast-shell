@@ -139,7 +139,7 @@ pub fn parallel(opts: &Options, out: &mut Out, utf8: bool) -> Result<bool, Fatal
             if let Some(r) = slots[i].take() {
                 let reader = &mut readers[r];
                 if let Some(e) = reader.take_error() {
-                    out.report_error(crate::PROG, &file_error(&files[i], &e, utf8));
+                    out.report_error(file_error(&files[i], &e, utf8));
                     ok = false;
                 }
                 if Some(r) == stdin_reader {
@@ -179,7 +179,7 @@ pub fn serial(opts: &Options, out: &mut Out, utf8: bool) -> Result<bool, Fatal> 
         let mut reader = match input::open(name, MAX_BUF) {
             Ok(r) => r,
             Err(e) => {
-                out.report_error(crate::PROG, &file_error(name, &e, utf8));
+                out.report_error(file_error(name, &e, utf8));
                 ok = false;
                 continue;
             }
@@ -225,7 +225,7 @@ pub fn serial(opts: &Options, out: &mut Out, utf8: bool) -> Result<bool, Fatal> 
         }
         out.push(line_delim)?;
         if let Some(e) = reader.take_error() {
-            out.report_error(crate::PROG, &file_error(name, &e, utf8));
+            out.report_error(file_error(name, &e, utf8));
             ok = false;
         }
     }
