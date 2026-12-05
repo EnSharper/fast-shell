@@ -1,0 +1,649 @@
+//! 接尾辞付きの数値引数の解析 (gnulib の `xstrtoumax` / `xdectoumax` 相当)。
+//!
+//! `head -n 5k` や `tail -c +1MiB` のような、GNU coreutils の数値オプションと
+//! 同じ意味で 10 進数を解析する。結果は `u64` (`uintmax_t` 相当)。
+//!
+//! # 使い方
+//!
+//! エラー時に GNU と同じメッセージを出すだけなら [`xdectoumax`] と [`error_message`] を使う。
+//!
+//! ```
+//! use fsh_common::xstrtol::{self, SIZE_SUFFIXES};
+//!
+//! // head -n 2k
+//! assert_eq!(xstrtol::xdectoumax(b"2k", 0, u64::MAX, SIZE_SUFFIXES), Ok(2048));
+//!
+//! // head -n 1x → "invalid number of lines: '1x'"
+//! let err = xstrtol::xdectoumax(b"1x", 0, u64::MAX, SIZE_SUFFIXES).unwrap_err();
+//! assert_eq!(
+//!     xstrtol::error_message("invalid number of lines", b"1x", err, false),
+//!     "invalid number of lines: '1x'"
+//! );
+//!
+//! // head -c 1Q → "invalid number of bytes: '1Q': Value too large for defined data type"
+//! let err = xstrtol::xdectoumax(b"1Q", 0, u64::MAX, SIZE_SUFFIXES).unwrap_err();
+//! assert_eq!(
+//!     xstrtol::error_message("invalid number of bytes", b"1Q", err, false),
+//!     "invalid number of bytes: '1Q': Value too large for defined data type"
+//! );
+//! ```
+//!
+//! 状態を細かく見たい場合 (tail の旧形式 `tail -5b` のように一部のエラーを無視する場合など) は
+//! [`xstrtoumax`] を使う。戻り値の [`Parsed`] には値・状態・解析を終えた位置・
+//! `strtoumax` 自体が `ERANGE` になったか (GNU で `errno` が `ERANGE` のまま残るか) が入る。
+//!
+//! # 解析規則 (gnulib と同じ)
+//!
+//! - 先頭の空白 (C ロケールの `isspace`: 空白・`\t` `\n` `\v` `\f` `\r`) は読み飛ばす。
+//!   空白の後に `-` が来たら無効 ([`Status::Invalid`])。`+` は 1 個だけ許す。
+//! - 常に 10 進数。`0x10` は `0` の後ろに不正な接尾辞 `x`、`010` は 10。
+//! - 数字が無くても、文字列の**先頭文字**が有効な接尾辞なら数値を 1 とみなす (`k` = 1024)。
+//! - 接尾辞の意味: `b`=512、`B`=1024、`c`=1、`w`=2、`k`/`K`=1024、`M`/`m`=1024²、
+//!   `G`/`g`=1024³、`T`/`t`=1024⁴、`P`=1024⁵、`E`=1024⁶、`Z`=1024⁷、`Y`=1024⁸、
+//!   `R`=1024⁹、`Q`=1024¹⁰。いずれも `valid_suffixes` に含まれる文字だけが有効。
+//! - `valid_suffixes` に `0` を含む場合、`k` `K` `M` `m` `G` `g` `T` `t` `P` `E` `Z` `Y` `R` `Q`
+//!   の後ろに `B` か `D` (底が 1000 になる。例 `kB`=1000) または `iB` (底は 1024 のまま。
+//!   例 `KiB`=1024) を付けられる。
+//! - 値があふれた場合は `u64::MAX` に飽和し、[`Status::Overflow`] になる。
+//!   あふれた上に不正な接尾辞がある場合は [`Status::InvalidSuffixCharWithOverflow`]。
+//! - C 文字列と同じく、NUL バイト以降は無視する。
+//!
+//! # GNU との差異
+//!
+//! - `errno` の文字列は glibc の文言 (`Value too large for defined data type`、
+//!   `Numerical result out of range`) に固定している。macOS / Windows の GNU 版が出す
+//!   `strerror` の文言とは異なる場合がある。
+//! - gnulib の `xstrtol` は基数を指定できるが、ここでは coreutils の head / tail が使う
+//!   10 進数だけを扱う。
+
+use crate::quote;
+
+/// head / tail の `-n` / `-c` で使う接尾辞の集合 (GNU の `"bkKmMGTPEZYRQ0"`)。
+pub const SIZE_SUFFIXES: &str = "bkKmMGTPEZYRQ0";
+
+/// `EOVERFLOW` の glibc の文言。
+pub const EOVERFLOW_MESSAGE: &str = "Value too large for defined data type";
+
+/// `ERANGE` の glibc の文言。
+pub const ERANGE_MESSAGE: &str = "Numerical result out of range";
+
+/// [`xstrtoumax`] の結果の状態 (gnulib の `strtol_error`)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// 正常 (`LONGINT_OK`)。
+    Ok,
+    /// 値があふれた (`LONGINT_OVERFLOW`)。値は `u64::MAX` に飽和する。
+    Overflow,
+    /// 不正な接尾辞がある (`LONGINT_INVALID_SUFFIX_CHAR`)。値はそこまでの解析結果。
+    InvalidSuffixChar,
+    /// あふれた上に不正な接尾辞がある (`LONGINT_INVALID_SUFFIX_CHAR_WITH_OVERFLOW`)。
+    InvalidSuffixCharWithOverflow,
+    /// 数値として解釈できない (`LONGINT_INVALID`)。
+    Invalid,
+}
+
+impl Status {
+    /// あふれを含むか (`err & LONGINT_OVERFLOW`)。
+    pub fn has_overflow(self) -> bool {
+        matches!(
+            self,
+            Status::Overflow | Status::InvalidSuffixCharWithOverflow
+        )
+    }
+
+    /// 不正な接尾辞を含むか (`err & LONGINT_INVALID_SUFFIX_CHAR`)。
+    pub fn has_invalid_suffix(self) -> bool {
+        matches!(
+            self,
+            Status::InvalidSuffixChar | Status::InvalidSuffixCharWithOverflow
+        )
+    }
+
+    /// 不正な接尾辞を無視した状態 (`err & ~LONGINT_INVALID_SUFFIX_CHAR`)。
+    pub fn without_invalid_suffix(self) -> Status {
+        match self {
+            Status::InvalidSuffixChar => Status::Ok,
+            Status::InvalidSuffixCharWithOverflow => Status::Overflow,
+            s => s,
+        }
+    }
+
+    fn from_flags(overflow: bool, invalid_suffix: bool) -> Status {
+        match (overflow, invalid_suffix) {
+            (false, false) => Status::Ok,
+            (true, false) => Status::Overflow,
+            (false, true) => Status::InvalidSuffixChar,
+            (true, true) => Status::InvalidSuffixCharWithOverflow,
+        }
+    }
+}
+
+/// [`xstrtoumax`] の結果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Parsed {
+    /// 解析した値。[`Status::Invalid`] のときは 0。
+    pub value: u64,
+    /// 状態。
+    pub status: Status,
+    /// 解析を終えた位置 (gnulib の `*ptr` に相当するバイト位置)。
+    /// 不正な接尾辞がある場合はその文字の位置、[`Status::Invalid`] のときは 0。
+    pub end: usize,
+    /// 数字列そのものが `u64` に収まらなかったか (`strtoumax` が `ERANGE` を返した)。
+    ///
+    /// GNU でこの関数の直後に `errno` を表示すると、これが真なら
+    /// `Numerical result out of range` ([`ERANGE_MESSAGE`])、偽なら何も付かない。
+    /// 接尾辞の倍率であふれた場合は偽のまま。
+    pub digits_overflow: bool,
+}
+
+/// gnulib の `xstrtoumax(s, &end, 10, &val, valid_suffixes)` と同じ意味で `s` を解析する。
+///
+/// `valid_suffixes` が `None` なら gnulib の `NULL` と同じく任意の後続文字を許し、
+/// 数字列の直後で解析を終える ([`Parsed::end`] で位置がわかる)。
+/// `Some("")` なら接尾辞を一切許さない。
+pub fn xstrtoumax(s: &[u8], valid_suffixes: Option<&str>) -> Parsed {
+    // C 文字列と同じく NUL で終わるものとして扱う
+    let s = match s.iter().position(|&c| c == 0) {
+        Some(n) => &s[..n],
+        None => s,
+    };
+    let at = |i: usize| s.get(i).copied().unwrap_or(0);
+    let invalid = Parsed {
+        value: 0,
+        status: Status::Invalid,
+        end: 0,
+        digits_overflow: false,
+    };
+
+    // 符号なし型では、空白の後の '-' を無効とする
+    let mut i = 0;
+    while is_c_space(at(i)) {
+        i += 1;
+    }
+    if at(i) == b'-' {
+        return invalid;
+    }
+
+    // strtoumax(s, &p, 10) 相当
+    if at(i) == b'+' {
+        i += 1;
+    }
+    let digits_start = i;
+    let mut value: u64 = 0;
+    let mut digits_overflow = false;
+    while at(i).is_ascii_digit() {
+        let d = u64::from(at(i) - b'0');
+        match value.checked_mul(10).and_then(|v| v.checked_add(d)) {
+            Some(v) => value = v,
+            None => {
+                value = u64::MAX;
+                digits_overflow = true;
+            }
+        }
+        i += 1;
+    }
+
+    let mut p;
+    let mut overflow = false;
+    if i == digits_start {
+        // 数字が無くても先頭文字が有効な接尾辞なら 1 とみなす
+        // (gnulib では変換失敗時に *p == s となるため、空白を飛ばす前の先頭文字を見る)
+        match valid_suffixes {
+            Some(v) if !s.is_empty() && contains(v, s[0]) => {
+                value = 1;
+                p = 0;
+            }
+            _ => return invalid,
+        }
+    } else {
+        p = i;
+        overflow = digits_overflow;
+    }
+
+    let parsed = |value, overflow, invalid_suffix, end| Parsed {
+        value,
+        status: Status::from_flags(overflow, invalid_suffix),
+        end,
+        digits_overflow,
+    };
+
+    let Some(valid) = valid_suffixes else {
+        return parsed(value, overflow, false, p);
+    };
+    if p >= s.len() {
+        return parsed(value, overflow, false, p);
+    }
+
+    let c = s[p];
+    if !contains(valid, c) {
+        return parsed(value, overflow, true, p);
+    }
+
+    let mut base: u64 = 1024;
+    let mut suffixes = 1;
+    if matches!(
+        c,
+        b'E' | b'G'
+            | b'g'
+            | b'k'
+            | b'K'
+            | b'M'
+            | b'm'
+            | b'P'
+            | b'Q'
+            | b'R'
+            | b'T'
+            | b't'
+            | b'Y'
+            | b'Z'
+    ) && contains(valid, b'0')
+    {
+        match at(p + 1) {
+            b'i' => {
+                if at(p + 2) == b'B' {
+                    suffixes += 2;
+                }
+            }
+            b'B' | b'D' => {
+                base = 1000;
+                suffixes += 1;
+            }
+            _ => {}
+        }
+    }
+
+    let (factor, power) = match c {
+        b'b' => (512, 1),
+        b'B' => (1024, 1),
+        b'c' => (1, 0),
+        b'w' => (2, 1),
+        b'k' | b'K' => (base, 1),
+        b'M' | b'm' => (base, 2),
+        b'G' | b'g' => (base, 3),
+        b'T' | b't' => (base, 4),
+        b'P' => (base, 5),
+        b'E' => (base, 6),
+        b'Z' => (base, 7),
+        b'Y' => (base, 8),
+        b'R' => (base, 9),
+        b'Q' => (base, 10),
+        _ => return parsed(value, overflow, true, p),
+    };
+    for _ in 0..power {
+        match value.checked_mul(factor) {
+            Some(v) => value = v,
+            None => {
+                value = u64::MAX;
+                overflow = true;
+            }
+        }
+    }
+
+    p += suffixes;
+    let invalid_suffix = p < s.len();
+    parsed(value, overflow, invalid_suffix, p)
+}
+
+/// [`xdectoumax`] のエラー。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumError {
+    /// 数値として不正 (不正な接尾辞を含む)。GNU は `errno` を表示しない。
+    Invalid,
+    /// 値が大きすぎる (`EOVERFLOW`)。
+    Overflow,
+    /// 値が `min..=max` の範囲外 (`ERANGE`)。
+    OutOfRange,
+}
+
+impl NumError {
+    /// GNU がメッセージの末尾に付ける `strerror(errno)` の文言。付けない場合は `None`。
+    pub fn errno_message(self) -> Option<&'static str> {
+        match self {
+            NumError::Invalid => None,
+            NumError::Overflow => Some(EOVERFLOW_MESSAGE),
+            NumError::OutOfRange => Some(ERANGE_MESSAGE),
+        }
+    }
+}
+
+/// gnulib の `xdectoumax(s, min, max, suffixes, ...)` と同じ判定で `s` を解析する。
+///
+/// gnulib はエラー時にメッセージを出して終了するが、こちらは [`NumError`] を返す。
+/// メッセージは [`error_message`] で組み立てられる。
+///
+/// 範囲外の値は、gnulib と同じく `int` の範囲を目安に `INT_MAX / 2` より大きければ
+/// [`NumError::Overflow`]、そうでなければ [`NumError::OutOfRange`] とする。
+pub fn xdectoumax(s: &[u8], min: u64, max: u64, suffixes: &str) -> Result<u64, NumError> {
+    let r = xstrtoumax(s, Some(suffixes));
+    match r.status {
+        Status::Ok => {
+            if r.value < min || max < r.value {
+                if r.value > (i32::MAX / 2) as u64 {
+                    Err(NumError::Overflow)
+                } else {
+                    Err(NumError::OutOfRange)
+                }
+            } else {
+                Ok(r.value)
+            }
+        }
+        Status::Overflow => Err(NumError::Overflow),
+        Status::InvalidSuffixChar | Status::InvalidSuffixCharWithOverflow | Status::Invalid => {
+            Err(NumError::Invalid)
+        }
+    }
+}
+
+/// GNU の `error (..., "%s: %s", desc, quote (arg))` と同じメッセージを組み立てる
+/// (プログラム名は含まない)。
+///
+/// `desc` は `"invalid number of lines"` 等。`arg` は gnulib の `quote` と同じく
+/// ロケールに応じた引用符で囲む (`utf8` が真なら ‘…’、偽なら '…')。
+/// `err` に `errno` の文言があれば `: <文言>` を付ける。
+pub fn error_message(desc: &str, arg: &[u8], err: NumError, utf8: bool) -> String {
+    let mut msg = format!("{desc}: {}", quote::locale_quote_bytes(arg, utf8));
+    if let Some(e) = err.errno_message() {
+        msg.push_str(": ");
+        msg.push_str(e);
+    }
+    msg
+}
+
+/// C ロケールの `isspace`。
+fn is_c_space(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+
+/// `strchr(valid, c)` 相当 (`c` は NUL 以外)。
+fn contains(valid: &str, c: u8) -> bool {
+    valid.as_bytes().contains(&c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KI: u64 = 1024;
+
+    fn dec(s: &str) -> Result<u64, NumError> {
+        xdectoumax(s.as_bytes(), 0, u64::MAX, SIZE_SUFFIXES)
+    }
+
+    fn strto(s: &str, v: Option<&str>) -> Parsed {
+        xstrtoumax(s.as_bytes(), v)
+    }
+
+    #[test]
+    fn plain_numbers() {
+        assert_eq!(dec("0"), Ok(0));
+        assert_eq!(dec("5"), Ok(5));
+        assert_eq!(dec("010"), Ok(10), "8 進数として扱わない");
+        assert_eq!(dec("18446744073709551615"), Ok(u64::MAX));
+        assert_eq!(dec("000000000000000000000000000001"), Ok(1));
+    }
+
+    #[test]
+    fn binary_suffixes() {
+        assert_eq!(dec("5b"), Ok(5 * 512));
+        assert_eq!(dec("5k"), Ok(5 * KI));
+        assert_eq!(dec("5K"), Ok(5 * KI));
+        assert_eq!(dec("5m"), Ok(5 * KI.pow(2)));
+        assert_eq!(dec("5M"), Ok(5 * KI.pow(2)));
+        assert_eq!(dec("5G"), Ok(5 * KI.pow(3)));
+        assert_eq!(dec("5T"), Ok(5 * KI.pow(4)));
+        assert_eq!(dec("5P"), Ok(5 * KI.pow(5)));
+        assert_eq!(dec("5E"), Ok(5 * KI.pow(6)));
+        assert_eq!(dec("15E"), Ok(15 * KI.pow(6)));
+        assert_eq!(dec("0Z"), Ok(0));
+        assert_eq!(dec("0Y"), Ok(0));
+        assert_eq!(dec("0R"), Ok(0));
+        assert_eq!(dec("0Q"), Ok(0));
+    }
+
+    #[test]
+    fn second_suffixes() {
+        assert_eq!(dec("5kB"), Ok(5000));
+        assert_eq!(dec("5KB"), Ok(5000));
+        assert_eq!(dec("5kD"), Ok(5000));
+        assert_eq!(dec("5KiB"), Ok(5 * KI));
+        assert_eq!(dec("5kiB"), Ok(5 * KI));
+        assert_eq!(dec("5MB"), Ok(5_000_000));
+        assert_eq!(dec("5MiB"), Ok(5 * KI.pow(2)));
+        assert_eq!(dec("5GB"), Ok(5_000_000_000));
+        assert_eq!(dec("5TB"), Ok(5 * 10u64.pow(12)));
+        assert_eq!(dec("5PB"), Ok(5 * 10u64.pow(15)));
+        assert_eq!(dec("16EB"), Ok(16 * 10u64.pow(18)));
+        assert_eq!(dec("17EB"), Ok(17 * 10u64.pow(18)));
+        // 'b' の後ろには第 2 接尾辞を付けられない
+        assert_eq!(dec("5bB"), Err(NumError::Invalid));
+        // 'i' だけ・'iB' の途中・先頭の 'i' は不正
+        assert_eq!(dec("5Ki"), Err(NumError::Invalid));
+        assert_eq!(dec("5ki"), Err(NumError::Invalid));
+        assert_eq!(dec("5iB"), Err(NumError::Invalid));
+        assert_eq!(dec("5kBx"), Err(NumError::Invalid));
+        assert_eq!(dec("5MiBx"), Err(NumError::Invalid));
+        assert_eq!(dec("1QQ"), Err(NumError::Invalid));
+        assert_eq!(dec("1kQ"), Err(NumError::Invalid));
+    }
+
+    #[test]
+    fn second_suffix_requires_zero_flag() {
+        // '0' を含まない集合では kB は 'k' の後ろに不正な 'B'
+        let r = strto("5kB", Some("kK"));
+        assert_eq!(r.status, Status::InvalidSuffixChar);
+        assert_eq!(r.value, 5 * KI);
+        assert_eq!(r.end, 2);
+        assert_eq!(strto("5k", Some("kK")).value, 5 * KI);
+    }
+
+    #[test]
+    fn suffix_must_be_listed() {
+        // SIZE_SUFFIXES に無い g / t / B / c / w は不正 (GNU head と同じ)
+        for s in ["5g", "5t", "5B", "5c", "5w", "5Bk", "5x"] {
+            assert_eq!(dec(s), Err(NumError::Invalid), "{s}");
+        }
+        assert_eq!(strto("5g", Some("g")).value, 5 * KI.pow(3));
+        assert_eq!(strto("5t", Some("t")).value, 5 * KI.pow(4));
+        assert_eq!(strto("5B", Some("B")).value, 5 * KI);
+        assert_eq!(strto("5c", Some("c")).value, 5);
+        assert_eq!(strto("5w", Some("w")).value, 10);
+        // 'B' (1024) は第 2 接尾辞の対象外
+        assert_eq!(strto("5BB", Some("B0")).status, Status::InvalidSuffixChar);
+    }
+
+    #[test]
+    fn suffix_without_number_means_one() {
+        assert_eq!(dec("k"), Ok(KI));
+        assert_eq!(dec("kB"), Ok(1000));
+        assert_eq!(dec("KiB"), Ok(KI));
+        assert_eq!(dec("kD"), Ok(1000));
+        assert_eq!(dec("b"), Ok(512));
+        assert_eq!(dec("Q"), Err(NumError::Overflow));
+        assert_eq!(dec("ki"), Err(NumError::Invalid));
+        assert_eq!(dec("Ki"), Err(NumError::Invalid));
+        // 先頭文字で判定するため、空白・'+' の後の接尾辞は数値にならない
+        assert_eq!(dec(" k"), Err(NumError::Invalid));
+        assert_eq!(dec("+k"), Err(NumError::Invalid));
+        // 接尾辞を許さない場合は無効
+        assert_eq!(strto("k", Some("")).status, Status::Invalid);
+        assert_eq!(strto("k", None).status, Status::Invalid);
+    }
+
+    #[test]
+    fn whitespace_and_signs() {
+        assert_eq!(dec(" 5"), Ok(5));
+        assert_eq!(dec("\t5"), Ok(5));
+        assert_eq!(dec("\x0b\x0c\r\n 5"), Ok(5));
+        assert_eq!(dec("+5"), Ok(5));
+        assert_eq!(dec(" +5"), Ok(5));
+        assert_eq!(dec("-5"), Err(NumError::Invalid));
+        assert_eq!(dec(" -5"), Err(NumError::Invalid));
+        assert_eq!(dec("-0"), Err(NumError::Invalid));
+        assert_eq!(dec("++5"), Err(NumError::Invalid));
+        assert_eq!(dec("+ 5"), Err(NumError::Invalid));
+        // 後ろの空白は不正な接尾辞
+        assert_eq!(dec("5 "), Err(NumError::Invalid));
+        assert_eq!(dec("1\n"), Err(NumError::Invalid));
+        let r = strto("-5", Some(SIZE_SUFFIXES));
+        assert_eq!((r.status, r.value, r.end), (Status::Invalid, 0, 0));
+    }
+
+    #[test]
+    fn empty_and_garbage() {
+        assert_eq!(dec(""), Err(NumError::Invalid));
+        assert_eq!(dec(" "), Err(NumError::Invalid));
+        assert_eq!(dec("+"), Err(NumError::Invalid));
+        assert_eq!(dec("x"), Err(NumError::Invalid));
+        assert_eq!(dec("0x10"), Err(NumError::Invalid));
+        assert_eq!(dec("\"x"), Err(NumError::Invalid));
+        assert_eq!(dec("5\""), Err(NumError::Invalid));
+        assert_eq!(dec("\u{e9}"), Err(NumError::Invalid));
+        assert_eq!(strto("", None).status, Status::Invalid);
+    }
+
+    #[test]
+    fn overflow() {
+        assert_eq!(dec("18446744073709551616"), Err(NumError::Overflow));
+        assert_eq!(dec("99999999999999999999999"), Err(NumError::Overflow));
+        assert_eq!(dec("18446744073709551615b"), Err(NumError::Overflow));
+        assert_eq!(dec("16E"), Err(NumError::Overflow));
+        assert_eq!(dec("1Z"), Err(NumError::Overflow));
+        assert_eq!(dec("1Y"), Err(NumError::Overflow));
+        assert_eq!(dec("1R"), Err(NumError::Overflow));
+        assert_eq!(dec("1Q"), Err(NumError::Overflow));
+        assert_eq!(dec("19EB"), Err(NumError::Overflow));
+        assert_eq!(dec("36028797018963967b"), Ok(36028797018963967 * 512));
+        assert_eq!(dec("36028797018963968b"), Err(NumError::Overflow));
+
+        let r = strto("99999999999999999999999", Some(SIZE_SUFFIXES));
+        assert_eq!(r.status, Status::Overflow);
+        assert_eq!(r.value, u64::MAX);
+        assert!(r.digits_overflow);
+
+        let r = strto("1Q", Some(SIZE_SUFFIXES));
+        assert_eq!(r.status, Status::Overflow);
+        assert_eq!(r.value, u64::MAX);
+        assert!(!r.digits_overflow, "倍率であふれた場合は ERANGE にならない");
+    }
+
+    #[test]
+    fn overflow_with_invalid_suffix() {
+        // GNU はこの場合 errno を表示しない
+        for s in ["99999999999999999999999x", "1Qx", "1QQ"] {
+            let r = strto(s, Some(SIZE_SUFFIXES));
+            assert_eq!(r.status, Status::InvalidSuffixCharWithOverflow, "{s}");
+            assert_eq!(dec(s), Err(NumError::Invalid), "{s}");
+        }
+    }
+
+    #[test]
+    fn end_position() {
+        let r = strto("12kx", Some(SIZE_SUFFIXES));
+        assert_eq!(
+            (r.value, r.status, r.end),
+            (12 * KI, Status::InvalidSuffixChar, 3)
+        );
+        let r = strto("12x", Some(SIZE_SUFFIXES));
+        assert_eq!(
+            (r.value, r.status, r.end),
+            (12, Status::InvalidSuffixChar, 2)
+        );
+        let r = strto("12KiB", Some(SIZE_SUFFIXES));
+        assert_eq!((r.value, r.status, r.end), (12 * KI, Status::Ok, 5));
+        // NULL (None) は任意の後続を許して数字の直後で止まる
+        let r = strto(" 12abc", None);
+        assert_eq!((r.value, r.status, r.end), (12, Status::Ok, 3));
+    }
+
+    #[test]
+    fn tail_obsolete_style() {
+        // tail -5b のように "b" だけを許し、不正な接尾辞は無視する
+        let r = strto("5l", Some("b"));
+        assert_eq!(r.status.without_invalid_suffix(), Status::Ok);
+        assert_eq!(r.value, 5);
+        let r = strto("36028797018963968b", Some("b"));
+        assert_eq!(r.status.without_invalid_suffix(), Status::Overflow);
+        assert!(!r.digits_overflow);
+        let r = strto("99999999999999999999999", Some("b"));
+        assert_eq!(r.status.without_invalid_suffix(), Status::Overflow);
+        assert!(r.digits_overflow);
+    }
+
+    #[test]
+    fn status_helpers() {
+        assert!(Status::Overflow.has_overflow());
+        assert!(Status::InvalidSuffixCharWithOverflow.has_overflow());
+        assert!(!Status::InvalidSuffixChar.has_overflow());
+        assert!(Status::InvalidSuffixChar.has_invalid_suffix());
+        assert!(!Status::Invalid.has_invalid_suffix());
+        assert_eq!(
+            Status::InvalidSuffixCharWithOverflow.without_invalid_suffix(),
+            Status::Overflow
+        );
+        assert_eq!(Status::Invalid.without_invalid_suffix(), Status::Invalid);
+    }
+
+    #[test]
+    fn nul_terminates() {
+        assert_eq!(xdectoumax(b"5\0x", 0, u64::MAX, SIZE_SUFFIXES), Ok(5));
+        assert_eq!(
+            xdectoumax(b"\0", 0, u64::MAX, SIZE_SUFFIXES),
+            Err(NumError::Invalid)
+        );
+    }
+
+    #[test]
+    fn range_check() {
+        // gnulib: INT_MAX / 2 より大きければ EOVERFLOW、そうでなければ ERANGE
+        assert_eq!(xdectoumax(b"5", 1, 10, ""), Ok(5));
+        assert_eq!(xdectoumax(b"0", 1, 10, ""), Err(NumError::OutOfRange));
+        assert_eq!(xdectoumax(b"11", 1, 10, ""), Err(NumError::OutOfRange));
+        assert_eq!(
+            xdectoumax(b"1073741823", 0, 10, ""),
+            Err(NumError::OutOfRange)
+        );
+        assert_eq!(
+            xdectoumax(b"1073741824", 0, 10, ""),
+            Err(NumError::Overflow)
+        );
+        assert_eq!(xdectoumax(b"1k", 0, 10, ""), Err(NumError::Invalid));
+    }
+
+    #[test]
+    fn messages_match_gnu() {
+        let lines = "invalid number of lines";
+        let m = |s: &str, utf8| {
+            let e = dec(s).unwrap_err();
+            error_message(lines, s.as_bytes(), e, utf8)
+        };
+        assert_eq!(m("1x", false), "invalid number of lines: '1x'");
+        assert_eq!(m("", false), "invalid number of lines: ''");
+        assert_eq!(
+            m("99999999999999999999999", false),
+            "invalid number of lines: '99999999999999999999999': \
+             Value too large for defined data type"
+        );
+        assert_eq!(
+            m("1Q", false),
+            "invalid number of lines: '1Q': Value too large for defined data type"
+        );
+        assert_eq!(
+            m("99999999999999999999999x", false),
+            "invalid number of lines: '99999999999999999999999x'"
+        );
+        assert_eq!(m("1'", false), "invalid number of lines: '1\\''");
+        assert_eq!(m("1\n", false), "invalid number of lines: '1\\n'");
+        assert_eq!(
+            m("1'\u{e9}", false),
+            "invalid number of lines: '1\\'\\303\\251'"
+        );
+        assert_eq!(
+            m("1'\u{e9}", true),
+            "invalid number of lines: \u{2018}1'\u{e9}\u{2019}"
+        );
+        assert_eq!(
+            error_message("x", b"0", NumError::OutOfRange, false),
+            "x: '0': Numerical result out of range"
+        );
+    }
+}

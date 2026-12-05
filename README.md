@@ -32,6 +32,30 @@ crates/
 benches/        # ベンチマーク手順
 ```
 
+### 共通の数値引数の解析 (`fsh_common::xstrtol`)
+
+`head -n 5k` や `tail -c +1MiB` のような GNU の接尾辞付き数値引数は、gnulib の
+`xstrtoumax` / `xdectoumax` と同じ意味で解析する `fsh_common::xstrtol` を使う。
+
+```rust
+use fsh_common::xstrtol::{self, SIZE_SUFFIXES};
+
+// GNU の xdectoumax (n, 0, UINTMAX_MAX, "bkKmMGTPEZYRQ0", "invalid number of lines", 0) 相当
+match xstrtol::xdectoumax(arg, 0, u64::MAX, SIZE_SUFFIXES) {
+    Ok(n) => { /* n: u64 */ }
+    Err(e) => {
+        // "head: invalid number of lines: '1x'" 等
+        // (大きすぎる場合は ": Value too large for defined data type" が付く)
+        let msg = xstrtol::error_message("invalid number of lines", arg, e, utf8);
+        fsh_common::report_error("head", msg);
+    }
+}
+```
+
+接尾辞は `b`=512、`k`/`K`=1024、`kB`=1000、`KiB`=1024、`M` `G` `T` `P` `E` `Z` `Y` `R` `Q`
+(1024 の累乗。後ろに `B` を付けると 1000 の累乗)。符号 (`head -n -5`、`tail -n +5`) の扱いは
+各コマンド側で行う。詳細と GNU との差異はモジュールの doc コメントを参照。
+
 ## 実装済みのコマンド
 
 | コマンド | 内容 | 詳細 |
