@@ -11,6 +11,7 @@ use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
 use crate::format::Suffix;
 use crate::input::{Input, LoadError};
 use crate::regex::Regex;
+use crate::signals::Tracker;
 use crate::PROG;
 
 /// 処理を終える理由。
@@ -70,6 +71,8 @@ pub struct Splitter {
     /// 開いている出力ファイルと名前。
     output: Option<(File, Vec<u8>)>,
     bytes_written: u64,
+    /// シグナルを受けたときに消すファイルの記録 (`-k` が無いときだけ)。
+    tracker: Option<Tracker>,
 }
 
 /// 書き込みに失敗したかを記録する出力ファイル。
@@ -131,11 +134,15 @@ impl Splitter {
             files_created: 0,
             output: None,
             bytes_written: 0,
+            tracker: None,
         }
     }
 
     /// 入力を分割する (GNU の `split_file`)。
     pub fn run(&mut self) -> Result<(), Exit> {
+        if !self.keep_files {
+            self.tracker = Some(Tracker::install());
+        }
         for i in 0..self.controls.len() {
             let mut j: u64 = 0;
             loop {
@@ -395,7 +402,17 @@ impl Splitter {
         let opened = if self.files_created == i32::MAX as u32 {
             Err(io::Error::other(fsh_common::xstrtol::EOVERFLOW_MESSAGE))
         } else {
-            File::create(osstr::from_bytes(&name))
+            // シグナルで消すファイルの記録と食い違わないよう、シグナルを止めて作る
+            match self.tracker.as_mut() {
+                Some(t) => t.critical(|t| {
+                    let r = File::create(osstr::from_bytes(&name));
+                    if r.is_ok() {
+                        t.push(&name);
+                    }
+                    r
+                }),
+                None => File::create(osstr::from_bytes(&name)),
+            }
         };
         match opened {
             Ok(f) => {
@@ -418,17 +435,29 @@ impl Splitter {
             return Ok(());
         }
         if let Some(data) = self.input.pending_data() {
-            let data = data.to_vec();
+            let mut out = OutFile {
+                output: &mut self.output,
+                bytes_written: self.bytes_written,
+                utf8: self.utf8,
+                stdout: &mut self.stdout,
+            };
+            out.write(data)?;
             self.input.pending = None;
-            let (_, mut out) = self.out_file();
-            out.write(&data)?;
         }
         let Some((file, name)) = self.output.take() else {
             return Ok(());
         };
         drop(file);
         if self.bytes_written == 0 && self.elide_empty {
-            let r = std::fs::remove_file(osstr::from_bytes(&name));
+            let remove = || std::fs::remove_file(osstr::from_bytes(&name));
+            let r = match self.tracker.as_mut() {
+                Some(t) => t.critical(|t| {
+                    let r = remove();
+                    t.pop();
+                    r
+                }),
+                None => remove(),
+            };
             self.files_created -= 1;
             if let Err(e) = r {
                 if e.kind() != io::ErrorKind::NotFound {
@@ -449,6 +478,18 @@ impl Splitter {
         if self.keep_files {
             return;
         }
+        let mut tracker = self.tracker.take();
+        match tracker.as_mut() {
+            Some(t) => t.critical(|t| {
+                self.delete_files();
+                t.clear();
+            }),
+            None => self.delete_files(),
+        }
+        self.tracker = tracker;
+    }
+
+    fn delete_files(&mut self) {
         for i in (0..self.files_created).rev() {
             let name = self.naming.name(i);
             if let Err(e) = std::fs::remove_file(osstr::from_bytes(&name)) {

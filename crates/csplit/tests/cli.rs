@@ -321,3 +321,45 @@ fn help_and_version() {
     assert_eq!(r.code, 0);
     assert!(r.stdout.starts_with("csplit (fast-shell) "));
 }
+
+/// シグナルを受けたら作ったファイルを消して、そのシグナルで終了する (GNU と同じ)。
+#[cfg(unix)]
+#[test]
+fn signal_removes_files() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+
+    for (name, args, kept) in [
+        ("signal", &["-", "2", "/zzz/"][..], false),
+        ("signal-k", &["-k", "-", "2", "/zzz/"][..], true),
+    ] {
+        let dir = workdir(name);
+        let mut child = Command::new(BIN)
+            .args(args)
+            .current_dir(&dir)
+            .env("LC_ALL", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        // 標準入力を開いたままにして、2 つ目のファイルを作るまで待つ
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(b"1\n2\n3\n").unwrap();
+        stdin.flush().unwrap();
+        let start = Instant::now();
+        while !dir.join("xx01").exists() {
+            assert!(start.elapsed() < Duration::from_secs(10), "timeout");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let status = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let status = child.wait().unwrap();
+        drop(stdin);
+        assert_eq!(status.signal(), Some(15), "{args:?}");
+        assert_eq!(files(&dir).len(), if kept { 2 } else { 0 }, "{args:?}");
+    }
+}

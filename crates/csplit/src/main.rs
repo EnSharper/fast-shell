@@ -5,6 +5,7 @@ mod format;
 mod input;
 mod num;
 mod regex;
+mod signals;
 mod split;
 
 use std::process::ExitCode;

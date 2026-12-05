@@ -33,6 +33,10 @@ GNU coreutils 9.4 の `csplit` と互換。
   - OFFSET や行番号の積の桁あふれは C と同じく折り返す (`/x/+9223372036854775807` 等)。
 - エラー時の後始末 (GNU の `cleanup`) は、開いている出力ファイルを閉じて (バイト数を表示して)
   から、作ったファイルを番号の大きい順に消す。消せなかった場合はメッセージを出す。
+- SIGHUP・SIGINT・SIGQUIT・SIGTERM・SIGALRM・SIGPOLL・SIGPROF・SIGVTALRM・SIGXCPU・SIGXFSZ
+  (起動時に無視されていないもの) を受けると、GNU の `interrupt_handler` と同じく作ったファイルを
+  消してから、そのシグナルの既定の動作で終了する (`-k` では消さない)。ファイルの作成・削除と
+  その記録の更新は、これらのシグナルを止めた区間で行う。
 - `-b` の書式は GNU の `max_out` と同じ検査をする (フラグは `-` `0` `'` `#`、幅・精度、変換は
   `d` `i` `u` `o` `x` `X`。`%%` は `%`)。不正な書式のメッセージも同じ
   (`invalid conversion specifier in suffix: s`、`invalid flags in conversion specification: %#d` 等)。
@@ -93,9 +97,10 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 ## GNU との差異
 
 - `--help` の末尾 (問い合わせ先) と `--version` の出力は fast-shell のものにしている。
-- **シグナル**: GNU は SIGINT・SIGTERM・SIGHUP・SIGPIPE 等を受けると作ったファイルを消してから
-  終了するが、本実装はファイルを消さずに (既定の動作で) 終了する。標準出力の書き込みで EPIPE に
-  なった場合は、他のコマンドと同じく静かに終了する (GNU は SIGPIPE で終了し、ファイルを消す)。
+- **SIGPIPE**: GNU は SIGPIPE も受けると作ったファイルを消して終了するが、本実装は他のコマンドと
+  同じく SIGPIPE を無視し、標準出力の書き込みが EPIPE になったら静かに終了する (ファイルは消さない)。
+  SIGHUP・SIGINT・SIGTERM 等は GNU と同じく、作ったファイルを消してからそのシグナルで終了する
+  (Unix のみ。Windows では消さずに終了する)。
 - **書き込みエラーの検出の時点**: GNU は stdio のバッファ (4 KiB) があふれた `fwrite` で失敗に
   気づき (`write error for 'xx00': ...`)、それより小さいファイルは `fclose` で気づく
   (`xx00: ...`)。本実装はまとめて書き出すため気づく時点が遅れることがある (メッセージの形は
