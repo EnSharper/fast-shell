@@ -5,7 +5,6 @@ mod args;
 mod check;
 mod crc;
 mod output;
-mod sum;
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -14,9 +13,9 @@ use std::process::ExitCode;
 
 use algo::{Algo, Hasher};
 use args::{ArgError, Command, Options};
+use fsh_common::out::LineOut;
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::{io_error_message, locale, IN_BUF_SIZE};
-use output::Out;
 
 const PROG: &str = "cksum";
 
@@ -85,7 +84,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut out = match Out::new() {
+    let mut out = match fsh_common::stdout_file().map(LineOut::new) {
         Ok(out) => out,
         Err(e) => {
             fsh_common::report_error(PROG, io_error_message(&e));
@@ -216,7 +215,7 @@ fn show_crc_debug() {
     );
 }
 
-fn run(opts: &Options, out: &mut Out, utf8: bool) -> bool {
+fn run(opts: &Options, out: &mut LineOut, utf8: bool) -> bool {
     let stdin_only = [OsStr::new("-").to_owned()];
     let files = if opts.files.is_empty() {
         &stdin_only[..]

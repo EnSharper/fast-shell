@@ -1,4 +1,5 @@
-//! 標準出力のバッファ ([`Out`] と、書き込みエラーを溜めておく [`StickyOut`])。
+//! 標準出力のバッファ ([`Out`] と、書き込みエラーを溜めておく [`StickyOut`])、
+//! 行ごとに書き出す標準出力 ([`LineOut`])。
 //!
 //! [`OUT_BUF_SIZE`] のバッファに溜めて書き出す。`BufWriter` と同じ役割だが、
 //! 1 バイトの追加 ([`Out::push`]) やバッファより大きいデータの直接の書き込みを分岐の少ない
@@ -270,6 +271,49 @@ impl StickyOut {
     }
 }
 
+/// 行ごとに書き出す標準出力 (GNU の行バッファの `stdout` に当たる。sum・cksum が使う)。
+///
+/// [`LineOut::write`] ごとに 1 回の書き込みで出力する (並行して動くプロセスの出力と
+/// 行の途中で混ざらないようにする)。EPIPE ならその場で終了コード 0 で終了する。それ以外の
+/// 書き込みエラーは覚えておき、以降は書き込まない。呼び出し側は残りの処理を続け、終了時に
+/// [`LineOut::failed`] を見て `write error` を表示する (GNU の `close_stdout` と同じく、
+/// 原因は表示しない)。
+#[derive(Debug)]
+pub struct LineOut {
+    file: File,
+    /// 書き込みに失敗したか (EPIPE 以外)。
+    failed: bool,
+}
+
+impl LineOut {
+    /// `file` (通常は [`crate::stdout_file`]) に書き出す `LineOut` を作る。
+    pub fn new(file: File) -> Self {
+        LineOut {
+            file,
+            failed: false,
+        }
+    }
+
+    /// `data` を書く。EPIPE なら静かに終了する (`std::process::exit(0)`)。その他のエラーは
+    /// 覚えておく ([`LineOut::failed`])。
+    pub fn write(&mut self, data: &[u8]) {
+        if self.failed || data.is_empty() {
+            return;
+        }
+        if let Err(e) = self.file.write_all(data) {
+            if crate::is_broken_pipe(&e) {
+                std::process::exit(0);
+            }
+            self.failed = true;
+        }
+    }
+
+    /// 書き込みに失敗したか (EPIPE 以外)。
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,6 +382,34 @@ mod tests {
         let data = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert!(data == expected);
+    }
+
+    #[test]
+    fn line_out_writes_each_call() {
+        let path = std::env::temp_dir().join(format!("fsh-common-line-{}", std::process::id()));
+        let mut out = LineOut::new(File::create(&path).unwrap());
+        out.write(b"a 1\n");
+        out.write(b"");
+        out.write(b"b 2\n");
+        assert!(!out.failed());
+        drop(out);
+        assert_eq!(std::fs::read(&path).unwrap(), b"a 1\nb 2\n");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// EPIPE 以外の書き込みエラーは覚えておき、以降は書かない。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn line_out_remembers_error() {
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let mut out = LineOut::new(full);
+        out.write(b"x\n");
+        assert!(out.failed());
+        out.write(b"y\n");
+        assert!(out.failed());
     }
 
     /// 書き込みエラーは最初のものを返す。

@@ -109,6 +109,8 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `sum` | 16 ビットチェックサム (BSD・System V) とブロック数を出力する | [crates/sum](crates/sum/README.md) |
 | `od` | ファイルを 8 進数・16 進数・文字などの形式でダンプする | [crates/od](crates/od/README.md) |
 | `nl` | 行番号を付けて出力する | [crates/nl](crates/nl/README.md) |
+| `split` | ファイルを行数・バイト数・分割数で分割する | [crates/split](crates/split/README.md) |
+| `pr` | ファイルを印刷用にページ付け・段組みする | [crates/pr](crates/pr/README.md) |
 | `shuf` | 入力の行をランダムに並べ替えて出力する | [crates/shuf](crates/shuf/README.md) |
 
 ## ビルド・テスト
