@@ -970,15 +970,13 @@ impl<'a> Splitter<'a> {
                 }
             };
             let cap = if self.opts.filter.is_some() {
-                // glibc の FILE のバッファ (パイプの st_blksize)
+                // glibc の FILE のバッファ (パイプの st_blksize)。フィルタが終了したことに
+                // 気付く時点を GNU と揃える
                 4096
             } else {
-                (16 << 20) / nfiles.max(1)
-            };
-            let cap = if self.opts.filter.is_some() {
-                cap
-            } else {
-                cap.clamp(4096, 128 * 1024)
+                // 全ファイルのバッファの合計を 512 KiB 程度に抑える (大きすぎるとキャッシュから
+                // 溢れて遅くなる)
+                ((512 << 10) / nfiles.max(1)).clamp(4096, 64 << 10)
             };
             files[i_check].state = RrState::Open(Stream::new(out.target, cap, false));
             if !matches!(out.child, ChildState::None) {
@@ -1001,33 +999,96 @@ impl<'a> Splitter<'a> {
         self.wait_child(child, &file.name)
     }
 
+    /// `-n r/K/N` (GNU の `lines_rr` の K が 0 でない場合)。K 行目から N 行ごとに標準出力に書く。
+    ///
+    /// 書かない行は 1 行ずつ調べずに、必要な数の行末をまとめて探して読み飛ばす。
+    fn lines_rr_extract(&mut self, k: i64, n: i64) -> Result<(), Fatal> {
+        let eol = self.opts.eolchar;
+        let unbuffered = self.opts.unbuffered;
+        let mut line_no: i64 = 1;
+        loop {
+            let n_read = self.read_input(usize::MAX)?;
+            if n_read == 0 {
+                return Ok(());
+            }
+            let mut bp = 0usize;
+            while bp != n_read {
+                if line_no == k {
+                    // N が 1 なら全行を書くので、行に分けずにまとめて書く
+                    let bp_out = if n == 1 {
+                        n_read
+                    } else {
+                        match find_nth(&self.buf[bp..n_read], eol, 1).ok() {
+                            Some(p) => {
+                                line_no = if line_no == n { 1 } else { line_no + 1 };
+                                bp + p + 1
+                            }
+                            None => n_read,
+                        }
+                    };
+                    let r = if unbuffered {
+                        self.write_stdout_direct(bp..bp_out)
+                    } else {
+                        let Splitter { stdout, buf, .. } = self;
+                        stdout.write(&buf[bp..bp_out])
+                    };
+                    if let Err(e) = r {
+                        return Err(Self::write_error(&e));
+                    }
+                    bp = bp_out;
+                } else {
+                    // K 行目まで読み飛ばす
+                    let skip = if line_no < k {
+                        k - line_no
+                    } else {
+                        n - line_no + k
+                    };
+                    match find_nth(&self.buf[bp..n_read], eol, skip as u64) {
+                        Ok(p) => {
+                            bp += p + 1;
+                            line_no = k;
+                        }
+                        Err(count) => {
+                            line_no += count as i64;
+                            if line_no > n {
+                                line_no -= n;
+                            }
+                            bp = n_read;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// `-n r/N` / `-n r/K/N` (GNU の `lines_rr`)。
     pub fn lines_rr(&mut self, k: i64, n: i64) -> Result<(), Fatal> {
+        if k != 0 {
+            return self.lines_rr_extract(k, n);
+        }
         let eol = self.opts.eolchar;
         let unbuffered = self.opts.unbuffered;
         let mut wrapped = false;
         let mut wrote = false;
         let mut file_limit = false;
         let mut i_file = 0usize;
-        let mut line_no: i64 = 1;
-        let mut files: Vec<RrFile> = Vec::new();
 
-        if k == 0 {
-            let count = usize::try_from(n)
-                .ok()
-                .filter(|&c| c <= isize::MAX as usize / std::mem::size_of::<RrFile>())
-                .ok_or_else(|| Fatal::new("memory exhausted"))?;
-            files
-                .try_reserve_exact(count)
-                .map_err(|_| Fatal::new("memory exhausted"))?;
-            for _ in 0..count {
-                self.next_file_name()?;
-                files.push(RrFile {
-                    name: self.names.current().to_vec(),
-                    state: RrState::New,
-                    child: ChildState::None,
-                });
-            }
+        // 出力ファイル名をすべて先に作る
+        let count = usize::try_from(n)
+            .ok()
+            .filter(|&c| c <= isize::MAX as usize / std::mem::size_of::<RrFile>())
+            .ok_or_else(|| Fatal::new("memory exhausted"))?;
+        let mut files: Vec<RrFile> = Vec::new();
+        files
+            .try_reserve_exact(count)
+            .map_err(|_| Fatal::new("memory exhausted"))?;
+        for _ in 0..count {
+            self.next_file_name()?;
+            files.push(RrFile {
+                name: self.names.current().to_vec(),
+                state: RrState::New,
+                child: ChildState::None,
+            });
         }
 
         'read: loop {
@@ -1037,68 +1098,51 @@ impl<'a> Splitter<'a> {
             }
             let mut bp = 0usize;
             while bp != n_read {
-                let (bp_out, next) = match memchr::memchr(eol, &self.buf[bp..n_read]) {
+                let (bp_out, next) = match find_nth(&self.buf[bp..n_read], eol, 1).ok() {
                     Some(p) => (bp + p + 1, true),
                     None => (n_read, false),
                 };
 
-                if k != 0 {
-                    if line_no == k {
-                        let r = if unbuffered {
-                            self.write_stdout_direct(bp..bp_out)
-                        } else {
-                            let Splitter { stdout, buf, .. } = self;
-                            stdout.write(&buf[bp..bp_out])
-                        };
-                        if let Err(e) = r {
-                            return Err(Self::write_error(&e));
-                        }
-                    }
-                    if next {
-                        line_no = if line_no == n { 1 } else { line_no + 1 };
-                    }
+                file_limit |= self.ofile_open(&mut files, i_file)?;
+                let RrState::Open(stream) = &mut files[i_file].state else {
+                    unreachable!("file is open");
+                };
+                let data = &self.buf[bp..bp_out];
+                let r = if unbuffered {
+                    stream.target.write_all(data)
                 } else {
-                    file_limit |= self.ofile_open(&mut files, i_file)?;
-                    let RrState::Open(stream) = &mut files[i_file].state else {
-                        unreachable!("file is open");
-                    };
-                    let data = &self.buf[bp..bp_out];
-                    let r = if unbuffered {
-                        stream.target.write_all(data)
+                    stream.write(data)
+                };
+                if let Err(e) = r {
+                    if self.ignorable(&e) {
+                        self.epipe_seen = true;
                     } else {
-                        stream.write(data)
-                    };
-                    if let Err(e) = r {
-                        if self.ignorable(&e) {
-                            self.epipe_seen = true;
-                        } else {
+                        return Err(self.name_error(&files[i_file].name, &e));
+                    }
+                }
+                // GNU は errno を見る (一度 EPIPE を無視すると、その後も errno に残る)
+                if !(self.opts.filter.is_some() && self.epipe_seen) {
+                    wrote = true;
+                }
+
+                if file_limit {
+                    let state = std::mem::replace(&mut files[i_file].state, RrState::Append);
+                    if let RrState::Open(mut stream) = state {
+                        if let Err(e) = stream.flush() {
                             return Err(self.name_error(&files[i_file].name, &e));
                         }
                     }
-                    // GNU は errno を見る (一度 EPIPE を無視すると、その後も errno に残る)
-                    if !(self.opts.filter.is_some() && self.epipe_seen) {
-                        wrote = true;
-                    }
-
-                    if file_limit {
-                        let state = std::mem::replace(&mut files[i_file].state, RrState::Append);
-                        if let RrState::Open(mut stream) = state {
-                            if let Err(e) = stream.flush() {
-                                return Err(self.name_error(&files[i_file].name, &e));
-                            }
+                }
+                if next {
+                    i_file += 1;
+                    if i_file as i64 == n {
+                        wrapped = true;
+                        // どのフィルタも入力を受け付けなければ読むのをやめる
+                        if !wrote {
+                            break 'read;
                         }
-                    }
-                    if next {
-                        i_file += 1;
-                        if i_file as i64 == n {
-                            wrapped = true;
-                            // どのフィルタも入力を受け付けなければ読むのをやめる
-                            if !wrote {
-                                break 'read;
-                            }
-                            wrote = false;
-                            i_file = 0;
-                        }
+                        wrote = false;
+                        i_file = 0;
                     }
                 }
                 bp = bp_out;
@@ -1106,19 +1150,16 @@ impl<'a> Splitter<'a> {
         }
 
         // 全ファイルを作成し (既存のファイルを切り詰め、FIFO の読み手に知らせる)、閉じる
-        if k == 0 {
-            let ceiling = if wrapped { files.len() } else { i_file };
-            for i in 0..files.len() {
-                if i >= ceiling && !self.opts.elide_empty_files {
-                    file_limit |= self.ofile_open(&mut files, i)?;
-                }
-                if matches!(files[i].state, RrState::Open(_)) {
-                    self.rr_closeout(&mut files[i])?;
-                }
-                files[i].state = RrState::Append;
+        let ceiling = if wrapped { files.len() } else { i_file };
+        for i in 0..files.len() {
+            if i >= ceiling && !self.opts.elide_empty_files {
+                self.ofile_open(&mut files, i)?;
             }
+            if matches!(files[i].state, RrState::Open(_)) {
+                self.rr_closeout(&mut files[i])?;
+            }
+            files[i].state = RrState::Append;
         }
-        let _ = file_limit;
         Ok(())
     }
 }
@@ -1223,39 +1264,129 @@ fn last_component(name: &[u8]) -> &[u8] {
 }
 
 /// `hay` の中で `needle` の `k` 個目 (k ≥ 1) の位置を返す。無ければ個数を `Err` で返す。
+///
+/// 64 バイトごとに一致する位置のビットマスクを作り (自動ベクトル化される)、
+/// `popcount` で読み飛ばしてから目的のビットを探す。行ごとに `memchr` を呼ぶより速い。
+/// 大きな `k` は 4 KiB ごとに SIMD で数えて、目的の位置を含むブロックだけを調べる。
 fn find_nth(hay: &[u8], needle: u8, k: u64) -> Result<usize, u64> {
     debug_assert!(k >= 1);
-    if k <= 16 {
-        let mut count = 0u64;
-        for pos in memchr::memchr_iter(needle, hay) {
-            count += 1;
-            if count == k {
-                return Ok(pos);
-            }
-        }
-        return Err(count);
-    }
-    // 大きな k はブロックごとに SIMD で数え、目的の位置を含むブロックだけを走査する
     const BLOCK: usize = 4096;
     let mut remaining = k;
     let mut total = 0u64;
     let mut off = 0usize;
     while off < hay.len() {
         let end = (off + BLOCK).min(hay.len());
-        let block = &hay[off..end];
-        let c = fsh_common::bytes::count_byte(block, needle);
-        if c < remaining {
-            remaining -= c;
-            total += c;
-            off = end;
-            continue;
+        if remaining > 64 {
+            let c = fsh_common::bytes::count_byte(&hay[off..end], needle);
+            if c < remaining {
+                remaining -= c;
+                total += c;
+                off = end;
+                continue;
+            }
         }
-        let pos = memchr::memchr_iter(needle, block)
-            .nth((remaining - 1) as usize)
-            .expect("count is consistent");
-        return Ok(off + pos);
+        // このブロックの中を 64 バイトずつ調べる
+        let mut pos = off;
+        while pos < end {
+            let chunk_end = (pos + 64).min(end);
+            let mask = eq_mask(&hay[pos..chunk_end], needle);
+            let c = u64::from(mask.count_ones());
+            if c < remaining {
+                remaining -= c;
+                total += c;
+                pos = chunk_end;
+                continue;
+            }
+            let mut m = mask;
+            for _ in 1..remaining {
+                m &= m - 1;
+            }
+            return Ok(pos + m.trailing_zeros() as usize);
+        }
+        off = end;
     }
     Err(total)
+}
+
+/// `chunk` (64 バイト以下) のうち `needle` に一致するバイトのビットマスク。
+#[inline]
+fn eq_mask(chunk: &[u8], needle: u8) -> u64 {
+    match <&[u8; 64]>::try_from(chunk) {
+        Ok(full) => eq_mask64(full, needle),
+        Err(_) => {
+            let mut m = 0u64;
+            for (i, &c) in chunk.iter().enumerate() {
+                m |= u64::from(c == needle) << i;
+            }
+            m
+        }
+    }
+}
+
+/// 64 バイトの `needle` に一致するバイトのビットマスク (x86 では SSE2 の
+/// `pcmpeqb` + `pmovmskb`)。
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "x86", target_feature = "sse2")
+))]
+#[inline]
+fn eq_mask64(chunk: &[u8; 64], needle: u8) -> u64 {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::{
+        __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_set1_epi8,
+    };
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::{
+        __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_set1_epi8,
+    };
+    let mut m = 0u64;
+    // SAFETY: SSE2 はこのターゲットで常に使える (x86_64 の基本命令、x86 は cfg で確認)。
+    // 読み込みは `chunk` (64 バイト) の範囲内の 16 バイトずつで、境界の揃っていない
+    // 読み込み (`loadu`) を使う。
+    unsafe {
+        let n = _mm_set1_epi8(needle as i8);
+        for i in 0..4 {
+            let v = _mm_loadu_si128(chunk.as_ptr().add(i * 16).cast::<__m128i>());
+            let bits = _mm_movemask_epi8(_mm_cmpeq_epi8(v, n)) as u32 as u64;
+            m |= bits << (i * 16);
+        }
+    }
+    m
+}
+
+/// 64 バイトの `needle` に一致するバイトのビットマスク (x86 以外)。
+#[cfg(not(any(
+    target_arch = "x86_64",
+    all(target_arch = "x86", target_feature = "sse2")
+)))]
+#[inline]
+fn eq_mask64(chunk: &[u8; 64], needle: u8) -> u64 {
+    eq_mask64_swar(chunk, needle)
+}
+
+/// 64 バイトの `needle` に一致するバイトのビットマスク (8 バイトずつの SWAR)。
+#[cfg_attr(
+    any(
+        target_arch = "x86_64",
+        all(target_arch = "x86", target_feature = "sse2")
+    ),
+    allow(dead_code, reason = "x86 では SSE2 版を使い、テストでだけ比較に使う")
+)]
+#[inline]
+fn eq_mask64_swar(chunk: &[u8; 64], needle: u8) -> u64 {
+    const LO7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    let pattern = u64::from(needle) * 0x0101_0101_0101_0101;
+    let mut m = 0u64;
+    for (i, word) in chunk.chunks_exact(8).enumerate() {
+        let w = u64::from_le_bytes(word.try_into().expect("8 bytes"));
+        let x = w ^ pattern;
+        // 0 のバイトだけ最上位ビットが立つ (桁上がりの影響を受けない形)
+        let zero = !(((x & LO7) + LO7) | x | LO7);
+        // 各バイトの最上位ビットを下位 8 ビットに集める
+        let bits = ((zero >> 7).wrapping_mul(0x0102_0408_1020_4080)) >> 56;
+        m |= bits << (i * 8);
+    }
+    m
 }
 
 #[cfg(test)]
@@ -1274,6 +1405,28 @@ mod tests {
         assert_eq!(find_nth(&big, b'\n', 1000), Ok(6999));
         assert_eq!(find_nth(&big, b'\n', 100_000), Err(14285));
         assert_eq!(find_nth(b"", b'\n', 100), Err(0));
+    }
+
+    #[test]
+    fn eq_masks_agree() {
+        let mut chunk = [0u8; 64];
+        let mut seed = 12345u32;
+        for round in 0..2000 {
+            for c in chunk.iter_mut() {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                // 一致・0x00・0x80・0xff 等の境界の値が多く出るようにする
+                *c = [b'\n', 0, 0x80, 0xff, 0x0b, 0x09, (seed >> 16) as u8]
+                    [(seed >> 8) as usize % 7];
+            }
+            let needle = [b'\n', 0, 0xff, 0x80][round % 4];
+            let naive = chunk
+                .iter()
+                .enumerate()
+                .fold(0u64, |m, (i, &c)| m | (u64::from(c == needle) << i));
+            assert_eq!(eq_mask64(&chunk, needle), naive);
+            assert_eq!(eq_mask64_swar(&chunk, needle), naive);
+            assert_eq!(eq_mask(&chunk[..37], needle), naive & ((1 << 37) - 1));
+        }
     }
 
     #[test]
