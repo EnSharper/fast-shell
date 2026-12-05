@@ -8,7 +8,8 @@ use std::io::{self, BufWriter, Read, Write};
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::{io_error_message, is_broken_pipe, IN_BUF_SIZE, OUT_BUF_SIZE};
 
-use crate::{kcopy, sys, PROG};
+use crate::{sys, PROG};
+use fsh_common::fastcopy;
 
 /// 処理を打ち切るエラー。
 #[derive(Debug)]
@@ -142,15 +143,15 @@ impl Out {
         // ヘッダが要る場合と 1 回だけ読む場合 (ブロッキングの追従) はカーネル内コピーを使わない
         if header.is_none() && limit != Limit::OneBuffer {
             self.flush()?;
-            let (copied, outcome) = kcopy::copy(input, self.w.get_ref(), remaining);
+            let (outcome, copied) = fastcopy::copy_limited(input, self.w.get_ref(), remaining);
             total += copied;
             if remaining != u64::MAX {
                 remaining -= copied;
             }
             match outcome {
-                kcopy::Outcome::Done => return Ok(total),
-                kcopy::Outcome::BrokenPipe => return Err(Fatal::BrokenPipe),
-                kcopy::Outcome::Fallback => {}
+                fastcopy::Outcome::Done => return Ok(total),
+                fastcopy::Outcome::BrokenPipe => return Err(Fatal::BrokenPipe),
+                fastcopy::Outcome::Fallback => {}
             }
         }
         if self.buf.is_empty() {

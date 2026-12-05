@@ -4,7 +4,6 @@ mod args;
 mod follow;
 #[cfg(target_os = "linux")]
 mod inotify;
-mod kcopy;
 mod output;
 mod sys;
 mod tail;
