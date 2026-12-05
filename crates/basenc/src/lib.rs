@@ -295,10 +295,8 @@ fn finish_wrap(wrapper: &mut encode::Wrapper, out: &mut Out) -> Result<(), Stop>
 
 /// 復号 (GNU の `do_decode`)。
 fn do_decode(opts: &Options, input: &mut Input, out: &mut Out) -> Result<(), Stop> {
-    let mut decoder = decode::decoder(opts.encoding);
-    let keep = opts
-        .ignore_garbage
-        .then(|| decode::keep_table(opts.encoding));
+    // -i で取り除くバイトは復号器が読み飛ばす
+    let mut decoder = decode::decoder(opts.encoding, opts.ignore_garbage);
     // base64url では '+' か '/' を含むブロックを (復号せずに) 拒否する
     let reject_std_chars = opts.encoding == Encoding::Base64Url && !opts.ignore_garbage;
     let mut buf = vec![0u8; DEC_CHUNK];
@@ -310,11 +308,7 @@ fn do_decode(opts: &Options, input: &mut Input, out: &mut Out) -> Result<(), Sto
             // GNU は読み込みエラーのブロックを復号せずに終了する
             return Err(read_error(&e));
         }
-        let mut len = n;
-        if let Some(keep) = &keep {
-            len = filter(&mut buf[..n], keep);
-        }
-        let data = &buf[..len];
+        let data = &buf[..n];
         let blocks = if reject_std_chars {
             data.chunks(URL_BLOCK).collect::<Vec<_>>()
         } else {
@@ -342,17 +336,6 @@ fn do_decode(opts: &Options, input: &mut Input, out: &mut Out) -> Result<(), Sto
     Ok(())
 }
 
-/// `-i`: 残すバイトだけを前に詰め、残した長さを返す。
-fn filter(data: &mut [u8], keep: &[bool; 256]) -> usize {
-    let mut n = 0;
-    for i in 0..data.len() {
-        let c = data[i];
-        data[n] = c;
-        n += usize::from(keep[usize::from(c)]);
-    }
-    n
-}
-
 fn write_stdout(prog: &str, data: &[u8]) -> ExitCode {
     let mut out = io::stdout().lock();
     match out.write_all(data).and_then(|()| out.flush()) {
@@ -374,14 +357,6 @@ fn write_failure(prog: &str, e: &io::Error) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn filter_compacts() {
-        let keep = decode::keep_table(Encoding::Base64);
-        let mut data = *b"Zm 9v\n!Y=";
-        let n = filter(&mut data, &keep);
-        assert_eq!(&data[..n], b"Zm9vY=");
-    }
 
     #[test]
     fn chunk_sizes() {

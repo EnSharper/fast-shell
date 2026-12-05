@@ -153,6 +153,8 @@ fn decode_errors() {
     assert_eq!(ok(&["--base64url", "-di"], b"+/aGk="), b"hi");
     // base32hex は W-Z を base32 の値として受け付ける (-i では除く)
     assert_eq!(ok(&["--base32hex", "-d"], b"MZXW6==="), b"\xb6\x6f\x63");
+    let (out, _) = fail(&["--base32hex", "-di"], b"WXYZ2345");
+    assert!(out.is_empty());
 }
 
 #[test]

@@ -27,24 +27,45 @@ pub trait Decoder {
 }
 
 /// `encoding` の復号器を作る。
-pub fn decoder(encoding: Encoding) -> Box<dyn Decoder> {
+///
+/// 復号器は改行を読み飛ばす。`ignore_garbage` (`-i`) なら、GNU が復号の前に取り除く
+/// バイト ([`keep_table`] で残さないバイト) もすべて読み飛ばす。
+pub fn decoder(encoding: Encoding, ignore_garbage: bool) -> Box<dyn Decoder> {
+    let mut skip = [false; 256];
+    if ignore_garbage {
+        for (s, k) in skip.iter_mut().zip(keep_table(encoding)) {
+            *s = !k;
+        }
+    } else {
+        skip[usize::from(b'\n')] = true;
+    }
     match encoding {
-        Encoding::Base64 => Box::new(Base64::new(&B64_STD_TABLES)),
-        Encoding::Base64Url => Box::new(Base64::new(&B64_URL_TABLES)),
-        Encoding::Base32 => Box::new(Base32::new(&B32_STD_TABLES)),
-        Encoding::Base32Hex => Box::new(Base32::new(&B32_HEX_TABLES)),
-        Encoding::Base16 => Box::new(Base16 { nibble: None }),
+        Encoding::Base64 => Box::new(Base64::new(&B64_STD_TABLES, skip)),
+        Encoding::Base64Url => Box::new(Base64::new(&B64_URL_TABLES, skip)),
+        Encoding::Base32 => Box::new(Base32::new(&B32_STD_TABLES, skip)),
+        // -i では W-Z をゴミとして読み飛ばす
+        Encoding::Base32Hex if ignore_garbage => {
+            Box::new(Base32::new(&B32_HEX_STRICT_TABLES, skip))
+        }
+        Encoding::Base32Hex => Box::new(Base32::new(&B32_HEX_TABLES, skip)),
+        Encoding::Base16 => Box::new(Base16 { nibble: None, skip }),
         Encoding::Base2Msbf => Box::new(Base2 {
             msb_first: true,
             bits: 0,
             octet: 0,
+            skip,
         }),
         Encoding::Base2Lsbf => Box::new(Base2 {
             msb_first: false,
             bits: 0,
             octet: 0,
+            skip,
         }),
-        Encoding::Z85 => Box::new(Z85Dec { buf: [0; 5], n: 0 }),
+        Encoding::Z85 => Box::new(Z85Dec {
+            buf: [0; 5],
+            n: 0,
+            skip,
+        }),
     }
 }
 
@@ -145,17 +166,21 @@ static B32_HEX_TABLES: Tables = tables(
     &[(b'W', 22), (b'X', 23), (b'Y', 24), (b'Z', 25)],
     5,
 );
+static B32_HEX_STRICT_TABLES: Tables = tables(b"0123456789ABCDEFGHIJKLMNOPQRSTUV", &[], 5);
 
 /// base64 / base64url。
 struct Base64 {
+    /// 読み飛ばすバイト。
+    skip: [bool; 256],
     t: &'static Tables,
     buf: [u8; 4],
     n: usize,
 }
 
 impl Base64 {
-    fn new(t: &'static Tables) -> Self {
+    fn new(t: &'static Tables, skip: [bool; 256]) -> Self {
         Base64 {
+            skip,
             t,
             buf: [0; 4],
             n: 0,
@@ -242,7 +267,7 @@ impl Decoder for Base64 {
                 return (o, true);
             };
             i += 1;
-            if c == b'\n' {
+            if self.skip[usize::from(c)] {
                 continue;
             }
             self.buf[self.n] = c;
@@ -270,14 +295,17 @@ impl Decoder for Base64 {
 
 /// base32 / base32hex。
 struct Base32 {
+    /// 読み飛ばすバイト。
+    skip: [bool; 256],
     t: &'static Tables,
     buf: [u8; 8],
     n: usize,
 }
 
 impl Base32 {
-    fn new(t: &'static Tables) -> Self {
+    fn new(t: &'static Tables, skip: [bool; 256]) -> Self {
         Base32 {
+            skip,
             t,
             buf: [0; 8],
             n: 0,
@@ -360,7 +388,7 @@ impl Decoder for Base32 {
                 return (o, true);
             };
             i += 1;
-            if c == b'\n' {
+            if self.skip[usize::from(c)] {
                 continue;
             }
             self.buf[self.n] = c;
@@ -397,6 +425,8 @@ static HEX: [u8; 256] = hex_table();
 
 /// base16。
 struct Base16 {
+    /// 読み飛ばすバイト。
+    skip: [bool; 256],
     nibble: Option<u8>,
 }
 
@@ -421,7 +451,7 @@ impl Decoder for Base16 {
                 return (o, true);
             };
             i += 1;
-            if c == b'\n' {
+            if self.skip[usize::from(c)] {
                 continue;
             }
             let v = HEX[usize::from(c)];
@@ -445,6 +475,8 @@ impl Decoder for Base16 {
 
 /// base2msbf / base2lsbf。
 struct Base2 {
+    /// 読み飛ばすバイト。
+    skip: [bool; 256],
     msb_first: bool,
     /// 現在のバイトに読んだビット数。
     bits: u32,
@@ -481,7 +513,7 @@ impl Decoder for Base2 {
                 return (o, true);
             };
             i += 1;
-            if c == b'\n' {
+            if self.skip[usize::from(c)] {
                 continue;
             }
             if c != b'0' && c != b'1' {
@@ -524,6 +556,8 @@ static Z85_VALUES: [u8; 256] = z85_table();
 
 /// Z85。
 struct Z85Dec {
+    /// 読み飛ばすバイト。
+    skip: [bool; 256],
     buf: [u8; 5],
     n: usize,
 }
@@ -564,7 +598,7 @@ impl Decoder for Z85Dec {
                 return (o, true);
             };
             i += 1;
-            if c == b'\n' {
+            if self.skip[usize::from(c)] {
                 continue;
             }
             let d = Z85_VALUES[usize::from(c)];
@@ -597,7 +631,7 @@ mod tests {
 
     /// `input` を `chunk` バイトずつ渡して復号する。
     fn dec_chunks(e: Encoding, input: &[u8], chunk: usize) -> (Vec<u8>, bool) {
-        let mut d = decoder(e);
+        let mut d = decoder(e, false);
         let mut result = Vec::new();
         for piece in input.chunks(chunk.max(1)) {
             let mut out = vec![0; piece.len() + SLACK];
@@ -705,6 +739,18 @@ mod tests {
             crate::encode::encode(e, &all, &mut enc);
             assert_eq!(dec(e, &enc), (all.clone(), true), "{e:?}");
         }
+    }
+
+    #[test]
+    fn ignore_garbage() {
+        let mut d = decoder(Encoding::Base64, true);
+        let mut out = [0u8; 64];
+        let (n, ok) = d.decode(b"Zm9v!\r\nYm Fy=", &mut out);
+        assert!(ok);
+        assert_eq!(&out[..n], b"foobar");
+        // '=' は取り除かない
+        let (_, ok) = d.decode(b"!=", &mut out);
+        assert!(!ok || !d.finish(&mut out).1);
     }
 
     #[test]
