@@ -1,0 +1,9 @@
+# テキストファイルの改行コードはリポジトリ内で LF に統一する
+# (text=auto はコミット時に CRLF を LF へ変換する)
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# テストデータは CRLF 等を含む入力をそのまま保持するため変換しない
+**/fixtures/** -text

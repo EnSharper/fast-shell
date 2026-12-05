@@ -9,14 +9,67 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
+  lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # このリポジトリは SHA-256 オブジェクト形式のため actions/checkout は使えない
+      - name: Checkout (SHA-256)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic ${AUTH}" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --oneline
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+
+  test:
+    name: test (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # --- Tier 1: 動作保証 ---
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest, tier: 1 }
+          - { target: i686-unknown-linux-gnu, os: ubuntu-latest, tier: 1 }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, tier: 1 }
+          - { target: i686-pc-windows-msvc, os: windows-latest, tier: 1 }
+          - { target: aarch64-apple-darwin, os: macos-latest, tier: 1 }
+          # --- Tier 2: ビルド・テストは行うが動作保証なし ---
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, tier: 2 }
+          - { target: aarch64-pc-windows-msvc, os: windows-11-arm, tier: 2 }
+    steps:
+      # このリポジトリは SHA-256 オブジェクト形式のため actions/checkout は使えない
+      - name: Checkout (SHA-256)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic ${AUTH}" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --oneline
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install 32-bit toolchain (i686 Linux)
+        if: matrix.target == 'i686-unknown-linux-gnu'
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+      - run: cargo build --workspace --target ${{ matrix.target }}
+      # Tier 2 (ARM: 動作保証なし) はビルド失敗のみ CI を落とし、テスト失敗は許容する
+      - run: cargo test --workspace --target ${{ matrix.target }}
+        continue-on-error: ${{ matrix.tier == 2 }}
