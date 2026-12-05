@@ -14,7 +14,7 @@
 //! - 文字列はコピーせず、入力のバッファの範囲として持つ。
 
 /// トークンの区切り (GNU の `DELIM`)。
-const DELIM: [u8; 3] = [b' ', b'\t', b'\n'];
+const DELIM: [u8; 3] = *b" \t\n";
 
 /// 番号が無いことを表す値。
 const NONE: u32 = u32::MAX;
