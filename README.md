@@ -117,6 +117,7 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `shuf` | 入力の行をランダムに並べ替えて出力する | [crates/shuf](crates/shuf/README.md) |
 | `printf` | 書式に従って引数を書式化して出力する | [crates/printf](crates/printf/README.md) |
 | `tsort` | 半順序からトポロジカルソートした全順序を出力する | [crates/tsort](crates/tsort/README.md) |
+| `numfmt` | 数値を人間が読みやすい単位付きの形式 (1.0K・2.0Mi 等) に変換する、またはその逆を行う | [crates/numfmt](crates/numfmt/README.md) |
 | `csplit` | ファイルを文脈 (行番号・正規表現) で複数のファイルに分割する | [crates/csplit](crates/csplit/README.md) |
 
 ## ビルド・テスト
