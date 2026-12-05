@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
 
-use crate::tabstops::{Builder, TabStops};
+use fsh_common::tabstops::{Builder, TabStops};
 
 /// 解析済みのオプション。
 #[derive(Debug, PartialEq, Eq)]

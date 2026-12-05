@@ -1,22 +1,24 @@
-//! 標準出力。
+//! 標準出力のバッファ ([`Out`])。
 //!
-//! `fsh_common::OUT_BUF_SIZE` のバッファに溜めて書き出す。`BufWriter` と同じ役割だが、
-//! 短いデータは長さによらず 32 バイト単位でコピーし (余分にコピーした部分は次の書き込みで
-//! 上書きする)、`memcpy` の呼び出しを避ける。エラーメッセージを表示する前には溜めた出力を
-//! 書き出す (GNU の `error()` が `stdout` を `fflush` するのと同じ順序にする)。
-//!
-//! expand と unexpand で同じ内容のファイルを置いている (共通化の候補)。
+//! [`OUT_BUF_SIZE`] のバッファに溜めて書き出す。`BufWriter` と同じ役割だが、
+//! 1 バイトの追加 ([`Out::push`]) やバッファより大きいデータの直接の書き込みを分岐の少ない
+//! 形で行う。短いデータ ([`Out::write_range`]・[`Out::spaces`]) は長さによらず 32 バイト単位で
+//! コピーし (余分にコピーした部分は次の書き込みで上書きする)、`memcpy` の呼び出しを避ける。
+//! エラーメッセージを表示する前には溜めた出力を書き出す ([`Out::report_error`]。GNU の
+//! `error()` が `stdout` を `fflush` するのと同じ順序にする)。
 
 use std::fs::File;
 use std::io::{self, Write};
 
-use fsh_common::OUT_BUF_SIZE;
+use crate::OUT_BUF_SIZE;
 
 /// 短いデータとみなす長さ (この単位でコピーする)。
 const SMALL: usize = 32;
 
 /// 標準出力。
 pub struct Out {
+    /// エラーメッセージに付けるプログラム名。
+    prog: &'static str,
     file: File,
     /// 出力のバッファ。`OUT_BUF_SIZE` の後ろに、余分にコピーする分の余白を持つ。
     buf: Box<[u8]>,
@@ -27,8 +29,11 @@ pub struct Out {
 }
 
 impl Out {
-    pub fn new(file: File) -> Self {
+    /// `file` (通常は [`crate::stdout_file`]) に書き出す `Out` を作る。`prog` は
+    /// [`Out::report_error`] でエラーメッセージに付けるプログラム名。
+    pub fn new(prog: &'static str, file: File) -> Self {
         Out {
+            prog,
             file,
             buf: vec![0; OUT_BUF_SIZE + SMALL].into_boxed_slice(),
             len: 0,
@@ -50,6 +55,10 @@ impl Out {
 
     /// `src[start..end]` を書く。短ければ `src` の `end` より後ろも 32 バイト単位で
     /// コピーする (書いたことにはならない)。
+    ///
+    /// # Panics
+    ///
+    /// `start > end` か `end > src.len()` の場合。
     #[inline(always)]
     pub fn write_range(&mut self, src: &[u8], start: usize, end: usize) -> io::Result<()> {
         let n = end - start;
@@ -74,10 +83,6 @@ impl Out {
     }
 
     /// 1 バイトを書く。
-    #[allow(
-        dead_code,
-        reason = "unexpand だけが使う (expand と同じ内容のファイルを置いているため expect は使えない)"
-    )]
     #[inline(always)]
     pub fn push(&mut self, b: u8) -> io::Result<()> {
         if self.len >= OUT_BUF_SIZE {
@@ -89,12 +94,9 @@ impl Out {
     }
 
     /// `data` の先頭の `n` (2 以下) バイトを書く。
-    #[allow(
-        dead_code,
-        reason = "unexpand だけが使う (expand と同じ内容のファイルを置いているため expect は使えない)"
-    )]
     #[inline(always)]
     pub fn push2(&mut self, data: [u8; 2], n: usize) -> io::Result<()> {
+        debug_assert!(n <= 2);
         if self.len + 2 > OUT_BUF_SIZE {
             self.flush()?;
         }
@@ -139,13 +141,14 @@ impl Out {
         r
     }
 
-    /// 溜めている出力を書き出してから、エラーメッセージを `PROG: MSG` の形で表示する。
-    /// 書き出しのエラーは次の書き込み (か終了時の [`Out::flush`]) で返す。
-    pub fn report_error(&mut self, msg: &str) {
+    /// 溜めている出力を書き出してから、エラーメッセージを `prog: msg` の形で表示する
+    /// ([`crate::report_error`])。書き出しのエラーは次の書き込み (か終了時の [`Out::flush`])
+    /// で返す。
+    pub fn report_error(&mut self, msg: impl std::fmt::Display) {
         if let Err(e) = self.flush() {
             self.deferred = Some(e);
         }
-        fsh_common::report_error(crate::PROG, msg);
+        crate::report_error(self.prog, msg);
     }
 }
 
@@ -156,7 +159,7 @@ mod tests {
     /// `f` で書いた出力をファイルから読み戻す。
     fn written(name: &str, f: impl FnOnce(&mut Out)) -> Vec<u8> {
         let path = std::env::temp_dir().join(format!("{name}-out-{}", std::process::id()));
-        let mut out = Out::new(File::create(&path).unwrap());
+        let mut out = Out::new("fsh-common", File::create(&path).unwrap());
         f(&mut out);
         out.flush().unwrap();
         drop(out);
@@ -169,7 +172,7 @@ mod tests {
     fn small_and_large_writes() {
         let src: Vec<u8> = (0..100u8).collect();
         let mut expected = Vec::new();
-        let data = written(crate::PROG, |out| {
+        let data = written("fsh-common", |out| {
             for i in 0..5000usize {
                 let (s, e) = (i % 70, i % 70 + i % 31);
                 out.write_range(&src, s, e).unwrap();

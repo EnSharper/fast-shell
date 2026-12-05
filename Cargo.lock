@@ -18,6 +18,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "comm"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+]
+
+[[package]]
 name = "cut"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -33,7 +40,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "echo"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
 name = "expand"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+]
+
+[[package]]
+name = "fmt"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
@@ -101,6 +123,22 @@ name = "paste"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+]
+
+[[package]]
+name = "printenv"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
+name = "pwd"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
 ]
 
 [[package]]
