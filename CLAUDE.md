@@ -33,7 +33,8 @@ Linux の標準シェルコマンドを Rust で高速に再実装するプロ�
 ## コーディング規約
 
 - 各コマンドは `crates/<command>/` に独立したクレートとして追加し、共通処理は `crates/fsh-common` に置く。
-- 新しいクレートの Cargo.toml には `license.workspace = true` と `authors.workspace = true` を指定する (ライセンスは MIT、作者は DaikiKobayashi)。
+- 新しいクレートの Cargo.toml には `license.workspace = true`、`authors.workspace = true`、`publish.workspace = true` を指定する (ライセンスは MIT、作者は DaikiKobayashi。crates.io へは公開しない)。
+- crates.io に公開する場合は、配布物に著作権表示が含まれるよう各クレートのディレクトリに `LICENSE` を同梱してから `publish` を有効にする。
 - Unix 専用 API (`std::os::unix`, `libc` 等) を使う場合は `#[cfg(unix)]` / `#[cfg(windows)]` で分岐し、全ターゲットでビルドが通るようにする。
 - 32bit ターゲットがあるため、ファイルサイズやオフセットは `usize` ではなく `u64` で扱う。
 - 出力は `fsh_common::OUT_BUF_SIZE` の `BufWriter` 経由で行い、EPIPE は静かに終了する。
