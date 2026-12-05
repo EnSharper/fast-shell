@@ -7,15 +7,24 @@
 #
 # bash (と、入っていれば zsh・fish) で、有効化で bin/ が PATH の先頭に来て
 # `cat --version` が fast-shell になること、二重に有効化しても PATH が重複しないこと、
-# 無効化で PATH・プロンプトが元に戻ることを確認する。リリース用ワークフローから使う。
+# 子シェルで別のフォルダを有効にすると入れ替わること、無効化で PATH・プロンプトが
+# 元に戻ることを確認する。リリース用ワークフローから使う。
+# 空白・記号を含むパスでも動くことを確かめるため、フォルダのパスはスクリプトに埋め込まず
+# 環境変数 (FSH_ROOT 等) で渡す。
 set -euo pipefail
 
 if [ $# -ne 1 ]; then
     echo "usage: $0 <extracted-dir>" >&2
     exit 2
 fi
-root=$(cd -P -- "$1" && pwd -P)
+root=$(CDPATH='' cd -P -- "$1" && pwd -P)
 export FSH_ROOT=$root
+# 子シェルで別のフォルダ (別のバージョン) を有効にする確認用の複製 (名前に空白・記号を含める)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export FSH_OTHER="$tmp/other ver & \$(x) 'q'"
+cp -R "$root" "$FSH_OTHER"
+FSH_OTHER=$(CDPATH='' cd -P -- "$FSH_OTHER" && pwd -P)
 
 fail=0
 run() {
@@ -49,8 +58,11 @@ cat --version | head -n 1 | grep -q "(fast-shell)" || die "cat --version: $(cat 
 . "$FSH_ROOT/activate"
 [ "$PATH" = "$FSH_ROOT/bin:$before_path" ] || die "PATH after second activate=$PATH"
 [ "$PS1" = "(fast-shell) orig> " ] || die "PS1 after second activate=$PS1"
-# 子シェルでも有効 (PATH が引き継がれる)。子で有効化し直しても重複しない
-__SHELL__ -c ". \"\$FSH_ROOT/activate\"; [ \"\$PATH\" = \"$FSH_ROOT/bin:$before_path\" ]" || die "child shell"
+# 子シェルでも有効 (PATH が引き継がれる)。子で有効化し直しても重複せず、
+# 別のフォルダで有効にすると元のフォルダの bin は取り除かれる (値は環境変数で渡す)
+export FSH_BEFORE_PATH="$before_path"
+__SHELL__ -c ". \"\$FSH_ROOT/activate\" && [ \"\$PATH\" = \"\$FSH_ROOT/bin:\$FSH_BEFORE_PATH\" ]" || die "child shell"
+__SHELL__ -c ". \"\$FSH_OTHER/activate\" && [ \"\$PATH\" = \"\$FSH_OTHER/bin:\$FSH_BEFORE_PATH\" ] && [ \"\$FAST_SHELL_HOME\" = \"\$FSH_OTHER\" ]" || die "child shell (other version)"
 # venv の activate と同じ呼び方では無効にならない
 deactivate nondestructive
 [ "$PATH" = "$FSH_ROOT/bin:$before_path" ] || die "deactivate nondestructive changed PATH"
@@ -105,7 +117,9 @@ test (string join : $PATH) = (string join : $FSH_ROOT/bin $before_path); or die 
 source $FSH_ROOT/activate.fish
 test (string join : $PATH) = (string join : $FSH_ROOT/bin $before_path); or die "PATH after second activate=$PATH"
 test (fish_prompt) = "(fast-shell) orig> "; or die "prompt after second activate: "(fish_prompt)
-fish -c "source \$FSH_ROOT/activate.fish; test \"\$PATH[1]\" = \$FSH_ROOT/bin; and not contains \$FSH_ROOT/bin \$PATH[2..-1]"; or die "child shell"
+set -gx FSH_BEFORE_PATH $before_path
+fish -c "source \$FSH_ROOT/activate.fish; and test (string join : \$PATH) = (string join : \$FSH_ROOT/bin \$FSH_BEFORE_PATH)"; or die "child shell"
+fish -c "source \$FSH_OTHER/activate.fish; and test (string join : \$PATH) = (string join : \$FSH_OTHER/bin \$FSH_BEFORE_PATH); and test \$FAST_SHELL_HOME = \$FSH_OTHER"; or die "child shell (other version)"
 deactivate nondestructive
 test (string join : $PATH) = (string join : $FSH_ROOT/bin $before_path); or die "deactivate nondestructive changed PATH"
 deactivate
