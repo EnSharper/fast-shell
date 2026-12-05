@@ -83,6 +83,7 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `head` | ファイルの先頭部分を出力する | [crates/head](crates/head/README.md) |
 | `wc` | 行数・単語数・文字数・バイト数を数える | [crates/wc](crates/wc/README.md) |
 | `tail` | ファイルの末尾を出力する (追従にも対応) | [crates/tail](crates/tail/README.md) |
+| `uniq` | 隣り合う重複行を取り除く | [crates/uniq](crates/uniq/README.md) |
 | `tr` | 標準入力の文字を変換・削除・圧縮する | [crates/tr](crates/tr/README.md) |
 
 ## ビルド・テスト
