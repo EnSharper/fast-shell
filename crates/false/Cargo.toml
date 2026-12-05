@@ -1,0 +1,23 @@
+[package]
+name = "fsh-false"
+description = "false: 何もせず失敗の終了コードで終了する (GNU coreutils 互換)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "false"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+fsh-common = { path = "../fsh-common" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
