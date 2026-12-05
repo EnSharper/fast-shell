@@ -1,16 +1,15 @@
 //! `sum`: ファイルの 16 ビットチェックサムとブロック数を出力する (GNU coreutils 互換)。
 
-mod sum;
-
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
-use fsh_common::osstr;
+use fsh_common::out::LineOut;
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::{io_error_message, locale, IN_BUF_SIZE};
+use fsh_common::{osstr, sum};
 
 const PROG: &str = "sum";
 
@@ -105,10 +104,7 @@ fn main() -> ExitCode {
         }
     };
     let mut out = match fsh_common::stdout_file() {
-        Ok(f) => Out {
-            file: f,
-            failed: false,
-        },
+        Ok(f) => LineOut::new(f),
         Err(e) => {
             fsh_common::report_error(PROG, io_error_message(&e));
             return ExitCode::FAILURE;
@@ -125,7 +121,7 @@ fn main() -> ExitCode {
         }
         Command::Run(sysv, files) => run(sysv, &files, &mut out, utf8),
     };
-    if out.failed {
+    if out.failed() {
         // GNU (close_stdout) と同じく、行ごとの書き込みで失敗していれば原因は表示しない
         fsh_common::report_error(PROG, "write error");
         return ExitCode::FAILURE;
@@ -137,30 +133,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// 標準出力。GNU と同じく行ごとに書き出す。
-struct Out {
-    file: File,
-    /// 書き込みに失敗したか (EPIPE 以外)。以降は書き込まない。
-    failed: bool,
-}
-
-impl Out {
-    /// `data` を書く。EPIPE なら静かに終了する。その他のエラーは覚えておき、
-    /// 終了時に報告する (GNU と同じく残りのファイルの処理は続ける)。
-    fn write(&mut self, data: &[u8]) {
-        if self.failed {
-            return;
-        }
-        if let Err(e) = self.file.write_all(data) {
-            if fsh_common::is_broken_pipe(&e) {
-                std::process::exit(0);
-            }
-            self.failed = true;
-        }
-    }
-}
-
-fn run(sysv: bool, files: &[OsString], out: &mut Out, utf8: bool) -> bool {
+fn run(sysv: bool, files: &[OsString], out: &mut LineOut, utf8: bool) -> bool {
     let stdin_only = [OsStr::new("-").to_owned()];
     let names = if files.is_empty() {
         &stdin_only[..]

@@ -9,12 +9,13 @@ use std::io::{self, BufRead, BufReader};
 
 use fsh_common::argmatch::argmatch_exact;
 use fsh_common::osstr;
+use fsh_common::out::LineOut;
 use fsh_common::quote::{shell_quote, shell_quote_os, Style};
 use fsh_common::xstrtol::{xstrtoumax_base, Status};
 
 use crate::algo::{Algo, Output, ALGORITHM_TAGS, BLAKE2B_MAX_BITS};
 use crate::args::Options;
-use crate::output::{problematic_chars, push_base64, push_filename, Out};
+use crate::output::{problematic_chars, push_base64, push_filename};
 use crate::{DigestError, Digester, PROG};
 
 /// 未指定のアルゴリズムで、タグを探す長さの上限 (最長のタグ `BLAKE2b` / `SHA224` 等の長さ)。
@@ -70,7 +71,7 @@ impl<'a> Checker<'a> {
     }
 
     /// 一覧ファイル `name` を検証する。成功なら真。
-    pub fn check_file(&mut self, name: &OsStr, digester: &mut Digester, out: &mut Out) -> bool {
+    pub fn check_file(&mut self, name: &OsStr, digester: &mut Digester, out: &mut LineOut) -> bool {
         let is_stdin = name == "-";
         let shown = if is_stdin {
             shell_quote(b"standard input", Style::IfNeeded, self.utf8)
