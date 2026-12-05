@@ -566,7 +566,9 @@ pub fn dump(
             let avail = input.buffered();
             let mut count = avail.len() / bpb;
             if let Some(end) = cfg.end {
-                count = count.min(((end - offset) / bpb as u64) as usize);
+                // 32bit では残りのブロック数が usize に収まらないことがある
+                count =
+                    count.min(usize::try_from((end - offset) / bpb as u64).unwrap_or(usize::MAX));
             }
             for j in 0..count {
                 let prev: &[u8] = if j == 0 {

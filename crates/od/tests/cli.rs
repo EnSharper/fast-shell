@@ -419,3 +419,33 @@ fn help_and_version() {
     let version = od(&["--version"], b"");
     assert!(version.starts_with("od (fast-shell) "));
 }
+
+#[test]
+fn huge_read_bytes() {
+    // 32bit でも、残りのブロック数が usize に収まらない `-N` を扱える
+    let data: Vec<u8> = (0..4096u32).map(|i| (i * 7 % 251) as u8).collect();
+    let expected = od(&[], &data);
+    assert_eq!(od(&["-N", "68719476752"], &data), expected);
+    assert_eq!(od(&["-N", "18446744073709551615"], &data), expected);
+}
+
+#[test]
+fn skip_null_device() {
+    let out = command(Path::new("."), &["-j", "5"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    if cfg!(windows) {
+        // NUL はシークできないものとして読んで捨てるため、読み飛ばしきれない
+        assert_eq!(stdout, "");
+        assert_eq!(stderr, "od: cannot skip past end of combined input\n");
+        assert_eq!(out.status.code(), Some(1));
+    } else {
+        // /dev/null へのシークは成功する (GNU と同じ)
+        assert_eq!(stdout, "0000005\n");
+        assert_eq!(stderr, "");
+        assert_eq!(out.status.code(), Some(0));
+    }
+}

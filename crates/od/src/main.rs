@@ -288,11 +288,12 @@ fn run(opts: Options, out: &mut Output, utf8: bool) -> Result<bool, Exit> {
         dump::dump_strings(&cfg, string_min, &mut input, out)? && ok
     } else {
         let alloc = || -> Result<Vec<u8>, Exit> {
-            let mut v = Vec::new();
-            v.try_reserve_exact(bytes_per_block)
+            // 確保できるかを先に確かめ、実際の確保は `vec![0; n]` (calloc 相当) で行う
+            // (巨大な `-w` でも 0 で埋めるために全ページを触らない)
+            Vec::<u8>::new()
+                .try_reserve_exact(bytes_per_block)
                 .map_err(|_| memory_exhausted())?;
-            v.resize(bytes_per_block, 0);
-            Ok(v)
+            Ok(vec![0; bytes_per_block])
         };
         let blocks = [alloc()?, alloc()?, alloc()?];
         dump::dump(&cfg, &mut input, out, blocks)? && ok

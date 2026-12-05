@@ -224,12 +224,23 @@ impl Input {
         }
         debug_assert!(self.pos == self.len, "skip must be called before reading");
         while let Some(cur) = self.cur.as_mut() {
-            match cur.file.metadata() {
-                Ok(meta) => {
-                    let regular =
-                        matches!(fsh_common::regular_file_metadata(&cur.file), Ok(Some(_)));
-                    let size = meta.len();
-                    if regular && block_size(&meta) < size {
+            // (通常ファイルか, サイズ, ブロックの大きさ)
+            let stat = match cur.file.metadata() {
+                Ok(meta) => Ok((
+                    matches!(fsh_common::regular_file_metadata(&cur.file), Ok(Some(_))),
+                    meta.len(),
+                    block_size(&meta),
+                )),
+                // Windows ではコンソール等で失敗しうる (CRT の `_fstat` は成功する) ため、
+                // 通常ファイルではないものとして扱う
+                #[cfg(windows)]
+                Err(_) => Ok((false, 0, 0)),
+                #[cfg(not(windows))]
+                Err(e) => Err(e),
+            };
+            match stat {
+                Ok((regular, size, blksize)) => {
+                    if regular && blksize < size {
                         if size < n {
                             n -= size;
                         } else {

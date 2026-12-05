@@ -291,6 +291,9 @@ fn round_up(digits: &mut Vec<u8>, exp: &mut i32) {
 
 thread_local! {
     /// 10 の冪のキャッシュ (`POW10[k]` = 10^k)。
+    ///
+    /// 指数に応じて必要な分だけ伸ばす。`long double` の最大の指数 (10^4951 程度) まで使うと、
+    /// 合計でおよそ 5 MB (10^k は約 0.42k バイト) になる。
     static POW10: std::cell::RefCell<Vec<Big>> = std::cell::RefCell::new(vec![Big::from_u64(1)]);
 }
 
