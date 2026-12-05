@@ -85,12 +85,8 @@ mod imp {
     /// `chunk` のうち `set` のいずれかと等しい位置のビット (最下位の立ったビットだけが正確)。
     #[inline(always)]
     pub fn mask<const N: usize>(chunk: &[u8; CHUNK], set: [u8; N]) -> u64 {
-        let word = u64::from_le_bytes(*chunk);
-        set.iter()
-            .fold(0, |m, &b| m | super::zero_bytes(word ^ (LO * u64::from(b))))
+        super::swar_mask(u64::from_le_bytes(*chunk), set)
     }
-
-    use super::LO;
 }
 
 const LO: u64 = 0x0101_0101_0101_0101;
@@ -111,6 +107,24 @@ const HI: u64 = 0x8080_8080_8080_8080;
 #[inline(always)]
 fn zero_bytes(word: u64) -> u64 {
     word.wrapping_sub(LO) & !word & HI
+}
+
+/// 8 バイトのうち `set` のいずれかと等しいバイトの最上位ビットを立てる
+/// (最下位の立ったビットだけが正確)。
+#[cfg_attr(
+    any(
+        all(
+            any(target_arch = "x86", target_arch = "x86_64"),
+            target_feature = "sse2"
+        ),
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
+    allow(dead_code, reason = "SIMD が無い環境でだけ使う (テストでは常に使う)")
+)]
+#[inline(always)]
+fn swar_mask<const N: usize>(word: u64, set: [u8; N]) -> u64 {
+    set.iter()
+        .fold(0, |m, &b| m | zero_bytes(word ^ (LO * u64::from(b))))
 }
 
 /// `hay` の中で `set` のいずれかのバイトが最初に現れる位置。
@@ -175,6 +189,26 @@ mod tests {
             assert_eq!(find(&hay, &[a]), Some(21));
             assert_eq!(find(&hay[..21], &[a]), None);
         }
+    }
+
+    #[test]
+    fn swar_set_mask() {
+        let set = *b" \t\x08\n";
+        for c in 0..=255u8 {
+            for k in 0..8 {
+                let mut word = [b'x'; 8];
+                word[k] = c;
+                let m = swar_mask(u64::from_le_bytes(word), set);
+                let expected = set.contains(&c).then_some(k);
+                assert_eq!(
+                    (m != 0).then(|| (m.trailing_zeros() / 8) as usize),
+                    expected
+                );
+            }
+        }
+        // 複数あれば最初の位置
+        let m = swar_mask(u64::from_le_bytes(*b"ab\n\x08 \tcd"), set);
+        assert_eq!(m.trailing_zeros() / 8, 2);
     }
 
     #[test]
