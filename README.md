@@ -105,6 +105,9 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `pwd` | 現在のディレクトリの絶対パスを出力する | [crates/pwd](crates/pwd/README.md) |
 | `comm` | ソート済みの 2 つのファイルを行ごとに比較する | [crates/comm](crates/comm/README.md) |
 | `fmt` | 段落を整形する (指定の幅に収まるよう語を詰めて改行し直す) | [crates/fmt](crates/fmt/README.md) |
+| `base64` | データを base64 で符号化・復号する | [crates/base64](crates/base64/README.md) |
+| `base32` | データを base32 で符号化・復号する | [crates/base32](crates/base32/README.md) |
+| `basenc` | データを base64url・base32hex・base16・base2・Z85 などで符号化・復号する | [crates/basenc](crates/basenc/README.md) |
 
 ## ビルド・テスト
 
