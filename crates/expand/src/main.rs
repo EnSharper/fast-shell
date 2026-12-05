@@ -3,7 +3,6 @@
 mod args;
 mod expand;
 mod input;
-mod tabstops;
 
 use std::io::{self, Write};
 use std::process::ExitCode;

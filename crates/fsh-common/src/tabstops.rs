@@ -1,7 +1,6 @@
 //! タブ位置の解釈 (GNU coreutils 9.4 の `expand-common.c`)。
 //!
-//! expand と unexpand で同じ内容のファイルを置いている (`crates/expand/src/tabstops.rs` と
-//! `crates/unexpand/src/tabstops.rs`。変更するときは両方を揃えること。共通化の候補)。
+//! expand と unexpand が使う。
 //!
 //! - `-t` のリストは `,` か空白 (空白・タブ) で区切った数の並び。各 `-t` の指定は前の指定に
 //!   追加される。
@@ -14,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use fsh_common::quote::locale_quote_bytes;
+use crate::quote::locale_quote_bytes;
 
 /// 解析途中のタブ位置 (GNU の `tab_list`・`extend_size`・`increment_size` 等)。
 #[derive(Debug, Default)]
@@ -228,7 +227,6 @@ impl Builder {
 
 impl TabStops {
     /// すべてのタブ位置が同じ間隔なら、その間隔。
-    #[cfg(test)]
     pub fn uniform(&self) -> Option<u64> {
         (self.tab_size != 0).then_some(self.tab_size)
     }

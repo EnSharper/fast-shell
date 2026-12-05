@@ -9,9 +9,9 @@
 //! 空白 (`isblank`) も空白とタブだけ (UTF-8 ロケールでは 0x80 以上の 1 バイトは空白ではない)。
 
 use crate::input::{Filter, Stop};
-use crate::tabstops::TabStops;
 use fsh_common::out::Out;
 use fsh_common::scan;
+use fsh_common::tabstops::TabStops;
 
 const TOO_LONG: &str = "input line is too long";
 
@@ -153,7 +153,7 @@ impl Filter for Expander {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tabstops::Builder;
+    use fsh_common::tabstops::Builder;
 
     /// GNU の expand をそのまま移したもの (比較用)。
     fn reference(input: &[u8], tabs: &TabStops, entire_line: bool) -> Vec<u8> {

@@ -2,7 +2,6 @@
 
 mod args;
 mod input;
-mod tabstops;
 mod unexpand;
 
 use std::io::{self, Write};
