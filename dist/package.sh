@@ -87,8 +87,14 @@ if [ "$windows" = 1 ]; then
     fi
 else
     archive=$name.tar.gz
+    # 所有者はビルドした環境の uid/gid ではなく root (0) として格納する
+    if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+        owner=(--owner=0 --group=0 --numeric-owner)
+    else
+        owner=(--uid 0 --gid 0) # bsdtar (macOS)
+    fi
     # macOS の tar が拡張属性を ._* として格納しないようにする
-    (cd "$out" && COPYFILE_DISABLE=1 tar -czf "$archive" "$name")
+    (cd "$out" && COPYFILE_DISABLE=1 tar "${owner[@]}" -czf "$archive" "$name")
 fi
 
 echo "$out/$archive"
