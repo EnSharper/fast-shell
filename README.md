@@ -83,6 +83,12 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `head` | ファイルの先頭部分を出力する | [crates/head](crates/head/README.md) |
 | `wc` | 行数・単語数・文字数・バイト数を数える | [crates/wc](crates/wc/README.md) |
 | `tail` | ファイルの末尾を出力する (追従にも対応) | [crates/tail](crates/tail/README.md) |
+| `uniq` | 隣り合う重複行を取り除く | [crates/uniq](crates/uniq/README.md) |
+| `tr` | 標準入力の文字を変換・削除・圧縮する | [crates/tr](crates/tr/README.md) |
+| `cut` | 各行から選択した部分 (バイト・フィールド) を出力する | [crates/cut](crates/cut/README.md) |
+| `paste` | ファイルの対応する行をつないで出力する | [crates/paste](crates/paste/README.md) |
+| `fold` | 長い行を指定の幅で折り返す | [crates/fold](crates/fold/README.md) |
+| `tee` | 標準入力を標準出力とファイルに書き出す | [crates/tee](crates/tee/README.md) |
 | `true` | 何もせず成功の終了コードで終了する | [crates/true](crates/true/README.md) |
 | `false` | 何もせず失敗の終了コードで終了する | [crates/false](crates/false/README.md) |
 | `yes` | 文字列を繰り返し出力する | [crates/yes](crates/yes/README.md) |
