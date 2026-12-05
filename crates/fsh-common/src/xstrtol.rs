@@ -66,6 +66,7 @@
 //!   `strerror` の文言とは異なる場合がある。
 
 use crate::ctype::is_space;
+use crate::getopt::OptionName;
 use crate::quote;
 
 /// head / tail の `-n` / `-c` で使う接尾辞の集合 (GNU の `"bkKmMGTPEZYRQ0"`)。
@@ -128,17 +129,18 @@ impl Status {
     }
 }
 
-/// [`xstrtoumax`] の結果。
+/// [`xstrtoumax`] (`T` が `u64`) と [`xstrtoimax`] (`T` が `i64`) の結果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Parsed {
-    /// 解析した値。[`Status::Invalid`] のときは 0。
-    pub value: u64,
+pub struct Parsed<T = u64> {
+    /// 解析した値。[`Status::Invalid`] のときは 0。あふれた場合は型の最大値
+    /// (符号付きで負の値があふれた場合は最小値) に飽和する。
+    pub value: T,
     /// 状態。
     pub status: Status,
     /// 解析を終えた位置 (gnulib の `*ptr` に相当するバイト位置)。
     /// 不正な接尾辞がある場合はその文字の位置、[`Status::Invalid`] のときは 0。
     pub end: usize,
-    /// 数字列そのものが `u64` に収まらなかったか (`strtoumax` が `ERANGE` を返した)。
+    /// 数字列そのものが `T` に収まらなかったか (`strtoumax` / `strtoimax` が `ERANGE` を返した)。
     ///
     /// GNU でこの関数の直後に `errno` を表示すると、これが真なら
     /// `Numerical result out of range` ([`ERANGE_MESSAGE`])、偽なら何も付かない。
@@ -146,7 +148,7 @@ pub struct Parsed {
     pub digits_overflow: bool,
 }
 
-impl Parsed {
+impl<T> Parsed<T> {
     /// この解析の直後に GNU が `error (..., errno, ...)` で表示する `strerror(errno)` の文言。
     ///
     /// gnulib の `xstrtoumax` 直後の `errno` は、数字列が `u64` に収まらなかったとき
@@ -274,6 +276,56 @@ pub fn strtoumax(s: &[u8], base: u32) -> Strtoumax {
     }
 }
 
+/// [`strtoimax`] の結果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Strtoimax {
+    /// 変換した値。あふれた場合は `i64::MAX` (負なら `i64::MIN`)、変換できなければ 0。
+    pub value: i64,
+    /// 解析を終えた位置 (C の `*endptr` に相当するバイト位置)。変換できなければ 0。
+    pub end: usize,
+    /// 値が `i64` に収まらなかったか (`errno` が `ERANGE` になる)。
+    pub overflow: bool,
+}
+
+/// glibc の `strtoimax(s, &end, base)` と同じ規則で `s` を解析する。
+///
+/// 規則は [`strtoumax`] と同じ (空白・符号・前置・NUL の扱い)。値が `i64` の範囲を超えた
+/// 場合は `i64::MAX` か `i64::MIN` に飽和し、[`Strtoimax::overflow`] が真になる。
+///
+/// # Panics
+///
+/// `base` が 0 でも 2〜36 でもない場合 ([`strtoumax`] と同じ)。
+pub fn strtoimax(s: &[u8], base: u32) -> Strtoimax {
+    let r = strtoumax(s, base);
+    if r.end == 0 {
+        return Strtoimax {
+            value: 0,
+            end: 0,
+            overflow: false,
+        };
+    }
+    // 変換できたなら、空白の後の最初の文字が符号 (strtoumax が読んだもの)
+    let negative = s.iter().copied().find(|&c| !is_space(c)) == Some(b'-');
+    let (value, overflow) = if negative {
+        // strtoumax は負の値を 2 の補数で返す (あふれたら u64::MAX のまま)
+        let magnitude = r.value.wrapping_neg();
+        if r.overflow || magnitude > 1 << 63 {
+            (i64::MIN, true)
+        } else {
+            ((magnitude as i64).wrapping_neg(), false)
+        }
+    } else if r.overflow || r.value > i64::MAX as u64 {
+        (i64::MAX, true)
+    } else {
+        (r.value as i64, false)
+    };
+    Strtoimax {
+        value,
+        end: r.end,
+        overflow,
+    }
+}
+
 /// `c` を基数 `base` の数字として読んだ値。数字でなければ `None`。
 fn digit_value(c: u8, base: u32) -> Option<u32> {
     char::from(c).to_digit(base)
@@ -313,45 +365,138 @@ pub fn xstrtoumax(s: &[u8], valid_suffixes: Option<&str>) -> Parsed {
 /// `base` が 0 でも 2〜36 でもない場合 ([`strtoumax`] と同じ)。
 pub fn xstrtoumax_base(s: &[u8], base: u32, valid_suffixes: Option<&str>) -> Parsed {
     // C 文字列と同じく NUL で終わるものとして扱う
-    let s = match s.iter().position(|&c| c == 0) {
+    let s = until_nul(s);
+    // 符号なし型では、空白の後の '-' を無効とする
+    if s.iter().copied().find(|&c| !is_space(c)) == Some(b'-') {
+        return Parsed {
+            value: 0,
+            status: Status::Invalid,
+            end: 0,
+            digits_overflow: false,
+        };
+    }
+    let r = strtoumax(s, base);
+    with_suffix(
+        s,
+        (r.end != 0).then_some((r.value, r.end, r.overflow)),
+        valid_suffixes,
+    )
+}
+
+/// gnulib の `xstrtoimax(s, &end, 10, &val, valid_suffixes)` と同じ意味で `s` を解析する
+/// ([`xstrtoumax`] の符号付き版)。
+///
+/// `-` で始まる値も受け付ける。あふれた場合は `i64::MAX` (負なら `i64::MIN`) に飽和し、
+/// [`Status::Overflow`] になる。接尾辞の扱い (倍率・数字が無い場合の 1) は [`xstrtoumax`] と
+/// 同じで、倍率を掛けてあふれた場合も符号に応じて飽和する。
+///
+/// ```
+/// use fsh_common::xstrtol::{xstrtoimax, Status};
+///
+/// let r = xstrtoimax(b"-2k", Some("k"));
+/// assert_eq!((r.value, r.status), (-2048, Status::Ok));
+/// assert_eq!(xstrtoimax(b"-9223372036854775809", Some("")).status, Status::Overflow);
+/// ```
+pub fn xstrtoimax(s: &[u8], valid_suffixes: Option<&str>) -> Parsed<i64> {
+    xstrtoimax_base(s, 10, valid_suffixes)
+}
+
+/// gnulib の `xstrtoimax(s, &end, base, &val, valid_suffixes)` と同じ意味で `s` を解析する
+/// ([`xstrtoumax_base`] の符号付き版。数字列の規則は [`strtoimax`] と同じ)。
+///
+/// # Panics
+///
+/// `base` が 0 でも 2〜36 でもない場合 ([`strtoumax`] と同じ)。
+pub fn xstrtoimax_base(s: &[u8], base: u32, valid_suffixes: Option<&str>) -> Parsed<i64> {
+    let s = until_nul(s);
+    let r = strtoimax(s, base);
+    with_suffix(
+        s,
+        (r.end != 0).then_some((r.value, r.end, r.overflow)),
+        valid_suffixes,
+    )
+}
+
+/// C 文字列として見た部分 (NUL より前)。
+fn until_nul(s: &[u8]) -> &[u8] {
+    match s.iter().position(|&c| c == 0) {
         Some(n) => &s[..n],
         None => s,
-    };
+    }
+}
+
+/// [`xstrtoumax_base`] と [`xstrtoimax_base`] が扱う整数 (gnulib の `__strtol_t`)。
+trait StrtolInt: Copy {
+    const ZERO: Self;
+    const ONE: Self;
+    /// `self * factor`。あふれたら符号に応じて最大値か最小値に飽和し、真を返す
+    /// (gnulib の `bkm_scale`)。
+    fn scale(self, factor: u64) -> (Self, bool);
+}
+
+impl StrtolInt for u64 {
+    const ZERO: Self = 0;
+    const ONE: Self = 1;
+    fn scale(self, factor: u64) -> (Self, bool) {
+        match self.checked_mul(factor) {
+            Some(v) => (v, false),
+            None => (u64::MAX, true),
+        }
+    }
+}
+
+impl StrtolInt for i64 {
+    const ZERO: Self = 0;
+    const ONE: Self = 1;
+    fn scale(self, factor: u64) -> (Self, bool) {
+        // 倍率は 1024 以下なので i64 に収まる
+        match self.checked_mul(factor as i64) {
+            Some(v) => (v, false),
+            None if self < 0 => (i64::MIN, true),
+            None => (i64::MAX, true),
+        }
+    }
+}
+
+/// gnulib の `xstrtol` の、`strtol` の後の処理 (接尾辞の解析と倍率)。
+///
+/// `s` は NUL より前の部分。`digits` は `strtoumax` / `strtoimax` の結果
+/// (値, 解析を終えた位置, あふれたか)。変換できなかった場合は `None`。
+fn with_suffix<T: StrtolInt>(
+    s: &[u8],
+    digits: Option<(T, usize, bool)>,
+    valid_suffixes: Option<&str>,
+) -> Parsed<T> {
     let at = |i: usize| s.get(i).copied().unwrap_or(0);
     let invalid = Parsed {
-        value: 0,
+        value: T::ZERO,
         status: Status::Invalid,
         end: 0,
         digits_overflow: false,
     };
 
-    // 符号なし型では、空白の後の '-' を無効とする
-    let mut i = 0;
-    while is_space(at(i)) {
-        i += 1;
-    }
-    if at(i) == b'-' {
-        return invalid;
-    }
-
-    let r = strtoumax(s, base);
-    let mut value = r.value;
-    let digits_overflow = r.overflow;
+    let mut value;
     let mut p;
     let mut overflow = false;
-    if r.end == 0 {
-        // 数字が無くても先頭文字が有効な接尾辞なら 1 とみなす
-        // (gnulib では変換失敗時に *p == s となるため、空白を飛ばす前の先頭文字を見る)
-        match valid_suffixes {
-            Some(v) if !s.is_empty() && contains(v, s[0]) => {
-                value = 1;
-                p = 0;
+    let mut digits_overflow = false;
+    match digits {
+        None => {
+            // 数字が無くても先頭文字が有効な接尾辞なら 1 とみなす
+            // (gnulib では変換失敗時に *p == s となるため、空白を飛ばす前の先頭文字を見る)
+            match valid_suffixes {
+                Some(v) if !s.is_empty() && contains(v, s[0]) => {
+                    value = T::ONE;
+                    p = 0;
+                }
+                _ => return invalid,
             }
-            _ => return invalid,
         }
-    } else {
-        p = r.end;
-        overflow = digits_overflow;
+        Some((v, end, o)) => {
+            value = v;
+            p = end;
+            overflow = o;
+            digits_overflow = o;
+        }
     }
 
     let parsed = |value, overflow, invalid_suffix, end| Parsed {
@@ -424,13 +569,9 @@ pub fn xstrtoumax_base(s: &[u8], base: u32, valid_suffixes: Option<&str>) -> Par
         _ => return parsed(value, overflow, true, p),
     };
     for _ in 0..power {
-        match value.checked_mul(factor) {
-            Some(v) => value = v,
-            None => {
-                value = u64::MAX;
-                overflow = true;
-            }
-        }
+        let (v, o) = value.scale(factor);
+        value = v;
+        overflow |= o;
     }
 
     p += suffixes;
@@ -488,6 +629,41 @@ pub fn xdectoumax(s: &[u8], min: u64, max: u64, suffixes: &str) -> Result<u64, N
     }
 }
 
+/// gnulib の `xdectoimax(s, min, max, suffixes, ...)` と同じ判定で `s` を解析する
+/// ([`xdectoumax`] の符号付き版)。
+///
+/// 範囲外の値は、gnulib と同じく `INT_MAX / 2` より大きいか `INT_MIN / 2` より小さければ
+/// [`NumError::Overflow`]、そうでなければ [`NumError::OutOfRange`] とする (`INT_MIN / 2` の
+/// 判定は gnulib では 64 ビットの環境だけで行うが、こちらは常に行う)。
+///
+/// ```
+/// use fsh_common::xstrtol::{xdectoimax, NumError};
+///
+/// assert_eq!(xdectoimax(b"-5", -10, 10, ""), Ok(-5));
+/// assert_eq!(xdectoimax(b"-11", -10, 10, ""), Err(NumError::OutOfRange));
+/// assert_eq!(xdectoimax(b"-1x", -10, 10, ""), Err(NumError::Invalid));
+/// ```
+pub fn xdectoimax(s: &[u8], min: i64, max: i64, suffixes: &str) -> Result<i64, NumError> {
+    let r = xstrtoimax(s, Some(suffixes));
+    match r.status {
+        Status::Ok => {
+            if r.value < min || max < r.value {
+                if r.value > i64::from(i32::MAX / 2) || r.value < i64::from(i32::MIN / 2) {
+                    Err(NumError::Overflow)
+                } else {
+                    Err(NumError::OutOfRange)
+                }
+            } else {
+                Ok(r.value)
+            }
+        }
+        Status::Overflow => Err(NumError::Overflow),
+        Status::InvalidSuffixChar | Status::InvalidSuffixCharWithOverflow | Status::Invalid => {
+            Err(NumError::Invalid)
+        }
+    }
+}
+
 /// GNU の `error (..., "%s: %s", desc, quote (arg))` と同じメッセージを組み立てる
 /// (プログラム名は含まない)。
 ///
@@ -524,6 +700,44 @@ pub fn error_message_with_errno(desc: &str, arg: &[u8], errno: Option<&str>, utf
 /// `invalid number: '-36028797018963968b'` (倍率であふれた場合は `errno` が付かない)。
 pub fn obsolete_error_message(arg: &[u8], parsed: &Parsed, utf8: bool) -> String {
     error_message_with_errno("invalid number", arg, parsed.errno_message(), utf8)
+}
+
+/// gnulib の `xstrtol_fatal` (`xstrtol_error`) と同じメッセージを組み立てる
+/// (プログラム名は含まない)。
+///
+/// オプション名 `option` は、getopt で指定された形 ([`Parser::last_option`](crate::getopt::Parser::last_option)) を渡す。
+/// `invalid -j argument 'x'`、`invalid suffix in -j argument '1x'`、
+/// `--skip-bytes argument '1Q' too large` のように、オプション名と値 `arg` を
+/// (引用符の中で、エスケープせずに) 含める。GNU はこの後 `EXIT_FAILURE` で終了する。
+///
+/// ```
+/// use fsh_common::getopt::OptionName;
+/// use fsh_common::xstrtol::{fatal_message, Status};
+///
+/// let msg = fatal_message(Status::Overflow, OptionName::Long("skip-bytes"), b"1Q");
+/// assert_eq!(msg, b"--skip-bytes argument '1Q' too large");
+/// ```
+///
+/// # Panics
+///
+/// `status` が [`Status::Ok`] の場合 (gnulib は `abort` する)。
+pub fn fatal_message(status: Status, option: OptionName<'_>, arg: &[u8]) -> Vec<u8> {
+    let option = match option {
+        OptionName::Short(c) => format!("-{}", char::from(c)),
+        OptionName::Long(name) => format!("--{name}"),
+    };
+    let (head, tail) = match status {
+        Status::Invalid => (format!("invalid {option} argument '"), "'"),
+        Status::InvalidSuffixChar | Status::InvalidSuffixCharWithOverflow => {
+            (format!("invalid suffix in {option} argument '"), "'")
+        }
+        Status::Overflow => (format!("{option} argument '"), "' too large"),
+        Status::Ok => panic!("fatal_message: Status::Ok"),
+    };
+    let mut msg = head.into_bytes();
+    msg.extend_from_slice(arg);
+    msg.extend_from_slice(tail.as_bytes());
+    msg
 }
 
 /// `strchr(valid, c)` 相当 (`c` は NUL 以外)。
@@ -1023,5 +1237,147 @@ mod tests {
             error_message("x", b"0", NumError::OutOfRange, false),
             "x: '0': Numerical result out of range"
         );
+    }
+
+    /// od の旧実装 (接尾辞を許さない `xstrtoimax`) と同じ結果になるか。
+    fn reference_imax(arg: &[u8]) -> (i64, Status) {
+        let s = until_nul(arg);
+        let r = strtoumax(s, 10);
+        if r.end == 0 {
+            return (0, Status::Invalid);
+        }
+        let negative = s.iter().find(|&&c| !is_space(c)) == Some(&b'-');
+        let (value, overflow) = if negative {
+            let magnitude = r.value.wrapping_neg();
+            if r.overflow || magnitude > 1 << 63 {
+                (i64::MIN, true)
+            } else {
+                ((magnitude as i64).wrapping_neg(), false)
+            }
+        } else if r.overflow || r.value > i64::MAX as u64 {
+            (i64::MAX, true)
+        } else {
+            (r.value as i64, false)
+        };
+        (value, Status::from_flags(overflow, r.end < s.len()))
+    }
+
+    #[test]
+    fn signed_matches_reference() {
+        for s in [
+            "0",
+            "-0",
+            "+5",
+            " \t-17",
+            "9223372036854775807",
+            "9223372036854775808",
+            "-9223372036854775808",
+            "-9223372036854775809",
+            "99999999999999999999999",
+            "-99999999999999999999999",
+            "-99999999999999999999999x",
+            "12x",
+            "-12 ",
+            "",
+            "-",
+            "x",
+            " ",
+            "1\x002",
+            "0x10",
+        ] {
+            let r = xstrtoimax(s.as_bytes(), Some(""));
+            assert_eq!((r.value, r.status), reference_imax(s.as_bytes()), "{s:?}");
+            let r = strtoimax(s.as_bytes(), 10);
+            let (v, st) = reference_imax(s.as_bytes());
+            if st != Status::Invalid {
+                assert_eq!((r.value, r.overflow), (v, st.has_overflow()), "{s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn signed_suffixes() {
+        let r = |s: &str| {
+            let p = xstrtoimax(s.as_bytes(), Some("bkKMG0"));
+            (p.value, p.status, p.end)
+        };
+        assert_eq!(r("-2k"), (-2048, Status::Ok, 3));
+        assert_eq!(r("3b"), (1536, Status::Ok, 2));
+        assert_eq!(r("-1kB"), (-1000, Status::Ok, 4));
+        assert_eq!(r("-1KiB"), (-1024, Status::Ok, 5));
+        assert_eq!(r("k"), (1024, Status::Ok, 1));
+        assert_eq!(r("-k"), (0, Status::Invalid, 0));
+        assert_eq!(r("8G"), (8 << 30, Status::Ok, 2));
+        assert_eq!(r("-9007199254740993G").0, i64::MIN);
+        assert_eq!(r("-9007199254740993G").1, Status::Overflow);
+        assert_eq!(r("9007199254740993G"), (i64::MAX, Status::Overflow, 17));
+        assert_eq!(r("-99999999999999999999k").1, Status::Overflow);
+        assert_eq!(r("-99999999999999999999k").0, i64::MIN);
+        assert_eq!(r("5kx"), (5120, Status::InvalidSuffixChar, 2));
+        assert_eq!(r("5x"), (5, Status::InvalidSuffixChar, 1));
+        assert!(xstrtoimax(b"-99999999999999999999", None).digits_overflow);
+        // 基数の指定
+        let p = xstrtoimax_base(b"-0x10", 0, Some(""));
+        assert_eq!((p.value, p.status), (-16, Status::Ok));
+    }
+
+    #[test]
+    fn signed_dec() {
+        assert_eq!(xdectoimax(b"-5", -10, 10, ""), Ok(-5));
+        assert_eq!(xdectoimax(b"10", -10, 10, ""), Ok(10));
+        assert_eq!(xdectoimax(b"11", -10, 10, ""), Err(NumError::OutOfRange));
+        assert_eq!(xdectoimax(b"-11", -10, 10, ""), Err(NumError::OutOfRange));
+        assert_eq!(
+            xdectoimax(b"-1073741825", -10, 10, ""),
+            Err(NumError::Overflow)
+        );
+        assert_eq!(
+            xdectoimax(b"-1073741824", -10, 10, ""),
+            Err(NumError::OutOfRange)
+        );
+        assert_eq!(
+            xdectoimax(b"1073741824", -10, 10, ""),
+            Err(NumError::Overflow)
+        );
+        assert_eq!(
+            xdectoimax(b"-99999999999999999999", i64::MIN, 0, ""),
+            Err(NumError::Overflow)
+        );
+        assert_eq!(xdectoimax(b"1x", -10, 10, ""), Err(NumError::Invalid));
+        assert_eq!(
+            xdectoimax(b"-99999999999999999999x", i64::MIN, 0, ""),
+            Err(NumError::Invalid)
+        );
+    }
+
+    #[test]
+    fn fatal_messages() {
+        let m = |st, o, a: &str| String::from_utf8(fatal_message(st, o, a.as_bytes())).unwrap();
+        assert_eq!(
+            m(Status::Invalid, OptionName::Short(b'j'), "x"),
+            "invalid -j argument 'x'"
+        );
+        assert_eq!(
+            m(Status::InvalidSuffixChar, OptionName::Short(b'j'), "1x"),
+            "invalid suffix in -j argument '1x'"
+        );
+        assert_eq!(
+            m(
+                Status::InvalidSuffixCharWithOverflow,
+                OptionName::Long("width"),
+                "99999999999999999999x"
+            ),
+            "invalid suffix in --width argument '99999999999999999999x'"
+        );
+        assert_eq!(
+            m(Status::Overflow, OptionName::Long("skip-bytes"), "1Q"),
+            "--skip-bytes argument '1Q' too large"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "Status::Ok")]
+    fn fatal_message_ok_panics() {
+        fatal_message(Status::Ok, OptionName::Short(b'w'), b"1");
     }
 }
