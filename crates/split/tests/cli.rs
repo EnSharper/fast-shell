@@ -428,19 +428,22 @@ fn chunks_of_large_regular_file() {
 fn round_robin_reopens_on_emfile() {
     let dir = workdir("emfile");
     fs::write(dir.join("in"), numbered_lines(1000)).unwrap();
+    // 親から受け継いだ記述子が多くても足りなくなるよう、上限に対して十分多くのファイルに分ける
     let out = Command::new("/bin/sh")
         .arg("-c")
-        .arg(format!("ulimit -n 12 && exec '{BIN}' -n r/40 in"))
+        .arg(r#"ulimit -n 32 && exec "$0" -n r/100 in"#)
+        .arg(BIN)
         .current_dir(&dir)
         .env("LC_ALL", "C")
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
     let f = files(&dir);
-    assert_eq!(f.len(), 40);
+    assert_eq!(f.len(), 100);
+    // 名前の順 (xaa, xab, ...) は配った順と同じ
     for (i, data) in f.values().enumerate() {
         let want: Vec<u8> = (1..=1000)
-            .filter(|n| (n - 1) % 40 == i)
+            .filter(|n| (n - 1) % 100 == i)
             .flat_map(|n| format!("{n}\n").into_bytes())
             .collect();
         assert_eq!(data, &want, "file {i}");
@@ -451,21 +454,18 @@ fn round_robin_reopens_on_emfile() {
 #[cfg(unix)]
 #[test]
 fn verbose_broken_pipe_stops() {
-    use std::os::fd::FromRawFd;
     let dir = workdir("verbose-epipe");
-    fs::write(dir.join("in"), numbered_lines(1000)).unwrap();
-    let mut fds = [0; 2];
-    // SAFETY: `fds` は 2 要素の配列で、pipe が書き込む。
-    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-    // SAFETY: pipe が返した記述子で、ここで所有権を移す。
-    let (read_end, write_end) = unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
-    drop(read_end);
-    let out = command(&dir, &["--verbose", "-l", "1", "in"])
-        .stdout(write_end)
-        .output()
+    // 表示がパイプの容量 (64 KiB) を超えるようにし、読み側を閉じる前に書き終わらないようにする
+    fs::write(dir.join("in"), numbered_lines(10_000)).unwrap();
+    let mut child = command(&dir, &["--verbose", "-l", "1", "in"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0));
     assert!(out.stderr.is_empty(), "{}", stderr_of(&out));
     let n = files(&dir).len();
-    assert!(n < 1000, "{n} files");
+    assert!(n < 10_000, "{n} files");
 }

@@ -1205,9 +1205,25 @@ fn eoverflow() -> i32 {
     }
 }
 
+/// 一時ファイルを置くディレクトリ。Unix では gnulib と同じく、`$TMPDIR` がディレクトリでなければ
+/// `/tmp` を使う。
+fn temp_dir() -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        match std::env::var_os("TMPDIR") {
+            Some(d) if std::path::Path::new(&d).is_dir() => d.into(),
+            _ => "/tmp".into(),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::temp_dir()
+    }
+}
+
 /// 名前の無い一時ファイルを作る (`$TMPDIR` 等。Unix では作成直後に削除する)。
 fn temp_file() -> io::Result<File> {
-    let dir = std::env::temp_dir();
+    let dir = temp_dir();
     // Linux では名前の無いファイル (O_TMPFILE) を先に試す
     #[cfg(target_os = "linux")]
     {
