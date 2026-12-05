@@ -252,6 +252,13 @@ fn option_errors() {
     );
 }
 
+/// 存在しないファイルのエラーの文面。Unix では GNU と同じ `No such file or directory`、
+/// Windows では OS の文言になる (cut 本体と同じく `fsh_common::io_error_message` で作る)。
+fn not_found() -> String {
+    // ENOENT (Unix) と ERROR_FILE_NOT_FOUND (Windows) はどちらも 2
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2))
+}
+
 #[test]
 fn file_errors() {
     let dir = workdir("files");
@@ -264,11 +271,14 @@ fn file_errors() {
         &[],
     );
     assert_eq!(out.stdout, b"2\ny\n");
+    let enoent = not_found();
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
-        "cut: missing: No such file or directory\n\
-         cut: sub: Is a directory\n\
-         cut: 'a b': No such file or directory\n"
+        format!(
+            "cut: missing: {enoent}\n\
+             cut: sub: Is a directory\n\
+             cut: 'a b': {enoent}\n"
+        )
     );
     assert_eq!(out.status.code(), Some(1));
 }
@@ -281,7 +291,7 @@ fn posixly_correct() {
     assert_eq!(out.stdout, b"1\n");
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
-        "cut: -s: No such file or directory\n"
+        format!("cut: -s: {}\n", not_found())
     );
     let out = cut_env(&dir, &["-f1", "a", "-s"], b"", &[]);
     assert_eq!(out.stdout, b"1\n");
