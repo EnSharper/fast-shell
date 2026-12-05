@@ -33,6 +33,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "expand"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+]
+
+[[package]]
 name = "fold"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -132,6 +139,13 @@ dependencies = [
 
 [[package]]
 name = "tr"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+]
+
+[[package]]
+name = "unexpand"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
