@@ -102,8 +102,10 @@ static HEX_PAIRS: [[u8; 2]; 256] = {
 };
 
 /// `-t c` の表示 (`print_ascii`)。C ロケールの `isprint` (0x20〜0x7e) で判定する。
-fn char_repr(c: u8) -> ([u8; 3], usize) {
-    let esc = |b: u8| ([b'\\', b, 0], 2);
+const fn char_repr(c: u8) -> ([u8; 3], usize) {
+    const fn esc(b: u8) -> ([u8; 3], usize) {
+        ([b'\\', b, 0], 2)
+    }
     match c {
         0 => esc(b'0'),
         7 => esc(b'a'),
@@ -117,6 +119,41 @@ fn char_repr(c: u8) -> ([u8; 3], usize) {
         _ => ([b'0' + (c >> 6), b'0' + ((c >> 3) & 7), b'0' + (c & 7)], 3),
     }
 }
+
+/// `-t c` の各バイトの表示 (3 バイトまでの文字列と、4 バイト目に長さ)。
+static CHAR_TABLE: [[u8; 4]; 256] = {
+    let mut t = [[0u8; 4]; 256];
+    let mut i = 0;
+    while i < 256 {
+        let (s, n) = char_repr(i as u8);
+        t[i] = [s[0], s[1], s[2], n as u8];
+        i += 1;
+    }
+    t
+};
+
+/// `-t a` の各バイトの表示 (形式は [`CHAR_TABLE`] と同じ)。
+static NAMED_TABLE: [[u8; 4]; 256] = {
+    let mut t = [[0u8; 4]; 256];
+    let mut i = 0;
+    while i < 256 {
+        let c = (i & 0x7f) as u8;
+        t[i] = if c == 127 {
+            [b'd', b'e', b'l', 3]
+        } else if c <= 0x20 {
+            let name = CHARNAME[c as usize];
+            if name.len() == 3 {
+                [name[0], name[1], name[2], 3]
+            } else {
+                [name[0], name[1], 0, 2]
+            }
+        } else {
+            [c, 0, 0, 1]
+        };
+        i += 1;
+    }
+    t
+};
 
 /// `-t a` の制御文字の名前 (`charname`)。
 const CHARNAME: [&[u8]; 33] = [
@@ -242,21 +279,35 @@ fn write_fields(out: &mut Vec<u8>, layout: &Layout, block: &[u8], count: usize, 
     let spec = &layout.spec;
     let size = spec.size;
     match (spec.kind, layout.uniform_width()) {
-        (Kind::Hex | Kind::Octal, Some(w)) => {
-            // 空白で埋めてから数字を書き込む
+        (kind, Some(w)) if kind != Kind::Float => {
+            // 空白で埋めてから各要素を右詰めで書き込む (どの値も `field_width` 桁に収まる)
             let start = out.len();
             out.resize(start + count * w, b' ');
             let dst = &mut out[start..];
             let block = &block[..count * size];
-            match (spec.kind, size) {
+            match (kind, size) {
                 (Kind::Octal, 1) => oct_fields::<1, 3>(dst, block, w, big),
                 (Kind::Octal, 2) => oct_fields::<2, 6>(dst, block, w, big),
                 (Kind::Octal, 4) => oct_fields::<4, 11>(dst, block, w, big),
                 (Kind::Octal, _) => oct_fields::<8, 22>(dst, block, w, big),
-                (_, 1) => hex_fields::<1>(dst, block, w, big),
-                (_, 2) => hex_fields::<2>(dst, block, w, big),
-                (_, 4) => hex_fields::<4>(dst, block, w, big),
-                (_, _) => hex_fields::<8>(dst, block, w, big),
+                (Kind::Hex, 1) => hex_fields::<1>(dst, block, w, big),
+                (Kind::Hex, 2) => hex_fields::<2>(dst, block, w, big),
+                (Kind::Hex, 4) => hex_fields::<4>(dst, block, w, big),
+                (Kind::Hex, _) => hex_fields::<8>(dst, block, w, big),
+                (Kind::UnsignedDec | Kind::SignedDec, 1) => {
+                    dec_fields::<1>(dst, block, w, big, kind)
+                }
+                (Kind::UnsignedDec | Kind::SignedDec, 2) => {
+                    dec_fields::<2>(dst, block, w, big, kind)
+                }
+                (Kind::UnsignedDec | Kind::SignedDec, 4) => {
+                    dec_fields::<4>(dst, block, w, big, kind)
+                }
+                (Kind::UnsignedDec | Kind::SignedDec, _) => {
+                    dec_fields::<8>(dst, block, w, big, kind)
+                }
+                (Kind::Char, _) => table_fields(dst, block, w, &CHAR_TABLE),
+                (_, _) => table_fields(dst, block, w, &NAMED_TABLE),
             }
         }
         _ => {
@@ -283,6 +334,43 @@ fn oct_fields<const SIZE: usize, const ND: usize>(
             *d = b'0' + (v & 7) as u8;
             v >>= 3;
         }
+    }
+}
+
+/// 幅 `w` の要素を空白で埋めた `dst` に、10 進数を右詰めで書く。
+#[inline(always)]
+fn dec_fields<const SIZE: usize>(dst: &mut [u8], block: &[u8], w: usize, big: bool, kind: Kind) {
+    for (field, chunk) in dst.chunks_exact_mut(w).zip(block.chunks_exact(SIZE)) {
+        let raw = read_uint(chunk, SIZE, big);
+        let (mut v, negative) = if kind == Kind::SignedDec {
+            let x = sign_extend(raw, SIZE);
+            (x.unsigned_abs(), x < 0)
+        } else {
+            (raw, false)
+        };
+        let mut i = w;
+        loop {
+            i -= 1;
+            field[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        if negative {
+            field[i - 1] = b'-';
+        }
+    }
+}
+
+/// 幅 `w` の要素を空白で埋めた `dst` に、1 バイトごとの表の文字列を右詰めで書く
+/// (表の要素は最大 3 バイトで、4 バイト目が長さ)。
+#[inline(always)]
+fn table_fields(dst: &mut [u8], block: &[u8], w: usize, table: &[[u8; 4]; 256]) {
+    for (field, &b) in dst.chunks_exact_mut(w).zip(block) {
+        let e = &table[usize::from(b)];
+        let n = usize::from(e[3]);
+        field[w - n..].copy_from_slice(&e[..n]);
     }
 }
 
@@ -354,19 +442,14 @@ fn write_one(out: &mut Vec<u8>, layout: &Layout, b: &[u8], w: usize, big: bool) 
             }
             push_padded(out, w, &s);
         }
-        Kind::Named => {
-            let c = b[0] & 0x7f;
-            let one = [c];
-            let s: &[u8] = match c {
-                127 => b"del",
-                0..=0x20 => CHARNAME[usize::from(c)],
-                _ => &one,
+        Kind::Named | Kind::Char => {
+            let table = if spec.kind == Kind::Char {
+                &CHAR_TABLE
+            } else {
+                &NAMED_TABLE
             };
-            push_padded(out, w, s);
-        }
-        Kind::Char => {
-            let (s, n) = char_repr(b[0]);
-            push_padded(out, w, &s[..n]);
+            let e = &table[usize::from(b[0])];
+            push_padded(out, w, &e[..usize::from(e[3])]);
         }
     }
 }
