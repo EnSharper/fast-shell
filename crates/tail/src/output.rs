@@ -15,8 +15,11 @@ use crate::{kcopy, sys, PROG};
 pub enum Fatal {
     /// 出力先のパイプの読み手が終了した (静かに終了する)。
     BrokenPipe,
-    /// 標準出力への書き込みエラー。
+    /// 標準出力への書き込みエラー (`error writing 'standard output'`)。
     Write(io::Error),
+    /// 標準出力のバッファを書き出すときのエラー (GNU の `fflush` / `close_stdout` の
+    /// `write error`)。
+    Flush(io::Error),
     /// メッセージは表示済み。この終了コードで終了する。
     Exit(u8),
 }
@@ -73,7 +76,10 @@ impl Out {
     }
 
     pub fn flush(&mut self) -> Result<(), Fatal> {
-        Ok(self.w.flush()?)
+        self.w.flush().map_err(|e| match Fatal::from(e) {
+            Fatal::Write(e) => Fatal::Flush(e),
+            other => other,
+        })
     }
 
     /// `==> NAME <==` を出力する (2 つ目以降は前に空行を入れる)。

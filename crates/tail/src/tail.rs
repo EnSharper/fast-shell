@@ -296,6 +296,13 @@ fn file_lines(
         let count = count_byte(&buf, delim);
         if count > need {
             let idx = nth_from_end(&buf, delim, need).expect("区切りの数を数えた");
+            if pos == end_pos {
+                // 出力する部分がすべて最初 (末尾) のブロックにある: そのまま書く。
+                // ファイル位置は GNU と同じく末尾のまま
+                out.write(&buf[idx + 1..])?;
+                *read_pos = end_pos;
+                return Ok(true);
+            }
             break bpos + idx as u64 + 1;
         }
         need -= count;

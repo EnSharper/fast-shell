@@ -128,9 +128,17 @@ fn main() -> ExitCode {
             );
             ExitCode::FAILURE
         }
+        Err(Fatal::Flush(e)) => {
+            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            ExitCode::FAILURE
+        }
         Err(Fatal::Exit(code)) => match out.flush() {
             Ok(()) | Err(Fatal::BrokenPipe) => ExitCode::from(code),
-            Err(_) => ExitCode::FAILURE,
+            Err(Fatal::Flush(e) | Fatal::Write(e)) => {
+                fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+                ExitCode::FAILURE
+            }
+            Err(Fatal::Exit(_)) => ExitCode::FAILURE,
         },
     }
 }
