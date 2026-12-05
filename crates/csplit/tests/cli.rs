@@ -255,16 +255,21 @@ fn argument_errors() {
             &["-b", "%d%d", "-", "1"],
             "csplit: too many % conversion specifications in suffix\n",
         ),
-        (
-            &["nonexistent", "1"],
-            "csplit: cannot open 'nonexistent' for reading: No such file or directory\n",
-        ),
     ];
     for (i, (args, err)) in cases.iter().enumerate() {
         let r = csplit(&format!("err{i}"), args, &seq(10));
         assert_eq!((r.code, r.stderr.as_str()), (1, *err), "{args:?}");
         assert!(r.files.is_empty(), "{args:?}");
     }
+    // OS のエラーの文言はプラットフォームで異なる (Linux では "No such file or directory")
+    let enoent = fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2));
+    let r = csplit("err-nofile", &["nonexistent", "1"], &seq(10));
+    assert_eq!(r.code, 1);
+    assert_eq!(
+        r.stderr,
+        format!("csplit: cannot open 'nonexistent' for reading: {enoent}\n")
+    );
+    assert!(r.files.is_empty());
     // UTF-8 ロケールでは引用符が変わる
     let r = csplit_locale("err-utf8", &["-", "3", "2"], &seq(10), "C.UTF-8");
     assert_eq!(
