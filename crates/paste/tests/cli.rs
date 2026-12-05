@@ -56,6 +56,11 @@ fn ok(dir: &Path, args: &[&str], stdin: &[u8]) -> Vec<u8> {
     out.stdout
 }
 
+/// OS のエラーメッセージ (ENOENT / ERROR_FILE_NOT_FOUND はどちらも 2)。
+fn not_found() -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2))
+}
+
 #[test]
 fn parallel() {
     let dir = workdir("parallel");
@@ -159,7 +164,7 @@ fn missing_file_is_fatal_in_parallel_mode() {
     assert!(out.stdout.is_empty());
     assert_eq!(
         out.stderr,
-        b"paste: nofile: No such file or directory\n".as_slice()
+        format!("paste: nofile: {}\n", not_found()).as_bytes()
     );
     // -s ではファイルごとに報告して続ける
     let out = run(&dir, &["-s", "a", "nofile", "b"], b"");
@@ -167,11 +172,11 @@ fn missing_file_is_fatal_in_parallel_mode() {
     assert_eq!(out.stdout, b"1\t2\t3\nx\ty\n");
     assert_eq!(
         out.stderr,
-        b"paste: nofile: No such file or directory\n".as_slice()
+        format!("paste: nofile: {}\n", not_found()).as_bytes()
     );
 }
 
-#[cfg(unix)]
+// Windows でも Unix と同じ文言の読み込みエラーにしている
 #[test]
 fn directory_is_read_error() {
     let dir = workdir("directory");

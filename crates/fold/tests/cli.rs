@@ -52,6 +52,11 @@ fn fold(args: &[&str], stdin: &[u8]) -> Vec<u8> {
     out.stdout
 }
 
+/// OS のエラーメッセージ (ENOENT / ERROR_FILE_NOT_FOUND はどちらも 2)。
+fn not_found() -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2))
+}
+
 #[test]
 fn columns() {
     // タブは 8 桁ごと、バックスペースは 1 桁戻り、CR は行頭に戻る
@@ -157,15 +162,13 @@ fn files_and_errors() {
     assert_eq!(out.stdout, b"xyzabcd\nef\nstdi\nn!");
     assert_eq!(
         out.stderr,
-        b"fold: nofile: No such file or directory\n".as_slice()
+        format!("fold: nofile: {}\n", not_found()).as_bytes()
     );
-    #[cfg(unix)]
-    {
-        let out = run(&dir, &["a", "d", "nonl"], b"");
-        assert_eq!(out.status.code(), Some(1));
-        assert_eq!(out.stdout, b"abcdef\nxyz");
-        assert_eq!(out.stderr, b"fold: d: Is a directory\n".as_slice());
-    }
+    // Windows でも Unix と同じ文言の読み込みエラーにしている
+    let out = run(&dir, &["a", "d", "nonl"], b"");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"abcdef\nxyz");
+    assert_eq!(out.stderr, b"fold: d: Is a directory\n".as_slice());
 }
 
 #[test]
