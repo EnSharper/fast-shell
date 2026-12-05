@@ -20,8 +20,13 @@ fn workdir(name: &str) -> PathBuf {
 
 /// 乱数源の内容 (線形合同法で作った 4096 バイト)。
 fn det_bytes() -> Vec<u8> {
+    lcg_bytes(4096)
+}
+
+/// 線形合同法で作った `len` バイト。
+fn lcg_bytes(len: usize) -> Vec<u8> {
     let mut x: u64 = 1;
-    (0..4096)
+    (0..len)
         .map(|_| {
             x = (x * 1_103_515_245 + 12345) % (1 << 31);
             ((x >> 16) & 0xff) as u8
@@ -145,6 +150,64 @@ fn random_source_end_of_file() {
     assert_eq!(ok(&d, &["--random-source=nofile", "-n", "0"], b"x\n"), "");
     let (_, err) = fail(&d, &["--random-source=nofile", "-e", "a", "b"], b"");
     assert!(err.starts_with("shuf: nofile: "), "{err}");
+}
+
+#[test]
+fn sparse_reproduces_gnu_bug() {
+    // GNU 9.4 の疎な方式 (sparse_swap) は i == j のとき、入れ替え済みでも i を出力する。
+    // 本来の順列なら "1 0" だが、GNU は "1 1" を出力する
+    let d = workdir("sparse");
+    std::fs::write(d.join("rs"), b"\x00\x00\x01\x00\x00").unwrap();
+    assert_eq!(
+        words(&ok(
+            &d,
+            &["--random-source=rs", "-i", "0-131071", "-n", "2"],
+            b""
+        )),
+        "1 1 "
+    );
+}
+
+#[test]
+fn reservoir_large_regular_file() {
+    // 8 MiB を超える通常ファイルに -n を付けると reservoir sampling になる (パイプと同じ結果)
+    let d = workdir("reservoir");
+    std::fs::write(d.join("det8m"), lcg_bytes(8 << 20)).unwrap();
+    let input: String = (1..=1_300_000).map(|i| format!("{i}\n")).collect();
+    assert!(input.len() > 8 << 20);
+    std::fs::write(d.join("big"), &input).unwrap();
+    let expected = "532547 228108 1053118 448947 481354 ";
+    assert_eq!(
+        words(&ok(&d, &["--random-source=det8m", "-n", "5", "big"], b"")),
+        expected
+    );
+    assert_eq!(
+        words(&ok(
+            &d,
+            &["--random-source=det8m", "-n", "5"],
+            input.as_bytes()
+        )),
+        expected
+    );
+}
+
+#[test]
+fn reservoir_extra_draw_at_end_of_input() {
+    // 入力がちょうど k 行でも、GNU は入力の終わりで乱数をもう 1 回引く
+    let d = workdir("extra");
+    std::fs::write(d.join("one"), b"x").unwrap();
+    let (out, err) = fail(&d, &["--random-source=one", "-n", "5"], b"1\n2\n3\n4\n5\n");
+    assert_eq!(out, "");
+    assert_eq!(err, "shuf: 'one': end of file\n");
+    // k 行に満たなければ引かない
+    assert_eq!(
+        words(&ok(
+            &d,
+            &["--random-source=one", "-n", "5"],
+            b"1\n2\n3\n4\n"
+        )),
+        "1 2 3 4 "
+    );
 }
 
 #[test]
