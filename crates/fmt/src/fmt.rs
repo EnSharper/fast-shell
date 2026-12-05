@@ -108,13 +108,23 @@ fn is_period(c: u8) -> bool {
 }
 
 /// 語 (GNU の `struct Word`)。
+///
+/// 改行位置の選択で段落の語を何度もたどるため、GNU と同じく 32 ビットの整数で持ち、
+/// 1 語を 32 バイトにしている (語 1000 個が L1 キャッシュに収まる)。長さ・空白の幅・行の
+/// 長さは GNU でも `int`。
 #[derive(Clone, Copy, Default)]
 struct Word {
+    /// ここから始まる段落の最良のコスト。
+    best_cost: Cost,
     /// 本文の段落のバッファでの位置。
-    text: usize,
-    length: i64,
+    text: u32,
+    length: i32,
     /// 後ろの空白の幅。
-    space: i64,
+    space: i32,
+    /// ここから始まる最良の行の長さ。
+    line_length: i32,
+    /// 最良のコストになる次の改行位置 (語の添字)。
+    next_break: u32,
     /// 開き括弧で始まる。
     paren: bool,
     /// `[.?!][])"']*` で終わる。
@@ -123,15 +133,6 @@ struct Word {
     punct: bool,
     /// 文末。
     is_final: bool,
-    /// ここから始まる最良の行の長さ。
-    line_length: i64,
-    /// ここから始まる段落の最良のコスト。
-    best_cost: Cost,
-    /// 最良のコストになる次の改行位置 (語の添字)。
-    next_break: usize,
-    /// `next_break` が段落の終わりでなければ -1、終わりなら 0 (`fmt_paragraph` の中で、
-    /// 次の行との長さの差のコストを加えるかどうか)。
-    ragged_mask: Cost,
 }
 
 /// 空白 (`c_isspace`) の候補 (0x21 未満のバイト) がある 8 バイトの位置の最下位ビットが立つ
@@ -510,20 +511,20 @@ impl<'a> Fmt<'a> {
         loop {
             // 語
             let wl = self.word_limit;
-            self.word[wl].text = self.wptr;
+            self.word[wl].text = self.wptr as u32;
             c = self.scan_word(c);
             // `flush_paragraph` で語の位置が変わっている場合がある
             let wl = self.word_limit;
-            let length = (self.wptr - self.word[wl].text) as i64;
-            self.word[wl].length = length;
-            self.in_column += length;
+            let length = self.wptr - self.word[wl].text as usize;
+            self.word[wl].length = length as i32;
+            self.in_column += length as i64;
             self.check_punctuation(wl);
 
             // 語の間の空白
             let start = self.in_column;
             c = self.get_space(c);
             let w = &mut self.word[wl];
-            w.space = self.in_column - start;
+            w.space = (self.in_column - start) as i32;
             w.is_final = c == EOF || (w.period && (c == nl || w.space > 1));
             if c == nl || c == EOF || self.opts.uniform {
                 w.space = if w.is_final { 2 } else { 1 };
@@ -653,7 +654,7 @@ impl<'a> Fmt<'a> {
     /// 語の句読点の情報を設定する (GNU の `check_punctuation`)。
     fn check_punctuation(&mut self, wi: usize) {
         let w = &self.word[wi];
-        let text = &self.parabuf[w.text..w.text + w.length as usize];
+        let text = &self.parabuf[w.text as usize..w.text as usize + w.length as usize];
         let first = text[0];
         let mut finish = text.len() - 1;
         let fin = text[finish];
@@ -685,9 +686,9 @@ impl<'a> Fmt<'a> {
         let wl = self.word_limit;
         let mut split_point = wl;
         let mut best_break = MAXCOST;
-        let mut w = self.word[0].next_break;
+        let mut w = self.word[0].next_break as usize;
         while w != wl {
-            let next = self.word[w].next_break;
+            let next = self.word[w].next_break as usize;
             let diff = self.word[w].best_cost - self.word[next].best_cost;
             if diff < best_break {
                 split_point = w;
@@ -702,8 +703,8 @@ impl<'a> Fmt<'a> {
 
         // 残りの語をバッファの先頭に移す
         let shift = self.word[split_point].text;
-        self.parabuf.copy_within(shift..self.wptr, 0);
-        self.wptr -= shift;
+        self.parabuf.copy_within(shift as usize..self.wptr, 0);
+        self.wptr -= shift as usize;
         for w in &mut self.word[split_point..=wl] {
             w.text -= shift;
         }
@@ -719,9 +720,10 @@ impl<'a> Fmt<'a> {
         let max_width = self.opts.max_width;
         let goal_width = self.opts.goal_width;
         let last_line_length = self.last_line_length;
+        let wl32 = wl as u32;
         self.word[wl].best_cost = 0;
         let saved_length = self.word[wl].length;
-        self.word[wl].length = max_width; // 番兵
+        self.word[wl].length = max_width as i32; // 番兵
 
         for start in (0..wl).rev() {
             let indent = if start == 0 {
@@ -735,25 +737,28 @@ impl<'a> Fmt<'a> {
             let mut best_len = 0;
 
             // 長さによらず、1 行に少なくとも 1 語は入れる
-            let mut len = indent + self.word[start].length;
-            let mut prev_space = self.word[start].space;
+            let mut len = indent + i64::from(self.word[start].length);
+            let mut prev_space = i64::from(self.word[start].space);
             // w の前で改行する場合 (GNU の `line_cost (w, len) + w->best_cost`)。
             // 最後の語の後ろ (w == wl) より前の位置
             let mut reached_end = true;
-            for (i, word) in self.word[start + 1..wl].iter().enumerate() {
-                let mut wcost = word.best_cost
-                    + short_cost(goal_width - len)
-                    + (ragged_cost(len - word.line_length) & word.ragged_mask);
+            for (w, word) in self.word[..wl].iter().enumerate().skip(start + 1) {
+                let mut wcost = word.best_cost + short_cost(goal_width - len);
+                // 次の行が段落の最後の行でなければ、長さの差のコストを加える
+                if word.next_break != wl32 {
+                    wcost += ragged_cost(len - i64::from(word.line_length));
+                }
                 if ragged_first {
                     wcost += ragged_cost(len - last_line_length);
                 }
-                let better = wcost < best;
-                best = if better { wcost } else { best };
-                best_break = if better { start + 1 + i } else { best_break };
-                best_len = if better { len } else { best_len };
+                if wcost < best {
+                    best = wcost;
+                    best_break = w;
+                    best_len = len;
+                }
 
-                len += prev_space + word.length;
-                prev_space = word.space;
+                len += prev_space + i64::from(word.length);
+                prev_space = i64::from(word.space);
                 if len >= max_width {
                     reached_end = false;
                     break;
@@ -773,9 +778,8 @@ impl<'a> Fmt<'a> {
             }
             let base = self.base_cost(start);
             let s = &mut self.word[start];
-            s.next_break = best_break;
-            s.ragged_mask = if best_break != wl { -1 } else { 0 };
-            s.line_length = best_len;
+            s.next_break = best_break as u32;
+            s.line_length = best_len as i32;
             s.best_cost = best + base;
         }
 
@@ -797,13 +801,13 @@ impl<'a> Fmt<'a> {
             } else if prev.punct {
                 cost -= PUNCT_BONUS;
             } else if this > 1 && w[this - 2].is_final {
-                cost += widow_cost(prev.length);
+                cost += widow_cost(i64::from(prev.length));
             }
         }
         if w[this].paren {
             cost -= PAREN_BONUS;
         } else if w[this].is_final {
-            cost += orphan_cost(w[this].length);
+            cost += orphan_cost(i64::from(w[this].length));
         }
         cost
     }
@@ -813,10 +817,10 @@ impl<'a> Fmt<'a> {
     /// 段落の最初の語から `finish` の前までを出力する (GNU の `put_paragraph`)。
     fn put_paragraph(&mut self, finish: usize) {
         self.put_line(0, self.first_indent);
-        let mut w = self.word[0].next_break;
+        let mut w = self.word[0].next_break as usize;
         while w != finish {
             self.put_line(w, self.other_indent);
-            w = self.word[w].next_break;
+            w = self.word[w].next_break as usize;
         }
     }
 
@@ -829,10 +833,10 @@ impl<'a> Fmt<'a> {
         self.out_column += self.prefix_length;
         self.put_space(indent - self.out_column);
 
-        let endline = self.word[w].next_break - 1;
+        let endline = self.word[w].next_break as usize - 1;
         while w != endline {
             self.put_word(w);
-            self.put_space(self.word[w].space);
+            self.put_space(i64::from(self.word[w].space));
             w += 1;
         }
         self.put_word(w);
@@ -845,8 +849,9 @@ impl<'a> Fmt<'a> {
     fn put_word(&mut self, w: usize) {
         let word = &self.word[w];
         let len = word.length as usize;
-        self.out.write_padded(&self.parabuf[word.text..], len);
-        self.out_column += word.length;
+        self.out
+            .write_padded(&self.parabuf[word.text as usize..], len);
+        self.out_column += i64::from(word.length);
     }
 
     /// `space` 桁分の空白を出力する。入力にタブがあればタブも使う (GNU の `put_space`)。
