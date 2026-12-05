@@ -1,10 +1,14 @@
 //! 空白をタブに変換する (GNU の `unexpand`)。
 //!
 //! GNU は 1 バイトずつ `getc` で読み、空白 (空白とタブ) を溜めておき、タブ位置に達したら
-//! タブに置き換えて書く。本実装も空白の扱いは GNU と同じ手順で 1 バイトずつ行うが、
-//! 空白・バックスペース・改行以外のバイトの並びは SIMD で探して ([`scan::find`]) 桁を
-//! まとめて進め、そのまま書き出す。行の先頭の空白だけを変換する場合 (`-a` が無い等) は、
-//! 最初の空白以外のバイトより後ろを次の改行までまとめて書き出す。
+//! タブに置き換えて書く。本実装は同じ結果になるように、次の単位でまとめて処理する。
+//!
+//! - 空白・タブ・バックスペース・改行以外のバイトの並びは SIMD で探して ([`scan::find`])
+//!   桁をまとめて進め、そのまま書き出す。
+//! - 空白の並びはタブ位置ごとに処理する。溜める空白は (C・UTF-8 ロケールでは空白とタブ
+//!   以外に空白が無く、タブは溜めないため) 空白だけなので、個数だけを数える。
+//! - 行の先頭の空白だけを変換する場合 (`-a` が無い等) は、最初の空白以外のバイトより後ろを
+//!   次の改行までまとめて書き出す。
 //!
 //! GNU 9.4 の unexpand はマルチバイト文字を扱わず、ロケールによらず 1 バイトを 1 桁と数える。
 //! 空白 (`isblank`) も空白とタブだけ (UTF-8 ロケールでは 0x80 以上の 1 バイトは空白ではない)。
@@ -31,8 +35,8 @@ pub struct Unexpander {
     one_blank_before_tab_stop: bool,
     /// 直前のバイトが空白だった (行の先頭では真)。
     prev_blank: bool,
-    /// 溜めている空白 (タブに置き換えるかがまだ決まっていないもの)。
-    pending: Vec<u8>,
+    /// 溜めている空白の数 (タブに置き換えるかがまだ決まっていないもの)。
+    pending: u64,
 }
 
 impl Unexpander {
@@ -45,7 +49,7 @@ impl Unexpander {
             tab_index: 0,
             one_blank_before_tab_stop: false,
             prev_blank: true,
-            pending: Vec::new(),
+            pending: 0,
         }
     }
 
@@ -57,68 +61,107 @@ impl Unexpander {
         self.prev_blank = true;
     }
 
-    /// 溜めている空白を書き出す。
-    #[inline]
+    /// 溜めている空白を書き出す。タブ位置の直前の 1 つの空白に続けて溜めたものなら、
+    /// 最初の空白はタブにする (GNU と同じ)。
+    #[inline(always)]
     fn flush_pending(&mut self, out: &mut Out) -> Result<(), Stop> {
-        if !self.pending.is_empty() {
-            if self.pending.len() > 1 && self.one_blank_before_tab_stop {
-                self.pending[0] = b'\t';
+        if self.pending > 0 {
+            let mut n = self.pending;
+            if n > 1 && self.one_blank_before_tab_stop {
+                out.push(b'\t')?;
+                n -= 1;
             }
-            out.write(&self.pending)?;
-            self.pending.clear();
+            out.spaces(n)?;
+            self.pending = 0;
             self.one_blank_before_tab_stop = false;
         }
         Ok(())
     }
 
-    /// 空白 (空白かタブ) `c` を処理する。
-    #[inline]
-    fn blank(&mut self, c: u8, out: &mut Out) -> Result<(), Stop> {
-        let Some(next) = self.tabs.next_tab_column(self.column, &mut self.tab_index) else {
-            // 明示したタブ位置より後ろ: この行はもう変換しない
-            self.convert = false;
-            self.flush_pending(out)?;
-            out.push(c)?;
-            return Ok(());
-        };
-        if next < self.column {
-            return Err(Stop::Fatal(TOO_LONG));
+    /// タブ位置に達した: 溜めた空白をタブ 1 つ (タブ位置の直前の 1 つの空白があれば 2 つ)
+    /// に置き換える。
+    #[inline(always)]
+    fn reach_tab_stop(&mut self, out: &mut Out) -> Result<(), Stop> {
+        out.push2(*b"\t\t", 1 + usize::from(self.one_blank_before_tab_stop))?;
+        self.pending = 0;
+        self.one_blank_before_tab_stop = false;
+        self.prev_blank = true;
+        Ok(())
+    }
+
+    /// 次のタブ位置。明示したタブ位置より後ろなら、この行の変換をやめて `None`。
+    #[inline(always)]
+    fn next_tab_column(&mut self) -> Result<Option<u64>, Stop> {
+        match self.tabs.next_tab_column(self.column, &mut self.tab_index) {
+            Some(next) if next < self.column => Err(Stop::Fatal(TOO_LONG)),
+            Some(next) => Ok(Some(next)),
+            None => {
+                self.convert = false;
+                Ok(None)
+            }
         }
-        if c == b'\t' {
-            self.column = next;
-        } else {
-            self.column += 1;
-            if !(self.prev_blank && self.column == next) {
-                // タブに置き換えるかはまだ決まらない
-                if self.column == next {
-                    self.one_blank_before_tab_stop = true;
-                }
-                self.pending.push(c);
+    }
+
+    /// タブ 1 つを処理する。
+    #[inline]
+    fn tab(&mut self, out: &mut Out) -> Result<(), Stop> {
+        match self.next_tab_column()? {
+            Some(next) => {
+                self.column = next;
+                self.reach_tab_stop(out)
+            }
+            None => {
+                self.flush_pending(out)?;
+                out.push(b'\t')?;
+                Ok(())
+            }
+        }
+    }
+
+    /// `k` 個の空白の並びを処理する (GNU が 1 つずつ行う処理を、タブ位置ごとにまとめる)。
+    #[inline]
+    fn spaces(&mut self, mut k: u64, out: &mut Out) -> Result<(), Stop> {
+        while k > 0 {
+            let Some(next) = self.next_tab_column()? else {
+                // 残りの空白は変換しない
+                self.flush_pending(out)?;
+                out.spaces(k)?;
+                return Ok(());
+            };
+            let d = next - self.column;
+            if d > k {
+                // タブ位置に届かない: 溜める
+                self.pending += k;
+                self.column += k;
                 self.prev_blank = true;
                 return Ok(());
             }
+            if d == 1 && !self.prev_blank {
+                // 空白以外の直後の 1 つの空白でタブ位置に達した: タブにするかはまだ決まらない
+                self.one_blank_before_tab_stop = true;
+                self.pending += 1;
+                self.column = next;
+                self.prev_blank = true;
+                k -= 1;
+                continue;
+            }
+            // d 個目の空白でタブ位置に達する (2 個目以降なら直前は空白)
+            self.column = next;
+            k -= d;
+            self.reach_tab_stop(out)?;
         }
-        // タブ位置に達した: 溜めた空白をタブ 1 つ (タブ位置の直前の 1 つの空白があれば 2 つ)
-        // に置き換える
-        if let Some(first) = self.pending.first_mut() {
-            *first = b'\t';
-        }
-        self.pending
-            .truncate(usize::from(self.one_blank_before_tab_stop));
-        self.flush_pending(out)?;
-        self.prev_blank = true;
-        out.push(b'\t')?;
         Ok(())
     }
 }
 
 impl Filter for Unexpander {
-    /// GNU と同じく、空白を溜めるバッファを最大のタブの間隔の大きさで確保する
-    /// (確保できなければ `memory exhausted`)。
+    /// GNU と同じく、空白を溜めるバッファを最大のタブの間隔の大きさで確保できるかを確かめる
+    /// (確保できなければ `memory exhausted`)。本実装は個数だけを数えるため、すぐに解放する。
     fn start(&mut self) -> Result<(), Stop> {
+        let mut buf: Vec<u8> = Vec::new();
         usize::try_from(self.tabs.max_column_width)
             .ok()
-            .and_then(|n| self.pending.try_reserve_exact(n).ok())
+            .and_then(|n| buf.try_reserve_exact(n).ok())
             .ok_or(Stop::Fatal("memory exhausted"))
     }
 
@@ -134,7 +177,7 @@ impl Filter for Unexpander {
                     }
                     None => data.len(),
                 };
-                out.write(&data[pos..end])?;
+                out.write_range(data, pos, end)?;
                 pos = end;
                 continue;
             }
@@ -155,23 +198,30 @@ impl Filter for Unexpander {
                 }
                 self.column += run as u64;
                 self.flush_pending(out)?;
-                out.write(&data[pos..pos + run])?;
+                out.write_range(data, pos, pos + run)?;
                 self.prev_blank = false;
                 self.convert = self.entire_line;
                 pos += run;
                 continue;
             }
-            let c = data[pos];
-            pos += 1;
-            match c {
-                b' ' | b'\t' => self.blank(c, out)?,
+            match data[pos] {
+                b' ' => {
+                    let k = data[pos..].iter().take_while(|&&c| c == b' ').count();
+                    self.spaces(k as u64, out)?;
+                    pos += k;
+                }
+                b'\t' => {
+                    self.tab(out)?;
+                    pos += 1;
+                }
                 0x08 => {
                     self.column = self.column.saturating_sub(1);
                     self.tab_index = self.tab_index.saturating_sub(1);
                     self.flush_pending(out)?;
                     self.prev_blank = false;
                     self.convert = self.entire_line;
-                    out.push(c)?;
+                    out.push(0x08)?;
+                    pos += 1;
                 }
                 _ => {
                     // 改行 (GNU は改行でも桁を進める)
@@ -179,8 +229,9 @@ impl Filter for Unexpander {
                         return Err(Stop::Fatal(TOO_LONG));
                     }
                     self.flush_pending(out)?;
-                    out.push(c)?;
+                    out.push(b'\n')?;
                     self.new_line();
+                    pos += 1;
                 }
             }
         }

@@ -1,22 +1,27 @@
 //! 標準出力。
 //!
 //! `fsh_common::OUT_BUF_SIZE` のバッファに溜めて書き出す。`BufWriter` と同じ役割だが、
-//! 1 バイトの追加 ([`Out::push`]) と、バッファより大きいデータの直接の書き込みを
-//! 分岐の少ない形で行う。エラーメッセージを表示する前には溜めた出力を書き出す
-//! (GNU の `error()` が `stdout` を `fflush` するのと同じ順序にする)。
+//! 短いデータは長さによらず 32 バイト単位でコピーし (余分にコピーした部分は次の書き込みで
+//! 上書きする)、`memcpy` の呼び出しを避ける。エラーメッセージを表示する前には溜めた出力を
+//! 書き出す (GNU の `error()` が `stdout` を `fflush` するのと同じ順序にする)。
 //!
-//! fold の `out.rs` に [`Out::spaces`] を加えたもの。expand と unexpand で同じ内容の
-//! ファイルを置いている (共通化の候補)。
+//! expand と unexpand で同じ内容のファイルを置いている (共通化の候補)。
 
 use std::fs::File;
 use std::io::{self, Write};
 
 use fsh_common::OUT_BUF_SIZE;
 
+/// 短いデータとみなす長さ (この単位でコピーする)。
+const SMALL: usize = 32;
+
 /// 標準出力。
 pub struct Out {
     file: File,
-    buf: Vec<u8>,
+    /// 出力のバッファ。`OUT_BUF_SIZE` の後ろに、余分にコピーする分の余白を持つ。
+    buf: Box<[u8]>,
+    /// `buf` に溜めているバイト数 (`OUT_BUF_SIZE` 以下)。
+    len: usize,
     /// エラーメッセージの表示前の書き出しで起きたエラー (次の書き込みで返す)。
     deferred: Option<io::Error>,
 }
@@ -25,7 +30,8 @@ impl Out {
     pub fn new(file: File) -> Self {
         Out {
             file,
-            buf: Vec::with_capacity(OUT_BUF_SIZE),
+            buf: vec![0; OUT_BUF_SIZE + SMALL].into_boxed_slice(),
+            len: 0,
             deferred: None,
         }
     }
@@ -33,12 +39,26 @@ impl Out {
     /// `data` を書く。
     #[inline]
     pub fn write(&mut self, data: &[u8]) -> io::Result<()> {
-        if data.len() <= OUT_BUF_SIZE - self.buf.len() {
-            self.buf.extend_from_slice(data);
+        if data.len() <= OUT_BUF_SIZE - self.len {
+            self.buf[self.len..self.len + data.len()].copy_from_slice(data);
+            self.len += data.len();
             Ok(())
         } else {
             self.write_slow(data)
         }
+    }
+
+    /// `src[start..end]` を書く。短ければ `src` の `end` より後ろも 32 バイト単位で
+    /// コピーする (書いたことにはならない)。
+    #[inline(always)]
+    pub fn write_range(&mut self, src: &[u8], start: usize, end: usize) -> io::Result<()> {
+        let n = end - start;
+        if n <= SMALL && src.len() - start >= SMALL && n <= OUT_BUF_SIZE - self.len {
+            self.buf[self.len..self.len + SMALL].copy_from_slice(&src[start..start + SMALL]);
+            self.len += n;
+            return Ok(());
+        }
+        self.write(&src[start..end])
     }
 
     #[cold]
@@ -47,7 +67,8 @@ impl Out {
         if data.len() >= OUT_BUF_SIZE {
             self.file.write_all(data)
         } else {
-            self.buf.extend_from_slice(data);
+            self.buf[..data.len()].copy_from_slice(data);
+            self.len = data.len();
             Ok(())
         }
     }
@@ -57,25 +78,39 @@ impl Out {
         dead_code,
         reason = "unexpand だけが使う (expand と同じ内容のファイルを置いているため expect は使えない)"
     )]
-    #[inline]
+    #[inline(always)]
     pub fn push(&mut self, b: u8) -> io::Result<()> {
-        if self.buf.len() >= OUT_BUF_SIZE {
+        if self.len >= OUT_BUF_SIZE {
             self.flush()?;
         }
-        self.buf.push(b);
+        self.buf[self.len] = b;
+        self.len += 1;
+        Ok(())
+    }
+
+    /// `data` の先頭の `n` (2 以下) バイトを書く。
+    #[allow(
+        dead_code,
+        reason = "unexpand だけが使う (expand と同じ内容のファイルを置いているため expect は使えない)"
+    )]
+    #[inline(always)]
+    pub fn push2(&mut self, data: [u8; 2], n: usize) -> io::Result<()> {
+        if self.len + 2 > OUT_BUF_SIZE {
+            self.flush()?;
+        }
+        self.buf[self.len..self.len + 2].copy_from_slice(&data);
+        self.len += n;
         Ok(())
     }
 
     /// 空白を `n` 個書く。
-    #[allow(
-        dead_code,
-        reason = "expand だけが使う (unexpand と同じ内容のファイルを置いているため expect は使えない)"
-    )]
-    #[inline]
+    #[inline(always)]
     pub fn spaces(&mut self, n: u64) -> io::Result<()> {
-        const SPACES: [u8; 64] = [b' '; 64];
-        if n <= SPACES.len() as u64 {
-            return self.write(&SPACES[..n as usize]);
+        const SPACES: [u8; SMALL] = [b' '; SMALL];
+        if n <= SMALL as u64 && n as usize <= OUT_BUF_SIZE - self.len {
+            self.buf[self.len..self.len + SMALL].copy_from_slice(&SPACES);
+            self.len += n as usize;
+            return Ok(());
         }
         self.spaces_slow(n)
     }
@@ -96,11 +131,11 @@ impl Out {
         if let Some(e) = self.deferred.take() {
             return Err(e);
         }
-        if self.buf.is_empty() {
+        if self.len == 0 {
             return Ok(());
         }
-        let r = self.file.write_all(&self.buf);
-        self.buf.clear();
+        let r = self.file.write_all(&self.buf[..self.len]);
+        self.len = 0;
         r
     }
 
@@ -111,5 +146,46 @@ impl Out {
             self.deferred = Some(e);
         }
         fsh_common::report_error(crate::PROG, msg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `f` で書いた出力をファイルから読み戻す。
+    fn written(name: &str, f: impl FnOnce(&mut Out)) -> Vec<u8> {
+        let path = std::env::temp_dir().join(format!("{name}-out-{}", std::process::id()));
+        let mut out = Out::new(File::create(&path).unwrap());
+        f(&mut out);
+        out.flush().unwrap();
+        drop(out);
+        let data = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        data
+    }
+
+    #[test]
+    fn small_and_large_writes() {
+        let src: Vec<u8> = (0..100u8).collect();
+        let mut expected = Vec::new();
+        let data = written(crate::PROG, |out| {
+            for i in 0..5000usize {
+                let (s, e) = (i % 70, i % 70 + i % 31);
+                out.write_range(&src, s, e).unwrap();
+                expected.extend_from_slice(&src[s..e]);
+                out.spaces((i % 40) as u64).unwrap();
+                expected.resize(expected.len() + i % 40, b' ');
+                out.push2(*b"\t\t", i % 3).unwrap();
+                expected.extend_from_slice(&b"\t\t"[..i % 3]);
+                out.push(b'x').unwrap();
+                expected.push(b'x');
+            }
+            out.spaces(200_000).unwrap();
+            expected.resize(expected.len() + 200_000, b' ');
+            out.write(&src).unwrap();
+            expected.extend_from_slice(&src);
+        });
+        assert!(data == expected);
     }
 }

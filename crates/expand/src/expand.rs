@@ -104,7 +104,7 @@ impl Filter for Expander {
             let Some(&c) = data.get(pos) else { break };
             match c {
                 b'\t' => {
-                    out.write(&data[emitted..pos])?;
+                    out.write_range(data, emitted, pos)?;
                     let n = self.tab()?;
                     out.spaces(n)?;
                     pos += 1;
