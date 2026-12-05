@@ -9,7 +9,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,4 +19,35 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+
+  test:
+    name: test (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    # Tier 2 (ARM: 動作保証なし) の失敗は CI 全体を落とさない
+    continue-on-error: ${{ matrix.tier == 2 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # --- Tier 1: 動作保証 ---
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest, tier: 1 }
+          - { target: i686-unknown-linux-gnu, os: ubuntu-latest, tier: 1 }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, tier: 1 }
+          - { target: i686-pc-windows-msvc, os: windows-latest, tier: 1 }
+          - { target: aarch64-apple-darwin, os: macos-latest, tier: 1 }
+          # --- Tier 2: ビルド・テストは行うが動作保証なし ---
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, tier: 2 }
+          - { target: aarch64-pc-windows-msvc, os: windows-11-arm, tier: 2 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install 32-bit toolchain (i686 Linux)
+        if: matrix.target == 'i686-unknown-linux-gnu'
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+      - run: cargo build --workspace --target ${{ matrix.target }}
+      - run: cargo test --workspace --target ${{ matrix.target }}

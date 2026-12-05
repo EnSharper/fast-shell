@@ -8,6 +8,21 @@ Linux の標準シェルコマンド (coreutils 等) を、より高速に動作
 - **互換性**: 主要なオプションと出力形式は GNU 版と互換にする。非互換な点は各コマンドのドキュメントに明記する。
 - **計測で判断**: 高速化の効果は必ず [hyperfine](https://github.com/sharkdp/hyperfine) で既存実装と比較する ([benches/README.md](benches/README.md))。
 
+## 対応プラットフォーム
+
+| OS | アーキテクチャ | Rust ターゲット | サポート |
+|---|---|---|---|
+| Linux | x86-64 | `x86_64-unknown-linux-gnu` | Tier 1 (動作保証) |
+| Linux | x86 (32bit) | `i686-unknown-linux-gnu` | Tier 1 (動作保証) |
+| Linux | ARM64 | `aarch64-unknown-linux-gnu` | Tier 2 (対応予定・動作保証なし) |
+| Windows | x86-64 | `x86_64-pc-windows-msvc` | Tier 1 (動作保証) |
+| Windows | x86 (32bit) | `i686-pc-windows-msvc` | Tier 1 (動作保証) |
+| Windows | ARM64 | `aarch64-pc-windows-msvc` | Tier 2 (対応予定・動作保証なし) |
+| macOS | Apple Silicon (ARM64) | `aarch64-apple-darwin` | Tier 1 (動作保証) |
+
+- **Tier 1**: CI でビルド・テストが通ることを必須とする。
+- **Tier 2**: CI でビルド・テストを実行するが、失敗してもマージを妨げない。ビルドが通る状態は維持する。
+
 ## 構成
 
 ```

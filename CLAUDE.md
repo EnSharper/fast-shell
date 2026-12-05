@@ -22,9 +22,18 @@ Linux の標準シェルコマンドを Rust で高速に再実装するプロ�
 2. サブエージェント (Opus 5.5 / effort: medium) に PR の差分をレビューさせる。
 3. 指摘が無ければ PR をマージする。指摘があれば修正して push し、再度レビューさせる (指摘が無くなるまで繰り返す)。
 
+## 対応プラットフォーム
+
+- Tier 1 (動作保証): Linux x86-64 / i686、Windows x86-64 / i686 (MSVC)、macOS Apple Silicon (aarch64)
+- Tier 2 (対応予定・動作保証なし、ただしビルドは通る状態を維持): Linux aarch64、Windows aarch64
+- 詳細なターゲット一覧は README.md の「対応プラットフォーム」を参照。
+
 ## コーディング規約
 
 - 各コマンドは `crates/<command>/` に独立したクレートとして追加し、共通処理は `crates/fsh-common` に置く。
+- Unix 専用 API (`std::os::unix`, `libc` 等) を使う場合は `#[cfg(unix)]` / `#[cfg(windows)]` で分岐し、全ターゲットでビルドが通るようにする。
+- 32bit ターゲットがあるため、ファイルサイズやオフセットは `usize` ではなく `u64` で扱う。
 - 出力は `fsh_common::OUT_BUF_SIZE` の `BufWriter` 経由で行い、EPIPE は静かに終了する。
 - PR 前に `cargo fmt --all`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` を通す。
+- プラットフォーム依存のコードを変更した場合は `cargo check --workspace --target <target>` で各ターゲットのビルドを確認する (`rustup target add <target>` が必要)。
 - 高速化を謳う変更は hyperfine による GNU 版との比較結果を PR に記載する。
