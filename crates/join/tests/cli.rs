@@ -323,6 +323,30 @@ fn file_errors() {
         &out,
         &format!("join: both files cannot be standard input: {enoent}\n"),
     );
+    // フィールド番号のあふれは ERANGE を残す (後の数値の解析が成功すると消える)
+    let erange = "join: both files cannot be standard input: Numerical result out of range\n";
+    for args in [
+        &["-1", "99999999999999999999", "-", "-"][..],
+        &["-1", "-99999999999999999999", "-", "-"],
+        &["-o", "1.99999999999999999999", "-", "-"],
+        &["-j1", "99999999999999999999", "-", "-"],
+    ] {
+        assert_fails(&join_in(&dir, args), erange);
+    }
+    let out = join_env(
+        &dir,
+        &["-j", "99999999999999999999", "-", "-"],
+        b"",
+        &[("LC_ALL", "C.UTF-8")],
+    );
+    assert_fails(&out, erange);
+    let out = join_env(
+        &dir,
+        &["-1", "99999999999999999999", "-2", "3", "-", "-"],
+        b"",
+        &[("LC_ALL", "C.UTF-8")],
+    );
+    assert_fails(&out, "join: both files cannot be standard input\n");
     std::fs::create_dir_all(dir.join("d")).unwrap();
     assert_fails(
         &join_in(&dir, &["a", "d"]),

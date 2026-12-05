@@ -101,8 +101,12 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
   (`isblank`) も常に ASCII で判定する (ISO-8859-1 などの 1 バイトのロケールでは GNU は 0x80 以上の
   文字も対象にする)。
 - **`both files cannot be standard input`**: GNU はこのとき直前の `errno` を付けて表示する。
-  glibc ではロケールの環境変数が C・POSIX 以外を指すと `No such file or directory` が残るため、
-  本実装もその条件で同じ文言を付ける (他の libc では GNU の表示が異なる場合がある)。
+  本実装はこれをおおむね再現する。最後に解析した数値 (`-1`・`-2`・`-j`・`-o` のフィールド番号、
+  `-a`・`-v`) がフィールド番号のあふれなら `Numerical result out of range` (glibc の文言に固定)、
+  成功なら何も付けない。数値を解析していなければ、ロケールの環境変数が C・POSIX 以外を指すときに
+  `No such file or directory` (glibc がロケールのファイルを探した後に残る値) を付ける。
+  不正なロケール名 (`LANG=../x` で GNU は `Invalid argument`) や、glibc のロケールの配置・
+  他の libc によっては GNU の表示と異なる。
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
 - **出力の時点**: GNU は stdio でバッファリングする (端末なら行ごと)。本実装は 64 KiB のバッファに
   溜める。警告・エラーを表示する前には、GNU と同じく出力を書き出す。
@@ -111,7 +115,7 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
   `/dev/null` を開き直すため、エラーにならない (GNU は `write error: Bad file descriptor`)。
 - **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示し、
   非 UTF-8 の長いオプション名は U+FFFD に置き換えて表示する (GNU は生のバイトを出力する)。
-- **ヘルプ・バージョン**: 文面は独自 (`join (fast-shell) 0.1.0`)。メッセージの翻訳には対応しない。
+- **ヘルプ・バージョン**: 文面は独自 (`join (fast-shell) <バージョン>`)。メッセージの翻訳には対応しない。
 - **Windows**: ファイル名は UTF-8 に変換して表示する。エラーメッセージは OS の文言になる。
   入力にディレクトリを指定した場合は Unix と同じく `read error: Is a directory` とする
   (ただしファイルを開く段階ではなく読み込みの段階で報告する)。

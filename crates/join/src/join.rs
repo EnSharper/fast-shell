@@ -392,27 +392,23 @@ struct Printer<'a, W> {
 
 impl<W: Write> Printer<'_, W> {
     #[inline]
-    fn filler(&mut self) -> io::Result<()> {
+    fn filler(&mut self) {
         if let Some(f) = self.cfg.empty_filler {
             self.buf.extend_from_slice(f);
         }
-        Ok(())
     }
 
     /// `n` 番目のフィールドを出力する。無いか空なら `-e` の文字列 (GNU の `prfield`)。
     #[inline]
-    fn field(&mut self, side: usize, line: &[u8], n: usize) -> io::Result<()> {
+    fn field(&mut self, side: usize, line: &[u8], n: usize) {
         match self.fields[side].get(n) {
-            Some(&(s, e)) if s < e => {
-                self.buf.extend_from_slice(&line[s..e]);
-                Ok(())
-            }
+            Some(&(s, e)) if s < e => self.buf.extend_from_slice(&line[s..e]),
             _ => self.filler(),
         }
     }
 
     /// 結合フィールド以外のフィールドを出力する (GNU の `prfields`)。
-    fn other_fields(&mut self, side: usize, line: &[u8]) -> io::Result<()> {
+    fn other_fields(&mut self, side: usize, line: &[u8]) {
         let join_field = self.cfg.join_field[side];
         let nfields = if self.cfg.autoformat {
             self.autocount[side]
@@ -421,15 +417,14 @@ impl<W: Write> Printer<'_, W> {
         };
         for i in (0..nfields).filter(|&i| i != join_field) {
             self.buf.push(self.sep);
-            self.field(side, line, i)?;
+            self.field(side, line, i);
         }
-        Ok(())
     }
 
     /// 行のフィールドを区切りでつないで出力する (`skip_first` なら 2 つ目以降を、
     /// それぞれの前に区切りを付けて出力する)。区切りを正規化しても変わらない行は
     /// そのまま出力する。
-    fn simple_fields(&mut self, line: &[u8], skip_first: bool) -> io::Result<()> {
+    fn simple_fields(&mut self, line: &[u8], skip_first: bool) {
         let unchanged = match self.split {
             Split::Byte(_) | Split::Whole => true,
             // 先頭が空白でなく、区切りがすべて 1 つの空白なら正規化しても同じ
@@ -446,7 +441,7 @@ impl<W: Write> Printer<'_, W> {
                 0
             };
             self.buf.extend_from_slice(&line[start..]);
-            return Ok(());
+            return;
         }
         self.fields[0].clear();
         self.split.fields(line, &mut self.fields[0]);
@@ -459,19 +454,18 @@ impl<W: Write> Printer<'_, W> {
             }
             self.buf.extend_from_slice(&line[s..e]);
         }
-        Ok(())
     }
 
     fn print(&mut self, line1: Side<'_>, line2: Side<'_>) -> io::Result<()> {
         if self.simple {
             match (line1, line2) {
                 (Some(l1), l2) => {
-                    self.simple_fields(l1, false)?;
+                    self.simple_fields(l1, false);
                     if let Some(l2) = l2 {
-                        self.simple_fields(l2, true)?;
+                        self.simple_fields(l2, true);
                     }
                 }
-                (None, Some(l2)) => self.simple_fields(l2, false)?,
+                (None, Some(l2)) => self.simple_fields(l2, false),
                 (None, None) => {}
             }
             return self.finish_line();
@@ -488,18 +482,18 @@ impl<W: Write> Printer<'_, W> {
         let (key_side, key_line) = if line1.is_none() { (1, l2) } else { (0, l1) };
         let outlist = self.cfg.outlist;
         if outlist.is_empty() {
-            self.field(key_side, key_line, self.cfg.join_field[key_side])?;
-            self.other_fields(0, l1)?;
-            self.other_fields(1, l2)?;
+            self.field(key_side, key_line, self.cfg.join_field[key_side]);
+            self.other_fields(0, l1);
+            self.other_fields(1, l2);
         } else {
             for (i, o) in outlist.iter().enumerate() {
                 if i > 0 {
                     self.buf.push(self.sep);
                 }
                 match o.file {
-                    0 => self.field(key_side, key_line, self.cfg.join_field[key_side])?,
-                    1 => self.field(0, l1, o.field)?,
-                    _ => self.field(1, l2, o.field)?,
+                    0 => self.field(key_side, key_line, self.cfg.join_field[key_side]),
+                    1 => self.field(0, l1, o.field),
+                    _ => self.field(1, l2, o.field),
                 }
             }
         }

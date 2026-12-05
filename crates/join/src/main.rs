@@ -181,12 +181,19 @@ fn run(opts: &Options, utf8: bool) -> ExitCode {
         }
     }
     if opts.files.iter().all(|n| n == "-") {
-        // GNU は直前の errno を付けて表示する。ロケールを設定した (C・POSIX 以外) 場合、
-        // glibc がロケールのファイルを探した後の ENOENT が残っている
+        // GNU は直前の errno を付けて表示する。最後の数値の解析がフィールド番号の
+        // あふれなら ERANGE、成功なら 0。数値を解析していなければ、ロケールを設定した
+        // (C・POSIX 以外の) 場合に glibc がロケールのファイルを探した後の ENOENT が残っている
         let mut msg = String::from("both files cannot be standard input");
-        if locale_is_set() {
+        let errno = match opts.parse_errno_range {
+            // Linux/glibc の文言に固定する (Windows 等でも同じ表示にする)
+            Some(true) => Some(fsh_common::xstrtol::ERANGE_MESSAGE.to_owned()),
+            Some(false) => None,
+            None => locale_is_set().then(|| io_error_message(&io::Error::from_raw_os_error(2))),
+        };
+        if let Some(errno) = errno {
             msg.push_str(": ");
-            msg.push_str(&io_error_message(&io::Error::from_raw_os_error(2)));
+            msg.push_str(&errno);
         }
         fsh_common::report_error(PROG, msg);
         return ExitCode::FAILURE;

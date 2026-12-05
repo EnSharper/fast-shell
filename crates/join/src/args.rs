@@ -70,6 +70,10 @@ pub struct Options {
     pub header: bool,
     /// 入力ファイル (`-` は標準入力)。
     pub files: [OsString; 2],
+    /// 最後に行った数値の解析の後の GNU の `errno`。`Some(true)` なら `ERANGE`
+    /// (フィールド番号があふれた)、`Some(false)` なら 0、`None` なら数値を解析していない
+    /// (ロケールの設定で残った値のまま)。`both files cannot be standard input` に付く。
+    pub parse_errno_range: Option<bool>,
 }
 
 /// 引数解析の結果。
@@ -223,8 +227,12 @@ fn xstrtoimax(s: &[u8]) -> Signed {
 }
 
 /// 1 から数えたフィールド番号を 0 から数えた値にする (GNU の `string_to_join_field`)。
-fn string_to_join_field(s: &[u8], utf8: bool) -> Result<usize, ArgError> {
-    let val = match xstrtoimax(s) {
+///
+/// `errno` には GNU のこの呼び出しの後の `errno` (あふれた (`ERANGE`) なら真) を記録する。
+fn string_to_join_field(s: &[u8], utf8: bool, errno: &mut Option<bool>) -> Result<usize, ArgError> {
+    let parsed = xstrtoimax(s);
+    *errno = Some(parsed == Signed::Overflow);
+    let val = match parsed {
         Signed::Overflow => FIELD_MAX,
         Signed::Ok(v) if v > 0 => usize::try_from(v).map_or(FIELD_MAX, |v| v.min(FIELD_MAX)),
         _ => {
@@ -243,7 +251,7 @@ fn fatal_quoted(msg: &str, arg: &[u8], utf8: bool) -> ArgError {
 }
 
 /// `-o` の 1 項目を解釈する (GNU の `decode_field_spec`)。
-fn decode_field_spec(s: &[u8], utf8: bool) -> Result<OutField, ArgError> {
+fn decode_field_spec(s: &[u8], utf8: bool, errno: &mut Option<bool>) -> Result<OutField, ArgError> {
     match s.first() {
         Some(b'0') => {
             if s.len() > 1 {
@@ -257,7 +265,7 @@ fn decode_field_spec(s: &[u8], utf8: bool) -> Result<OutField, ArgError> {
             }
             Ok(OutField {
                 file: c - b'0',
-                field: string_to_join_field(&s[2..], utf8)?,
+                field: string_to_join_field(&s[2..], utf8, errno)?,
             })
         }
         _ => Err(fatal_quoted("invalid file number in field spec: ", s, utf8)),
@@ -265,9 +273,14 @@ fn decode_field_spec(s: &[u8], utf8: bool) -> Result<OutField, ArgError> {
 }
 
 /// `,`・空白・タブで区切った `-o` の項目を追加する (GNU の `add_field_list`)。
-fn add_field_list(list: &mut Vec<OutField>, s: &[u8], utf8: bool) -> Result<(), ArgError> {
+fn add_field_list(
+    list: &mut Vec<OutField>,
+    s: &[u8],
+    utf8: bool,
+    errno: &mut Option<bool>,
+) -> Result<(), ArgError> {
     for item in s.split(|&c| matches!(c, b',' | b' ' | b'\t')) {
-        list.push(decode_field_spec(item, utf8)?);
+        list.push(decode_field_spec(item, utf8, errno)?);
     }
     Ok(())
 }
@@ -294,6 +307,8 @@ struct State {
     names: Vec<(OsString, OperandStatus)>,
     /// 値を取らなかったかもしれない `-j1` / `-j2` の数。
     joption_count: [usize; 2],
+    /// 最後の数値の解析の後の errno (`None` なら解析していない)。
+    errno: Option<bool>,
 }
 
 impl State {
@@ -319,15 +334,17 @@ impl State {
                 }
                 OperandStatus::MightBeJ1Arg => {
                     self.joption_count[0] -= 1;
-                    let v = string_to_join_field(&arg, self.utf8)?;
+                    let v = string_to_join_field(&arg, self.utf8, &mut self.errno)?;
                     set_join_field(&mut self.join_field[0], v)?;
                 }
                 OperandStatus::MightBeJ2Arg => {
                     self.joption_count[1] -= 1;
-                    let v = string_to_join_field(&arg, self.utf8)?;
+                    let v = string_to_join_field(&arg, self.utf8, &mut self.errno)?;
                     set_join_field(&mut self.join_field[1], v)?;
                 }
-                OperandStatus::MightBeOArg => add_field_list(&mut self.outlist, &arg, self.utf8)?,
+                OperandStatus::MightBeOArg => {
+                    add_field_list(&mut self.outlist, &arg, self.utf8, &mut self.errno)?
+                }
             }
         }
         self.names.push((name, prev_status));
@@ -352,6 +369,7 @@ where
         outlist: Vec::new(),
         names: Vec::with_capacity(3),
         joption_count: [0, 0],
+        errno: None,
     };
     let mut print_unpairables = [false, false];
     let mut print_pairables = true;
@@ -398,6 +416,8 @@ where
                     print_pairables = false;
                 }
                 let parsed = xstrtol::xstrtoumax(value, Some(""));
+                // 成功した解析は errno を 0 にする (失敗ならここで終了する)
+                st.errno = Some(false);
                 match (parsed.status, parsed.value) {
                     (Status::Ok, 1) => print_unpairables[0] = true,
                     (Status::Ok, 2) => print_unpairables[1] = true,
@@ -414,11 +434,11 @@ where
             }
             Opt::IgnoreCase => ignore_case = true,
             Opt::Field1 => {
-                let v = string_to_join_field(value, utf8)?;
+                let v = string_to_join_field(value, utf8, &mut st.errno)?;
                 set_join_field(&mut st.join_field[0], v)?;
             }
             Opt::Field2 => {
-                let v = string_to_join_field(value, utf8)?;
+                let v = string_to_join_field(value, utf8, &mut st.errno)?;
                 set_join_field(&mut st.join_field[1], v)?;
             }
             Opt::JoinField => {
@@ -433,7 +453,7 @@ where
                         OperandStatus::MightBeJ1Arg
                     };
                 } else {
-                    let v = string_to_join_field(value, utf8)?;
+                    let v = string_to_join_field(value, utf8, &mut st.errno)?;
                     set_join_field(&mut st.join_field[0], v)?;
                     set_join_field(&mut st.join_field[1], v)?;
                 }
@@ -442,7 +462,7 @@ where
                 if value == b"auto" {
                     autoformat = true;
                 } else {
-                    add_field_list(&mut st.outlist, value, utf8)?;
+                    add_field_list(&mut st.outlist, value, utf8, &mut st.errno)?;
                     optc_status = OperandStatus::MightBeOArg;
                 }
             }
@@ -506,6 +526,7 @@ where
         check_order,
         header,
         files,
+        parse_errno_range: st.errno,
     }))
 }
 
@@ -582,6 +603,36 @@ mod tests {
         assert_eq!(big, FIELD_MAX - 1);
         let neg = opts(&["-1", "-99999999999999999999", "a", "b"]).join_field[0];
         assert_eq!(neg, FIELD_MAX - 1);
+    }
+
+    #[test]
+    fn errno_after_number_parsing() {
+        let errno = |args: &[&str]| opts(args).parse_errno_range;
+        assert_eq!(errno(&["a", "b"]), None);
+        assert_eq!(errno(&["-1", "99999999999999999999", "a", "b"]), Some(true));
+        assert_eq!(
+            errno(&["-o", "1.99999999999999999999", "a", "b"]),
+            Some(true)
+        );
+        assert_eq!(
+            errno(&["-j1", "99999999999999999999", "a", "b"]),
+            Some(true)
+        );
+        // 後の解析が成功すると 0 に戻る
+        assert_eq!(
+            errno(&["-1", "99999999999999999999", "-2", "3", "a", "b"]),
+            Some(false)
+        );
+        assert_eq!(
+            errno(&["-1", "99999999999999999999", "-a", "1", "a", "b"]),
+            Some(false)
+        );
+        assert_eq!(
+            errno(&["-1", "99999999999999999999", "-t", "x", "a", "b"]),
+            Some(true)
+        );
+        // 値を取らなかった `-j1` は解析しない
+        assert_eq!(errno(&["-j1", "a", "b"]), None);
     }
 
     #[test]
