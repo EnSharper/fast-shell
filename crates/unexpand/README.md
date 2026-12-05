@@ -42,8 +42,9 @@
 
 ## 実装
 
-`src/tabstops.rs` (タブ位置)・`src/input.rs` (入力)・`src/out.rs` (出力)・`src/scan.rs` (探索) は
-expand と同じ内容のファイルを置いている (変更するときは両方を揃える)。変換の本体は
+`src/input.rs` (入力) は expand と同じ内容のファイルを置いている (変更するときは両方を揃える)。
+タブ位置の解釈 (`fsh_common::tabstops`)・出力 (`fsh_common::out`)・探索 (`fsh_common::scan`) は
+expand と共通。変換の本体は
 `src/unexpand.rs`。
 
 ## 高速化の方法

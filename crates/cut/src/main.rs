@@ -4,7 +4,6 @@ mod args;
 mod cut;
 mod list;
 mod output;
-mod scan;
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
