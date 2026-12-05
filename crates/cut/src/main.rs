@@ -6,7 +6,6 @@ mod list;
 mod output;
 
 use std::ffi::OsStr;
-use std::fs::{self, File};
 use std::io::{self, Read};
 use std::process::ExitCode;
 
@@ -153,22 +152,10 @@ fn cut_file(
     out: &mut Out,
     buf: &mut [u8],
 ) -> Result<Result<(), io::Error>, WriteFailure> {
-    let opened = if name == "-" {
-        fsh_common::stdin_file()
-    } else {
-        File::open(name)
-    };
-    let mut file = match opened {
-        Ok(f) => f,
-        // Windows ではディレクトリを開くとアクセス拒否になる。Unix (開けるが読むと EISDIR) と
-        // 同じ結果にする
-        Err(e)
-            if cfg!(windows)
-                && e.kind() == io::ErrorKind::PermissionDenied
-                && fs::metadata(name).is_ok_and(|m| m.is_dir()) =>
-        {
-            return Ok(Err(io::Error::other("Is a directory")));
-        }
+    let mut file = match fsh_common::open_input(name) {
+        Ok(Some(f)) => f,
+        // Windows のディレクトリ。Unix (開けるが読むと EISDIR) と同じ結果にする
+        Ok(None) => return Ok(Err(fsh_common::is_a_directory())),
         Err(e) => return Ok(Err(e)),
     };
     let result = loop {

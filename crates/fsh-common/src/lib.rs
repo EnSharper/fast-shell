@@ -6,7 +6,9 @@ use std::io::{self, Write};
 
 pub mod argmatch;
 pub mod bytes;
+pub mod ctype;
 pub mod fastcopy;
+pub mod filter;
 pub mod getopt;
 pub mod locale;
 pub mod osstr;
@@ -116,6 +118,48 @@ pub fn stdout_file() -> io::Result<File> {
     }
 }
 
+/// 入力のファイル `name` (`-` は標準入力) を開く。
+///
+/// 開けたら `Ok(Some(file))`。Windows ではディレクトリを開くとアクセス拒否になる
+/// (末尾に区切りの付いた `dir\` では `ERROR_PATH_NOT_FOUND` になる) ため、Unix (開けるが
+/// 読むと `EISDIR`) と同じく読み込みエラーにできるよう、`name` がディレクトリなら
+/// `Ok(None)` を返す (読む側は [`is_a_directory`] のエラーとして扱う)。Unix では `None` を
+/// 返さない (ディレクトリも開ける)。
+///
+/// # Errors
+///
+/// 開けなかった場合 (存在しない・権限が無い等) に、`File::open` (`-` では標準入力の
+/// 複製) のエラーを返す。Windows でディレクトリを開けなかった場合はエラーにせず
+/// `Ok(None)` を返す。
+pub fn open_input(name: &OsStr) -> io::Result<Option<File>> {
+    let opened = if name == "-" {
+        stdin_file()
+    } else {
+        File::open(name)
+    };
+    match opened {
+        Ok(file) => Ok(Some(file)),
+        Err(e)
+            if cfg!(windows)
+                && matches!(
+                    e.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
+                )
+                && std::fs::metadata(name).is_ok_and(|m| m.is_dir()) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// ディレクトリを読んだときのエラー (Unix の `EISDIR` と同じ `Is a directory` のメッセージ)。
+///
+/// [`open_input`] が `None` を返した入力を読むときに使う。
+pub fn is_a_directory() -> io::Error {
+    io::Error::new(io::ErrorKind::IsADirectory, "Is a directory")
+}
+
 /// 開いているファイルのメタデータを取得し、通常ファイルなら `Some` を返す。
 ///
 /// 通常ファイル以外 (パイプ・端末・ディレクトリ等) なら `Ok(None)`。
@@ -191,6 +235,28 @@ mod tests {
         assert!(!msg.is_empty());
         #[cfg(unix)]
         assert_eq!(msg, "No such file or directory");
+    }
+
+    #[test]
+    fn open_input_opens_files_and_directories() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        // Unix ではディレクトリも開ける (読むと EISDIR)。Windows では None になる。
+        // 末尾に区切りの付いた形 (`temp_dir` が返す形) も同じ
+        let mut with_sep = dir.as_os_str().to_owned();
+        with_sep.push(std::path::MAIN_SEPARATOR_STR);
+        for name in [dir.as_os_str(), &with_sep] {
+            let opened = open_input(name).unwrap();
+            assert_eq!(opened.is_none(), cfg!(windows), "{name:?}");
+        }
+        let file = open_input(dir.join("Cargo.toml").as_os_str()).unwrap();
+        assert!(file.is_some());
+        let missing = dir.join(format!("fsh-common-missing-{}", std::process::id()));
+        let e = open_input(missing.as_os_str()).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        let e = is_a_directory();
+        assert_eq!(e.kind(), io::ErrorKind::IsADirectory);
+        assert_eq!(io_error_message(&e), "Is a directory");
+        assert_eq!(e.to_string(), "Is a directory");
     }
 
     #[test]
