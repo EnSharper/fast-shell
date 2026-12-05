@@ -228,6 +228,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pr"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "unicode-width",
+ "windows-sys",
+]
+
+[[package]]
 name = "printenv"
 version = "0.1.0-alpha.1"
 dependencies = [
