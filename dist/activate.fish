@@ -1,0 +1,70 @@
+# fast-shell を現在の fish で有効にする。
+#
+#   source <展開したフォルダ>/activate.fish
+#
+# このフォルダの bin/ を PATH の先頭に追加し、プロンプトに "(fast-shell) " を付ける。
+# 元に戻すには fast-shell-deactivate (または deactivate) を実行する。
+# システムのコマンドは置き換えず、このシェルの中でだけ有効になる。
+#
+# プロンプトを変えたくない場合は FAST_SHELL_DISABLE_PROMPT を空でない値にしてから読み込む。
+
+# 有効化済みなら先に無効にする (二重に有効にしても PATH に重複させない)
+if functions -q fast-shell-deactivate
+    fast-shell-deactivate
+end
+
+# このスクリプトのあるフォルダ (シンボリックリンクは解決する)
+set -l _fast_shell_root (builtin realpath (dirname -- (status --current-filename)))
+if test -z "$_fast_shell_root"; or not test -d "$_fast_shell_root/bin"
+    echo "fast-shell: bin directory not found next to activate.fish" >&2
+    return 1
+end
+
+# 元に戻す。引数 nondestructive (Python venv の activate.fish が既存の deactivate を呼ぶときの形) の
+# 場合は何もしない (venv と同時に使うため)。
+function fast-shell-deactivate --description "Disable fast-shell in this shell"
+    if test "$argv[1]" = nondestructive
+        return 0
+    end
+    if set -q FAST_SHELL_HOME
+        while set -l idx (contains -i -- "$FAST_SHELL_HOME/bin" $PATH)
+            set -e PATH[$idx]
+        end
+        set -e FAST_SHELL_HOME
+    end
+    if functions -q _fast_shell_old_fish_prompt
+        functions -e fish_prompt
+        functions -c _fast_shell_old_fish_prompt fish_prompt
+        functions -e _fast_shell_old_fish_prompt
+    end
+    # deactivate は自分が定義したもの (venv 等に上書きされていないもの) だけを消す
+    if functions -q deactivate; and string match -q '*fast-shell-deactivate*' -- (functions deactivate)
+        functions -e deactivate
+    end
+    functions -e fast-shell-deactivate
+end
+
+# 有効化済みのシェルから起動した子シェルでは PATH だけが引き継がれているので、重複を取り除く
+while set -l idx (contains -i -- "$_fast_shell_root/bin" $PATH)
+    set -e PATH[$idx]
+end
+set -gx PATH "$_fast_shell_root/bin" $PATH
+set -gx FAST_SHELL_HOME $_fast_shell_root
+
+if test -z "$FAST_SHELL_DISABLE_PROMPT"; and functions -q fish_prompt
+    functions -c fish_prompt _fast_shell_old_fish_prompt
+    function fish_prompt
+        # 元のプロンプトが直前のコマンドの終了状態を表示できるように戻してから呼ぶ
+        set -l old_status $status
+        printf '(fast-shell) '
+        echo "exit $old_status" | source
+        _fast_shell_old_fish_prompt
+    end
+end
+
+# deactivate は Python venv 等も定義するため、他で定義済みなら上書きしない
+if not functions -q deactivate
+    function deactivate --description "Disable fast-shell in this shell"
+        fast-shell-deactivate $argv
+    end
+end
