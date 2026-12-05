@@ -20,6 +20,8 @@ permissions: {}
 
 env:
   CARGO_TERM_COLOR: always
+  # 起動スクリプトの確認でアーカイブを展開するフォルダの名前 (空白・記号を含むパスでも動くことを確認する)
+  SMOKE_NAME: "a b (x86) & $(x) 'q'"
 
 jobs:
   build:
@@ -61,7 +63,10 @@ jobs:
         shell: bash
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          test -n "$version"
+          if ! [[ $version =~ ^[0-9A-Za-z.+-]+$ ]]; then
+            echo "::error::invalid workspace version in Cargo.toml: '$version'"
+            exit 1
+          fi
           echo "version: $version"
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $version (expected v$version)"
@@ -82,52 +87,70 @@ jobs:
         # Windows では C ランタイムを静的にリンクし、VC++ 再頒布可能パッケージを不要にする
         env:
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
-        run: cargo build --release --locked --workspace --target ${{ matrix.target }}
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: cargo build --release --locked --workspace --target "$TARGET"
 
       - name: Package
         id: package
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          archive=$(bash dist/package.sh "${{ matrix.target }}" target/dist | tail -n 1)
+          archive=$(bash dist/package.sh "$TARGET" target/dist | tail -n 1)
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
-          echo "name=fast-shell-${{ steps.version.outputs.version }}-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
+          echo "name=fast-shell-$VERSION-$TARGET" >> "$GITHUB_OUTPUT"
           ls -l "$archive"
 
-      # 作ったアーカイブを展開し、起動スクリプトで有効にしたシェルの cat が fast-shell になることを確認する
+      # 作ったアーカイブを空白・記号を含むフォルダに展開し、起動スクリプトで有効にしたシェルの
+      # cat が fast-shell になることを確認する
       - name: Extract for smoke test
         shell: bash
+        env:
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+          NAME: ${{ steps.package.outputs.name }}
         run: |
-          mkdir -p target/smoke
-          case "${{ steps.package.outputs.archive }}" in
-            *.zip) 7z x -y -bso0 -otarget/smoke "${{ steps.package.outputs.archive }}" ;;
-            *) tar -xzf "${{ steps.package.outputs.archive }}" -C target/smoke ;;
+          dir="target/smoke/$SMOKE_NAME"
+          mkdir -p "$dir"
+          case "$ARCHIVE" in
+            *.zip) 7z x -y -bso0 "-o$dir" "$ARCHIVE" ;;
+            *) tar -xzf "$ARCHIVE" -C "$dir" ;;
           esac
-          ls -l "target/smoke/${{ steps.package.outputs.name }}" "target/smoke/${{ steps.package.outputs.name }}/bin"
+          ls -l "$dir/$NAME" "$dir/$NAME/bin"
       - name: Smoke test (bash / zsh / fish)
         continue-on-error: ${{ matrix.tier == 2 }}
         shell: bash
-        run: bash dist/test/smoke.sh "target/smoke/${{ steps.package.outputs.name }}"
+        env:
+          NAME: ${{ steps.package.outputs.name }}
+        run: bash dist/test/smoke.sh "target/smoke/$SMOKE_NAME/$NAME"
       - name: Smoke test (cmd)
         if: runner.os == 'Windows'
         continue-on-error: ${{ matrix.tier == 2 }}
         timeout-minutes: 5
         shell: cmd
-        run: call dist\test\smoke.cmd "target\smoke\${{ steps.package.outputs.name }}"
+        env:
+          NAME: ${{ steps.package.outputs.name }}
+        run: call dist\test\smoke.cmd "target\smoke\%SMOKE_NAME%\%NAME%"
       - name: Smoke test (Windows PowerShell 5.1)
         if: runner.os == 'Windows'
         continue-on-error: ${{ matrix.tier == 2 }}
         timeout-minutes: 5
         shell: powershell
+        env:
+          SMOKE_DIR: target\smoke\${{ env.SMOKE_NAME }}\${{ steps.package.outputs.name }}
         run: |
-          & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '.\dist\test\smoke.ps1' 'target\smoke\${{ steps.package.outputs.name }}'"
+          & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command '. .\dist\test\smoke.ps1 $env:SMOKE_DIR'
           exit $LASTEXITCODE
       - name: Smoke test (PowerShell 7)
         if: runner.os == 'Windows'
         continue-on-error: ${{ matrix.tier == 2 }}
         timeout-minutes: 5
         shell: pwsh
+        env:
+          SMOKE_DIR: target\smoke\${{ env.SMOKE_NAME }}\${{ steps.package.outputs.name }}
         run: |
-          & pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '.\dist\test\smoke.ps1' 'target\smoke\${{ steps.package.outputs.name }}'"
+          & pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command '. .\dist\test\smoke.ps1 $env:SMOKE_DIR'
           exit $LASTEXITCODE
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -137,38 +160,37 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  release:
+  # SHA256SUMS とリリースノートを作る。タグ以外 (PR・手動実行) でも動かして内容を表示する
+  notes:
     needs: build
-    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: assets
+          pattern: fast-shell-*
+          path: release/assets
           merge-multiple: true
       - name: Checksums
-        working-directory: assets
+        working-directory: release/assets
         run: |
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
-      - name: Create release
+      - name: Release notes
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
-          flags=()
-          case "$TAG" in
-            *-alpha* | *-beta* | *-rc*) flags+=(--prerelease) ;;
-          esac
-          docs="https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}"
+          # リンク先の版: タグならタグ、それ以外は対象のコミット
+          if [ "$GITHUB_REF_TYPE" = tag ]; then ref=$GITHUB_REF_NAME; else ref=$GITHUB_SHA; fi
+          docs="https://github.com/${GITHUB_REPOSITORY}/blob/${ref}"
           # 収録コマンドの README へのリンク (crates/ の fsh-common 以外。コマンドを追加しても更新不要)
-          links=$(gh api "repos/${GITHUB_REPOSITORY}/contents/crates?ref=${TAG}" \
+          links=$(gh api "repos/${GITHUB_REPOSITORY}/contents/crates?ref=${ref}" \
             --jq '[.[] | select(.type == "dir" and .name != "fsh-common") | .name] | sort | .[]' |
             while read -r c; do printf '[%s](%s/crates/%s/README.md)・' "$c" "$docs" "$c"; done)
           links=${links%・}
-          cat > notes.md <<EOF
+          test -n "$links"
+          cat > release/notes.md <<EOF
           GNU coreutils 互換コマンドの高速な再実装 fast-shell のポータブル版です。
 
           - インストーラはありません。アーカイブを展開し、同梱の起動スクリプト (\`activate\`・\`activate.fish\`・\`fast-shell.cmd\`・\`fast-shell.ps1\`) で有効にしたシェルの中でだけ使えます。システムのコマンドは置き換えません。
@@ -183,9 +205,38 @@ jobs:
           - 出力先のパイプが閉じられた場合、SIGPIPE で終了せず終了コード 0 で静かに終了します。
           - Linux で通常ファイルをパイプへ出力する場合 (cat・head・tail)、読み手が読む前に入力ファイルがその場で書き換えられると、書き換え後の内容が出力されることがあります。
           EOF
-          gh release create "$TAG" assets/* \
+          cat release/notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release
+          if-no-files-found: error
+          compression-level: 0
+
+  # タグの push のときだけ Release を作る (書き込み権限はこのジョブだけ)
+  release:
+    needs: notes
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          flags=()
+          case "$TAG" in
+            *-alpha* | *-beta* | *-rc*) flags+=(--prerelease) ;;
+          esac
+          gh release create "$TAG" release/assets/* \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "fast-shell ${TAG#v}" \
-            --notes-file notes.md \
+            --notes-file release/notes.md \
             "${flags[@]}"
