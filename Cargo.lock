@@ -84,6 +84,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "seq"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+]
+
+[[package]]
 name = "sleep"
 version = "0.1.0-alpha.1"
 dependencies = [
