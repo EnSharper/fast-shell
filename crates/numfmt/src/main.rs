@@ -1,25 +1,10 @@
 //! `numfmt`: 数値を人間が読みやすい形式に変換する (GNU coreutils 互換)。
 
 mod args;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "seq の bignum.rs の複製 (共通化するまで未使用の関数も残す)"
-    )
-)]
 mod bignum;
 mod convert;
-#[expect(
-    dead_code,
-    reason = "seq の f80.rs の複製 (共通化するまで未使用の関数も残す)"
-)]
 mod f80;
 mod fields;
-#[expect(
-    dead_code,
-    reason = "seq の printf.rs の複製 (共通化するまで未使用の関数も残す)"
-)]
 mod printf;
 
 use std::io::{self, Read, Write};

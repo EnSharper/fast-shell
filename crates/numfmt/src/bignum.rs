@@ -1,3 +1,5 @@
+//! seq の bignum.rs の複製 (numfmt で使う部分だけ。共通化の候補)。
+//!
 //! 10 進数と 2 進数の変換に使う最小限の多倍長の符号無し整数。
 //!
 //! 80 ビットの long double の正確な 10 進表記 (最大で 1 万 6 千ビット程度) と、
@@ -14,19 +16,6 @@ impl BigUint {
     pub fn from_u128(v: u128) -> Self {
         let mut n = BigUint((0..4).map(|i| (v >> (32 * i)) as u32).collect());
         n.trim();
-        n
-    }
-
-    /// ASCII の 10 進数字の列から作る。
-    pub fn from_digits(digits: &[u8]) -> Self {
-        let mut n = BigUint(Vec::with_capacity(digits.len() / 9 + 1));
-        for chunk in digits.chunks(9) {
-            let mut v = 0u32;
-            for &d in chunk {
-                v = v * 10 + u32::from(d - b'0');
-            }
-            n.mul_add_small(10u32.pow(chunk.len() as u32), v);
-        }
         n
     }
 
@@ -108,26 +97,6 @@ impl BigUint {
         self.0.splice(0..0, std::iter::repeat_n(0, words));
     }
 
-    /// `self ÷ 2^bits` (切り捨て)。
-    pub fn shr(&mut self, bits: u64) {
-        let words = (bits / 32) as usize;
-        if words >= self.0.len() {
-            self.0.clear();
-            return;
-        }
-        self.0.drain(..words);
-        let bits = (bits % 32) as u32;
-        if bits != 0 {
-            let mut carry = 0;
-            for w in self.0.iter_mut().rev() {
-                let v = *w;
-                *w = v >> bits | carry;
-                carry = v << (32 - bits);
-            }
-        }
-        self.trim();
-    }
-
     /// 下位 `bits` ビットだけを残す (`self mod 2^bits`)。
     pub fn truncate_bits(&mut self, bits: u64) {
         let words = (bits / 32) as usize;
@@ -152,19 +121,6 @@ impl BigUint {
         (v >> (bits % 32)) as u64
     }
 
-    /// 上位 128 ビットと、その位置 (`self ≈ 戻り値 × 2^shift`)、
-    /// それより下に立っているビットがあるか。
-    pub fn top_u128(&self) -> (u128, i64, bool) {
-        let shift = self.bit_len().saturating_sub(128);
-        let mut t = self.clone();
-        t.shr(shift);
-        let v =
-            t.0.iter()
-                .enumerate()
-                .fold(0u128, |v, (i, &w)| v | u128::from(w) << (32 * i));
-        (v, shift as i64, self.any_below(shift))
-    }
-
     /// `self ÷ k` (余りを返す)。
     pub fn div_small(&mut self, k: u32) -> u32 {
         let mut rem = 0u64;
@@ -175,18 +131,6 @@ impl BigUint {
         }
         self.trim();
         rem as u32
-    }
-
-    /// `self -= other` (`self >= other` であること)。
-    pub fn sub_assign(&mut self, other: &Self) {
-        let mut borrow = 0i64;
-        for (i, w) in self.0.iter_mut().enumerate() {
-            let v = i64::from(*w) - i64::from(other.0.get(i).copied().unwrap_or(0)) - borrow;
-            *w = v as u32;
-            borrow = i64::from(v < 0);
-        }
-        debug_assert_eq!(borrow, 0);
-        self.trim();
     }
 
     /// 10 進数字 (ASCII) の列にして `out` に追加する。0 なら "0"。
@@ -234,70 +178,5 @@ impl Ord for BigUint {
             .len()
             .cmp(&other.0.len())
             .then_with(|| self.0.iter().rev().cmp(other.0.iter().rev()))
-    }
-}
-
-/// `num ÷ den` の商 (2^128 未満であること) と、余りが 0 でないか。
-pub fn div_u128(mut num: BigUint, den: &BigUint) -> (u128, bool) {
-    let mut q = 0u128;
-    let mut shifted = den.clone();
-    shifted.shl(127);
-    for i in (0..128).rev() {
-        if num >= shifted {
-            num.sub_assign(&shifted);
-            q |= 1 << i;
-        }
-        shifted.shr(1);
-    }
-    (q, !num.is_zero())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn dec(n: &BigUint) -> String {
-        let mut v = Vec::new();
-        n.push_decimal(&mut v);
-        String::from_utf8(v).unwrap()
-    }
-
-    #[test]
-    fn decimal_round_trip() {
-        let s = "123456789012345678901234567890123456789";
-        let n = BigUint::from_digits(s.as_bytes());
-        assert_eq!(dec(&n), s);
-        assert_eq!(dec(&BigUint::from_digits(b"0000")), "0");
-        assert_eq!(dec(&BigUint::from_u128(1_000_000_000)), "1000000000");
-    }
-
-    #[test]
-    fn shifts_and_bits() {
-        let mut n = BigUint::from_u128(1);
-        n.shl(200);
-        assert_eq!(n.bit_len(), 201);
-        assert!(n.bit(200) && !n.bit(199));
-        assert!(!n.any_below(200));
-        assert!(n.any_below(201));
-        let (top, shift, sticky) = n.top_u128();
-        assert_eq!((top, shift, sticky), (1 << 127, 73, false));
-        n.shr(190);
-        assert_eq!(dec(&n), "1024");
-        let mut m = BigUint::from_u128(0xffff_ffff_ffff);
-        m.truncate_bits(40);
-        assert_eq!(dec(&m), (0xff_ffff_ffffu64).to_string());
-        assert_eq!(
-            BigUint::from_u128(0xabc_0000_0000_0000_0000).high_u64(64),
-            0xabc
-        );
-    }
-
-    #[test]
-    fn division() {
-        let num = BigUint::from_digits(b"1000000000000000000000000000000000000000000");
-        let den = BigUint::from_digits(b"7000000000000000000000");
-        let (q, rem) = div_u128(num, &den);
-        assert_eq!(q, 142_857_142_857_142_857_142);
-        assert!(rem);
     }
 }
