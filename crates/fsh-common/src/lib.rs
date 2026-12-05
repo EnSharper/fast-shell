@@ -4,6 +4,7 @@ use std::fs::{File, Metadata};
 use std::io::{self, Write};
 
 pub mod bytes;
+pub mod fastcopy;
 pub mod getopt;
 pub mod locale;
 pub mod osstr;
@@ -47,6 +48,23 @@ pub fn stdin_file() -> io::Result<File> {
     {
         use std::os::windows::io::AsHandle;
         Ok(File::from(io::stdin().as_handle().try_clone_to_owned()?))
+    }
+}
+
+/// 標準出力を `File` として取得する (ファイル記述子/ハンドルを複製する)。
+///
+/// `std::io::Stdout` を経由せずに書くことで、行バッファリングや
+/// (Windows のコンソールでの) UTF-8 の検証を避け、任意のバイト列をそのまま書き込める。
+pub fn stdout_file() -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        Ok(File::from(io::stdout().as_fd().try_clone_to_owned()?))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        Ok(File::from(io::stdout().as_handle().try_clone_to_owned()?))
     }
 }
 

@@ -1,0 +1,288 @@
+//! `cat`: ファイルを連結して標準出力に書き出す (GNU coreutils 互換)。
+
+mod args;
+mod format;
+mod mask;
+
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+
+use args::{Command, Options};
+use fsh_common::fastcopy::{self, Outcome};
+use fsh_common::quote::{shell_quote_os, Style};
+use fsh_common::{io_error_message, is_broken_pipe, locale, IN_BUF_SIZE};
+
+const PROG: &str = "cat";
+
+const HELP: &str = "\
+Usage: cat [OPTION]... [FILE]...
+Concatenate FILE(s) to standard output.
+
+With no FILE, or when FILE is -, read standard input.
+
+  -A, --show-all           equivalent to -vET
+  -b, --number-nonblank    number nonempty output lines, overrides -n
+  -e                       equivalent to -vE
+  -E, --show-ends          display $ at end of each line
+  -n, --number             number all output lines
+  -s, --squeeze-blank      suppress repeated empty output lines
+  -t                       equivalent to -vT
+  -T, --show-tabs          display TAB characters as ^I
+  -u                       (ignored)
+  -v, --show-nonprinting   use ^ and M- notation, except for LFD and TAB
+      --help        display this help and exit
+      --version     output version information and exit
+
+Examples:
+  cat f - g  Output f's contents, then standard input, then g's contents.
+  cat        Copy standard input to standard output.
+
+fast-shell: <https://github.com/EnSharper/fast-shell>
+";
+
+/// 処理を打ち切る出力のエラー。
+enum Fatal {
+    /// 読み手が終了した (静かに終了する)。
+    BrokenPipe,
+    /// それ以外の書き込みエラー。
+    Write(io::Error),
+}
+
+impl From<io::Error> for Fatal {
+    fn from(e: io::Error) -> Self {
+        if is_broken_pipe(&e) {
+            Fatal::BrokenPipe
+        } else {
+            Fatal::Write(e)
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
+    let cmd = match args::parse(std::env::args_os().skip(1), posixly_correct) {
+        Ok(cmd) => cmd,
+        Err(e) => {
+            fsh_common::getopt::report_usage_error(PROG, &e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = match cmd {
+        Command::Help => write_stdout(HELP.as_bytes()).map(|()| true),
+        Command::Version => {
+            write_stdout(format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes())
+                .map(|()| true)
+        }
+        Command::Run(opts) => run(opts, locale::ctype_is_utf8()),
+    };
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        // `cat ... | head` のように読み手が先に終了した場合は静かに終了する
+        Err(Fatal::BrokenPipe) => ExitCode::SUCCESS,
+        Err(Fatal::Write(e)) => {
+            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn write_stdout(data: &[u8]) -> Result<(), Fatal> {
+    let mut out = io::stdout().lock();
+    out.write_all(data)?;
+    out.flush()?;
+    Ok(())
+}
+
+/// 出力先 (標準出力) の情報。
+struct Output {
+    file: File,
+    /// 通常ファイルなら (デバイス, inode)。入力と同じファイルかの判定に使う。
+    #[cfg(unix)]
+    regular_id: Option<(u64, u64)>,
+}
+
+impl Output {
+    fn open() -> io::Result<Self> {
+        let file = fsh_common::stdout_file()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = file.metadata()?;
+            let regular_id = meta.is_file().then(|| (meta.dev(), meta.ino()));
+            Ok(Output { file, regular_id })
+        }
+        #[cfg(not(unix))]
+        Ok(Output { file })
+    }
+
+    /// 入力が出力と同じ通常ファイルで、まだ読む部分が残っているか (GNU と同じ判定)。
+    /// そのままコピーすると出力が際限なく伸び続けるため、エラーにする。
+    #[cfg(unix)]
+    fn is_same_file(&self, input: &mut File) -> bool {
+        use std::io::Seek;
+        use std::os::unix::fs::MetadataExt;
+        let Some(id) = self.regular_id else {
+            return false;
+        };
+        let Ok(meta) = input.metadata() else {
+            return false;
+        };
+        if (meta.dev(), meta.ino()) != id {
+            return false;
+        }
+        // 位置が取れない場合は GNU (lseek が -1 を返し、-1 < サイズ) と同じくエラー扱いにする
+        input.stream_position().map_or(true, |pos| pos < meta.len())
+    }
+
+    #[cfg(not(unix))]
+    fn is_same_file(&self, _input: &mut File) -> bool {
+        false
+    }
+}
+
+/// コマンド本体。全入力を正常に処理できたら `Ok(true)`。
+fn run(opts: Options, utf8: bool) -> Result<bool, Fatal> {
+    let mut out = match Output::open() {
+        Ok(out) => out,
+        Err(e) => {
+            fsh_common::report_error(PROG, format!("standard output: {}", io_error_message(&e)));
+            return Ok(false);
+        }
+    };
+    let plain = opts.is_plain();
+    let mut formatter = format::Formatter::new(format::Config {
+        number: opts.number,
+        number_nonblank: opts.number_nonblank,
+        squeeze_blank: opts.squeeze_blank,
+        show_ends: opts.show_ends,
+        show_nonprinting: opts.show_nonprinting,
+        show_tabs: opts.show_tabs,
+    });
+    let stdin_only = [OsStr::new("-").to_owned()];
+    let files = if opts.files.is_empty() {
+        &stdin_only[..]
+    } else {
+        &opts.files[..]
+    };
+    // 読み込みバッファはカーネル内コピーが使えない場合だけ確保する
+    let mut buf = Vec::new();
+    let mut ok = true;
+
+    for name in files {
+        let report = |msg: String| {
+            fsh_common::report_error(
+                PROG,
+                format!("{}: {msg}", shell_quote_os(name, Style::IfNeeded, utf8)),
+            );
+        };
+        let opened = if name == "-" {
+            fsh_common::stdin_file()
+        } else {
+            File::open(name)
+        };
+        let mut input = match opened {
+            Ok(f) => f,
+            // Windows ではディレクトリを開くとアクセス拒否になる。Unix (読み込み時の EISDIR) と
+            // 同じメッセージにする
+            Err(e)
+                if cfg!(windows)
+                    && e.kind() == io::ErrorKind::PermissionDenied
+                    && fs::metadata(name).is_ok_and(|m| m.is_dir()) =>
+            {
+                report("Is a directory".to_owned());
+                ok = false;
+                continue;
+            }
+            Err(e) => {
+                report(io_error_message(&e));
+                ok = false;
+                continue;
+            }
+        };
+        if out.is_same_file(&mut input) {
+            report("input file is output file".to_owned());
+            ok = false;
+            continue;
+        }
+
+        let result = if plain {
+            match fastcopy::copy(&input, &out.file) {
+                Outcome::Done => Ok(()),
+                Outcome::BrokenPipe => return Err(Fatal::BrokenPipe),
+                Outcome::Fallback => copy_plain(&mut input, &mut out.file, &mut buf),
+            }
+        } else {
+            copy_formatted(&mut input, &mut out.file, &mut buf, &mut formatter)
+        };
+        match result {
+            Ok(()) => {}
+            Err(CopyError::Read(e)) => {
+                report(io_error_message(&e));
+                ok = false;
+            }
+            Err(CopyError::Write(e)) => return Err(e.into()),
+        }
+    }
+
+    formatter.finish();
+    out.file.write_all(formatter.output())?;
+    Ok(ok)
+}
+
+/// 1 つの入力のコピー中のエラー。
+enum CopyError {
+    Read(io::Error),
+    Write(io::Error),
+}
+
+/// 読み込みバッファを確保する。
+fn ensure_buf(buf: &mut Vec<u8>) {
+    if buf.is_empty() {
+        buf.resize(IN_BUF_SIZE, 0);
+    }
+}
+
+/// 割り込み (EINTR) なら読み直す `read`。
+fn read_retry(input: &mut File, buf: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match input.read(buf) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            r => return r,
+        }
+    }
+}
+
+/// 入力をそのまま出力にコピーする (read/write)。
+fn copy_plain(input: &mut File, out: &mut File, buf: &mut Vec<u8>) -> Result<(), CopyError> {
+    ensure_buf(buf);
+    loop {
+        let n = read_retry(input, buf).map_err(CopyError::Read)?;
+        if n == 0 {
+            return Ok(());
+        }
+        out.write_all(&buf[..n]).map_err(CopyError::Write)?;
+    }
+}
+
+/// 入力を整形して出力する。読み込むたびに書き出す (対話的な入力でもすぐに表示される)。
+fn copy_formatted(
+    input: &mut File,
+    out: &mut File,
+    buf: &mut Vec<u8>,
+    formatter: &mut format::Formatter,
+) -> Result<(), CopyError> {
+    ensure_buf(buf);
+    loop {
+        let n = read_retry(input, buf).map_err(CopyError::Read)?;
+        if n == 0 {
+            return Ok(());
+        }
+        formatter.process(&buf[..n]);
+        out.write_all(formatter.output())
+            .map_err(CopyError::Write)?;
+        formatter.clear_output();
+    }
+}

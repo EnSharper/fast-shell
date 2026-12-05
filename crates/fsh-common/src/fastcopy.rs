@@ -1,0 +1,178 @@
+//! カーネル内でのデータ転送 (Linux の `copy_file_range` / `splice` / `sendfile`)。
+//!
+//! ユーザー空間のバッファを経由せずに入力から出力へコピーする。
+//! 使えない組み合わせやエラーの場合は [`Outcome::Fallback`] を返すので、
+//! 呼び出し側は通常の read/write で残りを処理する。エラーを read/write で
+//! 改めて発生させることで、読み込みと書き込みのどちらのエラーかを正しく報告できる。
+//!
+//! Linux 以外では常に [`Outcome::Fallback`] を返す。
+
+use std::fs::File;
+
+/// [`copy`] の結果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// 入力の終わりまでコピーした。
+    Done,
+    /// カーネル内でのコピーができない (またはエラーになった)。
+    /// それまでに転送した分のファイル位置は進んでいるので、続きを read/write で処理する。
+    Fallback,
+    /// 出力先のパイプの読み手が終了した (EPIPE)。
+    BrokenPipe,
+}
+
+/// `input` の現在位置から終わりまでを `output` にコピーする。
+///
+/// 両方が通常ファイルなら `copy_file_range`、どちらかがパイプなら `splice`、
+/// 入力が通常ファイルならそれ以外の出力 (`/dev/null`、ソケット等) に `sendfile` を使う。
+/// `splice` を使うときは、両端のパイプの容量を 1 MiB まで広げる。
+#[cfg(target_os = "linux")]
+pub fn copy(input: &File, output: &File) -> Outcome {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::FileTypeExt;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Method {
+        CopyFileRange,
+        Splice,
+        Sendfile,
+    }
+
+    let (Ok(in_meta), Ok(out_meta)) = (input.metadata(), output.metadata()) else {
+        return Outcome::Fallback;
+    };
+    let (in_type, out_type) = (in_meta.file_type(), out_meta.file_type());
+    let method = if in_type.is_file() && out_type.is_file() {
+        Method::CopyFileRange
+    } else if in_type.is_fifo() || out_type.is_fifo() {
+        Method::Splice
+    } else if in_type.is_file() {
+        Method::Sendfile
+    } else {
+        return Outcome::Fallback;
+    };
+
+    if method == Method::Splice {
+        // パイプの容量 (既定 64 KiB) が 1 回の splice で転送できる量の上限になるため、
+        // 拡張して呼び出し回数を減らす
+        for (file, is_fifo) in [(input, in_type.is_fifo()), (output, out_type.is_fifo())] {
+            if is_fifo {
+                grow_pipe(file);
+            }
+        }
+    }
+    // 1 回の呼び出しで転送する最大のバイト数 (32bit でも ssize_t に収まる)
+    const CHUNK: usize = 1 << 30;
+    let (fd_in, fd_out) = (input.as_raw_fd(), output.as_raw_fd());
+    let mut copied_any = false;
+    loop {
+        // SAFETY: 2 つの記述子は呼び出し中に有効で、オフセットに NULL を渡すので
+        // ユーザー空間のメモリには触れない。
+        let n = unsafe {
+            match method {
+                Method::CopyFileRange => libc::copy_file_range(
+                    fd_in,
+                    std::ptr::null_mut(),
+                    fd_out,
+                    std::ptr::null_mut(),
+                    CHUNK,
+                    0,
+                ),
+                Method::Splice => libc::splice(
+                    fd_in,
+                    std::ptr::null_mut(),
+                    fd_out,
+                    std::ptr::null_mut(),
+                    CHUNK,
+                    0,
+                ),
+                Method::Sendfile => libc::sendfile(fd_out, fd_in, std::ptr::null_mut(), CHUNK),
+            }
+        };
+        match n {
+            n if n > 0 => copied_any = true,
+            // 最初の呼び出しで 0 なら空のファイルとは限らない (procfs 等は 0 を返す) ため
+            // read/write で確かめる (GNU cat と同じ)
+            0 => {
+                return if copied_any {
+                    Outcome::Done
+                } else {
+                    Outcome::Fallback
+                };
+            }
+            _ => match std::io::Error::last_os_error().raw_os_error() {
+                Some(libc::EINTR) => {}
+                Some(libc::EPIPE) => return Outcome::BrokenPipe,
+                _ => return Outcome::Fallback,
+            },
+        }
+    }
+}
+
+/// パイプの容量を [`PIPE_SIZE`] まで広げる (既に大きければ何もしない)。
+///
+/// 上限 (`/proc/sys/fs/pipe-max-size`) やユーザーごとの制限を超える場合は
+/// 失敗するが、速度が変わるだけなので無視する。
+#[cfg(target_os = "linux")]
+fn grow_pipe(pipe: &File) {
+    use std::os::fd::AsRawFd;
+    let fd = pipe.as_raw_fd();
+    // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
+    unsafe {
+        let current = libc::fcntl(fd, libc::F_GETPIPE_SZ);
+        if (0..PIPE_SIZE).contains(&current) {
+            libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE);
+        }
+    }
+}
+
+/// splice で使うパイプの容量 (1 MiB。非特権ユーザーの既定の上限)。
+#[cfg(target_os = "linux")]
+const PIPE_SIZE: libc::c_int = 1 << 20;
+
+/// Linux 以外ではカーネル内コピーを使わない。
+#[cfg(not(target_os = "linux"))]
+pub fn copy(_input: &File, _output: &File) -> Outcome {
+    Outcome::Fallback
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    fn temp_file(name: &str, data: &[u8]) -> File {
+        let path = std::env::temp_dir().join(format!("fsh-fastcopy-{}-{name}", std::process::id()));
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        let _ = std::fs::remove_file(&path);
+        f.write_all(data).unwrap();
+        f.seek(SeekFrom::Start(0)).unwrap();
+        f
+    }
+
+    #[test]
+    fn file_to_file_from_current_offset() {
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let mut input = temp_file("in", &data);
+        input.seek(SeekFrom::Start(10)).unwrap();
+        let mut output = temp_file("out", b"");
+        assert_eq!(copy(&input, &output), Outcome::Done);
+        output.seek(SeekFrom::Start(0)).unwrap();
+        let mut got = Vec::new();
+        output.read_to_end(&mut got).unwrap();
+        assert_eq!(got, &data[10..]);
+    }
+
+    #[test]
+    fn empty_input_falls_back() {
+        let input = temp_file("empty-in", b"");
+        let output = temp_file("empty-out", b"");
+        assert_eq!(copy(&input, &output), Outcome::Fallback);
+    }
+}
