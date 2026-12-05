@@ -179,7 +179,9 @@ impl Tac {
                     if i > i32::MAX as usize {
                         return Err(Fatal::Exit("record too large".into()));
                     }
+                    // glibc の re_search が -2 を返した場合 (GNU と同じ文面で終了する)
                     re.search_backward(&self.buf[..i])
+                        .map_err(|_| Fatal::Exit("error in regular expression search".into()))?
                         .map_or(Found::None, |(s, e)| Found::At(s, e - s))
                 }
             };

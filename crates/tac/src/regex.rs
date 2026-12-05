@@ -235,8 +235,10 @@ pub struct Regex {
     prog: Vec<Inst>,
     mode: Mode,
     has_backref: bool,
-    /// 後方参照されるグループのビット集合。
-    referenced: u32,
+    /// 後方参照されるグループ (1〜9) の、状態の中での番号。
+    cap_index: [Option<usize>; MAX_REF_GROUPS + 1],
+    /// 後方参照の照合で記録する状態の数の上限 ([`MAX_STATES`]。テストでは小さくする)。
+    max_states: usize,
     n_marks: usize,
     /// 一致の先頭になりうるバイト (glibc の fastmap)。
     prefilter: Prefilter,
@@ -287,7 +289,18 @@ impl Regex {
             prog: c.prog,
             mode,
             has_backref: parser.has_backref,
-            referenced: parser.referenced,
+            max_states: MAX_STATES,
+            cap_index: {
+                let mut idx = [None; MAX_REF_GROUPS + 1];
+                let mut n = 0;
+                for (g, slot) in idx.iter_mut().enumerate() {
+                    if parser.referenced & (1 << g) != 0 {
+                        *slot = Some(n);
+                        n += 1;
+                    }
+                }
+                idx
+            },
             n_marks: c.n_marks,
             prefilter: Prefilter::new(&first),
             can_be_empty,
@@ -297,21 +310,27 @@ impl Regex {
 
     /// `hay` (glibc の `re_search` に渡す文字列) の中で、開始位置を `hay.len() - 1` から
     /// 0 へ向かって探し、最初に見つかった一致 (その開始位置での最長一致) を返す。
-    pub fn search_backward(&self, hay: &[u8]) -> Option<(usize, usize)> {
+    pub fn search_backward(&self, hay: &[u8]) -> Result<Option<(usize, usize)>, SearchError> {
+        // 後方参照の照合で調べた状態。一致が見つかったら探索を終えるので、それまでに記録した
+        // 状態からは一致に到達できない。よって開始位置をまたいで共有できる
+        let mut seen = Seen::new();
         let mut s = hay.len();
         while s > 0 {
             s -= 1;
             if !self.can_be_empty {
-                s = self.prev_candidate(hay, s)?;
+                match self.prev_candidate(hay, s) {
+                    Some(c) => s = c,
+                    None => return Ok(None),
+                }
             }
             if self.mode == Mode::Utf8Chars && !is_char_boundary(hay, s) {
                 continue;
             }
-            if let Some(end) = self.longest_at(hay, s) {
-                return Some((s, end));
+            if let Some(end) = self.longest_at(hay, s, &mut seen)? {
+                return Ok(Some((s, end)));
             }
         }
-        None
+        Ok(None)
     }
 
     /// `s` 以下で先頭のバイトが一致しうる最大の位置。
@@ -326,14 +345,21 @@ impl Regex {
     }
 
     /// 位置 `s` から始まる最長一致の終端。
-    fn longest_at(&self, hay: &[u8], s: usize) -> Option<usize> {
+    fn longest_at(
+        &self,
+        hay: &[u8],
+        s: usize,
+        seen: &mut Seen,
+    ) -> Result<Option<usize>, SearchError> {
         if self.has_backref {
             // 後方参照を任意のバイト列とみなした照合 (本来の一致を必ず含む) で先に弾き、
             // その最長の終端を上限にして打ち切る (glibc が DFA で候補を絞るのと同じ考え方)
-            let limit = self.pike.borrow_mut().run(self, hay, s)?;
-            self.backtrack(hay, s, limit)
+            match self.pike.borrow_mut().run(self, hay, s) {
+                Some(limit) => self.backtrack(hay, s, limit, seen),
+                None => Ok(None),
+            }
         } else {
-            self.pike.borrow_mut().run(self, hay, s)
+            Ok(self.pike.borrow_mut().run(self, hay, s))
         }
     }
 
@@ -400,27 +426,44 @@ impl Regex {
 
     /// 後方参照を含む場合の照合 (すべての経路を調べて最長の終端を求める)。
     ///
-    /// 同じ状態 (命令・位置・後方参照されるグループの位置・繰り返しの開始位置) から
-    /// 到達できる終端は同じなので、一度調べた状態は記録しておき、たどり直さない
-    /// (`\(a*\)*b\1` のように分け方が指数個ある繰り返しでも多項式時間で終わる)。
-    /// `limit` は一致の終端の上限 (これに達したら打ち切る)。
-    fn backtrack(&self, hay: &[u8], s: usize, limit: usize) -> Option<usize> {
+    /// 同じ状態から到達できる終端は同じなので、一度調べた状態は記録しておき、たどり直さない。
+    /// 状態は (命令, 位置, 後方参照されるグループの位置, 各繰り返しで本体に入ってから
+    /// 1 バイト以上進んだかのビット)。`limit` は一致の終端の上限 (これに達したら打ち切る)。
+    /// `seen` は同じ `search_backward` の中で調べた状態 (一致に到達できないもの)。
+    /// 記録した状態が [`MAX_STATES`] を超えたら、glibc の `re_search` がメモリ不足で -2 を
+    /// 返すのにならってエラーにする。
+    fn backtrack(
+        &self,
+        hay: &[u8],
+        s: usize,
+        limit: usize,
+        seen: &mut Seen,
+    ) -> Result<Option<usize>, SearchError> {
         const UNSET: usize = usize::MAX;
-        /// 状態。`slots` は後方参照されるグループの位置と繰り返しの開始位置。
+        let n_caps = 2 * self.cap_index.iter().flatten().count();
+        let n_words = self.n_marks.div_ceil(usize::BITS as usize);
+        /// `slots` は後方参照されるグループの位置と、繰り返しの進捗のビット (1 なら進んだか
+        /// 繰り返しの外)。
         struct Thread {
             pc: usize,
             pos: usize,
-            slots: Vec<usize>,
+            slots: Box<[usize]>,
         }
-        let n_caps = 2 * (MAX_REF_GROUPS + 1);
-        let mut seen: HashSet<(usize, usize, Vec<usize>)> = HashSet::new();
+        let mut init = vec![UNSET; n_caps + n_words];
+        init[n_caps..].fill(usize::MAX);
         let mut stack = vec![Thread {
             pc: 0,
             pos: s,
-            slots: vec![UNSET; n_caps + self.n_marks],
+            slots: init.into_boxed_slice(),
         }];
+        let bit = |k: usize| {
+            (
+                n_caps + k / usize::BITS as usize,
+                1usize << (k % usize::BITS as usize),
+            )
+        };
         let mut best: Option<usize> = None;
-        'threads: while let Some(mut t) = stack.pop() {
+        while let Some(mut t) = stack.pop() {
             loop {
                 match &self.prog[t.pc] {
                     Inst::Match => {
@@ -429,8 +472,11 @@ impl Regex {
                     }
                     Inst::Jmp(x) => t.pc = *x,
                     Inst::Split(x, y) => {
-                        if !seen.insert((t.pc, t.pos, t.slots.clone())) {
+                        if !seen.insert(state_key(t.pc, t.pos, &t.slots, n_caps)) {
                             break;
+                        }
+                        if seen.len() > self.max_states {
+                            return Err(SearchError);
                         }
                         stack.push(Thread {
                             pc: *y,
@@ -441,21 +487,24 @@ impl Regex {
                     }
                     Inst::Save(slot) => {
                         // 後方参照されないグループの位置は結果に影響しないので記録しない
-                        if *slot < n_caps && self.referenced & (1 << (slot / 2)) != 0 {
-                            t.slots[*slot] = t.pos;
+                        if let Some(Some(ci)) = self.cap_index.get(slot / 2) {
+                            t.slots[2 * ci + slot % 2] = t.pos;
                         }
                         t.pc += 1;
                     }
                     Inst::Mark(k) => {
-                        t.slots[n_caps + k] = t.pos;
+                        let (w, m) = bit(*k);
+                        t.slots[w] &= !m;
                         t.pc += 1;
                     }
                     Inst::Unmark(k) => {
-                        t.slots[n_caps + k] = UNSET;
+                        let (w, m) = bit(*k);
+                        t.slots[w] |= m;
                         t.pc += 1;
                     }
                     Inst::Check(k, exit) => {
-                        if t.slots[n_caps + k] == t.pos {
+                        let (w, m) = bit(*k);
+                        if t.slots[w] & m == 0 {
                             // 空の反復: 繰り返しを抜ける (グループの値は空のまま確定する)
                             t.pc = *exit;
                         } else {
@@ -469,7 +518,8 @@ impl Regex {
                         t.pc += 1;
                     }
                     Inst::Backref(g) => {
-                        let (a, b) = (t.slots[2 * g], t.slots[2 * g + 1]);
+                        let Some(ci) = self.cap_index[*g] else { break };
+                        let (a, b) = (t.slots[2 * ci], t.slots[2 * ci + 1]);
                         if a == UNSET || b == UNSET {
                             break;
                         }
@@ -477,11 +527,15 @@ impl Regex {
                         if hay.len() - t.pos < len || hay[a..b] != hay[t.pos..t.pos + len] {
                             break;
                         }
+                        if len > 0 {
+                            t.slots[n_caps..].fill(usize::MAX);
+                        }
                         t.pos += len;
                         t.pc += 1;
                     }
                     inst => match self.step(inst, hay, t.pos) {
                         Some(n) => {
+                            t.slots[n_caps..].fill(usize::MAX);
                             t.pos += n;
                             t.pc += 1;
                         }
@@ -490,12 +544,39 @@ impl Regex {
                 }
             }
             if best == Some(limit) {
-                break 'threads;
+                break;
             }
         }
-        best
+        Ok(best)
     }
 }
+
+/// 後方参照の照合で調べた状態 (命令, 位置, グループの位置と繰り返しの進捗)。
+/// 記憶量を減らすため 32 ビットに詰める (位置はレコードの長さの上限 `i32::MAX` 以下)。
+type Seen = HashSet<Box<[u32]>>;
+
+/// 状態を [`Seen`] のキーにする。`slots` の先頭 `n_caps` 個はグループの位置
+/// (未設定は `usize::MAX`)、残りは繰り返しの進捗のビット。
+fn state_key(pc: usize, pos: usize, slots: &[usize], n_caps: usize) -> Box<[u32]> {
+    let (caps, marks) = slots.split_at(n_caps);
+    let mut key = Vec::with_capacity(2 + caps.len() + 2 * marks.len());
+    key.push(pc as u32);
+    key.push(pos as u32);
+    // 位置は u32 に収まり、未設定は u32::MAX になる
+    key.extend(caps.iter().map(|&v| v as u32));
+    for &v in marks {
+        key.push(v as u32);
+        key.push((v as u64 >> 32) as u32);
+    }
+    key.into_boxed_slice()
+}
+
+/// 後方参照の照合で記録する状態の数の上限 (およそ 250 MB)。
+const MAX_STATES: usize = 3_000_000;
+
+/// 照合を続けられなかった (glibc の `re_search` が -2 を返す場合に相当)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchError;
 
 /// 開始位置の候補を探す方法 (fastmap の要素はコンパイル時に求めておく)。
 #[derive(Debug)]
@@ -1326,6 +1407,7 @@ mod tests {
         Regex::new(pat.as_bytes(), utf8)
             .unwrap()
             .search_backward(hay)
+            .unwrap()
     }
 
     fn err(pat: &str) -> Error {
@@ -1380,6 +1462,14 @@ mod tests {
         let mut a30b = a30.to_vec();
         a30b.push(b'b');
         assert_eq!(search("\\(a*\\)*b\\1", &a30b, false), Some((30, 31)));
+        // 状態の数が上限を超えたら、glibc の re_search の -2 にならってエラーにする
+        let mut re = Regex::new(b"\\(a*\\)\\(a*\\)x\\1\\2y", false).unwrap();
+        re.max_states = 1000;
+        let mut hay = vec![b'a'; 100];
+        hay.extend_from_slice(b"xby");
+        assert_eq!(re.search_backward(&hay), Err(SearchError));
+        re.max_states = MAX_STATES;
+        assert_eq!(re.search_backward(&hay), Ok(None));
         // 空の反復でグループを空として確定させ、後方参照を空として一致させる (glibc と同じ)
         assert_eq!(search("\\(a*\\)*\\1", b"ab", false), Some((1, 1)));
         assert_eq!(err("\\(a\\)\\|\\1"), Error::Subreg);
@@ -1426,6 +1516,6 @@ mod tests {
         assert_eq!(search("\\w", b"\xc3\xa9", false), None);
         // 角括弧式の中の不正なバイトは捨て、バイト単位の方式のまま (文字の途中も開始位置になる)
         let re = Regex::new(b"[\xff]*", true).unwrap();
-        assert_eq!(re.search_backward("aé".as_bytes()), Some((2, 2)));
+        assert_eq!(re.search_backward("aé".as_bytes()), Ok(Some((2, 2))));
     }
 }
