@@ -235,7 +235,9 @@ mod robust {
             let mut ent_dev = None;
             if ino == 0 || use_lstat {
                 // 調べられない要素は飛ばす
-                let Ok(meta) = entry.metadata() else {
+                // GNU と同じく、移動後の現在のディレクトリ (親) からの相対名で lstat する
+                // (`DirEntry::metadata` は Apple 向けの古い std では `../名前` を lstat してしまう)
+                let Ok(meta) = fs::symlink_metadata(entry.file_name()) else {
                     continue;
                 };
                 ino = meta.ino();
@@ -261,19 +263,54 @@ mod robust {
 mod tests {
     use super::*;
 
-    /// `..` をたどる方法でも `getcwd` と同じ結果になる (現在のディレクトリは元に戻す)。
+    /// 子プロセスで実行する [`robust_getcwd_in_child`] の目印の環境変数。
+    #[cfg(target_os = "linux")]
+    const CHILD_ENV: &str = "FSH_PWD_ROBUST_GETCWD_CHILD";
+
+    /// `..` をたどる方法でも `getcwd` と同じ結果になる。
+    ///
+    /// `robust::getcwd` は現在のディレクトリを変えるため、テストのバイナリ自身を子プロセスとして
+    /// 起動して実行する (他のテストに影響させない)。
     /// macOS は firmlink (`/Users` → `/System/Volumes/Data/Users`) のため `..` をたどると結果が異なる。
     #[cfg(target_os = "linux")]
     #[test]
     fn robust_getcwd_matches_getcwd() {
-        let saved = std::env::current_dir().unwrap();
-        let robust = robust::getcwd();
-        std::env::set_current_dir(&saved).unwrap();
-        let canonical = std::fs::canonicalize(&saved).unwrap();
-        assert_eq!(
-            robust.unwrap(),
-            osstr::to_bytes(canonical.as_os_str()).into_owned()
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::robust_getcwd_in_child",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD_ENV, "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// [`robust_getcwd_matches_getcwd`] から子プロセスとして呼ばれる本体。
+    /// 祖先のディレクトリが読めない環境 (GNU でも失敗する) では確かめずに終える。
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "robust_getcwd_matches_getcwd が子プロセスで実行する"]
+    fn robust_getcwd_in_child() {
+        if std::env::var_os(CHILD_ENV).is_none() {
+            return;
+        }
+        let expected = std::fs::canonicalize(".").unwrap();
+        match robust::getcwd() {
+            Ok(wd) => assert_eq!(wd, osstr::to_bytes(expected.as_os_str()).into_owned()),
+            Err(msg) if msg.contains("Permission denied") => {
+                eprintln!("skipped: {msg}");
+            }
+            Err(msg) => panic!("{msg}"),
+        }
     }
 
     #[test]

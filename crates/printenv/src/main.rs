@@ -76,16 +76,16 @@ fn run() -> i32 {
             0,
         ),
         Ok(Command::Run(opts)) => print_env(&opts),
+        Ok(Command::TryHelp) => {
+            // `-i`・`-u NAME`: GNU は getopt のメッセージ無しで usage を呼ぶ
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "Try '{PROG} --help' for more information."
+            );
+            return EXIT_TROUBLE;
+        }
         Err(e) => {
-            if e.0.is_empty() {
-                // `-i`・`-u NAME`: GNU は getopt のメッセージ無しで usage を呼ぶ
-                let _ = writeln!(
-                    std::io::stderr().lock(),
-                    "Try '{PROG} --help' for more information."
-                );
-            } else {
-                fsh_common::getopt::report_usage_error(PROG, &e);
-            }
+            fsh_common::getopt::report_usage_error(PROG, &e);
             return EXIT_TROUBLE;
         }
     };
@@ -105,10 +105,10 @@ fn run() -> i32 {
 fn print_env(opts: &Options) -> (Vec<u8>, i32) {
     let mut out = Vec::new();
     if opts.names.is_empty() {
-        for entry in env::entries() {
-            out.extend_from_slice(&entry);
+        env::for_each_entry(|entry| {
+            out.extend_from_slice(entry);
             out.push(opts.line_end);
-        }
+        });
         return (out, 0);
     }
     let mut matches = 0;
@@ -131,25 +131,24 @@ fn print_env(opts: &Options) -> (Vec<u8>, i32) {
 /// 環境変数の読み出し。
 #[cfg(unix)]
 mod env {
-    use std::borrow::Cow;
     use std::ffi::{c_char, CStr};
 
-    /// 環境 (`environ`) の各要素を、`=` の無いものも含めてそのまま返す (GNU と同じ)。
-    pub fn entries() -> Vec<Cow<'static, [u8]>> {
-        let mut list = Vec::new();
+    /// 環境 (`environ`) の各要素を、`=` の無いものも含めてそのまま (複製せずに) 順に `f` に渡す
+    /// (GNU と同じ)。借用は `f` の呼び出しの間だけ有効。
+    pub fn for_each_entry(mut f: impl FnMut(&[u8])) {
         let mut p = environ();
         if p.is_null() {
-            return list;
+            return;
         }
         // SAFETY: `environ` は NUL 終端の文字列へのポインタの、ヌルポインタで終わる配列。
-        // このプロセスは単一スレッドで環境を変更しないため、終了まで有効なまま。
+        // このプロセス (単一スレッド) は環境を変更せず、`f` も環境を変更しない
+        // (このモジュールの呼び出し側は出力用のバッファに書くだけ) ため、読む間は有効なまま。
         unsafe {
             while !(*p).is_null() {
-                list.push(Cow::Borrowed(CStr::from_ptr(*p).to_bytes()));
+                f(CStr::from_ptr(*p).to_bytes());
                 p = p.add(1);
             }
         }
-        list
     }
 
     /// `name` (空でなく `=` を含まない) の値をすべて (重複していれば環境の順に) `found` に渡す。
@@ -159,7 +158,7 @@ mod env {
         if name.is_empty() {
             return false;
         }
-        for entry in entries() {
+        for_each_entry(|entry| {
             if let Some(value) = entry
                 .strip_prefix(name)
                 .and_then(|rest| rest.strip_prefix(b"="))
@@ -167,7 +166,7 @@ mod env {
                 found(value);
                 matched = true;
             }
-        }
+        });
         matched
     }
 
@@ -190,20 +189,16 @@ mod env {
 /// 環境変数の読み出し (Windows)。変数名の大文字・小文字を区別しない。
 #[cfg(not(unix))]
 mod env {
-    use std::borrow::Cow;
-
     use fsh_common::osstr;
 
-    /// 環境の各要素を `NAME=VALUE` の形で返す。
-    pub fn entries() -> Vec<Cow<'static, [u8]>> {
-        std::env::vars_os()
-            .map(|(k, v)| {
-                let mut entry = osstr::to_bytes(&k).into_owned();
-                entry.push(b'=');
-                entry.extend_from_slice(&osstr::to_bytes(&v));
-                Cow::Owned(entry)
-            })
-            .collect()
+    /// 環境の各要素を `NAME=VALUE` の形で順に `f` に渡す。
+    pub fn for_each_entry(mut f: impl FnMut(&[u8])) {
+        for (k, v) in std::env::vars_os() {
+            let mut entry = osstr::to_bytes(&k).into_owned();
+            entry.push(b'=');
+            entry.extend_from_slice(&osstr::to_bytes(&v));
+            f(&entry);
+        }
     }
 
     /// `name` (空でなく `=` を含まない) の値を `found` に渡す。見つかれば真。

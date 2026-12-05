@@ -23,6 +23,8 @@ pub enum Command {
     Run(Options),
     Help,
     Version,
+    /// `-i`・`-u NAME`: メッセージ無しで `Try 'printenv --help' ...` だけを表示する使い方のエラー。
+    TryHelp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,8 +60,8 @@ const LONG_OPTS: [LongOpt<Opt>; 3] = [
 
 /// 引数 (プログラム名を除く) を解析する。
 ///
-/// エラーは `Try 'printenv --help' ...` を続けて表示するもの。メッセージが空のエラー
-/// (`-i`・`-u NAME`) は `Try ...` の行だけを表示する。
+/// エラーは `Try 'printenv --help' ...` を続けて表示するもの。`-i`・`-u NAME` は
+/// [`Command::TryHelp`] (`Try ...` の行だけを表示する) を返す。
 pub fn parse<I>(args: I) -> Result<Command, UsageError>
 where
     I: IntoIterator<Item = OsString>,
@@ -71,7 +73,7 @@ where
         match arg? {
             Arg::Operand(name) => names.push(name),
             Arg::Opt(Opt::Null, _) => line_end = 0,
-            Arg::Opt(Opt::Ignore | Opt::Unset, _) => return Err(UsageError(String::new())),
+            Arg::Opt(Opt::Ignore | Opt::Unset, _) => return Ok(Command::TryHelp),
             Arg::Opt(Opt::Help, _) => return Ok(Command::Help),
             Arg::Opt(Opt::Version, _) => return Ok(Command::Version),
         }
@@ -113,9 +115,9 @@ mod tests {
 
     #[test]
     fn errors_and_help() {
-        assert_eq!(usage(&["-i"]), "");
-        assert_eq!(usage(&["-u", "x"]), "");
-        assert_eq!(usage(&["-0i"]), "");
+        assert_eq!(run(&["-i"]), Ok(Command::TryHelp));
+        assert_eq!(run(&["-u", "x"]), Ok(Command::TryHelp));
+        assert_eq!(run(&["-0i"]), Ok(Command::TryHelp));
         assert_eq!(usage(&["-u"]), "option requires an argument -- 'u'");
         assert_eq!(usage(&["-x"]), "invalid option -- 'x'");
         assert_eq!(
@@ -124,6 +126,6 @@ mod tests {
         );
         assert_eq!(run(&["-0", "--he"]), Ok(Command::Help));
         assert_eq!(run(&["--v", "-i"]), Ok(Command::Version));
-        assert_eq!(usage(&["-i", "--help"]), "");
+        assert_eq!(run(&["-i", "--help"]), Ok(Command::TryHelp));
     }
 }
