@@ -8,6 +8,7 @@ pub mod argmatch;
 pub mod bytes;
 pub mod ctype;
 pub mod fastcopy;
+pub mod filter;
 pub mod getopt;
 pub mod locale;
 pub mod osstr;

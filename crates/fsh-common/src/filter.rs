@@ -1,18 +1,16 @@
-//! 入力ファイルを順に読み、変換処理に渡す (GNU の `expand-common.c` の `next_file` 等)。
+//! 入力ファイルを順に読み、変換処理 ([`Filter`]) に渡す (GNU の `expand-common.c` の
+//! `next_file` 等。expand と unexpand が使う)。
 //!
 //! GNU と同じく、行の状態 (桁など) はファイルの境界で初期化しない (改行で終わらない
 //! ファイルの続きとして次のファイルを読む)。開けないファイルや読み込みエラーは
 //! `PROG: FILE: エラー` を表示して次のファイルに進み、終了コードを 1 にする。
-//!
-//! expand と unexpand で同じ内容のファイルを置いている (共通化の候補)。
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 
-use fsh_common::io_error_message;
-use fsh_common::quote::{shell_quote_os, Style};
-
-use fsh_common::out::Out;
+use crate::out::Out;
+use crate::quote::{shell_quote_os, Style};
+use crate::{io_error_message, is_a_directory, open_input, regular_file_metadata, IN_BUF_SIZE};
 
 /// 変換を止める理由。
 #[derive(Debug)]
@@ -52,7 +50,7 @@ pub fn run(
 ) -> Result<bool, Stop> {
     let mut ok = true;
     let mut started = false;
-    let mut buf = vec![0; fsh_common::IN_BUF_SIZE];
+    let mut buf = vec![0; IN_BUF_SIZE];
     let report = |out: &mut Out, name: &OsStr, e: &io::Error| {
         out.report_error(format_args!(
             "{}: {}",
@@ -61,7 +59,7 @@ pub fn run(
         ));
     };
     for name in files {
-        let mut file = match fsh_common::open_input(name) {
+        let mut file = match open_input(name) {
             Ok(f) => f,
             Err(e) => {
                 report(out, name, &e);
@@ -76,13 +74,13 @@ pub fn run(
         // 通常ファイル以外 (パイプ・端末) は、読み込みで待つ前に出力を書き出す
         let regular = file
             .as_ref()
-            .is_some_and(|f| matches!(fsh_common::regular_file_metadata(f), Ok(Some(_))));
+            .is_some_and(|f| matches!(regular_file_metadata(f), Ok(Some(_))));
         let error = loop {
             if !regular {
                 out.flush()?;
             }
             let result = match file.as_mut() {
-                None => Err(fsh_common::is_a_directory()),
+                None => Err(is_a_directory()),
                 Some(f) => loop {
                     match f.read(&mut buf) {
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -105,4 +103,66 @@ pub fn run(
         filter.finish(out)?;
     }
     Ok(ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+
+    use super::*;
+
+    /// 読んだデータをそのまま書き、呼ばれた回数を数える。
+    #[derive(Default)]
+    struct Copy {
+        started: usize,
+        finished: usize,
+    }
+
+    impl Filter for Copy {
+        fn start(&mut self) -> Result<(), Stop> {
+            self.started += 1;
+            Ok(())
+        }
+        fn process(&mut self, data: &[u8], out: &mut Out) -> Result<(), Stop> {
+            out.write(data)?;
+            Ok(())
+        }
+        fn finish(&mut self, _out: &mut Out) -> Result<(), Stop> {
+            self.finished += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn reads_files_in_order_and_skips_errors() {
+        let dir = std::env::temp_dir();
+        let id = std::process::id();
+        let a = dir.join(format!("fsh-common-filter-a-{id}"));
+        let b = dir.join(format!("fsh-common-filter-b-{id}"));
+        let missing = dir.join(format!("fsh-common-filter-missing-{id}"));
+        let dest = dir.join(format!("fsh-common-filter-out-{id}"));
+        std::fs::write(&a, b"abc").unwrap();
+        std::fs::write(&b, vec![b'x'; IN_BUF_SIZE + 5]).unwrap();
+        let files: Vec<OsString> = [&a, &missing, &b].iter().map(|p| p.into()).collect();
+        let mut out = Out::new("fsh-common", File::create(&dest).unwrap());
+        let mut filter = Copy::default();
+        let ok = run(&files, &mut filter, &mut out, true).unwrap();
+        out.flush().unwrap();
+        drop(out);
+        assert!(!ok);
+        assert_eq!((filter.started, filter.finished), (1, 1));
+        let mut expected = b"abc".to_vec();
+        expected.resize(3 + IN_BUF_SIZE + 5, b'x');
+        assert!(std::fs::read(&dest).unwrap() == expected);
+
+        // すべて開けなければ start と finish は呼ばない
+        let mut out = Out::new("fsh-common", File::create(&dest).unwrap());
+        let mut filter = Copy::default();
+        let ok = run(&[missing.into()], &mut filter, &mut out, true).unwrap();
+        assert!(!ok);
+        assert_eq!((filter.started, filter.finished), (0, 0));
+        for p in [a, b, dest] {
+            std::fs::remove_file(p).unwrap();
+        }
+    }
 }
