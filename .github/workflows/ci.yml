@@ -60,9 +60,15 @@ jobs:
           test -n "$v"
           echo "MSRV: $v"
           echo "version=$v" >> "$GITHUB_OUTPUT"
+          # rust-toolchain.toml (stable) より優先させるため、後続のステップすべてで MSRV を使う
+          echo "RUSTUP_TOOLCHAIN=$v" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
+      - name: Verify toolchain
+        run: |
+          rustc --version
+          rustc --version | grep -q "^rustc ${{ steps.msrv.outputs.version }}\."
       - run: rustup target add $TARGETS
       - uses: Swatinem/rust-cache@v2
         with:
