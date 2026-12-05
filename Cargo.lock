@@ -40,6 +40,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fmt"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+]
+
+[[package]]
 name = "fold"
 version = "0.1.0-alpha.1"
 dependencies = [
