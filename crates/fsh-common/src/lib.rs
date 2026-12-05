@@ -4,6 +4,7 @@ use std::fs::{File, Metadata};
 use std::io::{self, Write};
 
 pub mod bytes;
+pub mod getopt;
 pub mod locale;
 pub mod osstr;
 pub mod quote;
