@@ -1,7 +1,7 @@
 //! タブを空白に変換する (GNU の `expand`)。
 //!
 //! GNU は 1 バイトずつ `getc` で読み、桁を数えながら `putchar` で書く。本実装は桁の数え方が
-//! 特別なバイト (タブ・バックスペース・改行) を SIMD で探し ([`scan::find`])、その間の
+//! 特別なバイト (タブ・バックスペース・改行) を SIMD で探し ([`scan::find_set`])、その間の
 //! バイトは桁をまとめて進めてそのまま書き出す。`-i` で行の最初の空白以外のバイトより後ろは
 //! 変換しないため、次の改行までをまとめて書き出す。
 //!
@@ -9,9 +9,9 @@
 //! 空白 (`isblank`) も空白とタブだけ (UTF-8 ロケールでは 0x80 以上の 1 バイトは空白ではない)。
 
 use crate::input::{Filter, Stop};
-use crate::out::Out;
-use crate::scan;
-use crate::tabstops::TabStops;
+use fsh_common::out::Out;
+use fsh_common::scan;
+use fsh_common::tabstops::TabStops;
 
 const TOO_LONG: &str = "input line is too long";
 
@@ -81,7 +81,7 @@ impl Filter for Expander {
         while pos < data.len() {
             if !self.convert {
                 // 変換しない部分: 次の改行まで読み飛ばす
-                match scan::find(&data[pos..], b"\n") {
+                match scan::find_set(&data[pos..], b"\n") {
                     Some(i) => {
                         pos += i + 1;
                         self.new_line();
@@ -91,7 +91,7 @@ impl Filter for Expander {
                 continue;
             }
             let run = if self.entire_line {
-                scan::find(&data[pos..], b"\t\x08\n").unwrap_or(data.len() - pos)
+                scan::find_set(&data[pos..], b"\t\x08\n").unwrap_or(data.len() - pos)
             } else {
                 // `-i`: 行の先頭の空白の並び
                 usize::from(data[pos] == b' ')
@@ -153,7 +153,7 @@ impl Filter for Expander {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tabstops::Builder;
+    use fsh_common::tabstops::Builder;
 
     /// GNU の expand をそのまま移したもの (比較用)。
     fn reference(input: &[u8], tabs: &TabStops, entire_line: bool) -> Vec<u8> {
@@ -198,7 +198,7 @@ mod tests {
             "expand-test-{}-{chunk}-{entire_line}",
             std::process::id()
         ));
-        let mut out = Out::new(std::fs::File::create(&path).unwrap());
+        let mut out = Out::new(crate::PROG, std::fs::File::create(&path).unwrap());
         let mut ex = Expander::new(tabs.clone(), entire_line);
         for part in input.chunks(chunk) {
             ex.process(part, &mut out).unwrap();
