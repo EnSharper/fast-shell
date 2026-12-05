@@ -286,12 +286,14 @@ mod tests {
             .env(CHILD_ENV, "1")
             .output()
             .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
             out.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
+            "{stdout}{}",
             String::from_utf8_lossy(&out.stderr)
         );
+        // 本体の名前が変わって 0 件しか実行されなくても libtest は成功を返すため、件数も確かめる
+        assert!(stdout.contains("test result: ok. 1 passed"), "{stdout}");
     }
 
     /// [`robust_getcwd_matches_getcwd`] から子プロセスとして呼ばれる本体。
