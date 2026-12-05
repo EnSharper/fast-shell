@@ -1,0 +1,362 @@
+//! 標準出力のバッファ ([`Out`] と、書き込みエラーを溜めておく [`StickyOut`])。
+//!
+//! [`OUT_BUF_SIZE`] のバッファに溜めて書き出す。`BufWriter` と同じ役割だが、
+//! 1 バイトの追加 ([`Out::push`]) やバッファより大きいデータの直接の書き込みを分岐の少ない
+//! 形で行う。短いデータ ([`Out::write_range`]・[`Out::spaces`]) は長さによらず 32 バイト単位で
+//! コピーし (余分にコピーした部分は次の書き込みで上書きする)、`memcpy` の呼び出しを避ける。
+//! エラーメッセージを表示する前には溜めた出力を書き出す ([`Out::report_error`]。GNU の
+//! `error()` が `stdout` を `fflush` するのと同じ順序にする)。
+//!
+//! [`Out`] の書き込みは毎回 `io::Result` を返す。GNU の `putchar` のように結果を確かめずに
+//! 書く処理 (fmt) には、最初の書き込みエラーを溜めておき、後で [`StickyOut::failed`] と
+//! [`StickyOut::finish`] で返す [`StickyOut`] を使う。
+
+use std::fs::File;
+use std::io::{self, Write};
+
+use crate::OUT_BUF_SIZE;
+
+/// 短いデータとみなす長さ (この単位でコピーする)。
+const SMALL: usize = 32;
+
+/// 標準出力。
+pub struct Out {
+    /// エラーメッセージに付けるプログラム名。
+    prog: &'static str,
+    file: File,
+    /// 出力のバッファ。`OUT_BUF_SIZE` の後ろに、余分にコピーする分の余白を持つ。
+    buf: Box<[u8]>,
+    /// `buf` に溜めているバイト数 (`OUT_BUF_SIZE` 以下)。
+    len: usize,
+    /// エラーメッセージの表示前の書き出しで起きたエラー (次の書き込みで返す)。
+    deferred: Option<io::Error>,
+}
+
+impl std::fmt::Debug for Out {
+    /// バッファの中身は表示しない。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Out")
+            .field("prog", &self.prog)
+            .field("file", &self.file)
+            .field("len", &self.len)
+            .field("deferred", &self.deferred)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Out {
+    /// `file` (通常は [`crate::stdout_file`]) に書き出す `Out` を作る。`prog` は
+    /// [`Out::report_error`] でエラーメッセージに付けるプログラム名。
+    pub fn new(prog: &'static str, file: File) -> Self {
+        Out {
+            prog,
+            file,
+            buf: vec![0; OUT_BUF_SIZE + SMALL].into_boxed_slice(),
+            len: 0,
+            deferred: None,
+        }
+    }
+
+    /// `data` を書く。
+    #[inline]
+    pub fn write(&mut self, data: &[u8]) -> io::Result<()> {
+        if data.len() <= OUT_BUF_SIZE - self.len {
+            self.buf[self.len..self.len + data.len()].copy_from_slice(data);
+            self.len += data.len();
+            Ok(())
+        } else {
+            self.write_slow(data)
+        }
+    }
+
+    /// `src[start..end]` を書く。短ければ `src` の `end` より後ろも 32 バイト単位で
+    /// コピーする (書いたことにはならない)。
+    ///
+    /// # Panics
+    ///
+    /// `start > end` か `end > src.len()` の場合。
+    #[inline(always)]
+    pub fn write_range(&mut self, src: &[u8], start: usize, end: usize) -> io::Result<()> {
+        let n = end - start;
+        if n <= SMALL && src.len() - start >= SMALL && n <= OUT_BUF_SIZE - self.len {
+            self.buf[self.len..self.len + SMALL].copy_from_slice(&src[start..start + SMALL]);
+            self.len += n;
+            return Ok(());
+        }
+        self.write(&src[start..end])
+    }
+
+    #[cold]
+    fn write_slow(&mut self, data: &[u8]) -> io::Result<()> {
+        self.flush()?;
+        if data.len() >= OUT_BUF_SIZE {
+            self.file.write_all(data)
+        } else {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.len = data.len();
+            Ok(())
+        }
+    }
+
+    /// 1 バイトを書く。
+    #[inline(always)]
+    pub fn push(&mut self, b: u8) -> io::Result<()> {
+        if self.len >= OUT_BUF_SIZE {
+            self.flush()?;
+        }
+        self.buf[self.len] = b;
+        self.len += 1;
+        Ok(())
+    }
+
+    /// `data` の先頭の `n` (2 以下) バイトを書く。
+    #[inline(always)]
+    pub fn push2(&mut self, data: [u8; 2], n: usize) -> io::Result<()> {
+        debug_assert!(n <= 2);
+        if self.len + 2 > OUT_BUF_SIZE {
+            self.flush()?;
+        }
+        self.buf[self.len..self.len + 2].copy_from_slice(&data);
+        self.len += n;
+        Ok(())
+    }
+
+    /// 空白を `n` 個書く。
+    #[inline(always)]
+    pub fn spaces(&mut self, n: u64) -> io::Result<()> {
+        const SPACES: [u8; SMALL] = [b' '; SMALL];
+        if n <= SMALL as u64 && n as usize <= OUT_BUF_SIZE - self.len {
+            self.buf[self.len..self.len + SMALL].copy_from_slice(&SPACES);
+            self.len += n as usize;
+            return Ok(());
+        }
+        self.spaces_slow(n)
+    }
+
+    #[cold]
+    fn spaces_slow(&mut self, mut n: u64) -> io::Result<()> {
+        static SPACES: [u8; OUT_BUF_SIZE] = [b' '; OUT_BUF_SIZE];
+        while n > 0 {
+            let k = n.min(OUT_BUF_SIZE as u64) as usize;
+            self.write(&SPACES[..k])?;
+            n -= k as u64;
+        }
+        Ok(())
+    }
+
+    /// 溜めている出力を書き出す。
+    pub fn flush(&mut self) -> io::Result<()> {
+        if let Some(e) = self.deferred.take() {
+            return Err(e);
+        }
+        if self.len == 0 {
+            return Ok(());
+        }
+        let r = self.file.write_all(&self.buf[..self.len]);
+        self.len = 0;
+        r
+    }
+
+    /// 溜めている出力を書き出してから、エラーメッセージを `prog: msg` の形で表示する
+    /// ([`crate::report_error`])。書き出しのエラーは次の書き込み (か終了時の [`Out::flush`])
+    /// で返す。
+    pub fn report_error(&mut self, msg: impl std::fmt::Display) {
+        if let Err(e) = self.flush() {
+            self.deferred = Some(e);
+        }
+        crate::report_error(self.prog, msg);
+    }
+}
+
+/// 書き込みエラーを溜めておく標準出力。
+///
+/// 書き込みの結果を返さず、最初の書き込みエラーを記録して [`StickyOut::failed`] と
+/// [`StickyOut::finish`] で返す。役割は次のように分ける。
+///
+/// - `StickyOut`: エラーの後も、溜めている出力の書き出しは試みる (GNU の stdio と同じ。
+///   2 つ目以降のエラーは捨てる)。書き込みを止めることはしない。
+/// - 使う側: 読み込み (処理) を止めるかは、[`StickyOut::failed`] を見て決める (fmt は
+///   次の読み込みの前に確かめて止める)。
+#[derive(Debug)]
+pub struct StickyOut {
+    out: Out,
+    /// 最初の書き込みエラー。
+    error: Option<io::Error>,
+}
+
+impl StickyOut {
+    /// `file` (通常は [`crate::stdout_file`]) に書き出す `StickyOut` を作る。`prog` は
+    /// [`StickyOut::report_error`] でエラーメッセージに付けるプログラム名。
+    pub fn new(prog: &'static str, file: File) -> Self {
+        StickyOut {
+            out: Out::new(prog, file),
+            error: None,
+        }
+    }
+
+    /// 書き込みの結果を記録する。
+    #[inline(always)]
+    fn check(&mut self, r: io::Result<()>) {
+        if let Err(e) = r {
+            self.fail(e);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fail(&mut self, e: io::Error) {
+        if self.error.is_none() {
+            self.error = Some(e);
+        }
+    }
+
+    /// `data` を書く ([`Out::write`])。
+    #[inline]
+    pub fn write(&mut self, data: &[u8]) {
+        let r = self.out.write(data);
+        self.check(r);
+    }
+
+    /// `src[start..end]` を書く ([`Out::write_range`])。
+    ///
+    /// # Panics
+    ///
+    /// `start > end` か `end > src.len()` の場合。
+    #[inline(always)]
+    pub fn write_range(&mut self, src: &[u8], start: usize, end: usize) {
+        let r = self.out.write_range(src, start, end);
+        self.check(r);
+    }
+
+    /// 1 バイトを書く。
+    #[inline(always)]
+    pub fn push(&mut self, b: u8) {
+        let r = self.out.push(b);
+        self.check(r);
+    }
+
+    /// 空白を `n` 個書く。
+    #[inline(always)]
+    pub fn spaces(&mut self, n: u64) {
+        let r = self.out.spaces(n);
+        self.check(r);
+    }
+
+    /// 溜めている出力を書き出す。
+    pub fn flush(&mut self) {
+        let r = self.out.flush();
+        self.check(r);
+    }
+
+    /// 書き込みエラーが起きたか。
+    pub fn failed(&self) -> bool {
+        self.error.is_some()
+    }
+
+    /// 溜めている出力を書き出し、それまでの最初の書き込みエラーを返す。
+    pub fn finish(&mut self) -> io::Result<()> {
+        self.flush();
+        match self.error.take() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    /// 溜めている出力を書き出してから、エラーメッセージを `prog: msg` の形で表示する
+    /// ([`crate::report_error`])。
+    pub fn report_error(&mut self, msg: impl std::fmt::Display) {
+        self.flush();
+        crate::report_error(self.out.prog, msg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `f` で書いた出力をファイルから読み戻す。
+    fn written(name: &str, f: impl FnOnce(&mut Out)) -> Vec<u8> {
+        let path = std::env::temp_dir().join(format!("{name}-out-{}", std::process::id()));
+        let mut out = Out::new("fsh-common", File::create(&path).unwrap());
+        f(&mut out);
+        out.flush().unwrap();
+        drop(out);
+        let data = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        data
+    }
+
+    #[test]
+    fn small_and_large_writes() {
+        let src: Vec<u8> = (0..100u8).collect();
+        let mut expected = Vec::new();
+        let data = written("fsh-common", |out| {
+            for i in 0..5000usize {
+                let (s, e) = (i % 70, i % 70 + i % 31);
+                out.write_range(&src, s, e).unwrap();
+                expected.extend_from_slice(&src[s..e]);
+                out.spaces((i % 40) as u64).unwrap();
+                expected.resize(expected.len() + i % 40, b' ');
+                out.push2(*b"\t\t", i % 3).unwrap();
+                expected.extend_from_slice(&b"\t\t"[..i % 3]);
+                out.push(b'x').unwrap();
+                expected.push(b'x');
+            }
+            out.spaces(200_000).unwrap();
+            expected.resize(expected.len() + 200_000, b' ');
+            out.write(&src).unwrap();
+            expected.extend_from_slice(&src);
+        });
+        assert!(data == expected);
+    }
+
+    #[test]
+    fn sticky_writes_across_buffer_boundary() {
+        let path = std::env::temp_dir().join(format!("fsh-common-sticky-{}", std::process::id()));
+        let mut out = StickyOut::new("fsh-common", File::create(&path).unwrap());
+        let mut expected = Vec::new();
+        let padded = *b"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ";
+        for i in 0..50_000 {
+            let n = i % 40;
+            out.write_range(&padded, 3, 3 + n);
+            expected.extend_from_slice(&padded[3..3 + n]);
+            out.spaces((i % 37) as u64);
+            expected.resize(expected.len() + i % 37, b' ');
+            out.push(b'\n');
+            expected.push(b'\n');
+            if i % 1000 == 0 {
+                let big = vec![b'x'; OUT_BUF_SIZE + 3];
+                out.write(&big);
+                expected.extend_from_slice(&big);
+                out.spaces(OUT_BUF_SIZE as u64 * 2 + 1);
+                expected.resize(expected.len() + OUT_BUF_SIZE * 2 + 1, b' ');
+            }
+        }
+        assert!(!out.failed());
+        out.finish().unwrap();
+        drop(out);
+        let data = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(data == expected);
+    }
+
+    /// 書き込みエラーは最初のものを返す。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sticky_keeps_first_error() {
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let mut out = StickyOut::new("fsh-common", full);
+        out.write(b"abc");
+        assert!(!out.failed());
+        out.flush();
+        assert!(out.failed());
+        out.write(&vec![b'x'; OUT_BUF_SIZE * 2]);
+        out.push(b'y');
+        let e = out.finish().unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::ENOSPC));
+        assert!(out.finish().is_ok());
+    }
+}

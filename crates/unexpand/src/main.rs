@@ -1,19 +1,15 @@
 //! `unexpand`: 空白をタブに変換する (GNU coreutils 互換)。
 
 mod args;
-mod input;
-mod out;
-mod scan;
-mod tabstops;
 mod unexpand;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
 
 use args::{ArgError, Command};
+use fsh_common::filter::{self, Stop};
+use fsh_common::out::Out;
 use fsh_common::{io_error_message, is_broken_pipe, locale};
-use input::Stop;
-use out::Out;
 use unexpand::Unexpander;
 
 const PROG: &str = "unexpand";
@@ -63,14 +59,14 @@ fn main() -> ExitCode {
         }
     };
     let mut out = match fsh_common::stdout_file() {
-        Ok(file) => Out::new(file),
+        Ok(file) => Out::new(PROG, file),
         Err(e) => {
             fsh_common::report_error(PROG, format!("standard output: {}", io_error_message(&e)));
             return ExitCode::FAILURE;
         }
     };
     let mut unexpander = Unexpander::new(opts.tabs, opts.all);
-    match input::run(&opts.files, &mut unexpander, &mut out, utf8)
+    match filter::run(&opts.files, &mut unexpander, &mut out, utf8)
         .and_then(|ok| out.flush().map(|()| ok).map_err(Stop::Write))
     {
         Ok(true) => ExitCode::SUCCESS,

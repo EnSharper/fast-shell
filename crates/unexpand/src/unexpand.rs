@@ -3,7 +3,7 @@
 //! GNU は 1 バイトずつ `getc` で読み、空白 (空白とタブ) を溜めておき、タブ位置に達したら
 //! タブに置き換えて書く。本実装は同じ結果になるように、次の単位でまとめて処理する。
 //!
-//! - 空白・タブ・バックスペース・改行以外のバイトの並びは SIMD で探して ([`scan::find`])
+//! - 空白・タブ・バックスペース・改行以外のバイトの並びは SIMD で探して ([`scan::find_set`])
 //!   桁をまとめて進め、そのまま書き出す。
 //! - 空白の並びはタブ位置ごとに処理する。溜める空白は (C・UTF-8 ロケールでは空白とタブ
 //!   以外に空白が無く、タブは溜めないため) 空白だけなので、個数だけを数える。
@@ -13,10 +13,10 @@
 //! GNU 9.4 の unexpand はマルチバイト文字を扱わず、ロケールによらず 1 バイトを 1 桁と数える。
 //! 空白 (`isblank`) も空白とタブだけ (UTF-8 ロケールでは 0x80 以上の 1 バイトは空白ではない)。
 
-use crate::input::{Filter, Stop};
-use crate::out::Out;
-use crate::scan;
-use crate::tabstops::TabStops;
+use fsh_common::filter::{Filter, Stop};
+use fsh_common::out::Out;
+use fsh_common::scan;
+use fsh_common::tabstops::TabStops;
 
 const TOO_LONG: &str = "input line is too long";
 
@@ -170,7 +170,7 @@ impl Filter for Unexpander {
         while pos < data.len() {
             if !self.convert {
                 // 変換しない部分: 次の改行までそのまま書き出す
-                let end = match scan::find(&data[pos..], b"\n") {
+                let end = match scan::find_set(&data[pos..], b"\n") {
                     Some(i) => {
                         self.new_line();
                         pos + i + 1
@@ -181,7 +181,7 @@ impl Filter for Unexpander {
                 pos = end;
                 continue;
             }
-            let mut run = scan::find(&data[pos..], b" \t\x08\n").unwrap_or(data.len() - pos);
+            let mut run = scan::find_set(&data[pos..], b" \t\x08\n").unwrap_or(data.len() - pos);
             if run > 0 {
                 // 1 桁のバイトの並び。行の先頭の空白だけを変換する場合は、最初の 1 バイトで
                 // 変換をやめる (残りは上でまとめて書き出す)
@@ -253,7 +253,7 @@ impl Filter for Unexpander {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tabstops::Builder;
+    use fsh_common::tabstops::Builder;
 
     /// GNU の unexpand をそのまま移したもの (比較用。桁のあふれは扱わない)。
     fn reference(input: &[u8], tabs: &TabStops, entire_line: bool) -> Vec<u8> {
@@ -332,7 +332,7 @@ mod tests {
             "unexpand-test-{}-{chunk}-{entire_line}",
             std::process::id()
         ));
-        let mut out = Out::new(std::fs::File::create(&path).unwrap());
+        let mut out = Out::new(crate::PROG, std::fs::File::create(&path).unwrap());
         let mut un = Unexpander::new(tabs.clone(), entire_line);
         un.start().unwrap();
         for part in input.chunks(chunk) {

@@ -5,7 +5,7 @@
 //! ことを利用して、改行を挿入する位置でだけ書き出す。
 //!
 //! - 桁の数え方が特別なバイト (`\b` `\t` `\n` `\r`。`-b` では `\n` だけ) を含まない区間は、
-//!   幅に収まる分だけまとめて読み飛ばす ([`scan::find_special`] / [`scan::find`])。
+//!   幅に収まる分だけまとめて読み飛ばす ([`scan::find_set_in`] / [`scan::find_in`])。
 //! - 現在の行 (最後の改行より後ろ) は、読み込みバッファの先頭に移してから続きを読む
 //!   (`-s` で行の中の最後の空白を探せるようにするため)。改行が無く桁が幅を超えない行
 //!   (`\b` や `\r` が続く等) では、GNU と同じく行の長さだけバッファを大きくする。
@@ -14,12 +14,14 @@
 //! 空白 (`isblank`) も空白とタブだけ (UTF-8 ロケールでは 0x80 以上の 1 バイトは空白ではない)。
 
 use std::ffi::OsStr;
-use std::fs::{self, File};
 use std::io::{self, Read};
 
 use crate::args::{Options, TAB_WIDTH};
-use crate::out::Out;
-use crate::scan;
+use fsh_common::out::Out;
+use fsh_common::scan;
+
+/// 桁の数え方が特別なバイト (`\b` `\t` `\n` `\r`)。
+const SPECIAL: &[u8; 4] = b"\x08\t\n\r";
 
 /// 読み込みバッファの大きさ (行が長い場合はさらに大きくする)。
 const BUF_SIZE: usize = fsh_common::IN_BUF_SIZE;
@@ -80,7 +82,7 @@ impl State {
             let run = if count_bytes {
                 scan::find_in(b'\n', &self.buf, self.pos, room)
             } else {
-                scan::find_special(&self.buf, self.pos, room)
+                scan::find_set_in(&self.buf, self.pos, room, SPECIAL)
             }
             .unwrap_or(room);
             self.pos += run;
@@ -161,30 +163,9 @@ impl State {
     }
 }
 
-/// `name` (`-` は標準入力) を開く。Windows ではディレクトリを開くとアクセス拒否になるため、
-/// Unix (開けるが読むと EISDIR) と同じく読み込みエラーになる入力 (`None`) にする。
-fn open(name: &OsStr) -> io::Result<Option<File>> {
-    let opened = if name == "-" {
-        fsh_common::stdin_file()
-    } else {
-        File::open(name)
-    };
-    match opened {
-        Ok(file) => Ok(Some(file)),
-        Err(e)
-            if cfg!(windows)
-                && e.kind() == io::ErrorKind::PermissionDenied
-                && fs::metadata(name).is_ok_and(|m| m.is_dir()) =>
-        {
-            Ok(None)
-        }
-        Err(e) => Err(e),
-    }
-}
-
 /// 1 ファイルを折り返して出力する。書き込みエラーは `Err` で返す。
 pub fn fold_file(name: &OsStr, opts: &Options, out: &mut Out) -> io::Result<Outcome> {
-    let mut file = match open(name) {
+    let mut file = match fsh_common::open_input(name) {
         Ok(f) => f,
         Err(e) => return Ok(Outcome::Open(e)),
     };
@@ -206,7 +187,7 @@ pub fn fold_file(name: &OsStr, opts: &Options, out: &mut Out) -> io::Result<Outc
             out.flush()?;
         }
         let result = match file.as_mut() {
-            None => Err(io::Error::other("Is a directory")),
+            None => Err(fsh_common::is_a_directory()),
             Some(f) => loop {
                 match f.read(&mut st.buf[st.end..]) {
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -233,6 +214,8 @@ pub fn fold_file(name: &OsStr, opts: &Options, out: &mut Out) -> io::Result<Outc
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+
     use super::*;
 
     /// GNU の fold_file をそのまま移したもの (比較用)。
@@ -283,7 +266,7 @@ mod tests {
         let dir = std::env::temp_dir();
         let path = dir.join(format!("fold-test-{}-{chunk}", std::process::id()));
         let file = File::create(&path).unwrap();
-        let mut out = Out::new(file);
+        let mut out = Out::new(crate::PROG, file);
         let mut st = State {
             buf: vec![0; chunk],
             end: 0,

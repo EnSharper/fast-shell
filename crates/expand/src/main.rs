@@ -2,19 +2,15 @@
 
 mod args;
 mod expand;
-mod input;
-mod out;
-mod scan;
-mod tabstops;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
 
 use args::{ArgError, Command};
 use expand::Expander;
+use fsh_common::filter::{self, Stop};
+use fsh_common::out::Out;
 use fsh_common::{io_error_message, is_broken_pipe, locale};
-use input::Stop;
-use out::Out;
 
 const PROG: &str = "expand";
 
@@ -62,14 +58,14 @@ fn main() -> ExitCode {
         }
     };
     let mut out = match fsh_common::stdout_file() {
-        Ok(file) => Out::new(file),
+        Ok(file) => Out::new(PROG, file),
         Err(e) => {
             fsh_common::report_error(PROG, format!("standard output: {}", io_error_message(&e)));
             return ExitCode::FAILURE;
         }
     };
     let mut expander = Expander::new(opts.tabs, !opts.initial);
-    match input::run(&opts.files, &mut expander, &mut out, utf8)
+    match filter::run(&opts.files, &mut expander, &mut out, utf8)
         .and_then(|ok| out.flush().map(|()| ok).map_err(Stop::Write))
     {
         Ok(true) => ExitCode::SUCCESS,

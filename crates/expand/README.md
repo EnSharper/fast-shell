@@ -39,13 +39,11 @@
 
 ## 実装
 
-- `src/tabstops.rs`: タブ位置の解釈 (GNU の `parse_tab_stops`・`finalize_tab_stops`・
-  `get_next_tab_column`)。
-- `src/input.rs`: 入力ファイルを順に読み、変換処理に渡す (GNU の `next_file`)。
-- `src/out.rs`: 標準出力のバッファ。
-- `src/scan.rs`: バイトの集合の SIMD による探索。
-
-この 4 つは unexpand と同じ内容のファイルを置いている (変更するときは両方を揃える)。
+- `fsh_common::filter`: 入力ファイルを順に読み、変換処理に渡す (GNU の `next_file`)。unexpand と共通。
+- `fsh_common::tabstops`: タブ位置の解釈 (GNU の `parse_tab_stops`・`finalize_tab_stops`・
+  `get_next_tab_column`)。unexpand と共通。
+- `fsh_common::out`: 標準出力のバッファ。
+- `fsh_common::scan`: バイトの集合の SIMD による探索。
 
 ## 高速化の方法
 

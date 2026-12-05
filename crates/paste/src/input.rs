@@ -1,11 +1,11 @@
 //! 入力ファイルの読み込み (GNU の stdio の `getc` に当たる部分)。
 
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read};
 
-use crate::out::Out;
-use crate::scan;
+use fsh_common::out::Out;
+use fsh_common::scan;
 
 /// バッファ付きの入力。
 pub struct Reader {
@@ -27,22 +27,7 @@ pub struct Reader {
 /// `name` (`-` は標準入力) を開く。Windows ではディレクトリを開くとアクセス拒否になるため、
 /// Unix (開けるが読むと EISDIR) と同じく読み込みエラーになる入力にする。
 pub fn open(name: &OsStr, buf_size: usize) -> io::Result<Reader> {
-    let opened = if name == "-" {
-        fsh_common::stdin_file()
-    } else {
-        File::open(name)
-    };
-    match opened {
-        Ok(file) => Ok(Reader::new(Some(file), buf_size)),
-        Err(e)
-            if cfg!(windows)
-                && e.kind() == io::ErrorKind::PermissionDenied
-                && fs::metadata(name).is_ok_and(|m| m.is_dir()) =>
-        {
-            Ok(Reader::new(None, buf_size))
-        }
-        Err(e) => Err(e),
-    }
+    fsh_common::open_input(name).map(|file| Reader::new(file, buf_size))
 }
 
 impl Reader {
@@ -86,7 +71,7 @@ impl Reader {
         self.pos = 0;
         self.end = 0;
         let result = match self.file.as_mut() {
-            None => Err(io::Error::other("Is a directory")),
+            None => Err(fsh_common::is_a_directory()),
             Some(file) => loop {
                 match file.read(&mut self.buf) {
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
