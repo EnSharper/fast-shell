@@ -312,7 +312,7 @@ impl Regex {
     /// 0 へ向かって探し、最初に見つかった一致 (その開始位置での最長一致) を返す。
     pub fn search_backward(&self, hay: &[u8]) -> Result<Option<(usize, usize)>, SearchError> {
         // 後方参照の照合で調べた状態。一致が見つかったら探索を終えるので、それまでに記録した
-        // 状態からは一致に到達できない。よって開始位置をまたいで共有できる
+        // 状態からは一致に到達できない。よって開始位置をまたいで共有できる (上限を超えたら捨てる)
         let mut seen = Seen::new();
         let mut s = hay.len();
         while s > 0 {
@@ -352,10 +352,12 @@ impl Regex {
         seen: &mut Seen,
     ) -> Result<Option<usize>, SearchError> {
         if self.has_backref {
-            // 後方参照を任意のバイト列とみなした照合 (本来の一致を必ず含む) で先に弾き、
-            // その最長の終端を上限にして打ち切る (glibc が DFA で候補を絞るのと同じ考え方)
+            // 後方参照を任意のバイト列とみなした照合 (本来の一致を必ず含む) で先に弾く
+            // (glibc が DFA で候補を絞るのと同じ考え方)。この照合は一致の有無だけを調べ、
+            // 最初に一致に届いたら終える (最長の終端まで走ると、一致しない開始位置ごとに
+            // バッファの末尾まで進み 2 乗の時間がかかる)
             match self.pike.borrow_mut().run(self, hay, s) {
-                Some(limit) => self.backtrack(hay, s, limit, seen),
+                Some(_) => self.backtrack(hay, s, seen),
                 None => Ok(None),
             }
         } else {
@@ -428,15 +430,15 @@ impl Regex {
     ///
     /// 同じ状態から到達できる終端は同じなので、一度調べた状態は記録しておき、たどり直さない。
     /// 状態は (命令, 位置, 後方参照されるグループの位置, 各繰り返しで本体に入ってから
-    /// 1 バイト以上進んだかのビット)。`limit` は一致の終端の上限 (これに達したら打ち切る)。
-    /// `seen` は同じ `search_backward` の中で調べた状態 (一致に到達できないもの)。
-    /// 記録した状態が [`MAX_STATES`] を超えたら、glibc の `re_search` がメモリ不足で -2 を
-    /// 返すのにならってエラーにする。
+    /// 1 バイト以上進んだかのビット)。`seen` は同じ `search_backward` の中で前の開始位置から
+    /// 調べた状態 (一致に到達できないもの)。記録した状態が [`MAX_STATES`] を超えたとき、
+    /// 前の開始位置から引き継いだ状態があれば捨てて続ける (記録は高速化のためだけのもの)。
+    /// この開始位置の照合だけで超えたら、glibc の `re_search` がメモリ不足で -2 を返すのに
+    /// ならってエラーにする。
     fn backtrack(
         &self,
         hay: &[u8],
         s: usize,
-        limit: usize,
         seen: &mut Seen,
     ) -> Result<Option<usize>, SearchError> {
         const UNSET: usize = usize::MAX;
@@ -462,6 +464,8 @@ impl Regex {
                 1usize << (k % usize::BITS as usize),
             )
         };
+        // 前の開始位置から引き継いだ状態があるか
+        let mut inherited = !seen.is_empty();
         let mut best: Option<usize> = None;
         while let Some(mut t) = stack.pop() {
             loop {
@@ -476,7 +480,11 @@ impl Regex {
                             break;
                         }
                         if seen.len() > self.max_states {
-                            return Err(SearchError);
+                            if !inherited {
+                                return Err(SearchError);
+                            }
+                            seen.clear();
+                            inherited = false;
                         }
                         stack.push(Thread {
                             pc: *y,
@@ -543,7 +551,7 @@ impl Regex {
                     },
                 }
             }
-            if best == Some(limit) {
+            if best == Some(hay.len()) {
                 break;
             }
         }
@@ -633,7 +641,8 @@ impl Pike {
         let mut idle = 0;
         // 1 バイト = 1 文字なら、スレッドが無くなった時点で終わる
         let max_idle = if re.mode == Mode::Bytes { 1 } else { LOOKAHEAD };
-        while pos <= hay.len() && idle < max_idle {
+        // 後方参照があるときは一致の有無だけを調べるので、最初に一致に届いたら終える
+        while pos <= hay.len() && idle < max_idle && !(re.has_backref && best.is_some()) {
             let slot = pos % LOOKAHEAD;
             if self.sets[slot].is_empty() {
                 idle += 1;
@@ -1470,6 +1479,33 @@ mod tests {
         assert_eq!(re.search_backward(&hay), Err(SearchError));
         re.max_states = MAX_STATES;
         assert_eq!(re.search_backward(&hay), Ok(None));
+        // 前の開始位置から引き継いだ状態は上限を超えたら捨てるので、開始位置ごとの状態が
+        // 上限に収まればエラーにならない
+        let mut re = Regex::new(b"\\(a*\\)x\\1y", false).unwrap();
+        re.max_states = 50;
+        let hay = b"aaaaxaby\n".repeat(200);
+        assert_eq!(re.search_backward(&hay), Ok(None));
+        let mut hay = b"aaxaay\n".to_vec();
+        hay.extend_from_slice(&b"aaaaxaby\n".repeat(200));
+        assert_eq!(re.search_backward(&hay), Ok(Some((0, 6))));
+        // 一致しない開始位置ごとにバッファの末尾まで照合しない (2 乗の時間にならない)。
+        // e で始まる同じ語が続かない単語列の先頭にだけ一致がある
+        let mut hay = b"eab xeabeab\n".to_vec();
+        let letters = b"abcdfghijklmnopqrstuvwxyz";
+        for i in 0..20_000usize {
+            hay.push(b'e');
+            let mut n = i;
+            loop {
+                hay.push(letters[n % letters.len()]);
+                n /= letters.len();
+                if n == 0 {
+                    break;
+                }
+            }
+            hay.push(if i % 10 == 9 { b'\n' } else { b' ' });
+        }
+        let re = Regex::new(b"\\(e[a-z]*\\) [a-z]*\\1\\1", false).unwrap();
+        assert_eq!(re.search_backward(&hay), Ok(Some((0, 11))));
         // 空の反復でグループを空として確定させ、後方参照を空として一致させる (glibc と同じ)
         assert_eq!(search("\\(a*\\)*\\1", b"ab", false), Some((1, 1)));
         assert_eq!(err("\\(a\\)\\|\\1"), Error::Subreg);
