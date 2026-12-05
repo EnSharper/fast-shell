@@ -163,10 +163,20 @@ fn numeric_warnings() {
     );
     let out = run_with(&["%d", "'\u{e9}"], "C", false);
     assert_eq!(out.stdout, b"195");
-    assert_eq!(
-        out.stderr,
-        b"printf: warning: \xa9: character(s) following character constant have been ignored\n"
-    );
+    // 余分な部分 (0xA9) は UTF-8 として不正なバイト。Windows の標準エラーには U+FFFD に
+    // 置き換えて書く (`fsh_common::report_error_bytes`)
+    let rest: &[u8] = if cfg!(windows) {
+        "\u{fffd}".as_bytes()
+    } else {
+        b"\xa9"
+    };
+    let expected = [
+        &b"printf: warning: "[..],
+        rest,
+        b": character(s) following character constant have been ignored\n",
+    ]
+    .concat();
+    assert_eq!(out.stderr, expected);
     // UTF-8 のロケールの引用符
     assert_eq!(
         all(&["%d", "x"], "C.UTF-8").1,
