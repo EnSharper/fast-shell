@@ -2,16 +2,15 @@
 
 mod args;
 mod fmt;
-mod out;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
 
 use args::{ArgError, Command};
 use fmt::{Fmt, Outcome};
+use fsh_common::out::StickyOut;
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::{io_error_message, is_broken_pipe, locale};
-use out::Out;
 
 const PROG: &str = "fmt";
 
@@ -58,7 +57,7 @@ fn main() -> ExitCode {
         }
     };
     let mut out = match fsh_common::stdout_file() {
-        Ok(file) => Out::new(file),
+        Ok(file) => StickyOut::new(PROG, file),
         Err(e) => {
             fsh_common::report_error(PROG, format!("standard output: {}", io_error_message(&e)));
             return ExitCode::FAILURE;

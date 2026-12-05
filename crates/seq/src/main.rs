@@ -12,6 +12,7 @@ use std::process::ExitCode;
 
 use args::{Command, Options};
 use f80::F80;
+use fsh_common::ctype::is_space;
 use fsh_common::quote::{locale_quote, locale_quote_bytes};
 use fsh_common::{io_error_message, is_broken_pipe, locale};
 use output::Output;
@@ -147,7 +148,7 @@ impl Operand {
 /// C の `strtol (s, NULL, 10)` (あふれたら飽和)。
 fn strtol(s: &[u8]) -> i64 {
     let mut i = 0;
-    while s.get(i).is_some_and(|&c| f80::is_space(c)) {
+    while s.get(i).is_some_and(|&c| is_space(c)) {
         i += 1;
     }
     let neg = match s.get(i) {
@@ -194,7 +195,7 @@ fn scan_arg(arg: &[u8], utf8: bool) -> Result<Operand, Fatal> {
     // 空白と '+' は出力しないので幅に含めない
     let skip = arg
         .iter()
-        .take_while(|&&c| f80::is_space(c) || c == b'+')
+        .take_while(|&&c| is_space(c) || c == b'+')
         .count();
     let arg = &arg[skip..];
     let mut ret = Operand {

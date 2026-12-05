@@ -17,7 +17,7 @@ use std::io::{self, Read, Write};
 use fsh_common::{is_broken_pipe, IN_BUF_SIZE};
 
 use crate::args::CheckOrder;
-use crate::scan::find;
+use fsh_common::scan::find;
 
 /// 突き合わせと出力の設定。
 #[derive(Clone, Debug)]

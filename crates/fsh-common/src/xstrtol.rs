@@ -65,6 +65,7 @@
 //!   `Numerical result out of range`) に固定している。macOS / Windows の GNU 版が出す
 //!   `strerror` の文言とは異なる場合がある。
 
+use crate::ctype::is_space;
 use crate::quote;
 
 /// head / tail の `-n` / `-c` で使う接尾辞の集合 (GNU の `"bkKmMGTPEZYRQ0"`)。
@@ -204,7 +205,7 @@ pub fn strtoumax(s: &[u8], base: u32) -> Strtoumax {
     };
 
     let mut i = 0;
-    while is_c_space(at(i)) {
+    while is_space(at(i)) {
         i += 1;
     }
     let negative = at(i) == b'-';
@@ -326,7 +327,7 @@ pub fn xstrtoumax_base(s: &[u8], base: u32, valid_suffixes: Option<&str>) -> Par
 
     // 符号なし型では、空白の後の '-' を無効とする
     let mut i = 0;
-    while is_c_space(at(i)) {
+    while is_space(at(i)) {
         i += 1;
     }
     if at(i) == b'-' {
@@ -523,11 +524,6 @@ pub fn error_message_with_errno(desc: &str, arg: &[u8], errno: Option<&str>, utf
 /// `invalid number: '-36028797018963968b'` (倍率であふれた場合は `errno` が付かない)。
 pub fn obsolete_error_message(arg: &[u8], parsed: &Parsed, utf8: bool) -> String {
     error_message_with_errno("invalid number", arg, parsed.errno_message(), utf8)
-}
-
-/// C ロケールの `isspace`。
-fn is_c_space(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
 }
 
 /// `strchr(valid, c)` 相当 (`c` は NUL 以外)。

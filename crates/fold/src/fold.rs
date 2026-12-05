@@ -14,7 +14,6 @@
 //! 空白 (`isblank`) も空白とタブだけ (UTF-8 ロケールでは 0x80 以上の 1 バイトは空白ではない)。
 
 use std::ffi::OsStr;
-use std::fs::{self, File};
 use std::io::{self, Read};
 
 use crate::args::{Options, TAB_WIDTH};
@@ -164,30 +163,9 @@ impl State {
     }
 }
 
-/// `name` (`-` は標準入力) を開く。Windows ではディレクトリを開くとアクセス拒否になるため、
-/// Unix (開けるが読むと EISDIR) と同じく読み込みエラーになる入力 (`None`) にする。
-fn open(name: &OsStr) -> io::Result<Option<File>> {
-    let opened = if name == "-" {
-        fsh_common::stdin_file()
-    } else {
-        File::open(name)
-    };
-    match opened {
-        Ok(file) => Ok(Some(file)),
-        Err(e)
-            if cfg!(windows)
-                && e.kind() == io::ErrorKind::PermissionDenied
-                && fs::metadata(name).is_ok_and(|m| m.is_dir()) =>
-        {
-            Ok(None)
-        }
-        Err(e) => Err(e),
-    }
-}
-
 /// 1 ファイルを折り返して出力する。書き込みエラーは `Err` で返す。
 pub fn fold_file(name: &OsStr, opts: &Options, out: &mut Out) -> io::Result<Outcome> {
-    let mut file = match open(name) {
+    let mut file = match fsh_common::open_input(name) {
         Ok(f) => f,
         Err(e) => return Ok(Outcome::Open(e)),
     };
@@ -209,7 +187,7 @@ pub fn fold_file(name: &OsStr, opts: &Options, out: &mut Out) -> io::Result<Outc
             out.flush()?;
         }
         let result = match file.as_mut() {
-            None => Err(io::Error::other("Is a directory")),
+            None => Err(fsh_common::is_a_directory()),
             Some(f) => loop {
                 match f.read(&mut st.buf[st.end..]) {
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -236,6 +214,8 @@ pub fn fold_file(name: &OsStr, opts: &Options, out: &mut Out) -> io::Result<Outc
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+
     use super::*;
 
     /// GNU の fold_file をそのまま移したもの (比較用)。
