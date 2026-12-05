@@ -720,6 +720,12 @@ fn round_small(val: F80, t: Round) -> i64 {
     }
 }
 
+/// 10^k の近似値 (境目に近いかの判定にだけ使う)。
+const POW10_F64: [f64; 28] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22, 1e23, 1e24, 1e25, 1e26, 1e27,
+];
+
 /// `expld (val, 10, &x)` の `x` (10 未満になるまで 10 で割った回数)。
 ///
 /// 10 のべき乗の境目から十分に離れていれば、割り算の丸めの誤差は回数に影響しないので、
@@ -748,11 +754,10 @@ fn expld10_count(val: F80, pow10: &[F80]) -> u64 {
         _ if a.lt(pow10[1]) => 0,
         _ => return expld(val, 10).1,
     };
-    let p = 10u128.pow(x as u32 + 1);
     if x < EXACT {
         let v = a.to_f64_approx();
-        let hi = p as f64;
-        let lo = (p / 10) as f64;
+        let hi = POW10_F64[x + 1];
+        let lo = POW10_F64[x];
         let near = v > hi * (1.0 - 1e-12) || (x > 0 && v < lo * (1.0 + 1e-12));
         if !near {
             return x as u64;
