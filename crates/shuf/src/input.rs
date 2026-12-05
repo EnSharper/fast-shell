@@ -17,15 +17,26 @@ pub struct Lines {
 
 impl Lines {
     /// `data` を `eol` で行に分ける。
-    fn new(mut data: Vec<u8>, eol: u8) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// メモリを確保できなかった場合 ([`io::ErrorKind::OutOfMemory`])。
+    fn new(mut data: Vec<u8>, eol: u8) -> io::Result<Self> {
         if data.last().is_some_and(|&b| b != eol) {
+            data.try_reserve(1).map_err(|_| no_memory())?;
             data.push(eol);
         }
-        let mut starts = Vec::with_capacity(data.len() / 32 + 2);
+        let n_lines = fsh_common::bytes::count_byte(&data, eol);
+        let mut starts = Vec::new();
+        usize::try_from(n_lines)
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .and_then(|n| starts.try_reserve_exact(n).ok())
+            .ok_or_else(no_memory)?;
         advise_huge_pages(starts.spare_capacity_mut());
         starts.push(0);
         starts.extend(memchr::memchr_iter(eol, &data).map(|p| p + 1));
-        Lines { data, starts }
+        Ok(Lines { data, starts })
     }
 
     /// `-e` の引数をそれぞれ 1 行とする。
@@ -52,11 +63,19 @@ impl Lines {
         let mut data = Vec::new();
         let hint = size_hint(Some(&file));
         if hint < u64::MAX {
-            data.reserve_exact(usize::try_from(hint).unwrap_or(0).saturating_add(1));
+            usize::try_from(hint)
+                .ok()
+                .and_then(|n| n.checked_add(1))
+                .and_then(|n| data.try_reserve_exact(n).ok())
+                .ok_or_else(no_memory)?;
             advise_huge_pages(data.spare_capacity_mut());
         }
-        file.read_to_end(&mut data)?;
-        Ok(Lines::new(data, eol))
+        match file.read_to_end(&mut data) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::OutOfMemory => return Err(no_memory()),
+            Err(e) => return Err(e),
+        }
+        Lines::new(data, eol)
     }
 
     /// 行数。
@@ -102,6 +121,12 @@ pub fn advise_huge_pages<T>(region: &mut [T]) {
     let _ = region;
 }
 
+/// メモリを確保できなかったときのエラー (GNU の `fread_file` が `ENOMEM` で失敗したときの
+/// `read error: Cannot allocate memory` と同じ文言にする)。
+fn no_memory() -> io::Error {
+    io::Error::new(io::ErrorKind::OutOfMemory, "Cannot allocate memory")
+}
+
 /// 入力の残りの大きさ (GNU の `input_size`)。通常ファイルでなければ `u64::MAX`。
 /// ファイル位置が末尾より後ろなら 0。
 pub fn size_hint(file: Option<&File>) -> u64 {
@@ -142,25 +167,33 @@ pub fn reservoir<R: Rand>(
     // 区切りまで読めた行の数
     let mut n: u64 = 0;
     let mut buf = vec![0u8; 1 << 20];
-    // buf[start..len] が未処理のデータ
+    // buf[start..len] が未処理のデータ。buf[start..scanned] には区切りが無いことを確かめた
+    // (長い行をパイプから少しずつ読むときに、同じ範囲を探し直さないようにする)
     let mut start = 0;
+    let mut scanned = 0;
     let mut len = 0;
     let mut eof = false;
     loop {
         // 1 行を取り出す (足りなければ読む)
         let line_end = loop {
-            if let Some(p) = memchr::memchr(eol, &buf[start..len]) {
-                break Some(start + p + 1);
+            let from = scanned.max(start);
+            if let Some(p) = memchr::memchr(eol, &buf[from..len]) {
+                break Some(from + p + 1);
             }
+            scanned = len;
             if eof {
                 break None;
             }
             if start > 0 {
                 buf.copy_within(start..len, 0);
                 len -= start;
+                scanned -= start;
                 start = 0;
             }
             if len == buf.len() {
+                // GNU は行のバッファを確保できなければ xalloc_die で終了する
+                buf.try_reserve_exact(buf.len())
+                    .map_err(|_| RandError("memory exhausted".into()))?;
                 buf.resize(buf.len() * 2, 0);
             }
             match file.read(&mut buf[len..]) {
@@ -274,11 +307,11 @@ mod tests {
 
     #[test]
     fn split_lines() {
-        let l = Lines::new(b"a\nbb\nc".to_vec(), b'\n');
+        let l = Lines::new(b"a\nbb\nc".to_vec(), b'\n').unwrap();
         assert_eq!(l.len(), 3);
         assert_eq!(l.data(), b"a\nbb\nc\n");
         assert_eq!(l.starts(), [0, 2, 5, 7]);
-        assert_eq!(Lines::new(Vec::new(), b'\n').len(), 0);
+        assert_eq!(Lines::new(Vec::new(), b'\n').unwrap().len(), 0);
         let l = Lines::from_args(&["x".into(), "".into()], 0);
         assert_eq!(l.data(), b"x\0\0");
         assert_eq!(l.len(), 2);
