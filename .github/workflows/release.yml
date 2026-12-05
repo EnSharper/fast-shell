@@ -2,11 +2,17 @@ name: Release
 
 # v* のタグを push すると、全ターゲットのポータブル版を作って GitHub Releases に公開する
 # (タグに -alpha / -beta / -rc を含む場合は pre-release)。
-# 手動実行 (workflow_dispatch) ではアーカイブを作って成果物 (artifacts) に置くだけで、
-# Release は作らない (タグを打つ前の試運転に使う)。
+# 手動実行 (workflow_dispatch) と、配布物に関わるファイルを変更する PR では、
+# アーカイブを作って成果物 (artifacts) に置き起動スクリプトを確認するだけで、Release は作らない
+# (workflow_dispatch はデフォルトブランチにあるワークフローしか実行できないため、PR で試運転する)。
 on:
   push:
     tags: ['v*']
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'dist/**'
+      - 'Cargo.toml'
   workflow_dispatch:
 
 # 既定では何も許可しない (必要な権限はジョブごとに与える)
@@ -157,6 +163,11 @@ jobs:
             *-alpha* | *-beta* | *-rc*) flags+=(--prerelease) ;;
           esac
           docs="https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}"
+          # 収録コマンドの README へのリンク (crates/ の fsh-common 以外。コマンドを追加しても更新不要)
+          links=$(gh api "repos/${GITHUB_REPOSITORY}/contents/crates?ref=${TAG}" \
+            --jq '[.[] | select(.type == "dir" and .name != "fsh-common") | .name] | sort | .[]' |
+            while read -r c; do printf '[%s](%s/crates/%s/README.md)・' "$c" "$docs" "$c"; done)
+          links=${links%・}
           cat > notes.md <<EOF
           GNU coreutils 互換コマンドの高速な再実装 fast-shell のポータブル版です。
 
@@ -167,7 +178,7 @@ jobs:
 
           ## 既知の差異
 
-          GNU coreutils 9.4 との差異は各コマンドの README を参照してください: [cat](${docs}/crates/cat/README.md)・[head](${docs}/crates/head/README.md)・[tail](${docs}/crates/tail/README.md)・[wc](${docs}/crates/wc/README.md)。主なもの:
+          GNU coreutils 9.4 との差異は各コマンドの README を参照してください: ${links}。主なもの:
 
           - 出力先のパイプが閉じられた場合、SIGPIPE で終了せず終了コード 0 で静かに終了します。
           - Linux で通常ファイルをパイプへ出力する場合 (cat・head・tail)、読み手が読む前に入力ファイルがその場で書き換えられると、書き換え後の内容が出力されることがあります。
