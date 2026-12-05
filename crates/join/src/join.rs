@@ -377,6 +377,8 @@ type Side<'a> = Option<&'a [u8]>;
 /// 結合した行の出力 (GNU の `prjoin`)。
 struct Printer<'a, W> {
     out: W,
+    /// 出力する 1 行を組み立てる領域。
+    buf: Vec<u8>,
     cfg: &'a Config<'a>,
     split: Split,
     sep: u8,
@@ -392,7 +394,7 @@ impl<W: Write> Printer<'_, W> {
     #[inline]
     fn filler(&mut self) -> io::Result<()> {
         if let Some(f) = self.cfg.empty_filler {
-            self.out.write_all(f)?;
+            self.buf.extend_from_slice(f);
         }
         Ok(())
     }
@@ -401,7 +403,10 @@ impl<W: Write> Printer<'_, W> {
     #[inline]
     fn field(&mut self, side: usize, line: &[u8], n: usize) -> io::Result<()> {
         match self.fields[side].get(n) {
-            Some(&(s, e)) if s < e => self.out.write_all(&line[s..e]),
+            Some(&(s, e)) if s < e => {
+                self.buf.extend_from_slice(&line[s..e]);
+                Ok(())
+            }
             _ => self.filler(),
         }
     }
@@ -415,7 +420,7 @@ impl<W: Write> Printer<'_, W> {
             self.fields[side].len()
         };
         for i in (0..nfields).filter(|&i| i != join_field) {
-            self.out.write_all(&[self.sep])?;
+            self.buf.push(self.sep);
             self.field(side, line, i)?;
         }
         Ok(())
@@ -440,7 +445,8 @@ impl<W: Write> Printer<'_, W> {
             } else {
                 0
             };
-            return self.out.write_all(&line[start..]);
+            self.buf.extend_from_slice(&line[start..]);
+            return Ok(());
         }
         self.fields[0].clear();
         self.split.fields(line, &mut self.fields[0]);
@@ -449,9 +455,9 @@ impl<W: Write> Printer<'_, W> {
                 continue;
             }
             if i > 0 {
-                self.out.write_all(&[self.sep])?;
+                self.buf.push(self.sep);
             }
-            self.out.write_all(&line[s..e])?;
+            self.buf.extend_from_slice(&line[s..e]);
         }
         Ok(())
     }
@@ -468,7 +474,7 @@ impl<W: Write> Printer<'_, W> {
                 (None, Some(l2)) => self.simple_fields(l2, false)?,
                 (None, None) => {}
             }
-            return self.out.write_all(&[self.cfg.eol]);
+            return self.finish_line();
         }
         let l1 = line1.unwrap_or(b"");
         let l2 = line2.unwrap_or(b"");
@@ -488,7 +494,7 @@ impl<W: Write> Printer<'_, W> {
         } else {
             for (i, o) in outlist.iter().enumerate() {
                 if i > 0 {
-                    self.out.write_all(&[self.sep])?;
+                    self.buf.push(self.sep);
                 }
                 match o.file {
                     0 => self.field(key_side, key_line, self.cfg.join_field[key_side])?,
@@ -497,7 +503,15 @@ impl<W: Write> Printer<'_, W> {
                 }
             }
         }
-        self.out.write_all(&[self.cfg.eol])
+        self.finish_line()
+    }
+
+    /// 組み立てた行に区切りを付けて書き出す。
+    fn finish_line(&mut self) -> io::Result<()> {
+        self.buf.push(self.cfg.eol);
+        let r = self.out.write_all(&self.buf);
+        self.buf.clear();
+        r
     }
 }
 
@@ -806,6 +820,7 @@ fn join_with_capacity<R: Read, W: Write>(
         inp: [input(input1, 0), input(input2, 1)],
         printer: Printer {
             out,
+            buf: Vec::new(),
             cfg,
             split,
             sep: cfg.tab.unwrap_or(b' '),
