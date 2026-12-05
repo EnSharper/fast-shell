@@ -5,7 +5,10 @@
 //! 同じ乱数源からは同じ順列になる。
 //!
 //! GNU は `n` が大きく `h` が小さい場合に、配列の代わりにハッシュ表で入れ替えを記録する
-//! (疎な方式)。結果は同じなので、どちらを使うかは速さとメモリだけで決めてよい。
+//! (疎な方式)。GNU 9.4 の疎な方式には不具合があり、`i == j` (入れ替えない) のとき、位置 `i` が
+//! それ以前に入れ替え済みでも本来の値ではなく `i` を出力する (結果に重複が出うる)。
+//! `--random-source` で GNU と同じ出力にするため、この不具合も再現する。そのため疎・密の
+//! 切り替えは GNU と同じ条件にしなければならない。
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -61,7 +64,7 @@ pub fn randperm<T: Idx, R: Rand>(rng: &mut R, h: usize, n: usize) -> Result<Vec<
     if h == 0 {
         return Ok(Vec::new());
     }
-    // GNU と同じ条件 (速さとメモリの釣り合いで決めたもの。結果には影響しない)
+    // GNU と同じ条件 (疎な方式は GNU の不具合を再現するため、結果に影響する)
     if n >= 128 * 1024 && n / h >= 32 {
         return sparse(rng, h, n);
     }
@@ -111,12 +114,19 @@ pub fn partial_shuffle<T: Copy, R: Rand>(
 
 /// 疎な方式: 入れ替えた位置だけをハッシュ表に記録する。
 fn sparse<T: Idx, R: Rand>(rng: &mut R, h: usize, n: usize) -> Result<Vec<T>, PermError> {
-    let mut map: HashMap<usize, usize, BuildHasherDefault<IdHasher>> =
-        HashMap::with_capacity_and_hasher(h * 2, BuildHasherDefault::default());
+    let mut map: HashMap<usize, usize, BuildHasherDefault<IdHasher>> = HashMap::default();
+    map.try_reserve(h.saturating_mul(2))
+        .map_err(|_| PermError::NoMemory)?;
     let mut v = Vec::new();
     v.try_reserve_exact(h).map_err(|_| PermError::NoMemory)?;
     for i in 0..h {
         let j = i + rng.choose((n - i) as u64)? as usize;
+        if j == i {
+            // GNU 9.4 の sparse_swap は i == j のとき、入れ替え済みでも i を出力する
+            // (同じ添字を 2 回 hash_remove するため)。位置 i は以降参照されない
+            v.push(T::from_usize(i));
+            continue;
+        }
         let vi = map.get(&i).copied().unwrap_or(i);
         let vj = map.get(&j).copied().unwrap_or(j);
         map.insert(i, vj);
@@ -220,5 +230,15 @@ mod tests {
         assert!(randperm::<u32, _>(&mut Seq(vec![], 0), 0, 0)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn sparse_reproduces_gnu_bug_when_i_equals_j() {
+        // i = 0 で 0 と 1 を入れ替え、i = 1 で j = 1 (入れ替えない)。本来は 0 だが GNU は 1
+        let got: Vec<u32> = randperm(&mut Seq(vec![1, 0], 0), 2, 200_000).unwrap();
+        assert_eq!(got, [1, 1]);
+        // 密な方式 (GNU に不具合は無い) では本来の値
+        let got: Vec<u32> = randperm(&mut Seq(vec![1, 0], 0), 2, 5).unwrap();
+        assert_eq!(got, [1, 0]);
     }
 }
