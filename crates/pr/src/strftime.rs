@@ -593,14 +593,15 @@ fn number(
         Num::Signed(negative, u) => (negative, u, false, 0),
     };
     if modifier == b'O' && !negative {
-        // 代替の数字は C ロケールに無いため、libc の strftime と同じく通常の数字になる
+        // gnulib は libc の strftime に `%O` と書式の文字を渡す。glibc は `%O:` (`%O:z` 等)・
+        // `%Oq` を知らないため文字どおり出力する。それ以外は、C ロケールに代替の数字が無いため
+        // 通常の数字になる
+        if matches!(format_char, b':' | b'q') {
+            spec.cpy(out, &[b'%', b'O', format_char]);
+            return;
+        }
         let mut buf = Vec::new();
-        let fc = if format_char == b':' {
-            b'z'
-        } else {
-            format_char
-        };
-        internal(&mut buf, &[b'%', fc], time, false, 0, -1);
+        internal(&mut buf, &[b'%', format_char], time, false, 0, -1);
         spec.cpy(out, &buf);
         return;
     }
@@ -718,5 +719,6 @@ mod tests {
         assert_eq!(fmt("%Q %5Q %:x %Ed %"), "%Q   %5Q %:x %Ed %");
         assert_eq!(fmt("%5%"), "   %5%");
         assert_eq!(fmt("%Od %Ey %_5Oe"), "05 24     5");
+        assert_eq!(fmt("%O:z|%O::z|%5Oq|%Oq"), "%O:|%O:|  %Oq|%Oq");
     }
 }

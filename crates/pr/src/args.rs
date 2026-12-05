@@ -602,7 +602,10 @@ enum LongStatus {
     Invalid,
 }
 
-/// gnulib の `xstrtol (s, NULL, 10, &val, "")` (`long` は 64 ビット) と同じ解析。
+/// 10 進数の符号付き整数を `i64` で解析する (gnulib の `xstrtoimax (s, NULL, 10, &val, "")`)。
+///
+/// `getoptnum` が使う `xdectoimax` (`intmax_t`) と、`getoptarg` が使う `xstrtol` (`long`。
+/// GNU の比較対象の x86-64 Linux では 64 ビット) の両方の結果をこれで再現する。
 fn xstrtol(s: &[u8]) -> (LongStatus, i64) {
     let s = match s.iter().position(|&b| b == 0) {
         Some(n) => &s[..n],

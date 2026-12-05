@@ -11,6 +11,7 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
+use std::rc::Rc;
 
 use fsh_common::out::Out;
 use fsh_common::quote::{shell_quote, Style};
@@ -65,8 +66,8 @@ enum Status {
 struct Column {
     /// 入力 ([`Pr::readers`] の添字)。
     fp: usize,
-    /// エラーメッセージに使う名前。
-    name: Vec<u8>,
+    /// エラーメッセージに使う名前 (段の間で共有する)。
+    name: Rc<[u8]>,
     status: Status,
     /// 段を蓄えるか (`char_func == store_char`、`print_func == print_stored`)。
     stored: bool,
@@ -350,9 +351,15 @@ impl Pr {
         self.total_files = 0;
         self.readers.truncate(1);
         let columns = self.o.columns.max(0) as usize;
-        self.cols = vec![Column::default(); columns];
+        // GNU と同じく段の配列を先に確保する (確保できなければ `memory exhausted`)。
+        // 中身を書くのは、段を蓄える場合の大きさの検査 (`integer overflow`) の後にする
+        self.cols = Vec::new();
+        self.cols
+            .try_reserve_exact(columns)
+            .map_err(|_| memory_exhausted())?;
 
         if self.o.parallel_files {
+            self.cols.resize(columns, Column::default());
             let mut p = 0;
             for name in files {
                 if self.open_file(name, p)? {
@@ -366,6 +373,7 @@ impl Pr {
             }
             self.init_header(b"", None);
         } else {
+            self.cols.push(Column::default());
             if let Some(name) = files.first() {
                 if !self.open_file(name, 0)? {
                     return Ok(false);
@@ -382,14 +390,18 @@ impl Pr {
                 self.init_header(b"", None);
             }
             self.cols[0].lines_stored = 0;
-            let (name, fp) = (self.cols[0].name.clone(), self.cols[0].fp);
-            for col in &mut self.cols[1..] {
-                col.name.clone_from(&name);
-                col.fp = fp;
-                col.status = Status::Open;
-                col.full_page_printed = false;
-                col.lines_stored = 0;
+            if self.o.storing_columns {
+                self.store_cols_sizes()?;
             }
+            let template = Column {
+                name: Rc::clone(&self.cols[0].name),
+                fp: self.cols[0].fp,
+                status: Status::Open,
+                full_page_printed: false,
+                lines_stored: 0,
+                ..Column::default()
+            };
+            self.cols.resize(columns, template);
         }
         self.files_ready_to_read = self.total_files;
         Ok(true)
@@ -405,7 +417,7 @@ impl Pr {
             self.readers[0] = Some(reader);
         }
         let col = &mut self.cols[p];
-        col.name = b"standard input".to_vec();
+        col.name = Rc::from(&b"standard input"[..]);
         col.fp = 0;
         col.status = Status::Open;
         col.full_page_printed = false;
@@ -443,7 +455,7 @@ impl Pr {
         self.readers.push(Some(Reader::new(file)));
         let fp = self.readers.len() - 1;
         let col = &mut self.cols[p];
-        col.name = osstr::to_bytes(name).into_owned();
+        col.name = Rc::from(&*osstr::to_bytes(name));
         col.fp = fp;
         col.status = Status::Open;
         col.full_page_printed = false;
@@ -457,11 +469,12 @@ impl Pr {
         let mut h_next = if !self.o.truncate_lines {
             ANYWHERE
         } else if self.o.parallel_files && self.o.numbered_lines {
-            h + self.chars_per_column + self.number_width
+            h.wrapping_add(self.chars_per_column)
+                .wrapping_add(self.number_width)
         } else {
-            h + self.chars_per_column
+            h.wrapping_add(self.chars_per_column)
         };
-        h += self.col_sep_length;
+        h = h.wrapping_add(self.col_sep_length);
 
         let columns = self.o.columns as usize;
         for i in 1..=columns {
@@ -517,20 +530,28 @@ impl Pr {
             .wrapping_sub(mbswidth(&self.file_text, self.utf8));
     }
 
-    /// GNU の `init_store_cols`。
-    fn init_store_cols(&mut self) -> Result<()> {
+    /// GNU の `init_store_cols` の大きさの計算 (`total_lines` と `chars_if_truncate`)。
+    /// `int` に収まらなければ `integer overflow`。
+    fn store_cols_sizes(&self) -> Result<(i32, i32)> {
         let overflow = || Stop::Fatal(b"integer overflow".to_vec());
         let total_lines = self
             .lines_per_body
             .checked_mul(self.o.columns)
             .ok_or_else(overflow)?;
-        let total_lines_1 = total_lines.checked_add(1).ok_or_else(overflow)?;
+        total_lines.checked_add(1).ok_or_else(overflow)?;
         let chars_per_column_1 = self.chars_per_column.checked_add(1).ok_or_else(overflow)?;
         let chars_if_truncate = total_lines
             .checked_mul(chars_per_column_1)
             .ok_or_else(overflow)?;
-        self.line_vector = vec![0; total_lines_1 as usize];
-        self.end_vector = vec![0; total_lines as usize];
+        Ok((total_lines, chars_if_truncate))
+    }
+
+    /// GNU の `init_store_cols`。
+    fn init_store_cols(&mut self) -> Result<()> {
+        let (total_lines, chars_if_truncate) = self.store_cols_sizes()?;
+        let total_lines = total_lines as usize;
+        self.line_vector = zeroed_vec(total_lines + 1)?;
+        self.end_vector = zeroed_vec(total_lines)?;
         let cap = (chars_if_truncate as usize) * (usize::from(self.o.use_col_separator) + 1);
         self.buff = Vec::with_capacity(cap.min(1 << 20));
         Ok(())
@@ -1472,6 +1493,19 @@ impl Pr {
             }
         }
     }
+}
+
+/// GNU の `xalloc_die` のメッセージ。
+fn memory_exhausted() -> Stop {
+    Stop::Fatal(b"memory exhausted".to_vec())
+}
+
+/// 0 で埋めた長さ `n` の `Vec`。確保できなければ `memory exhausted`。
+fn zeroed_vec<T: Clone + Default>(n: usize) -> Result<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|_| memory_exhausted())?;
+    v.resize(n, T::default());
+    Ok(v)
 }
 
 /// GNU の `print_white_space`: 位置 `output_position` から `spaces_not_printed` 桁分の空白を、
