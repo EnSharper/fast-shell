@@ -5,7 +5,7 @@
 //! ことを利用して、改行を挿入する位置でだけ書き出す。
 //!
 //! - 桁の数え方が特別なバイト (`\b` `\t` `\n` `\r`。`-b` では `\n` だけ) を含まない区間は、
-//!   幅に収まる分だけまとめて読み飛ばす ([`scan::find_special`] / [`scan::find`])。
+//!   幅に収まる分だけまとめて読み飛ばす ([`scan::find_set_in`] / [`scan::find_in`])。
 //! - 現在の行 (最後の改行より後ろ) は、読み込みバッファの先頭に移してから続きを読む
 //!   (`-s` で行の中の最後の空白を探せるようにするため)。改行が無く桁が幅を超えない行
 //!   (`\b` や `\r` が続く等) では、GNU と同じく行の長さだけバッファを大きくする。
@@ -19,7 +19,10 @@ use std::io::{self, Read};
 
 use crate::args::{Options, TAB_WIDTH};
 use crate::out::Out;
-use crate::scan;
+use fsh_common::scan;
+
+/// 桁の数え方が特別なバイト (`\b` `\t` `\n` `\r`)。
+const SPECIAL: &[u8; 4] = b"\x08\t\n\r";
 
 /// 読み込みバッファの大きさ (行が長い場合はさらに大きくする)。
 const BUF_SIZE: usize = fsh_common::IN_BUF_SIZE;
@@ -80,7 +83,7 @@ impl State {
             let run = if count_bytes {
                 scan::find_in(b'\n', &self.buf, self.pos, room)
             } else {
-                scan::find_special(&self.buf, self.pos, room)
+                scan::find_set_in(&self.buf, self.pos, room, SPECIAL)
             }
             .unwrap_or(room);
             self.pos += run;

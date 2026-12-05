@@ -12,6 +12,7 @@ pub mod locale;
 pub mod osstr;
 pub mod posixver;
 pub mod quote;
+pub mod scan;
 pub mod xstrtod;
 pub mod xstrtol;
 

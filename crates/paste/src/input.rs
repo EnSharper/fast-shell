@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 
 use crate::out::Out;
-use crate::scan;
+use fsh_common::scan;
 
 /// バッファ付きの入力。
 pub struct Reader {

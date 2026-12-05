@@ -3,7 +3,6 @@
 mod args;
 mod input;
 mod out;
-mod scan;
 mod tabstops;
 mod unexpand;
 

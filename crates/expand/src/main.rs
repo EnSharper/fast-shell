@@ -4,7 +4,6 @@ mod args;
 mod expand;
 mod input;
 mod out;
-mod scan;
 mod tabstops;
 
 use std::io::{self, Write};

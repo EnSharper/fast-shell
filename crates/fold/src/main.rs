@@ -3,7 +3,6 @@
 mod args;
 mod fold;
 mod out;
-mod scan;
 
 use std::io::{self, Write};
 use std::process::ExitCode;

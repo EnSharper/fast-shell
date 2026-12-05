@@ -1,7 +1,7 @@
 //! 選択した部分の切り出し。
 //!
 //! GNU は 1 バイトずつ `getc` で読んで状態を進めるが、本実装は読み込んだブロックごとに
-//! 行末や区切りを探し ([`crate::scan`])、選択した部分を切り片のまま出力する。
+//! 行末や区切りを探し ([`fsh_common::scan`])、選択した部分を切り片のまま出力する。
 //! ブロックの境界をまたぐ行やフィールドは状態を持ち越して続きから処理するため、
 //! 行の長さによらずメモリの使用量は一定 (GNU と同じく、区切りの有無で出力が変わる
 //! 先頭のフィールドだけは溜める)。
@@ -13,7 +13,7 @@
 
 use crate::list::{Range, OPEN};
 use crate::output::Out;
-use crate::scan::{find, Scanner};
+use fsh_common::scan::{find, PairScanner};
 
 /// 入力を処理する状態機械。ファイルごとに [`Cutter::finish`] で状態を戻す。
 pub enum Cutter<'a> {
@@ -115,7 +115,7 @@ impl<'a> Bytes<'a> {
     }
 
     fn chunk(&mut self, data: &[u8], out: &mut Out) {
-        let mut sc = Scanner::new(data, self.line_delim, self.line_delim);
+        let mut sc = PairScanner::new(data, self.line_delim, self.line_delim);
         let mut start = 0;
         while let Some(p) = sc.next_pos() {
             self.segment(&data[start..p], out);
@@ -218,7 +218,7 @@ impl<'a> Fields<'a> {
     }
 
     fn chunk(&mut self, data: &[u8], out: &mut Out) {
-        let mut sc = Scanner::new(data, self.delim, self.line_delim);
+        let mut sc = PairScanner::new(data, self.delim, self.line_delim);
         // 現在のフィールドのうち、まだ処理していない部分の先頭
         let mut start = 0;
         'events: loop {

@@ -4,7 +4,6 @@ mod args;
 mod input;
 mod out;
 mod paste;
-mod scan;
 
 use std::io::{self, Write};
 use std::process::ExitCode;

@@ -9,7 +9,7 @@ use fsh_common::quote::{shell_quote_os, Style};
 use crate::args::{Options, EMPTY_DELIM};
 use crate::input::{self, Reader};
 use crate::out::Out;
-use crate::scan;
+use fsh_common::scan;
 
 /// 処理を打ち切るエラー。
 #[derive(Debug)]
