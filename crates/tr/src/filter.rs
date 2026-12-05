@@ -6,6 +6,7 @@
 //! x86 / x86-64 で AVX2 が使える場合は 32 バイトずつ処理する。削除・圧縮では、対象のバイトの位置を
 //! ビットマスクにし、8 バイトごとに `pshufb` で残すバイトを前に詰める。
 //! それ以外の環境では 256 要素の表で 1 バイトずつ処理する。
+//! SIMD 用の表は [`Filter::new`] で一度だけ作る。
 
 use crate::spec::{ByteSet, Plan, N_CHARS};
 
@@ -15,44 +16,74 @@ const BLOCK: usize = 32;
 /// [`Plan`] に従ってバッファを処理する。
 pub struct Filter {
     plan: Plan,
-    /// 削除の集合の要素が少ない場合の要素の一覧 (比較で探す)。
+    /// 削除の集合の要素が少ない場合の要素の一覧 (比較で探す。SIMD が使えない場合だけ使う)。
     delete_few: Option<Vec<u8>>,
+    /// SIMD による変換 (使えない・効果が無い場合は `None`)。
+    translator: Option<simd::Translator>,
+    /// SIMD による削除の集合の判定。
+    delete_mask: Option<simd::SetMask>,
+    /// SIMD による圧縮の集合の判定。
+    squeeze_mask: Option<simd::SetMask>,
     /// 直前に出力したバイト (無ければ `None`)。圧縮で使う。
     prev: Option<u8>,
 }
 
 impl Filter {
     pub fn new(plan: Plan) -> Self {
-        let delete_few = match &plan {
-            Plan::Delete(set) | Plan::DeleteSqueeze { delete: set, .. } => few_members(set),
+        let (delete_set, squeeze_set, table) = match &plan {
+            Plan::Translate { table, squeeze } => (None, squeeze.as_deref(), Some(&**table)),
+            Plan::Delete(set) => (Some(&**set), None, None),
+            Plan::DeleteSqueeze { delete, squeeze } => (Some(&**delete), Some(&**squeeze), None),
+            Plan::Squeeze(set) => (None, Some(&**set), None),
+        };
+        let delete_mask = delete_set.and_then(simd::SetMask::new);
+        let delete_few = match delete_set {
+            Some(set) if delete_mask.is_none() => few_members(set),
             _ => None,
         };
         Filter {
-            plan,
             delete_few,
+            translator: table.and_then(simd::Translator::new),
+            delete_mask,
+            squeeze_mask: squeeze_set.and_then(simd::SetMask::new),
             prev: None,
+            plan,
         }
     }
 
     /// `buf` を処理し、出力する長さを返す (先頭からその長さが出力になる)。
     pub fn process(&mut self, buf: &mut [u8]) -> usize {
+        let squeeze_mask = self.squeeze_mask.as_ref();
         match &self.plan {
             Plan::Translate { table, squeeze } => {
-                translate(buf, table);
+                match &self.translator {
+                    Some(t) => t.translate(buf, table),
+                    None => translate_scalar(buf, table),
+                }
                 match squeeze {
-                    Some(set) => squeeze_repeats(buf, set, &mut self.prev),
+                    Some(set) => squeeze_repeats(buf, set, squeeze_mask, &mut self.prev),
                     None => buf.len(),
                 }
             }
-            Plan::Delete(set) => delete(buf, set, self.delete_few.as_deref()),
+            Plan::Delete(set) => delete(
+                buf,
+                set,
+                self.delete_mask.as_ref(),
+                self.delete_few.as_deref(),
+            ),
             Plan::DeleteSqueeze {
                 delete: del,
                 squeeze,
             } => {
-                let n = delete(buf, del, self.delete_few.as_deref());
-                squeeze_repeats(&mut buf[..n], squeeze, &mut self.prev)
+                let n = delete(
+                    buf,
+                    del,
+                    self.delete_mask.as_ref(),
+                    self.delete_few.as_deref(),
+                );
+                squeeze_repeats(&mut buf[..n], squeeze, squeeze_mask, &mut self.prev)
             }
-            Plan::Squeeze(set) => squeeze_repeats(buf, set, &mut self.prev),
+            Plan::Squeeze(set) => squeeze_repeats(buf, set, squeeze_mask, &mut self.prev),
         }
     }
 }
@@ -64,14 +95,6 @@ fn few_members(set: &ByteSet) -> Option<Vec<u8>> {
 }
 
 /// 変換表で 1 バイトずつ置き換える。
-fn translate(buf: &mut [u8], table: &[u8; N_CHARS]) {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if simd::translate(buf, table) {
-        return;
-    }
-    translate_scalar(buf, table);
-}
-
 fn translate_scalar(buf: &mut [u8], table: &[u8; N_CHARS]) {
     for b in buf {
         *b = table[usize::from(*b)];
@@ -89,10 +112,14 @@ fn block_has_any(block: &[u8], members: &[u8]) -> bool {
 }
 
 /// 集合に含まれるバイトを取り除き、残りを詰める。残りの長さを返す。
-fn delete(buf: &mut [u8], set: &ByteSet, few: Option<&[u8]>) -> usize {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if let Some(n) = simd::delete(buf, set) {
-        return n;
+fn delete(
+    buf: &mut [u8],
+    set: &ByteSet,
+    mask: Option<&simd::SetMask>,
+    few: Option<&[u8]>,
+) -> usize {
+    if let Some(mask) = mask {
+        return mask.delete(buf, set);
     }
     let len = buf.len();
     let mut w = 0;
@@ -126,7 +153,12 @@ fn delete_range(buf: &mut [u8], set: &ByteSet, start: usize, end: usize, mut w: 
 }
 
 /// 集合に含まれるバイトが直前の出力と同じなら取り除く。残りの長さを返す。
-fn squeeze_repeats(buf: &mut [u8], set: &ByteSet, prev: &mut Option<u8>) -> usize {
+fn squeeze_repeats(
+    buf: &mut [u8],
+    set: &ByteSet,
+    mask: Option<&simd::SetMask>,
+    prev: &mut Option<u8>,
+) -> usize {
     let len = buf.len();
     if len == 0 {
         return 0;
@@ -136,11 +168,10 @@ fn squeeze_repeats(buf: &mut [u8], set: &ByteSet, prev: &mut Option<u8>) -> usiz
     let first = buf[0];
     let w = usize::from(!(Some(first) == *prev && set[usize::from(first)]));
     *prev = Some(last);
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if let Some(n) = simd::squeeze(buf, set, first, w) {
-        return n;
+    match mask {
+        Some(mask) => mask.squeeze(buf, set, first, w),
+        None => squeeze_scalar(buf, set, first, w),
     }
-    squeeze_scalar(buf, set, first, w)
 }
 
 /// `buf[1..]` を圧縮して `buf[w..]` に詰める (`buf[0]` は処理済みで、その値が `first`)。
@@ -190,8 +221,10 @@ fn squeeze_range(
 }
 
 /// x86 / x86-64 の AVX2 による実装 (実行時に AVX2 が使えるか確かめる)。
+///
+/// [`Translator`]・[`SetMask`] は AVX2 が使える場合にだけ作られる。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-// Rust 1.86 以降は `target_feature` の関数内で intrinsics を unsafe ブロック無しで呼べるが、
+// Rust 1.87 以降は `target_feature` の関数内で intrinsics を unsafe ブロック無しで呼べるが、
 // MSRV (1.85) では必要になる。ツールチェーンにより lint が出たり出なかったりするため
 // `expect` ではなく `allow` にする
 #[allow(
@@ -246,6 +279,10 @@ mod simd {
     };
 
     /// 16 バイトの表を 256 ビットの両方のレーンに置く。
+    ///
+    /// # Safety
+    ///
+    /// AVX2 が使えること。
     #[target_feature(enable = "avx2")]
     unsafe fn lut16(t: &[u8; 16]) -> __m256i {
         let b = |i: usize| t[i] as i8;
@@ -288,11 +325,11 @@ mod simd {
         }
     }
 
-    /// バイトの集合を 32 バイトずつ判定するための表。
+    /// バイトの集合を 32 バイトずつ判定するための表。AVX2 が使える場合にだけ作られる。
     ///
     /// バイトの下位 4 ビットで `lo_rows*` を引くと、上位 4 ビットの各値 (0〜7 と 8〜15) が
     /// 集合に含まれるかのビット列が得られる。上位 4 ビットに対応するビットと比べる。
-    struct SetMask {
+    pub struct SetMask {
         lo_rows_low: __m256i,
         lo_rows_high: __m256i,
         bits: __m256i,
@@ -300,8 +337,17 @@ mod simd {
     }
 
     impl SetMask {
+        /// AVX2 が使えれば作る。
+        pub fn new(set: &ByteSet) -> Option<Self> {
+            // SAFETY: AVX2 が使えることを確認した。
+            has_avx2().then(|| unsafe { Self::new_avx2(set) })
+        }
+
+        /// # Safety
+        ///
+        /// AVX2 が使えること。
         #[target_feature(enable = "avx2")]
-        unsafe fn new(set: &ByteSet) -> Self {
+        unsafe fn new_avx2(set: &ByteSet) -> Self {
             let mut low = [0u8; 16];
             let mut high = [0u8; 16];
             for (c, _) in set.iter().enumerate().filter(|&(_, &m)| m) {
@@ -325,6 +371,10 @@ mod simd {
         }
 
         /// `v` の各バイトが集合に含まれれば 0xff、含まれなければ 0。
+        ///
+        /// # Safety
+        ///
+        /// AVX2 が使えること。
         #[target_feature(enable = "avx2")]
         #[inline]
         unsafe fn test(&self, v: __m256i) -> __m256i {
@@ -339,6 +389,89 @@ mod simd {
                 let bit = _mm256_shuffle_epi8(self.bits, hi);
                 _mm256_cmpeq_epi8(_mm256_and_si256(row, bit), bit)
             }
+        }
+
+        /// 集合 (`set` はこの表の元の集合) に含まれるバイトを取り除いて残りの長さを返す。
+        pub fn delete(&self, buf: &mut [u8], set: &ByteSet) -> usize {
+            // SAFETY: `SetMask` は AVX2 が使える場合にだけ作られる。
+            unsafe { self.delete_avx2(buf, set) }
+        }
+
+        /// # Safety
+        ///
+        /// AVX2 が使えること。
+        #[target_feature(enable = "avx2")]
+        unsafe fn delete_avx2(&self, buf: &mut [u8], set: &ByteSet) -> usize {
+            let len = buf.len();
+            let ptr = buf.as_mut_ptr();
+            let (mut r, mut w) = (0, 0);
+            while r + 32 <= len {
+                // SAFETY: `r + 32 <= len` なので読み込みは範囲内。書き込みは `w <= r` から
+                // 32 バイト以内 (`compact` の書き込みも `w + 32 <= r + 32`) で範囲内。
+                // 読み込んだあとに書くので、未処理の部分を壊さない。
+                unsafe {
+                    let v = _mm256_loadu_si256(ptr.add(r).cast());
+                    let del = _mm256_movemask_epi8(self.test(v)) as u32;
+                    if del == 0 {
+                        if w != r {
+                            _mm256_storeu_si256(ptr.add(w).cast(), v);
+                        }
+                        w += 32;
+                    } else if del != u32::MAX {
+                        w += compact(v, !del, ptr.add(w));
+                    }
+                }
+                r += 32;
+            }
+            super::delete_range(buf, set, r, len, w)
+        }
+
+        /// `buf[1..]` を圧縮して残りの長さを返す
+        /// (`buf[0]` は処理済みで、その値が `first`、出力の位置が `w`)。
+        pub fn squeeze(&self, buf: &mut [u8], set: &ByteSet, first: u8, w: usize) -> usize {
+            // SAFETY: `SetMask` は AVX2 が使える場合にだけ作られる。
+            unsafe { self.squeeze_avx2(buf, set, first, w) }
+        }
+
+        /// # Safety
+        ///
+        /// AVX2 が使えること。`buf` が空でないこと。
+        #[target_feature(enable = "avx2")]
+        unsafe fn squeeze_avx2(
+            &self,
+            buf: &mut [u8],
+            set: &ByteSet,
+            first: u8,
+            mut w: usize,
+        ) -> usize {
+            let len = buf.len();
+            let ptr = buf.as_mut_ptr();
+            let mut r = 1;
+            let mut p = first;
+            while r + 32 <= len {
+                // SAFETY: `r >= 1` かつ `r + 32 <= len` なので読み込みは範囲内。書き込みは
+                // `w <= r` から 32 バイト以内で範囲内。`buf[r - 1]` は前の書き込みで
+                // 壊れている場合があるため、比較の先頭のバイトは `p` で正しく判定し直す。
+                unsafe {
+                    let v = _mm256_loadu_si256(ptr.add(r).cast());
+                    let before = _mm256_loadu_si256(ptr.add(r - 1).cast());
+                    let dup = _mm256_and_si256(_mm256_cmpeq_epi8(v, before), self.test(v));
+                    let b0 = *ptr.add(r);
+                    let mut drop = (_mm256_movemask_epi8(dup) as u32) & !1;
+                    drop |= u32::from(b0 == p && set[usize::from(b0)]);
+                    p = *ptr.add(r + 31);
+                    if drop == 0 {
+                        if w != r {
+                            _mm256_storeu_si256(ptr.add(w).cast(), v);
+                        }
+                        w += 32;
+                    } else {
+                        w += compact(v, !drop, ptr.add(w));
+                    }
+                }
+                r += 32;
+            }
+            super::squeeze_range(buf, set, r, len, w, p)
         }
     }
 
@@ -368,139 +501,117 @@ mod simd {
         }
     }
 
-    /// AVX2 が使えれば、集合に含まれるバイトを取り除いて残りの長さを返す。
-    pub fn delete(buf: &mut [u8], set: &ByteSet) -> Option<usize> {
-        if !has_avx2() {
-            return None;
-        }
-        // SAFETY: AVX2 が使えることを確認した。
-        Some(unsafe { delete_avx2(buf, set) })
-    }
-
-    #[target_feature(enable = "avx2")]
-    unsafe fn delete_avx2(buf: &mut [u8], set: &ByteSet) -> usize {
-        // SAFETY: AVX2 が使える (この関数の前提)。
-        let mask = unsafe { SetMask::new(set) };
-        let len = buf.len();
-        let ptr = buf.as_mut_ptr();
-        let (mut r, mut w) = (0, 0);
-        while r + 32 <= len {
-            // SAFETY: `r + 32 <= len` なので読み込みは範囲内。書き込みは `w <= r` から
-            // 32 バイト以内 (`compact` の書き込みも `w + 32 <= r + 32`) で範囲内。
-            // 読み込んだあとに書くので、未処理の部分を壊さない。
-            unsafe {
-                let v = _mm256_loadu_si256(ptr.add(r).cast());
-                let del = _mm256_movemask_epi8(mask.test(v)) as u32;
-                if del == 0 {
-                    if w != r {
-                        _mm256_storeu_si256(ptr.add(w).cast(), v);
-                    }
-                    w += 32;
-                } else if del != u32::MAX {
-                    w += compact(v, !del, ptr.add(w));
-                }
-            }
-            r += 32;
-        }
-        super::delete_range(buf, set, r, len, w)
-    }
-
-    /// AVX2 が使えれば `buf[1..]` を圧縮して残りの長さを返す
-    /// (`buf[0]` は処理済みで、その値が `first`、出力の位置が `w`)。
-    pub fn squeeze(buf: &mut [u8], set: &ByteSet, first: u8, w: usize) -> Option<usize> {
-        if !has_avx2() {
-            return None;
-        }
-        // SAFETY: AVX2 が使えることを確認した。
-        Some(unsafe { squeeze_avx2(buf, set, first, w) })
-    }
-
-    #[target_feature(enable = "avx2")]
-    unsafe fn squeeze_avx2(buf: &mut [u8], set: &ByteSet, first: u8, mut w: usize) -> usize {
-        // SAFETY: AVX2 が使える (この関数の前提)。
-        let mask = unsafe { SetMask::new(set) };
-        let len = buf.len();
-        let ptr = buf.as_mut_ptr();
-        let mut r = 1;
-        let mut p = first;
-        while r + 32 <= len {
-            // SAFETY: `r >= 1` かつ `r + 32 <= len` なので読み込みは範囲内。書き込みは
-            // `w <= r` から 32 バイト以内で範囲内。`buf[r - 1]` は前の書き込みで
-            // 壊れている場合があるため、比較の先頭のバイトは `p` で正しく判定し直す。
-            unsafe {
-                let v = _mm256_loadu_si256(ptr.add(r).cast());
-                let before = _mm256_loadu_si256(ptr.add(r - 1).cast());
-                let dup = _mm256_and_si256(_mm256_cmpeq_epi8(v, before), mask.test(v));
-                let b0 = *ptr.add(r);
-                let mut drop = (_mm256_movemask_epi8(dup) as u32) & !1;
-                drop |= u32::from(b0 == p && set[usize::from(b0)]);
-                p = *ptr.add(r + 31);
-                if drop == 0 {
-                    if w != r {
-                        _mm256_storeu_si256(ptr.add(w).cast(), v);
-                    }
-                    w += 32;
-                } else {
-                    w += compact(v, !drop, ptr.add(w));
-                }
-            }
-            r += 32;
-        }
-        super::squeeze_range(buf, set, r, len, w, p)
-    }
-
-    /// AVX2 が使えて変換する行が少なければ SIMD で変換し、`true` を返す。
+    /// SIMD による変換の表。AVX2 が使える場合にだけ作られる。
     ///
     /// 上位 4 ビットが `h` のバイト (16 個) の変換先を 16 バイトの表にし、
     /// `pshufb` (下位 4 ビットで表を引く) の結果を上位 4 ビットが `h` の位置にだけ混ぜる。
     /// 恒等変換の行は飛ばすので、英字の大文字・小文字の変換なら 2〜4 行で済む。
-    pub fn translate(buf: &mut [u8], table: &[u8; N_CHARS]) -> bool {
-        if buf.len() < 64 || !has_avx2() {
-            return false;
-        }
-        let rows: Vec<usize> = (0..16)
-            .filter(|&h| (0..16).any(|l| usize::from(table[h * 16 + l]) != h * 16 + l))
-            .collect();
-        if rows.len() > MAX_ROWS {
-            return false;
-        }
-        // SAFETY: AVX2 が使えることを上で確認した。
-        unsafe { translate_avx2(buf, table, &rows) };
-        true
+    pub struct Translator {
+        /// 書き換わる行ごとの (表, 上位 4 ビットの値)。
+        luts: Vec<(__m256i, __m256i)>,
+        nibble: __m256i,
     }
 
-    #[target_feature(enable = "avx2")]
-    unsafe fn translate_avx2(buf: &mut [u8], table: &[u8; N_CHARS], rows: &[usize]) {
-        let mut luts: Vec<(__m256i, __m256i)> = Vec::with_capacity(rows.len());
-        for &h in rows {
-            let mut row = [0u8; 16];
-            row.copy_from_slice(&table[h * 16..h * 16 + 16]);
-            // SAFETY: AVX2 が使える (この関数の前提)。
-            luts.push(unsafe { (lut16(&row), _mm256_set1_epi8(h as i8)) });
-        }
-        // SAFETY: AVX2 が使える (この関数の前提)。
-        let nibble = unsafe { _mm256_set1_epi8(0x0f) };
-        let len = buf.len();
-        let ptr = buf.as_mut_ptr();
-        let mut i = 0;
-        while i + 32 <= len {
-            // SAFETY: `i + 32 <= len` なので 32 バイトの読み書きは `buf` の範囲内。
-            unsafe {
-                let p = ptr.add(i).cast::<__m256i>();
-                let v = _mm256_loadu_si256(p);
-                let lo = _mm256_and_si256(v, nibble);
-                let hi = _mm256_and_si256(_mm256_srli_epi16(v, 4), nibble);
-                let mut out = v;
-                for &(lut, h) in &luts {
-                    let sel = _mm256_cmpeq_epi8(hi, h);
-                    out = _mm256_blendv_epi8(out, _mm256_shuffle_epi8(lut, lo), sel);
-                }
-                _mm256_storeu_si256(p, out);
+    impl Translator {
+        /// AVX2 が使えて、書き換わる行が [`MAX_ROWS`] 以下なら作る。
+        pub fn new(table: &[u8; N_CHARS]) -> Option<Self> {
+            if !has_avx2() {
+                return None;
             }
-            i += 32;
+            let rows: Vec<usize> = (0..16)
+                .filter(|&h| (0..16).any(|l| usize::from(table[h * 16 + l]) != h * 16 + l))
+                .collect();
+            if rows.len() > MAX_ROWS {
+                return None;
+            }
+            // SAFETY: AVX2 が使えることを確認した。
+            Some(unsafe { Self::new_avx2(table, &rows) })
         }
-        // 32 バイトに満たない末尾は表で変換する
-        super::translate_scalar(&mut buf[i..], table);
+
+        /// # Safety
+        ///
+        /// AVX2 が使えること。
+        #[target_feature(enable = "avx2")]
+        unsafe fn new_avx2(table: &[u8; N_CHARS], rows: &[usize]) -> Self {
+            let mut luts = Vec::with_capacity(rows.len());
+            for &h in rows {
+                let mut row = [0u8; 16];
+                row.copy_from_slice(&table[h * 16..h * 16 + 16]);
+                // SAFETY: AVX2 が使える (この関数の前提)。
+                luts.push(unsafe { (lut16(&row), _mm256_set1_epi8(h as i8)) });
+            }
+            // SAFETY: AVX2 が使える (この関数の前提)。
+            let nibble = unsafe { _mm256_set1_epi8(0x0f) };
+            Translator { luts, nibble }
+        }
+
+        /// `buf` を変換する (`table` はこの表の元の変換表)。
+        pub fn translate(&self, buf: &mut [u8], table: &[u8; N_CHARS]) {
+            // SAFETY: `Translator` は AVX2 が使える場合にだけ作られる。
+            unsafe { self.translate_avx2(buf, table) }
+        }
+
+        /// # Safety
+        ///
+        /// AVX2 が使えること。
+        #[target_feature(enable = "avx2")]
+        unsafe fn translate_avx2(&self, buf: &mut [u8], table: &[u8; N_CHARS]) {
+            let len = buf.len();
+            let ptr = buf.as_mut_ptr();
+            let mut i = 0;
+            while i + 32 <= len {
+                // SAFETY: `i + 32 <= len` なので 32 バイトの読み書きは `buf` の範囲内。
+                unsafe {
+                    let p = ptr.add(i).cast::<__m256i>();
+                    let v = _mm256_loadu_si256(p);
+                    let lo = _mm256_and_si256(v, self.nibble);
+                    let hi = _mm256_and_si256(_mm256_srli_epi16(v, 4), self.nibble);
+                    let mut out = v;
+                    for &(lut, h) in &self.luts {
+                        let sel = _mm256_cmpeq_epi8(hi, h);
+                        out = _mm256_blendv_epi8(out, _mm256_shuffle_epi8(lut, lo), sel);
+                    }
+                    _mm256_storeu_si256(p, out);
+                }
+                i += 32;
+            }
+            // 32 バイトに満たない末尾は表で変換する
+            super::translate_scalar(&mut buf[i..], table);
+        }
+    }
+}
+
+/// SIMD が無いアーキテクチャ用の代わり (値を作れない型にして、常にスカラーで処理する)。
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+mod simd {
+    use crate::spec::{ByteSet, N_CHARS};
+
+    pub enum SetMask {}
+
+    impl SetMask {
+        pub fn new(_set: &ByteSet) -> Option<Self> {
+            None
+        }
+
+        pub fn delete(&self, _buf: &mut [u8], _set: &ByteSet) -> usize {
+            match *self {}
+        }
+
+        pub fn squeeze(&self, _buf: &mut [u8], _set: &ByteSet, _first: u8, _w: usize) -> usize {
+            match *self {}
+        }
+    }
+
+    pub enum Translator {}
+
+    impl Translator {
+        pub fn new(_table: &[u8; N_CHARS]) -> Option<Self> {
+            None
+        }
+
+        pub fn translate(&self, _buf: &mut [u8], _table: &[u8; N_CHARS]) {
+            match *self {}
+        }
     }
 }
 
@@ -614,6 +725,145 @@ mod tests {
                 let p = plan.clone();
                 assert_eq!(run_chunks(p, &input, chunk), expected, "{plan:?} {chunk}");
             }
+        }
+    }
+
+    /// xorshift64 (シード固定)。
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    fn rand_set(r: &mut Rng) -> Box<ByteSet> {
+        let mut s = Box::new([false; N_CHARS]);
+        match r.below(4) {
+            0 => {
+                for _ in 0..r.below(6) {
+                    s[r.below(256) as usize] = true;
+                }
+            }
+            1 => {
+                for i in 0..N_CHARS {
+                    s[i] = r.below(2) == 0;
+                }
+            }
+            2 => {
+                for i in 0..N_CHARS {
+                    s[i] = r.below(8) != 0;
+                }
+            }
+            _ => {
+                let a = r.below(256) as usize;
+                let b = r.below(256) as usize;
+                for i in a.min(b)..=a.max(b) {
+                    s[i] = true;
+                }
+            }
+        }
+        s
+    }
+    fn rand_table(r: &mut Rng) -> Box<[u8; N_CHARS]> {
+        let mut t = Box::new([0u8; N_CHARS]);
+        for i in 0..N_CHARS {
+            t[i] = i as u8;
+        }
+        let rows = r.below(17);
+        for _ in 0..rows {
+            let h = r.below(16) as usize;
+            for l in 0..16 {
+                if r.below(2) == 0 {
+                    t[h * 16 + l] = r.below(256) as u8;
+                }
+            }
+        }
+        t
+    }
+    fn rand_input(r: &mut Rng, set: &ByteSet) -> Vec<u8> {
+        let n = r.below(3000) as usize;
+        let alpha: Vec<u8> = match r.below(3) {
+            0 => (0..=255).collect(),
+            1 => (0..=255u8)
+                .filter(|&b| set[b as usize])
+                .chain([b'x', 0xff])
+                .collect(),
+            _ => (0..4).map(|_| r.below(256) as u8).collect(),
+        };
+        let mut v = Vec::with_capacity(n);
+        while v.len() < n {
+            let b = alpha[r.below(alpha.len() as u64) as usize];
+            let run = if r.below(3) == 0 { r.below(40) + 1 } else { 1 };
+            for _ in 0..run {
+                v.push(b);
+            }
+        }
+        v.truncate(n);
+        v
+    }
+    fn run(plan: &Plan, input: &[u8], chunks: &[usize], scalar: bool) -> Vec<u8> {
+        SCALAR_ONLY.with(|c| c.set(scalar));
+        let mut f = Filter::new(plan.clone());
+        let mut out = Vec::new();
+        let mut pos = 0;
+        let mut k = 0;
+        while pos < input.len() {
+            let n = chunks[k % chunks.len()].min(input.len() - pos);
+            k += 1;
+            // 前後に番兵を置き、範囲外の書き込みを検出する
+            let mut buf = vec![0xAAu8; n + 64];
+            buf[32..32 + n].copy_from_slice(&input[pos..pos + n]);
+            let m = f.process(&mut buf[32..32 + n]);
+            assert!(
+                buf[..32].iter().all(|&b| b == 0xAA) && buf[32 + n..].iter().all(|&b| b == 0xAA)
+            );
+            out.extend_from_slice(&buf[32..32 + m]);
+            pos += n;
+        }
+        SCALAR_ONLY.with(|c| c.set(false));
+        out
+    }
+
+    /// SIMD とスカラーの実装を乱数の入力で比べる (変換する行数 0〜16、0x80 以上を含む集合、
+    /// ランダムな区切り。前後に番兵を置いて範囲外への書き込みも調べる)。
+    #[test]
+    fn fuzz_simd_vs_scalar() {
+        let mut r = Rng(0x9E37_79B9_7F4A_7C15);
+        for iter in 0..20000 {
+            let set = rand_set(&mut r);
+            let plan = match r.below(5) {
+                0 => Plan::Delete(set.clone()),
+                1 => Plan::Squeeze(set.clone()),
+                2 => Plan::DeleteSqueeze {
+                    delete: set.clone(),
+                    squeeze: rand_set(&mut r),
+                },
+                3 => Plan::Translate {
+                    table: rand_table(&mut r),
+                    squeeze: None,
+                },
+                _ => Plan::Translate {
+                    table: rand_table(&mut r),
+                    squeeze: Some(set.clone()),
+                },
+            };
+            let input = rand_input(&mut r, &set);
+            let chunks: Vec<usize> = (0..1 + r.below(4))
+                .map(|_| match r.below(3) {
+                    0 => 1 + r.below(40) as usize,
+                    1 => 32 + r.below(100) as usize,
+                    _ => 1 + r.below(3000) as usize,
+                })
+                .collect();
+            let a = run(&plan, &input, &chunks, false);
+            let b = run(&plan, &input, &chunks, true);
+            assert_eq!(a, b, "iter {iter} {plan:?} chunks {chunks:?}");
         }
     }
 }

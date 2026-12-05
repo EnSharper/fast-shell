@@ -10,6 +10,7 @@
 //! 1 バイトの文字クラスは ASCII の範囲だけなので、`C.UTF-8` 等でも GNU と同じ結果になる。
 
 use fsh_common::quote::locale_quote_bytes;
+use fsh_common::xstrtol::{xstrtoumax_base, Parsed, Status};
 
 /// 1 バイトで表せる文字の数。
 pub const N_CHARS: usize = 256;
@@ -284,40 +285,6 @@ fn find_closing_delim(es: &EString, start: usize, pre: u8) -> Option<usize> {
     (start..es.len().saturating_sub(1)).find(|&i| es.matches(i, pre) && es.matches(i + 1, b']'))
 }
 
-/// `strtoumax (s, &end, base)` と gnulib の `xstrtoumax` (接尾辞なし) の組み合わせ。
-/// 値と解析を終えた位置を返す。不正・あふれなら `None`。
-fn strtoumax(s: &[u8], base: u32) -> Option<(u64, usize)> {
-    let mut i = 0;
-    while s
-        .get(i)
-        .is_some_and(|&c| matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'))
-    {
-        i += 1;
-    }
-    match s.get(i) {
-        Some(b'-') => return None,
-        Some(b'+') => i += 1,
-        _ => {}
-    }
-    let start = i;
-    let mut value: u64 = 0;
-    let mut overflow = false;
-    while let Some(d) = s.get(i).and_then(|&c| char::from(c).to_digit(base)) {
-        match value
-            .checked_mul(u64::from(base))
-            .and_then(|v| v.checked_add(u64::from(d)))
-        {
-            Some(v) => value = v,
-            None => overflow = true,
-        }
-        i += 1;
-    }
-    if i == start || overflow {
-        return None;
-    }
-    Some((value, i))
-}
-
 /// `[c*n]` の解析の結果 (GNU の `find_bracketed_repeat` の戻り値)。
 enum Repeat {
     /// `[c*n]` だった (文字・回数・閉じ括弧の位置)。
@@ -339,8 +306,15 @@ fn find_bracketed_repeat(es: &EString, start: usize, utf8: bool) -> Result<Repea
                 0
             } else {
                 let base = if digits[0] == b'0' { 8 } else { 10 };
-                match strtoumax(digits, base) {
-                    Some((n, end)) if n <= REPEAT_COUNT_MAXIMUM && end == digits.len() => n,
+                // GNU と同じく xstrtoumax (接尾辞なし) で解析し、数字列の全体を使ったかを見る
+                let r = xstrtoumax_base(digits, base, None);
+                match r {
+                    Parsed {
+                        value: n,
+                        status: Status::Ok,
+                        end,
+                        ..
+                    } if n <= REPEAT_COUNT_MAXIMUM && end == digits.len() => n,
                     _ => {
                         return fail(format!(
                             "invalid repeat count {} in [c*n] construct",
