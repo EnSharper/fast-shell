@@ -5,11 +5,11 @@
 //! 一時ファイルに書き出す。
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Cursor, Write};
+use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// メモリに読む上限。これを超えたら一時ファイルに書き出す。
-const MEM_LIMIT: usize = 64 * 1024 * 1024;
+pub const MEM_LIMIT: usize = 64 * 1024 * 1024;
 
 /// 一度に読む量。
 const CHUNK: usize = 1024 * 1024;
@@ -31,11 +31,11 @@ pub enum CopyError {
     Write(PathBuf, io::Error),
 }
 
-/// `input` を最後まで読む。
-pub fn copy_to_temp(input: &mut File) -> Result<(Spilled, u64), CopyError> {
+/// `input` を最後まで読む。`mem_limit` バイトを超えたら一時ファイルに書き出す。
+pub fn copy_to_temp<R: Read>(input: &mut R, mem_limit: usize) -> Result<(Spilled, u64), CopyError> {
     let mut data = Vec::new();
     loop {
-        if data.len() >= MEM_LIMIT {
+        if data.len() >= mem_limit {
             return spill(input, data);
         }
         let len = data.len();
@@ -58,7 +58,7 @@ pub fn copy_to_temp(input: &mut File) -> Result<(Spilled, u64), CopyError> {
 }
 
 /// メモリに読んだ `data` と残りの入力を一時ファイルに書き出す。
-fn spill(input: &mut File, data: Vec<u8>) -> Result<(Spilled, u64), CopyError> {
+fn spill<R: Read>(input: &mut R, data: Vec<u8>) -> Result<(Spilled, u64), CopyError> {
     let (mut file, path) = create_temp()?;
     let mut total = data.len() as u64;
     file.write_all(&data)
@@ -154,10 +154,47 @@ mod tests {
         };
         assert!(path.to_string_lossy().contains("cutmp"));
         file.write_all(b"abc").unwrap();
-        use std::io::{Read, Seek};
+        use std::io::Seek;
         file.rewind().unwrap();
         let mut s = String::new();
         file.read_to_string(&mut s).unwrap();
         assert_eq!(s, "abc");
+    }
+
+    fn contents(spilled: Spilled) -> Vec<u8> {
+        use std::io::Seek;
+        let mut out = Vec::new();
+        match spilled {
+            Spilled::Memory(c) => out = c.into_inner(),
+            Spilled::Temp(mut f, _) => {
+                // 位置は末尾にある
+                let end = f.stream_position().unwrap();
+                f.rewind().unwrap();
+                f.read_to_end(&mut out).unwrap();
+                assert_eq!(end, out.len() as u64);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn copy_in_memory_and_spill_to_temp() {
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        // 上限以下ならメモリに読む
+        let (spilled, n) = match copy_to_temp(&mut Cursor::new(&data), MEM_LIMIT) {
+            Ok(x) => x,
+            Err(_) => panic!("読めない"),
+        };
+        assert!(matches!(spilled, Spilled::Memory(_)));
+        assert_eq!(n, data.len() as u64);
+        assert_eq!(contents(spilled), data);
+        // 上限を超えたら一時ファイルに書き出す
+        let (spilled, n) = match copy_to_temp(&mut Cursor::new(&data), 1) {
+            Ok(x) => x,
+            Err(_) => panic!("読めない"),
+        };
+        assert!(matches!(spilled, Spilled::Temp(..)));
+        assert_eq!(n, data.len() as u64);
+        assert_eq!(contents(spilled), data);
     }
 }

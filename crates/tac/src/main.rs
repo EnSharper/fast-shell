@@ -179,7 +179,7 @@ fn tac_nonseekable(
     out: &mut Output,
     utf8: bool,
 ) -> Result<bool, Fatal> {
-    match input::copy_to_temp(file) {
+    match input::copy_to_temp(file, input::MEM_LIMIT) {
         Ok((Spilled::Memory(mut cursor), size)) => tac.tac_seekable(&mut cursor, name, size, out),
         Ok((Spilled::Temp(mut temp, path), size)) => {
             let temp_name = osstr::to_bytes(path.as_os_str()).into_owned();
