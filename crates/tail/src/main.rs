@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 use args::{Command, FollowMode, HeaderMode, Options, ParseError};
 use follow::{FileSpec, Follow};
-use fsh_common::{io_error_message, locale, osstr};
+use fsh_common::{io_error_message, locale};
 use output::{Fatal, Out};
 
 pub const PROG: &str = "tail";
@@ -70,12 +70,7 @@ fast-shell: <https://github.com/EnSharper/fast-shell>
 fn main() -> ExitCode {
     let utf8 = locale::ctype_is_utf8();
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
-    let posix_ver = args::posix2_version_from(
-        std::env::var_os("_POSIX2_VERSION")
-            .as_deref()
-            .map(osstr::to_bytes)
-            .as_deref(),
-    );
+    let posix_ver = fsh_common::posixver::posix2_version();
     let cmd = match args::parse(
         std::env::args_os().skip(1).collect(),
         posixly_correct,

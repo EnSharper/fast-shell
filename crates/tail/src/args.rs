@@ -1,17 +1,15 @@
 //! コマンドライン引数の解析 (GNU tail 9.4 の `parse_obsolete_option` / `parse_options` 互換)。
 //!
 //! 通常のオプションは `fsh_common::getopt` で解析する。`--follow` は省略可能な引数
-//! (`--follow[=HOW]`) を取るが、共通の解析器は省略可能な引数に対応していないため、
-//! 引数無しのオプションとして登録し、`--follow=HOW` で出る「引数を取らない」エラーを
-//! 捕まえて引数付きとして扱う ([`parse`] 参照)。
+//! (`--follow[=HOW]`) を取る。
 
-use std::cell::RefCell;
 use std::ffi::OsString;
-use std::rc::Rc;
 
+use fsh_common::argmatch::xargmatch;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
+use fsh_common::xstrtod::xstrtod;
 use fsh_common::xstrtol::{self, Status, SIZE_SUFFIXES};
 
 /// 既定の行数。
@@ -167,10 +165,9 @@ const SHORT_OPTS: [ShortOpt<Opt>; 18] = [
 ];
 
 /// GNU と同じ並び (省略形が曖昧なときの候補の表示順になる)。
-/// `--follow` は省略可能な引数を取る ([`parse`] 参照)。
 const LONG_OPTS: [LongOpt<Opt>; 15] = [
     long("bytes", HasArg::Required, Opt::Bytes),
-    long("follow", HasArg::No, Opt::Follow),
+    long("follow", HasArg::Optional, Opt::Follow),
     long("lines", HasArg::Required, Opt::Lines),
     long(
         "max-unchanged-stats",
@@ -190,60 +187,8 @@ const LONG_OPTS: [LongOpt<Opt>; 15] = [
     long("version", HasArg::No, Opt::Version),
 ];
 
-/// 共通の解析器が `--follow=HOW` に対して返すエラー。
-const FOLLOW_WITH_ARG: &str = "option '--follow' doesn't allow an argument";
-
 /// `PID_T_MAX`。
 const PID_T_MAX: u64 = i32::MAX as u64;
-
-/// 環境変数 `_POSIX2_VERSION` から POSIX のバージョンを得る (gnulib の `posix2_version`)。
-///
-/// 未設定・空・数値として不正なら glibc の既定値 200809 にする。
-pub fn posix2_version_from(value: Option<&[u8]>) -> i32 {
-    const DEFAULT: i64 = 200809;
-    let mut v = DEFAULT;
-    if let Some(s) = value.filter(|s| !s.is_empty()) {
-        if let Some(i) = strtol_whole(s) {
-            v = i;
-        }
-    }
-    v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
-}
-
-/// `strtol (s, &e, 10)` で `*e == '\0'` となる場合の値 (あふれは飽和させる)。
-fn strtol_whole(s: &[u8]) -> Option<i64> {
-    let mut i = 0;
-    while i < s.len() && matches!(s[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
-        i += 1;
-    }
-    let negative = match s.get(i) {
-        Some(b'-') => {
-            i += 1;
-            true
-        }
-        Some(b'+') => {
-            i += 1;
-            false
-        }
-        _ => false,
-    };
-    let digits = &s[i..];
-    if digits.is_empty() {
-        // 変換できない場合 e は先頭を指すので、空文字列でなければ不正
-        return None;
-    }
-    let mut v: i64 = 0;
-    for &c in digits {
-        if !c.is_ascii_digit() {
-            return None;
-        }
-        let d = i64::from(c - b'0');
-        v = v
-            .saturating_mul(10)
-            .saturating_add(if negative { -d } else { d });
-    }
-    Some(v)
-}
 
 /// 旧形式の解析結果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,26 +291,10 @@ fn parse_obsolete(
     }))
 }
 
-/// 直前に取り出した引数を記録するイテレータ (`--follow=HOW` の値を取り出すため)。
-struct Recording<I> {
-    inner: I,
-    last: Rc<RefCell<Option<OsString>>>,
-}
-
-impl<I: Iterator<Item = OsString>> Iterator for Recording<I> {
-    type Item = OsString;
-
-    fn next(&mut self) -> Option<OsString> {
-        let item = self.inner.next();
-        self.last.borrow_mut().clone_from(&item);
-        item
-    }
-}
-
 /// 引数 (プログラム名を除く) を解析する。
 ///
 /// - `posixly_correct`: 環境変数 `POSIXLY_CORRECT` が設定されているか。
-/// - `posix_ver`: [`posix2_version_from`] の値 (旧形式の解釈に影響する)。
+/// - `posix_ver`: [`fsh_common::posixver::posix2_version`] の値 (旧形式の解釈に影響する)。
 /// - `utf8`: エラーメッセージの引用符の種類。
 pub fn parse(
     args: Vec<OsString>,
@@ -383,27 +312,14 @@ pub fn parse(
         opts.forever = o.forever;
     }
 
-    let last = Rc::new(RefCell::new(None));
-    let iter = Recording {
-        inner: args.into_iter().skip(skip),
-        last: Rc::clone(&last),
-    };
+    let iter = args.into_iter().skip(skip);
     for arg in Parser::new(iter, &SHORT_OPTS, &LONG_OPTS, posixly_correct) {
-        let (opt, value) = match arg {
-            Ok(Arg::Operand(file)) => {
+        let (opt, value) = match arg? {
+            Arg::Operand(file) => {
                 opts.files.push(file);
                 continue;
             }
-            Ok(Arg::Opt(opt, value)) => (opt, value),
-            // `--follow=HOW` (省略形を含む): 直前の引数の `=` 以降を値とする
-            Err(UsageError(msg)) if msg == FOLLOW_WITH_ARG => {
-                let arg = last.borrow().clone().unwrap_or_default();
-                let bytes = osstr::to_bytes(&arg);
-                let eq = bytes.iter().position(|&b| b == b'=').unwrap_or(bytes.len());
-                let value = osstr::from_bytes(bytes.get(eq + 1..).unwrap_or_default());
-                (Opt::Follow, Some(value))
-            }
-            Err(e) => return Err(e.into()),
+            Arg::Opt(opt, value) => (opt, value),
         };
         let value_bytes = value.as_deref().map(osstr::to_bytes);
         let value_bytes = value_bytes.as_deref().unwrap_or_default();
@@ -433,7 +349,7 @@ pub fn parse(
                 opts.forever = true;
                 opts.follow_mode = match value {
                     None => FollowMode::Descriptor,
-                    Some(_) => argmatch_follow(value_bytes, utf8)?,
+                    Some(_) => xargmatch("--follow", value_bytes, &FOLLOW_MODES, utf8)?,
                 };
             }
             Opt::Retry => opts.reopen_inaccessible_files = true,
@@ -457,7 +373,8 @@ pub fn parse(
             }
             Opt::PresumeInputPipe => opts.presume_input_pipe = true,
             Opt::Quiet => opts.header_mode = HeaderMode::Never,
-            Opt::Sleep => match parse_seconds(value_bytes) {
+            // GNU の `xstrtod (optarg, nullptr, &s, cl_strtod) && 0 <= s`
+            Opt::Sleep => match xstrtod(value_bytes) {
                 Some(s) if s >= 0.0 => opts.sleep_interval = s,
                 _ => {
                     return Err(ParseError::Fatal(format!(
@@ -496,161 +413,11 @@ pub fn parse(
     Ok(Command::Run(opts))
 }
 
-/// `XARGMATCH ("--follow", arg, ...)`。一意な前方一致を受け付ける。
-fn argmatch_follow(arg: &[u8], utf8: bool) -> Result<FollowMode, ParseError> {
-    const CHOICES: [(&str, FollowMode); 2] = [
-        ("descriptor", FollowMode::Descriptor),
-        ("name", FollowMode::Name),
-    ];
-    if let Some(&(_, mode)) = CHOICES.iter().find(|(s, _)| s.as_bytes() == arg) {
-        return Ok(mode);
-    }
-    let matches: Vec<_> = CHOICES
-        .iter()
-        .filter(|(s, _)| s.as_bytes().starts_with(arg))
-        .collect();
-    if let [(_, mode)] = matches.as_slice() {
-        return Ok(*mode);
-    }
-    let kind = if matches.is_empty() {
-        "invalid"
-    } else {
-        "ambiguous"
-    };
-    let q = |s: &[u8]| locale_quote_bytes(s, utf8);
-    let mut msg = format!(
-        "{kind} argument {} for {}\nValid arguments are:",
-        q(arg),
-        q(b"--follow")
-    );
-    for (s, _) in CHOICES {
-        msg.push_str(&format!("\n  - {}", q(s.as_bytes())));
-    }
-    Err(ParseError::Usage(UsageError(msg)))
-}
-
-/// `xstrtod (s, nullptr, &d, cl_strtod)` 相当 (C / UTF-8 ロケールの小数点は `.`)。
-///
-/// 文字列全体が数値として解釈でき、あふれていなければ値を返す (アンダーフローは許す)。
-pub fn parse_seconds(s: &[u8]) -> Option<f64> {
-    // C 文字列と同じく NUL 以降は無視する
-    let s = &s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())];
-    let mut i = 0;
-    while i < s.len() && matches!(s[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
-        i += 1;
-    }
-    let body = &s[i..];
-    let (negative, rest) = match body.first() {
-        Some(b'-') => (true, &body[1..]),
-        Some(b'+') => (false, &body[1..]),
-        _ => (false, body),
-    };
-    let lower: Vec<u8> = rest.iter().map(u8::to_ascii_lowercase).collect();
-    let value = if lower == b"inf" || lower == b"infinity" {
-        f64::INFINITY
-    } else if lower == b"nan"
-        || (lower.starts_with(b"nan(")
-            && lower.ends_with(b")")
-            && lower[4..lower.len() - 1]
-                .iter()
-                .all(|c| c.is_ascii_alphanumeric() || *c == b'_'))
-    {
-        f64::NAN
-    } else if lower.starts_with(b"0x") {
-        parse_hex_float(&lower[2..])?
-    } else {
-        parse_dec_float(rest)?
-    };
-    Some(if negative { -value } else { value })
-}
-
-/// 10 進の浮動小数点数 (符号無し) を解析する。あふれたら `None`。
-fn parse_dec_float(s: &[u8]) -> Option<f64> {
-    let mut i = 0;
-    let digits = |i: &mut usize| {
-        let start = *i;
-        while *i < s.len() && s[*i].is_ascii_digit() {
-            *i += 1;
-        }
-        *i - start
-    };
-    let mut n = digits(&mut i);
-    if i < s.len() && s[i] == b'.' {
-        i += 1;
-        n += digits(&mut i);
-    }
-    if n == 0 {
-        return None;
-    }
-    if i < s.len() && (s[i] == b'e' || s[i] == b'E') {
-        i += 1;
-        if i < s.len() && (s[i] == b'+' || s[i] == b'-') {
-            i += 1;
-        }
-        if digits(&mut i) == 0 {
-            return None;
-        }
-    }
-    if i != s.len() {
-        return None;
-    }
-    let v: f64 = std::str::from_utf8(s).ok()?.parse().ok()?;
-    v.is_finite().then_some(v)
-}
-
-/// 16 進の浮動小数点数 (`0x` の後ろ、小文字化済み) を解析する。あふれたら `None`。
-fn parse_hex_float(s: &[u8]) -> Option<f64> {
-    let mut i = 0;
-    let mut mantissa = 0f64;
-    let mut exp: i64 = 0;
-    let mut n = 0;
-    while i < s.len() && s[i].is_ascii_hexdigit() {
-        mantissa = mantissa * 16.0 + f64::from((s[i] as char).to_digit(16)?);
-        i += 1;
-        n += 1;
-    }
-    if i < s.len() && s[i] == b'.' {
-        i += 1;
-        while i < s.len() && s[i].is_ascii_hexdigit() {
-            mantissa = mantissa * 16.0 + f64::from((s[i] as char).to_digit(16)?);
-            exp -= 4;
-            i += 1;
-            n += 1;
-        }
-    }
-    if n == 0 {
-        return None;
-    }
-    if i < s.len() && s[i] == b'p' {
-        i += 1;
-        let negative = match s.get(i) {
-            Some(b'-') => {
-                i += 1;
-                true
-            }
-            Some(b'+') => {
-                i += 1;
-                false
-            }
-            _ => false,
-        };
-        let start = i;
-        let mut e: i64 = 0;
-        while i < s.len() && s[i].is_ascii_digit() {
-            e = e.saturating_mul(10).saturating_add(i64::from(s[i] - b'0'));
-            i += 1;
-        }
-        if i == start {
-            return None;
-        }
-        exp = exp.saturating_add(if negative { -e } else { e });
-    }
-    if i != s.len() {
-        return None;
-    }
-    let v = mantissa * 2f64.powi(exp.clamp(-2000, 2000) as i32);
-    v.is_finite().then_some(v)
-}
+/// `--follow=HOW` の候補 (GNU の `follow_mode_string` / `follow_mode_map`)。
+const FOLLOW_MODES: [(&str, FollowMode); 2] = [
+    ("descriptor", FollowMode::Descriptor),
+    ("name", FollowMode::Name),
+];
 
 #[cfg(test)]
 mod tests {
@@ -776,20 +543,6 @@ mod tests {
     }
 
     #[test]
-    fn posix2_version_env() {
-        assert_eq!(posix2_version_from(None), 200809);
-        assert_eq!(posix2_version_from(Some(b"")), 200809);
-        assert_eq!(posix2_version_from(Some(b"199209")), 199209);
-        assert_eq!(posix2_version_from(Some(b" 200112")), 200112);
-        assert_eq!(posix2_version_from(Some(b"2001x")), 200809);
-        assert_eq!(posix2_version_from(Some(b"-5")), -5);
-        assert_eq!(
-            posix2_version_from(Some(b"99999999999999999999999")),
-            i32::MAX
-        );
-    }
-
-    #[test]
     fn follow_options() {
         let o = opts(&["-f"]);
         assert!(o.forever && o.follow_mode == FollowMode::Descriptor);
@@ -798,6 +551,10 @@ mod tests {
         assert!(o.warnings.is_empty());
         let o = opts(&["--fo=n"]);
         assert_eq!(o.follow_mode, FollowMode::Name);
+        // `--follow name` の name は引数ではなくファイル名
+        let o = opts(&["--follow", "name"]);
+        assert_eq!(o.follow_mode, FollowMode::Descriptor);
+        assert_eq!(o.files, ["name"]);
         let o = opts(&["-F", "--follow"]);
         assert_eq!(o.follow_mode, FollowMode::Descriptor);
         assert_eq!(
@@ -855,37 +612,6 @@ mod tests {
         match run_with(&["a", "-n", "1"], true, 200809) {
             Ok(Command::Run(o)) => assert_eq!(o.files, ["a", "-n", "1"]),
             other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn seconds() {
-        assert_eq!(parse_seconds(b"1"), Some(1.0));
-        assert_eq!(parse_seconds(b" .5"), Some(0.5));
-        assert_eq!(parse_seconds(b"5."), Some(5.0));
-        assert_eq!(parse_seconds(b"+1e1"), Some(10.0));
-        assert_eq!(parse_seconds(b"0x1p3"), Some(8.0));
-        assert_eq!(parse_seconds(b"0x.8"), Some(0.5));
-        assert_eq!(parse_seconds(b"INF"), Some(f64::INFINITY));
-        assert!(parse_seconds(b"nan").unwrap().is_nan());
-        assert_eq!(parse_seconds(b"-0"), Some(-0.0));
-        assert_eq!(parse_seconds(b"1e-400"), Some(0.0));
-        for bad in [
-            &b""[..],
-            b"x",
-            b"1 ",
-            b"1e",
-            b"0x",
-            b"1e999",
-            b".",
-            b"1.2.3",
-        ] {
-            assert_eq!(
-                parse_seconds(bad),
-                None,
-                "{:?}",
-                String::from_utf8_lossy(bad)
-            );
         }
     }
 }

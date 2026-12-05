@@ -3,12 +3,15 @@
 use std::fs::{File, Metadata};
 use std::io::{self, Write};
 
+pub mod argmatch;
 pub mod bytes;
 pub mod fastcopy;
 pub mod getopt;
 pub mod locale;
 pub mod osstr;
+pub mod posixver;
 pub mod quote;
+pub mod xstrtod;
 pub mod xstrtol;
 
 /// 標準出力用のバッファサイズ (64 KiB)。
