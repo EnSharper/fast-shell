@@ -81,7 +81,7 @@ mod imp {
         // (ループの条件で確かめる)、境界の揃っていない `loadu` / `storeu` を使う。
         unsafe {
             let lut = shift_lut(url);
-            while i + blocks * 12 + 4 <= input.len() && o + blocks * 16 + 1 <= out.len() {
+            while i + blocks * 12 + 4 <= input.len() && o + blocks * 16 < out.len() {
                 for k in 0..blocks {
                     let v = _mm_loadu_si128(input.as_ptr().add(i + k * 12).cast::<__m128i>());
                     let res = encode_block(v, lut);
