@@ -137,7 +137,15 @@ impl Input {
             self.base = self.head;
         }
         if self.buf.len() - self.filled < need {
-            let new_len = (self.filled + need).max(self.buf.len() * 2);
+            let new_len = (self.filled + need).max(self.buf.len().saturating_mul(2));
+            // GNU は確保に失敗すると xalloc_die で終わる (csplit.c で定義され、cleanup_fatal を呼ぶ)
+            if self
+                .buf
+                .try_reserve_exact(new_len - self.buf.len())
+                .is_err()
+            {
+                return Err(LoadError::NoMemory);
+            }
             self.buf.resize(new_len, 0);
         }
         Ok(())
@@ -220,6 +228,8 @@ impl Input {
 /// 読み込みの失敗。
 pub enum LoadError {
     Read(io::Error),
+    /// バッファを広げられなかった (GNU の `xalloc_die` に相当)。
+    NoMemory,
     /// 溜めていた書き込みに失敗した。
     Exit(crate::split::Exit),
 }

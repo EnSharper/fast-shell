@@ -41,13 +41,13 @@ mod imp {
         let n = COUNT.load(Ordering::Acquire);
         for i in (0..n).rev() {
             // SAFETY: `names` は `n` 個の有効な NUL 終端文字列を指す (更新はこのシグナルを
-            // 止めた区間でだけ行う)。unlink・signal・raise は async-signal-safe。
+            // 止めた区間でだけ行う)。unlink は async-signal-safe。
             unsafe {
                 libc::unlink(*names.add(i));
             }
         }
         // SAFETY: 既定の動作に戻して同じシグナルを送り直す (ハンドラーから戻ると止めていた
-        // シグナルが届き、既定の動作で終了する)。
+        // シグナルが届き、既定の動作で終了する)。signal・raise は async-signal-safe。
         unsafe {
             libc::signal(sig, libc::SIG_DFL);
             libc::raise(sig);
@@ -64,8 +64,11 @@ mod imp {
     impl Tracker {
         /// ハンドラーを設定する (無視されているシグナルはそのまま)。
         pub fn install() -> Tracker {
-            // SAFETY: sigset_t はゼロ初期化してから sigemptyset で初期化する。sigaction には
-            // 有効な構造体へのポインタを渡す。
+            // SAFETY: sigset_t・sigaction はゼロ初期化が有効な値の C の構造体で、sigset_t は
+            // sigemptyset で初期化してから使う。sigaction には有効な構造体へのポインタを渡す。
+            // 設定する `handler` が読む NAMES・COUNT は、最初は空 (COUNT が 0) で、以降は
+            // 対象のシグナルを止めた区間 ([`Tracker::critical`] の中の push・pop・clear) でだけ
+            // 更新するため、ハンドラーが更新途中の配列を読むことはない。
             unsafe {
                 let mut caught: libc::sigset_t = std::mem::zeroed();
                 libc::sigemptyset(&mut caught);
@@ -96,13 +99,15 @@ mod imp {
 
         /// 対象のシグナルを止めて `f` を実行する。
         pub fn critical<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-            // SAFETY: 有効な sigset_t へのポインタを渡す。
+            // SAFETY: sigset_t はゼロ初期化が有効な値の C の構造体 (sigprocmask が上書きする)。
             let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
+            // SAFETY: install で初期化した `self.caught` と、書き込み先の有効な sigset_t への
+            // ポインタを渡す。
             unsafe {
                 libc::sigprocmask(libc::SIG_BLOCK, &self.caught, &mut old);
             }
             let r = f(self);
-            // SAFETY: 同上。
+            // SAFETY: 直前の sigprocmask で得た有効な `old` へのポインタを渡し、元のマスクに戻す。
             unsafe {
                 libc::sigprocmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
             }

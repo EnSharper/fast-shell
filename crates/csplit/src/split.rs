@@ -68,47 +68,62 @@ pub struct Splitter {
     /// 調べている行の番号。
     current_line: u64,
     files_created: u32,
-    /// 開いている出力ファイルと名前。
-    output: Option<(File, Vec<u8>)>,
+    /// 開いている出力ファイル。
+    sink: Sink,
+    /// 出力ファイルに保存したバイト数 (GNU の `bytes_written`)。
     bytes_written: u64,
     /// シグナルを受けたときに消すファイルの記録 (`-k` が無いときだけ)。
     tracker: Option<Tracker>,
 }
 
-/// 書き込みに失敗したかを記録する出力ファイル。
-struct OutFile<'a> {
-    output: &'a mut Option<(File, Vec<u8>)>,
-    bytes_written: u64,
-    utf8: bool,
-    stdout: &'a mut Out,
+/// GNU の stdio の出力ファイルのバッファの大きさ (`st_blksize`。通常のファイルシステムでは 4 KiB)。
+const STDIO_BLOCK: u64 = 4096;
+
+/// 開いている出力ファイルと、書き込みの状態。
+#[derive(Default)]
+struct Sink {
+    /// 出力ファイルと名前。
+    output: Option<(File, Vec<u8>)>,
+    /// 実際に書き込んだバイト数。
+    pos: u64,
+    /// 書き込みに失敗した位置を含む stdio のブロックの終端と、そのエラー。
+    failed: Option<(u64, io::Error)>,
 }
 
-impl OutFile<'_> {
+impl Sink {
+    /// `data` を書く。失敗したら記録して、以降の書き込みを捨てる (エラーの表示は
+    /// [`Splitter::check_write`] で、GNU が気づくのと同じ時点で行う)。
     fn write(&mut self, data: &[u8]) -> Result<(), Exit> {
-        let Some((file, name)) = self.output.as_mut() else {
+        if self.failed.is_some() {
+            return Ok(());
+        }
+        let Some((file, _)) = self.output.as_mut() else {
             return Ok(());
         };
-        if let Err(e) = file.write_all(data) {
-            // GNU は stdio のバッファ (4 KiB) があふれた fwrite で失敗に気づく。それまでは
-            // fclose で失敗し、メッセージの形が異なる
-            let msg = if self.bytes_written > 4096 {
-                format!(
-                    "write error for {}: {}",
-                    shell_quote(name, Style::Always, self.utf8),
-                    io_error_message(&e)
-                )
-            } else {
-                format!(
-                    "{}: {}",
-                    shell_quote(name, Style::IfNeeded, self.utf8),
-                    io_error_message(&e)
-                )
-            };
-            *self.output = None;
-            self.stdout.report_error(msg);
-            return Err(Exit::Fatal);
+        let mut rest = data;
+        while !rest.is_empty() {
+            match file.write(rest) {
+                Ok(0) => {
+                    self.fail(io::Error::from(io::ErrorKind::WriteZero));
+                    break;
+                }
+                Ok(n) => {
+                    self.pos += n as u64;
+                    rest = &rest[n..];
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    self.fail(e);
+                    break;
+                }
+            }
         }
         Ok(())
+    }
+
+    fn fail(&mut self, e: io::Error) {
+        let block_end = (self.pos / STDIO_BLOCK + 1) * STDIO_BLOCK;
+        self.failed = Some((block_end, e));
     }
 }
 
@@ -132,7 +147,7 @@ impl Splitter {
             stdout,
             current_line: 0,
             files_created: 0,
-            output: None,
+            sink: Sink::default(),
             bytes_written: 0,
             tracker: None,
         }
@@ -181,31 +196,62 @@ impl Splitter {
                     .report_error(format!("read error: {}", io_error_message(&e)));
                 Exit::Fatal
             }
+            LoadError::NoMemory => {
+                // csplit.c の xalloc_die は cleanup_fatal を呼ぶ (出力ファイルを閉じて消す)
+                self.stdout.report_error("memory exhausted");
+                Exit::Fatal
+            }
             LoadError::Exit(x) => x,
         }
     }
 
-    fn out_file(&mut self) -> (&mut Input, OutFile<'_>) {
-        (
-            &mut self.input,
-            OutFile {
-                output: &mut self.output,
-                bytes_written: self.bytes_written,
-                utf8: self.utf8,
-                stdout: &mut self.stdout,
-            },
-        )
+    fn out_file(&mut self) -> (&mut Input, &mut Sink) {
+        (&mut self.input, &mut self.sink)
+    }
+
+    /// 出力ファイルへの書き込みの失敗を、GNU が気づく時点で報告する。
+    ///
+    /// GNU は stdio のバッファ (4 KiB) 単位で書き出す。失敗したブロックがいっぱいになって
+    /// 書き出される (保存したバイト数がそのブロックの終端を超える) なら `fwrite` で気づいて
+    /// `write error for 'xx00': ...`、ファイルを閉じるまでいっぱいにならなければ `fclose` で
+    /// 気づいて `xx00: ...` になる。`closing` はファイルを閉じるところか。
+    fn check_write(&mut self, closing: bool) -> Result<(), Exit> {
+        let Some((block_end, _)) = &self.sink.failed else {
+            return Ok(());
+        };
+        let in_fwrite = self.bytes_written > *block_end;
+        if !in_fwrite && !closing {
+            return Ok(());
+        }
+        let Some((_, e)) = self.sink.failed.take() else {
+            return Ok(());
+        };
+        let Some((_, name)) = self.sink.output.take() else {
+            return Ok(());
+        };
+        let msg = if in_fwrite {
+            format!(
+                "write error for {}: {}",
+                shell_quote(&name, Style::Always, self.utf8),
+                io_error_message(&e)
+            )
+        } else {
+            name_error(&name, &e, self.utf8)
+        };
+        self.input.pending = None;
+        self.stdout.report_error(msg);
+        Err(Exit::Fatal)
     }
 
     fn find_line(&mut self, n: u64) -> Result<Option<(usize, usize)>, Exit> {
-        let (input, mut out) = self.out_file();
+        let (input, out) = self.out_file();
         let r = input.find_line(n, &mut |d| out.write(d));
         r.map_err(|e| self.load_error(e))
     }
 
     /// 最初の行を取り出す。行番号を `current_line` に反映し、`(start, end)` を返す。
     fn remove_line(&mut self) -> Result<Option<(u64, u64)>, Exit> {
-        let (input, mut out) = self.out_file();
+        let (input, out) = self.out_file();
         let r = input.remove_line(&mut |d| out.write(d));
         match r.map_err(|e| self.load_error(e))? {
             Some((n, s, e)) => {
@@ -221,13 +267,23 @@ impl Splitter {
     /// 取り出した行を出力ファイルに加える (GNU の `save_line_to_file`)。
     fn save_line(&mut self, (s, e): (u64, u64)) -> Result<(), Exit> {
         self.bytes_written += e - s;
-        let (input, mut out) = self.out_file();
-        input.save(s, e, &mut |d| out.write(d))
+        let (input, out) = self.out_file();
+        input.save(s, e, &mut |d| out.write(d))?;
+        // 書き込みの失敗に GNU と近い時点で気づけるよう、ファイルの先頭のほうは小さな単位で
+        // 書き出す (4 KiB から倍々に、1 MiB まで)
+        let threshold = self.sink.pos.clamp(STDIO_BLOCK, 1 << 20);
+        if self.sink.failed.is_none() && self.bytes_written - self.sink.pos > threshold {
+            if let Some(data) = self.input.pending_data() {
+                self.sink.write(data)?;
+            }
+            self.input.pending = None;
+        }
+        self.check_write(false)
     }
 
     /// 取り出していない最初の行の番号 (GNU の `get_first_line_in_buffer`)。
     fn first_line(&mut self) -> Result<u64, Exit> {
-        let (input, mut out) = self.out_file();
+        let (input, out) = self.out_file();
         let r = input.first_line(&mut |d| out.write(d));
         match r.map_err(|e| self.load_error(e))? {
             Some(n) => Ok(n),
@@ -417,7 +473,11 @@ impl Splitter {
         match opened {
             Ok(f) => {
                 self.files_created += 1;
-                self.output = Some((f, name));
+                self.sink = Sink {
+                    output: Some((f, name)),
+                    pos: 0,
+                    failed: None,
+                };
                 self.bytes_written = 0;
                 Ok(())
             }
@@ -431,20 +491,15 @@ impl Splitter {
 
     /// 出力ファイルを閉じてバイト数を表示する (GNU の `close_output_file`)。
     fn close_output_file(&mut self) -> Result<(), Exit> {
-        if self.output.is_none() {
+        if self.sink.output.is_none() {
             return Ok(());
         }
         if let Some(data) = self.input.pending_data() {
-            let mut out = OutFile {
-                output: &mut self.output,
-                bytes_written: self.bytes_written,
-                utf8: self.utf8,
-                stdout: &mut self.stdout,
-            };
-            out.write(data)?;
+            self.sink.write(data)?;
             self.input.pending = None;
         }
-        let Some((file, name)) = self.output.take() else {
+        self.check_write(true)?;
+        let Some((file, name)) = self.sink.output.take() else {
             return Ok(());
         };
         drop(file);

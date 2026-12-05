@@ -25,6 +25,35 @@ struct Spec {
     conv: u8,
 }
 
+impl Spec {
+    /// `n` を変換した結果の長さ ([`Suffix::render`] の変換の部分と同じ)。
+    fn field_len(&self, n: u32) -> u64 {
+        let mut digits = match self.conv {
+            b'o' => format!("{n:o}"),
+            b'x' | b'X' => format!("{n:x}"),
+            _ => n.to_string(),
+        }
+        .len() as u64;
+        let mut leading_zero = n == 0;
+        if let Some(p) = self.precision {
+            let p = p as u64;
+            if p == 0 && n == 0 {
+                digits = 0;
+                leading_zero = false;
+            } else if digits < p {
+                digits = p;
+                leading_zero = true;
+            }
+        }
+        let prefix = match self.conv {
+            b'o' if self.alt && !leading_zero => 1,
+            b'x' | b'X' if self.alt && n != 0 => 2,
+            _ => 0,
+        };
+        (digits + prefix).max(self.width as u64)
+    }
+}
+
 /// printf のフラグ `'` と `#` (GNU の `FLAG_THOUSANDS` と `FLAG_ALTERNATIVE`)。
 const FLAG_THOUSANDS: u8 = 1;
 const FLAG_ALTERNATIVE: u8 = 2;
@@ -125,11 +154,18 @@ impl Suffix {
         let Some(spec) = spec else {
             return Err("missing % conversion specification in suffix".into());
         };
-        // GNU は snprintf (nullptr, 0, format, INT_MAX) が失敗すると "memory exhausted" で終わる
+        // GNU は snprintf (nullptr, 0, format, INT_MAX) が失敗する (結果の長さが INT_MAX を
+        // 超える) と "memory exhausted" で終わる
         if spec.width > i32::MAX as usize || spec.precision.unwrap_or(0) > i32::MAX as usize {
             return Err("memory exhausted".into());
         }
         let [before, after] = parts;
+        let total = (before.len() as u64)
+            .saturating_add(after.len() as u64)
+            .saturating_add(spec.field_len(i32::MAX as u32));
+        if total > i32::MAX as u64 {
+            return Err("memory exhausted".into());
+        }
         Ok(Suffix {
             before,
             spec,
@@ -252,5 +288,27 @@ mod tests {
             err("%'#u"),
             "invalid flags in conversion specification: %#u"
         );
+        // 結果の長さが INT_MAX を超える書式 (GNU 9.4 で確認した境界)
+        assert_eq!(err("%2147483648d"), "memory exhausted");
+        assert_eq!(err("x%2147483647d"), "memory exhausted");
+        assert_eq!(err("xy%2147483646d"), "memory exhausted");
+        assert_eq!(err("%#.2147483646x"), "memory exhausted");
+        assert!(Suffix::parse(b"x%2147483646d").is_ok());
+        assert!(Suffix::parse(b"%.2147483647d").is_ok());
+        assert!(Suffix::parse(b"%#.2147483646o").is_ok());
+    }
+
+    #[test]
+    fn field_len_matches_render() {
+        for f in [
+            "%d", "%03x", "%#o", "%#.3o", "%#.0o", "%.d", "%#x", "%#08X", "%-5d", "%5.3o", "%#.1o",
+        ] {
+            let s = Suffix::parse(f.as_bytes()).unwrap();
+            for n in [0, 1, 7, 8, 255, 4096, u32::MAX] {
+                let mut out = Vec::new();
+                s.render(n, &mut out);
+                assert_eq!(s.spec.field_len(n), out.len() as u64, "{f} {n}");
+            }
+        }
     }
 }

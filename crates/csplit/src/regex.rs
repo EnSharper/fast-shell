@@ -676,6 +676,10 @@ impl Regex {
         seen: &mut Seen,
     ) -> Result<Option<usize>, SearchError> {
         const UNSET: usize = usize::MAX;
+        // 状態のキーは位置を u32 に詰める (未設定の u32::MAX と区別できる長さまで)
+        if hay.len() >= u32::MAX as usize {
+            return Err(SearchError);
+        }
         let n_caps = 2 * self.cap_index.iter().flatten().count();
         let n_words = self.n_marks.div_ceil(usize::BITS as usize);
         /// `slots` は後方参照されるグループの位置と、繰り返しの進捗のビット (1 なら進んだか
@@ -1017,7 +1021,8 @@ impl Dfa {
 }
 
 /// 後方参照の照合で調べた状態 (命令, 位置, グループの位置と繰り返しの進捗)。
-/// 記憶量を減らすため 32 ビットに詰める (位置はレコードの長さの上限 `i32::MAX` 以下)。
+/// 記憶量を減らすため 32 ビットに詰める (位置は行の長さ以下で、[`Regex::backtrack`] は
+/// `u32::MAX` 以上の長さの行をエラーにする)。
 type Seen = HashSet<Box<[u32]>>;
 
 /// 状態を [`Seen`] のキーにする。`slots` の先頭 `n_caps` 個はグループの位置
@@ -1027,7 +1032,7 @@ fn state_key(pc: usize, pos: usize, slots: &[usize], n_caps: usize) -> Box<[u32]
     let mut key = Vec::with_capacity(2 + caps.len() + 2 * marks.len());
     key.push(pc as u32);
     key.push(pos as u32);
-    // 位置は u32 に収まり、未設定は u32::MAX になる
+    // 位置は u32::MAX 未満に収まり (backtrack で確認済み)、未設定は u32::MAX になる
     key.extend(caps.iter().map(|&v| v as u32));
     for &v in marks {
         key.push(v as u32);
