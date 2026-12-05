@@ -55,6 +55,17 @@ static B2_MSBF: [[u8; 8]; 256] = bits_table(true);
 static B2_LSBF: [[u8; 8]; 256] = bits_table(false);
 
 impl Encoding {
+    /// パディング無しで符号化できる組の文字数とバイト数。
+    fn group(self) -> (usize, usize) {
+        match self {
+            Encoding::Base64 | Encoding::Base64Url => (4, 3),
+            Encoding::Base32 | Encoding::Base32Hex => (8, 5),
+            Encoding::Base16 => (2, 1),
+            Encoding::Base2Msbf | Encoding::Base2Lsbf => (8, 1),
+            Encoding::Z85 => (5, 4),
+        }
+    }
+
     /// `n` バイトを符号化した長さ (GNU の `BASE_LENGTH`)。Z85 は `n` が 4 の倍数のとき。
     pub fn encoded_len(self, n: usize) -> usize {
         match self {
@@ -73,7 +84,11 @@ impl Encoding {
 pub fn encode(encoding: Encoding, input: &[u8], out: &mut Vec<u8>) {
     let start = out.len();
     out.resize(start + encoding.encoded_len(input.len()), 0);
-    let dst = &mut out[start..];
+    encode_to(encoding, input, &mut out[start..]);
+}
+
+/// `input` を符号化して `dst` (長さは `encoded_len (input.len ())`) に書く。
+fn encode_to(encoding: Encoding, input: &[u8], dst: &mut [u8]) {
     match encoding {
         Encoding::Base64 => base64(&B64_STD_PAIRS, B64_STD, input, dst),
         Encoding::Base64Url => base64(&B64_URL_PAIRS, B64_URL, input, dst),
@@ -94,7 +109,10 @@ fn base64(pairs: &[[u8; 2]; 4096], alphabet: &[u8; 64], input: &[u8], dst: &mut 
     let full = input.len() / 3 * 3;
     let (body, tail) = input.split_at(full);
     let (dst_body, dst_tail) = dst.split_at_mut(full / 3 * 4);
-    // 12 バイトずつ (16 文字) 処理する
+    // SIMD で符号化できる部分 (12 バイトずつ) を先に処理する
+    let done = crate::simd::encode_base64(body, dst_body, alphabet[62] == b'-');
+    let (body, dst_body) = (&body[done..], &mut dst_body[done / 3 * 4..]);
+    // 残りを 12 バイトずつ (16 文字) 処理する
     let mut src = body.chunks_exact(12);
     let mut out = dst_body.chunks_exact_mut(16);
     for (s, d) in (&mut src).zip(&mut out) {
@@ -193,11 +211,6 @@ impl Wrapper {
         Wrapper { width, column: 0 }
     }
 
-    /// 折り返すか。
-    pub fn enabled(&self) -> bool {
-        self.width != 0
-    }
-
     /// `data` を折り返しながら `out` に追加する。
     pub fn wrap(&mut self, mut data: &[u8], out: &mut Vec<u8>) {
         if self.width == 0 {
@@ -215,6 +228,49 @@ impl Wrapper {
             self.column += n;
             data = &data[n..];
         }
+    }
+
+    /// `data` を符号化し、折り返しながら `out` に追加する。`tmp` は作業用。
+    ///
+    /// 幅が文字の組 (base64 なら 4 文字) の倍数なら、1 行分ずつ直接 `out` に符号化する
+    /// (符号化した後で改行を挿入するためのコピーを省く)。
+    pub fn encode(
+        &mut self,
+        encoding: Encoding,
+        mut data: &[u8],
+        out: &mut Vec<u8>,
+        tmp: &mut Vec<u8>,
+    ) {
+        if self.width == 0 {
+            encode(encoding, data, out);
+            return;
+        }
+        let (chars, bytes) = encoding.group();
+        if self.width % chars != 0 || self.column % chars != 0 {
+            tmp.clear();
+            encode(encoding, data, tmp);
+            self.wrap(tmp, out);
+            return;
+        }
+        let total = encoding.encoded_len(data.len());
+        let start = out.len();
+        // 改行の数は多くても total / width + 1
+        out.resize(start + total + total / self.width + 1, 0);
+        let mut o = start;
+        while !data.is_empty() {
+            if self.column == self.width {
+                out[o] = b'\n';
+                o += 1;
+                self.column = 0;
+            }
+            let take = ((self.width - self.column) / chars * bytes).min(data.len());
+            let n = encoding.encoded_len(take);
+            encode_to(encoding, &data[..take], &mut out[o..o + n]);
+            o += n;
+            self.column += n;
+            data = &data[take..];
+        }
+        out.truncate(o);
     }
 
     /// 最後の行を改行で終える (折り返す場合だけ)。
@@ -288,14 +344,46 @@ mod tests {
             enc(Encoding::Z85, b"\x86\x4F\xD2\x6F\xB5\x59\xF7\x5B"),
             "HelloWorld"
         );
-        // 12 バイト単位の高速な部分と残りの部分
-        let input: Vec<u8> = (0..=255).collect();
+        // SIMD・12 バイト単位の部分と残りの部分
+        let input: Vec<u8> = (0..=255).chain(0..=255).collect();
         let long = enc(Encoding::Base64, &input);
         let mut pieces = String::new();
         for c in input.chunks(3) {
             pieces.push_str(&enc(Encoding::Base64, c));
         }
         assert_eq!(long, pieces);
+        let long = enc(Encoding::Base64Url, &input);
+        assert_eq!(long, pieces.replace('+', "-").replace('/', "_"));
+    }
+
+    #[test]
+    fn encode_wrapped() {
+        let input: Vec<u8> = (0..=255).cycle().take(1000).collect();
+        for e in [
+            Encoding::Base64,
+            Encoding::Base32,
+            Encoding::Base16,
+            Encoding::Base2Lsbf,
+            Encoding::Z85,
+        ] {
+            for width in [0, 1, 4, 5, 8, 10, 76, 80] {
+                for split in [0, 60, 120, 960] {
+                    let mut expected = Vec::new();
+                    let mut w = Wrapper::new(width);
+                    let mut encoded = Vec::new();
+                    encode(e, &input, &mut encoded);
+                    w.wrap(&encoded, &mut expected);
+                    w.finish(&mut expected);
+                    let mut out = Vec::new();
+                    let mut tmp = Vec::new();
+                    let mut w = Wrapper::new(width);
+                    w.encode(e, &input[..split], &mut out, &mut tmp);
+                    w.encode(e, &input[split..], &mut out, &mut tmp);
+                    w.finish(&mut out);
+                    assert_eq!(out, expected, "{e:?} {width} {split}");
+                }
+            }
+        }
     }
 
     #[test]

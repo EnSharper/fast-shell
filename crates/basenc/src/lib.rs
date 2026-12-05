@@ -7,6 +7,7 @@
 mod args;
 mod decode;
 mod encode;
+mod simd;
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -280,15 +281,9 @@ fn emit(
     wrapped: &mut Vec<u8>,
     out: &mut Out,
 ) -> io::Result<()> {
-    encoded.clear();
-    encode::encode(encoding, data, encoded);
-    if wrapper.enabled() {
-        wrapped.clear();
-        wrapper.wrap(encoded, wrapped);
-        out.write(wrapped)
-    } else {
-        out.write(encoded)
-    }
+    wrapped.clear();
+    wrapper.encode(encoding, data, wrapped, encoded);
+    out.write(wrapped)
 }
 
 fn finish_wrap(wrapper: &mut encode::Wrapper, out: &mut Out) -> Result<(), Stop> {
