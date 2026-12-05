@@ -69,16 +69,17 @@ pub fn seq_fast(
         if step == 1 && num.len() >= 3 && num.ends_with(b"99") {
             // 次から下 2 桁が 00〜99 の 100 個ずつまとめて出力する
             add(&mut num, 1);
-            if !past(&num, b) {
-                blocks(&mut num, b, sep, out)?;
-                // num は出力していない次の値
-                if past(&num, b) {
-                    break;
-                }
-                out.buf.push(sep);
-                out.buf.extend_from_slice(&num);
-                out.maybe_flush()?;
+            if past(&num, b) {
+                break;
             }
+            blocks(&mut num, b, sep, out)?;
+            // num は出力していない次の値
+            if past(&num, b) {
+                break;
+            }
+            out.buf.push(sep);
+            out.buf.extend_from_slice(&num);
+            out.maybe_flush()?;
             continue;
         }
         if step != 1 {

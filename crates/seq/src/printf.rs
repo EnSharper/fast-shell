@@ -3,8 +3,11 @@
 //!
 //! 10 進数への変換は値を正確に展開してから最近接偶数で丸める (glibc と同じ結果になる)。
 
+use std::io;
+
 use crate::bignum::{self, BigUint};
 use crate::f80::{Kind, F80};
+use crate::output::Output;
 
 /// 書式の誤り (GNU の `long_double_format` のエラー)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,33 +185,286 @@ fn parse_decimal(s: &[u8], mut i: usize) -> (usize, usize) {
     (v, i)
 }
 
+/// 書式化した文字列。`bytes` の途中に、同じバイトの長い並び (`runs`) を挟んだもの。
+///
+/// 巨大な精度・幅 (`%.1200000000f` 等) でも、0 や空白の並びをメモリに置かずに済むようにする
+/// (並びは出力するときに少しずつ書き出す)。
+#[derive(Debug, Default)]
+pub struct Rendered {
+    bytes: Vec<u8>,
+    /// (`bytes` の中の挿入位置, バイト, 個数)。位置の昇順で、同じ位置に 2 つ置かない。
+    runs: Vec<(usize, u8, usize)>,
+}
+
+/// この個数以下の並びは `bytes` に直接入れる。
+const SMALL_RUN: usize = 64;
+
+/// 書き出すときの並びの 1 回分の長さ。
+const RUN_CHUNK: usize = 4096;
+
+/// 文字列の断片。
+#[derive(Clone, Copy)]
+enum Piece<'a> {
+    Bytes(&'a [u8]),
+    Run(u8, usize),
+}
+
+impl Rendered {
+    fn clear(&mut self) {
+        self.bytes.clear();
+        self.runs.clear();
+    }
+
+    fn push(&mut self, b: u8) {
+        self.bytes.push(b);
+    }
+
+    fn extend(&mut self, s: &[u8]) {
+        self.bytes.extend_from_slice(s);
+    }
+
+    /// `b` を `n` 個追加する。
+    fn repeat(&mut self, b: u8, n: usize) {
+        if n <= SMALL_RUN {
+            self.bytes.resize(self.bytes.len() + n, b);
+        } else {
+            match self.runs.last_mut() {
+                // 直前の並びに続けられる
+                Some((pos, rb, rn)) if *pos == self.bytes.len() && *rb == b => *rn += n,
+                _ => self.runs.push((self.bytes.len(), b, n)),
+            }
+        }
+    }
+
+    /// `bytes[pos]` の前に `b` を `n` 個挿入する。`pos` には並びが無いこと。
+    fn insert_fill(&mut self, pos: usize, b: u8, n: usize) {
+        debug_assert!(self.runs.iter().all(|r| r.0 != pos));
+        let i = self.runs.partition_point(|r| r.0 < pos);
+        if n <= SMALL_RUN {
+            self.bytes.splice(pos..pos, std::iter::repeat_n(b, n));
+            for r in &mut self.runs[i..] {
+                r.0 += n;
+            }
+        } else {
+            self.runs.insert(i, (pos, b, n));
+        }
+    }
+
+    /// 長さ (バイト数)。
+    pub fn len(&self) -> usize {
+        self.bytes.len() + self.runs.iter().map(|r| r.2).sum::<usize>()
+    }
+
+    /// 断片を順に返す。
+    fn pieces(&self) -> impl Iterator<Item = Piece<'_>> {
+        let mut at = 0;
+        let mut runs = self.runs.iter();
+        let mut next_run = runs.next();
+        let mut done = false;
+        std::iter::from_fn(move || loop {
+            if let Some(&(pos, b, n)) = next_run {
+                if pos == at {
+                    next_run = runs.next();
+                    return Some(Piece::Run(b, n));
+                }
+                let piece = &self.bytes[at..pos];
+                at = pos;
+                return Some(Piece::Bytes(piece));
+            }
+            if done {
+                return None;
+            }
+            done = true;
+            if at < self.bytes.len() {
+                return Some(Piece::Bytes(&self.bytes[at..]));
+            }
+        })
+        .filter(|p| !matches!(p, Piece::Bytes([]) | Piece::Run(_, 0)))
+    }
+
+    /// すべてを `out` に追加する。
+    pub fn write_to_vec(&self, out: &mut Vec<u8>) {
+        for p in self.pieces() {
+            match p {
+                Piece::Bytes(s) => out.extend_from_slice(s),
+                Piece::Run(b, n) => out.resize(out.len() + n, b),
+            }
+        }
+    }
+
+    /// 並びをそれぞれ最大 `cap` 個 (1 以上) に縮めて `out` に追加する。
+    pub fn write_capped(&self, out: &mut Vec<u8>, cap: usize) {
+        for p in self.pieces() {
+            match p {
+                Piece::Bytes(s) => out.extend_from_slice(s),
+                Piece::Run(b, n) => out.resize(out.len() + n.min(cap), b),
+            }
+        }
+    }
+
+    /// `out` に書き出す (長い並びは少しずつ追加して書き出す)。
+    pub fn write_to(&self, out: &mut Output) -> io::Result<()> {
+        if self.runs.is_empty() {
+            out.buf.extend_from_slice(&self.bytes);
+            return Ok(());
+        }
+        for p in self.pieces() {
+            match p {
+                Piece::Bytes(s) => out.buf.extend_from_slice(s),
+                Piece::Run(b, mut n) => {
+                    while n > 0 {
+                        let c = n.min(RUN_CHUNK);
+                        out.buf.resize(out.buf.len() + c, b);
+                        out.maybe_flush()?;
+                        n -= c;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 文字列として等しいか。
+    pub fn same_as(&self, other: &Rendered) -> bool {
+        if self.len() != other.len() {
+            return false;
+        }
+        let mut a = self.pieces();
+        let mut b = other.pieces();
+        let (mut pa, mut pb) = (a.next(), b.next());
+        loop {
+            let (x, y) = match (pa, pb) {
+                (None, None) => return true,
+                (Some(x), Some(y)) => (x, y),
+                _ => return false,
+            };
+            let len = |p: Piece<'_>| match p {
+                Piece::Bytes(s) => s.len(),
+                Piece::Run(_, n) => n,
+            };
+            let k = len(x).min(len(y));
+            let equal = match (x, y) {
+                (Piece::Bytes(s), Piece::Bytes(t)) => s[..k] == t[..k],
+                (Piece::Bytes(s), Piece::Run(c, _)) | (Piece::Run(c, _), Piece::Bytes(s)) => {
+                    s[..k].iter().all(|&d| d == c)
+                }
+                (Piece::Run(c, _), Piece::Run(d, _)) => c == d,
+            };
+            if !equal {
+                return false;
+            }
+            pa = rest_of(x, k).or_else(|| a.next());
+            pb = rest_of(y, k).or_else(|| b.next());
+        }
+    }
+}
+
+/// 断片 `p` の先頭 `k` 個を除いた残り (空なら `None`)。
+fn rest_of(p: Piece<'_>, k: usize) -> Option<Piece<'_>> {
+    match p {
+        Piece::Bytes(s) if s.len() > k => Some(Piece::Bytes(&s[k..])),
+        Piece::Run(b, n) if n > k => Some(Piece::Run(b, n - k)),
+        _ => None,
+    }
+}
+
+/// 10 進の数字の列。`buf` の後ろに `zeros` 個の `0` が続く (巨大な精度で 0 を積まないため)。
+#[derive(Debug, Default)]
+struct Digits {
+    buf: Vec<u8>,
+    zeros: usize,
+}
+
+impl Digits {
+    fn clear(&mut self) {
+        self.buf.clear();
+        self.zeros = 0;
+    }
+
+    fn len(&self) -> usize {
+        self.buf.len() + self.zeros
+    }
+
+    fn first(&self) -> u8 {
+        self.buf.first().copied().unwrap_or(b'0')
+    }
+
+    /// `start..end` 番目の数字を `out` に追加する。
+    fn write_range(&self, start: usize, end: usize, out: &mut Rendered) {
+        let buf_end = end.min(self.buf.len());
+        if start < buf_end {
+            out.extend(&self.buf[start..buf_end]);
+        }
+        let zero_start = start.max(self.buf.len());
+        if end > zero_start {
+            out.repeat(b'0', end - zero_start);
+        }
+    }
+
+    /// 末尾の 0 を取り除く (先頭の 1 桁は残す)。
+    fn strip_trailing_zeros(&mut self) {
+        self.zeros = 0;
+        let keep = self
+            .buf
+            .iter()
+            .rposition(|&d| d != b'0')
+            .map_or(1, |i| i + 1);
+        if self.buf.is_empty() {
+            self.buf.push(b'0');
+        }
+        self.buf.truncate(keep);
+    }
+}
+
 /// 書式に従って値を文字列にする。作業用のバッファを使い回す。
 #[derive(Debug)]
 pub struct Formatter {
     pub spec: Spec,
-    digits: Vec<u8>,
-    body: Vec<u8>,
+    digits: Digits,
+    rendered: Rendered,
 }
 
 impl Formatter {
     pub fn new(spec: Spec) -> Self {
         Formatter {
             spec,
-            digits: Vec::with_capacity(64),
-            body: Vec::with_capacity(64),
+            digits: Digits::default(),
+            rendered: Rendered::default(),
         }
     }
 
     /// 前置き・数値・後置きを `out` に追加する。
     pub fn format(&mut self, v: F80, out: &mut Vec<u8>) {
+        let mut r = std::mem::take(&mut self.rendered);
+        self.render(v, &mut r);
         out.extend_from_slice(&self.spec.prefix);
-        self.format_number(v, out);
+        r.write_to_vec(out);
         out.extend_from_slice(&self.spec.suffix);
+        self.rendered = r;
     }
 
-    /// 数値の部分だけを `out` に追加する。
-    pub fn format_number(&mut self, v: F80, out: &mut Vec<u8>) {
+    /// 前置き・数値・後置きを `out` に書き出す。
+    pub fn write(&mut self, v: F80, out: &mut Output) -> io::Result<()> {
+        let mut r = std::mem::take(&mut self.rendered);
+        self.render(v, &mut r);
+        let result = self.write_rendered(&r, out);
+        self.rendered = r;
+        result
+    }
+
+    /// [`Formatter::render`] の結果に前置き・後置きを付けて `out` に書き出す。
+    pub fn write_rendered(&self, r: &Rendered, out: &mut Output) -> io::Result<()> {
+        out.buf.extend_from_slice(&self.spec.prefix);
+        r.write_to(out)?;
+        out.buf.extend_from_slice(&self.spec.suffix);
+        Ok(())
+    }
+
+    /// 数値の部分 (幅の埋め草を含む) を `out` に入れる。
+    pub fn render(&mut self, v: F80, out: &mut Rendered) {
         let spec = &self.spec;
+        let digits = &mut self.digits;
+        out.clear();
         let upper = spec.conv.is_ascii_uppercase();
         let sign: &[u8] = if v.neg {
             b"-"
@@ -219,7 +475,7 @@ impl Formatter {
         } else {
             b""
         };
-        self.body.clear();
+        out.extend(sign);
         // 0 で埋める場合に、符号 (と `0x`) の後ろに入れる
         let mut zero_pad_after = None;
         match v.kind {
@@ -230,7 +486,7 @@ impl Formatter {
                     (false, false) => b"nan",
                     (false, true) => b"NAN",
                 };
-                self.body.extend_from_slice(s);
+                out.extend(s);
             }
             Kind::Zero | Kind::Finite { .. } => {
                 let (mant, exp) = match v.kind {
@@ -240,25 +496,18 @@ impl Formatter {
                 match spec.conv.to_ascii_lowercase() {
                     b'f' => {
                         let prec = spec.precision.unwrap_or(6);
-                        fixed(
-                            mant,
-                            exp,
-                            prec,
-                            spec.flags.alt,
-                            &mut self.digits,
-                            &mut self.body,
-                        );
+                        fixed(mant, exp, prec, spec.flags.alt, digits, out);
                     }
                     b'e' => {
                         let prec = spec.precision.unwrap_or(6);
-                        let x = significant(mant, exp, prec + 1, &mut self.digits);
-                        exponential(&self.digits, x, spec.flags.alt, upper, &mut self.body);
+                        let x = significant(mant, exp, prec + 1, digits);
+                        exponential(digits, x, spec.flags.alt, upper, out);
                     }
                     b'g' => {
-                        general(mant, exp, spec, upper, &mut self.digits, &mut self.body);
+                        general(mant, exp, spec, upper, digits, out);
                     }
                     _ => {
-                        hex(mant, exp, spec, upper, &mut self.body);
+                        hex(mant, exp, spec, upper, out);
                         zero_pad_after = Some(2);
                     }
                 }
@@ -267,106 +516,103 @@ impl Formatter {
                 }
             }
         }
-        let len = sign.len() + self.body.len();
-        let pad = spec.width.saturating_sub(len);
+        let pad = spec.width.saturating_sub(out.len());
         if pad == 0 {
-            out.extend_from_slice(sign);
-            out.extend_from_slice(&self.body);
         } else if spec.flags.left {
-            out.extend_from_slice(sign);
-            out.extend_from_slice(&self.body);
-            out.resize(out.len() + pad, b' ');
+            out.repeat(b' ', pad);
         } else if let Some(at) = zero_pad_after.filter(|_| spec.flags.zero) {
-            out.extend_from_slice(sign);
-            out.extend_from_slice(&self.body[..at]);
-            out.resize(out.len() + pad, b'0');
-            out.extend_from_slice(&self.body[at..]);
+            out.insert_fill(sign.len() + at, b'0', pad);
         } else {
-            out.resize(out.len() + pad, b' ');
-            out.extend_from_slice(sign);
-            out.extend_from_slice(&self.body);
+            out.insert_fill(0, b' ', pad);
         }
     }
 }
 
 /// `%f`: 小数部 `prec` 桁に丸めた値。
-fn fixed(mant: u64, exp: i32, prec: usize, alt: bool, digits: &mut Vec<u8>, out: &mut Vec<u8>) {
+fn fixed(mant: u64, exp: i32, prec: usize, alt: bool, digits: &mut Digits, out: &mut Rendered) {
     digits.clear();
-    let mut frac = split(mant, exp, digits);
-    let mut int_len = digits.len();
+    let mut frac = split(mant, exp, &mut digits.buf);
+    let mut int_len = digits.buf.len();
     frac.push_digits(digits, prec);
-    if frac.rest().round_up(digits.last().copied()) && increment(digits) {
-        digits.insert(0, b'1');
+    // 末尾に 0 を足した場合 (digits.zeros > 0) は残りが 0 なので丸めない
+    if digits.zeros == 0
+        && frac.rest().round_up(digits.buf.last().copied())
+        && increment(&mut digits.buf)
+    {
+        digits.buf.insert(0, b'1');
         int_len += 1;
     }
     if int_len == 0 {
         out.push(b'0');
     } else {
-        out.extend_from_slice(&digits[..int_len]);
+        out.extend(&digits.buf[..int_len]);
     }
     if prec > 0 || alt {
         out.push(b'.');
     }
-    out.extend_from_slice(&digits[int_len..]);
+    digits.write_range(int_len, digits.len(), out);
 }
 
 /// 有効数字 `n` 桁 (1 以上) に丸めた数字を `digits` に入れ、10 進の指数 (`d.ddd × 10^x` の `x`)
 /// を返す。値が 0 なら数字はすべて 0 で指数も 0。
-fn significant(mant: u64, exp: i32, n: usize, digits: &mut Vec<u8>) -> i64 {
+fn significant(mant: u64, exp: i32, n: usize, digits: &mut Digits) -> i64 {
     digits.clear();
-    let mut frac = split(mant, exp, digits);
+    let mut frac = split(mant, exp, &mut digits.buf);
     let mut x;
     let rest;
-    if !digits.is_empty() {
-        x = digits.len() as i64 - 1;
-        if digits.len() > n {
-            rest = Rest::of_tail(&digits[n..], !frac.is_zero());
-            digits.truncate(n);
+    if !digits.buf.is_empty() {
+        let int_len = digits.buf.len();
+        x = int_len as i64 - 1;
+        if int_len > n {
+            rest = Rest::of_tail(&digits.buf[n..], !frac.is_zero());
+            digits.buf.truncate(n);
         } else {
-            frac.push_digits(digits, n - digits.len());
+            frac.push_digits(digits, n - int_len);
             rest = frac.rest();
         }
     } else if frac.is_zero() {
-        digits.resize(n, b'0');
+        digits.zeros = n;
         return 0;
     } else {
         let (zeros, first) = frac.skip_zeros();
-        digits.push(b'0' + first);
+        digits.buf.push(b'0' + first);
         x = -(zeros as i64) - 1;
         frac.push_digits(digits, n - 1);
         rest = frac.rest();
     }
-    if rest.round_up(digits.last().copied()) && increment(digits) {
+    // 末尾に 0 を足した場合 (digits.zeros > 0) は残りが 0 なので丸めない
+    if digits.zeros == 0 && rest.round_up(digits.buf.last().copied()) && increment(&mut digits.buf)
+    {
         // 9...9 が 10...0 になった
-        digits[0] = b'1';
+        digits.buf[0] = b'1';
         x += 1;
     }
     x
 }
 
 /// `%e` の本体 (符号を除く)。
-fn exponential(digits: &[u8], x: i64, alt: bool, upper: bool, out: &mut Vec<u8>) {
-    out.push(digits[0]);
+fn exponential(digits: &Digits, x: i64, alt: bool, upper: bool, out: &mut Rendered) {
+    out.push(digits.first());
     if digits.len() > 1 || alt {
         out.push(b'.');
     }
-    out.extend_from_slice(&digits[1..]);
+    digits.write_range(1, digits.len(), out);
     push_exponent(out, if upper { b'E' } else { b'e' }, x, 2);
 }
 
 /// 指数部 (`e+05` 等。`min_digits` 桁以上)。
-fn push_exponent(out: &mut Vec<u8>, letter: u8, x: i64, min_digits: usize) {
+fn push_exponent(out: &mut Rendered, letter: u8, x: i64, min_digits: usize) {
     out.push(letter);
     out.push(if x < 0 { b'-' } else { b'+' });
     let s = x.unsigned_abs().to_string();
     for _ in s.len()..min_digits {
         out.push(b'0');
     }
-    out.extend_from_slice(s.as_bytes());
+    out.extend(s.as_bytes());
 }
 
 /// `%g` の本体 (符号を除く)。
-fn general(mant: u64, exp: i32, spec: &Spec, upper: bool, digits: &mut Vec<u8>, out: &mut Vec<u8>) {
+fn general(mant: u64, exp: i32, spec: &Spec, upper: bool, digits: &mut Digits, out: &mut Rendered) {
     let p = match spec.precision {
         None => 6,
         Some(0) => 1,
@@ -375,29 +621,28 @@ fn general(mant: u64, exp: i32, spec: &Spec, upper: bool, digits: &mut Vec<u8>, 
     let x = significant(mant, exp, p, digits);
     let alt = spec.flags.alt;
     if !alt {
-        // 末尾の 0 を取り除く (先頭の 1 桁は残す)
-        let keep = digits.iter().rposition(|&d| d != b'0').map_or(1, |i| i + 1);
-        digits.truncate(keep);
+        digits.strip_trailing_zeros();
     }
+    let len = digits.len();
     if (x as i128) < p as i128 && x >= -4 {
         // 固定小数点: 小数部は p - 1 - x 桁 (末尾の 0 を除いた分だけ)
         if x >= 0 {
             let int_len = x as usize + 1;
-            if digits.len() <= int_len {
-                out.extend_from_slice(digits);
-                out.resize(out.len() + int_len - digits.len(), b'0');
+            if len <= int_len {
+                digits.write_range(0, len, out);
+                out.repeat(b'0', int_len - len);
                 if alt {
                     out.push(b'.');
                 }
             } else {
-                out.extend_from_slice(&digits[..int_len]);
+                digits.write_range(0, int_len, out);
                 out.push(b'.');
-                out.extend_from_slice(&digits[int_len..]);
+                digits.write_range(int_len, len, out);
             }
         } else {
-            out.extend_from_slice(b"0.");
-            out.resize(out.len() + (-x - 1) as usize, b'0');
-            out.extend_from_slice(digits);
+            out.extend(b"0.");
+            out.repeat(b'0', (-x - 1) as usize);
+            digits.write_range(0, len, out);
         }
     } else {
         exponential(digits, x, alt, upper, out);
@@ -405,7 +650,7 @@ fn general(mant: u64, exp: i32, spec: &Spec, upper: bool, digits: &mut Vec<u8>, 
 }
 
 /// `%a` の本体 (符号を除く)。glibc の x86 の `long double` の形 (`0x8p-3` = 1)。
-fn hex(mant: u64, exp: i32, spec: &Spec, upper: bool, out: &mut Vec<u8>) {
+fn hex(mant: u64, exp: i32, spec: &Spec, upper: bool, out: &mut Rendered) {
     let hexdigit = |d: u64| -> u8 {
         let d = d as u8;
         match (d, upper) {
@@ -471,7 +716,7 @@ fn hex(mant: u64, exp: i32, spec: &Spec, upper: bool, out: &mut Vec<u8>) {
         out.push(hexdigit((rest >> (60 - 4 * k)) & 0xf));
     }
     if prec > 15 {
-        out.resize(out.len() + prec - 15, b'0');
+        out.repeat(b'0', prec - 15);
     }
     push_exponent(out, if upper { b'P' } else { b'p' }, e, 1);
 }
@@ -562,24 +807,28 @@ impl Frac {
         }
     }
 
-    /// 次の `k` 桁を追加する。
-    fn push_digits(&mut self, out: &mut Vec<u8>, k: usize) {
-        if self.is_zero() {
-            out.resize(out.len() + k, b'0');
+    /// 次の `k` 桁を追加する。小数部が 0 になった後の桁は `out.zeros` に数える。
+    fn push_digits(&mut self, out: &mut Digits, k: usize) {
+        if out.zeros > 0 || self.is_zero() {
+            out.zeros += k;
             return;
         }
         match self {
             Frac::Small { .. } => {
-                for _ in 0..k {
+                for i in 0..k {
+                    if self.is_zero() {
+                        out.zeros += k - i;
+                        return;
+                    }
                     let d = self.next_digit();
-                    out.push(b'0' + d);
+                    out.buf.push(b'0' + d);
                 }
             }
             Frac::Big { f, s } => {
                 let mut k = k;
                 while k > 0 {
                     if f.is_zero() {
-                        out.resize(out.len() + k, b'0');
+                        out.zeros += k;
                         return;
                     }
                     let c = k.min(9);
@@ -588,7 +837,7 @@ impl Frac {
                     f.truncate_bits(*s);
                     let mut buf = Vec::with_capacity(9);
                     bignum::push_9digits(&mut buf, chunk);
-                    out.extend_from_slice(&buf[9 - c..]);
+                    out.buf.extend_from_slice(&buf[9 - c..]);
                     k -= c;
                 }
             }
@@ -758,6 +1007,57 @@ mod tests {
         assert_eq!(fmt("%.0g", "15"), "2e+01");
         assert_eq!(fmt("%G", "1e-10"), "1E-10");
         assert_eq!(fmt("%g", "999999.5"), "1e+06");
+    }
+
+    #[test]
+    fn rendered_runs() {
+        let mut r = Rendered::default();
+        r.extend(b"1.");
+        r.repeat(b'0', 100);
+        r.extend(b"e+00");
+        r.insert_fill(0, b' ', 3);
+        r.insert_fill(0, b'#', 200);
+        assert_eq!(r.len(), 200 + 3 + 2 + 100 + 4);
+        let mut v = Vec::new();
+        r.write_to_vec(&mut v);
+        let expected = [
+            "#".repeat(200),
+            "   1.".to_owned(),
+            "0".repeat(100),
+            "e+00".to_owned(),
+        ]
+        .concat();
+        assert_eq!(v, expected.as_bytes());
+        let mut capped = Vec::new();
+        r.write_capped(&mut capped, 2);
+        assert_eq!(capped, b"##   1.00e+00");
+
+        // 並びの切れ目が違っても、同じ文字列なら等しい
+        let mut a = Rendered::default();
+        a.extend(b"1.");
+        a.extend(&[b'0'; 30]);
+        a.repeat(b'0', 70);
+        let mut b = Rendered::default();
+        b.extend(b"1.");
+        b.repeat(b'0', 100);
+        assert!(a.same_as(&b) && b.same_as(&a));
+        b.push(b'1');
+        assert!(!a.same_as(&b));
+        a.push(b'2');
+        assert!(!a.same_as(&b));
+    }
+
+    #[test]
+    fn huge_precision_uses_runs() {
+        let mut f = Formatter::new(parse(b"%.1000000f").unwrap());
+        let mut r = Rendered::default();
+        f.render(xstrtold(b"0.5").unwrap(), &mut r);
+        assert_eq!(r.len(), 1_000_002);
+        assert!(r.bytes.len() < 100);
+        let mut f = Formatter::new(parse(b"%#.1000000g").unwrap());
+        f.render(xstrtold(b"0").unwrap(), &mut r);
+        assert_eq!(r.len(), 1_000_001);
+        assert!(r.bytes.len() < 100);
     }
 
     #[test]

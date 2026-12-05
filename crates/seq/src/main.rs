@@ -15,7 +15,7 @@ use f80::F80;
 use fsh_common::quote::{locale_quote, locale_quote_bytes};
 use fsh_common::{io_error_message, is_broken_pipe, locale};
 use output::Output;
-use printf::{Formatter, Spec};
+use printf::{Formatter, Rendered, Spec};
 
 const PROG: &str = "seq";
 
@@ -424,38 +424,40 @@ fn print_numbers(
     }
     if spec.overflows() {
         // glibc の printf は幅・精度が INT_MAX を超えると EOVERFLOW で失敗する
-        return Err(Fatal::Write(io::Error::from_raw_os_error(EOVERFLOW)));
+        // (文面はプラットフォームによらず glibc のもの)
+        return Err(Fatal::Error(
+            format!("write error: {}", fsh_common::xstrtol::EOVERFLOW_MESSAGE).into_bytes(),
+        ));
     }
-    let prefix_len = spec.prefix.len();
-    let suffix_len = spec.suffix.len();
     let mut fmt = Formatter::new(spec);
     let mut x = first;
     let mut i = F80::ONE;
-    let mut x_str = Vec::new();
-    let mut x0_str = Vec::new();
+    let mut x_str = Rendered::default();
+    let mut x0_str = Rendered::default();
+    let mut x_text = Vec::new();
     loop {
         let x0 = x;
-        fmt.format(x, &mut out.buf);
+        fmt.write(x, out)?;
         out.maybe_flush()?;
         x = first.add(i.mul(step));
         i = i.add(F80::ONE);
         if past_last(x) {
             // LAST を少し超えた値が LAST と同じに表示され、直前の値とは異なる表示になるなら、
-            // 丸めの誤差とみなしてその値も出力する (`seq 0 0.000001 0.000003` 等)
-            x_str.clear();
-            fmt.format(x, &mut x_str);
-            x_str.truncate(x_str.len() - suffix_len);
-            let print_extra = f80::xstrtold(&x_str[prefix_len..]).is_some_and(|v| v.eq(last)) && {
-                x0_str.clear();
-                fmt.format(x0, &mut x0_str);
-                x0_str.truncate(x0_str.len() - suffix_len);
-                x0_str != x_str
+            // 丸めの誤差とみなしてその値も出力する (`seq 0 0.000001 0.000003` 等)。
+            // 前置き・後置きはどちらも同じなので、数値の部分だけを比べる。
+            fmt.render(x, &mut x_str);
+            // 0 や空白の長い並びは、縮めても値 (と解釈できるかどうか) が変わらない
+            x_text.clear();
+            x_str.write_capped(&mut x_text, 2);
+            let print_extra = f80::xstrtold(&x_text).is_some_and(|v| v.eq(last)) && {
+                fmt.render(x0, &mut x0_str);
+                !x0_str.same_as(&x_str)
             };
             if !print_extra {
                 break;
             }
             out.buf.extend_from_slice(separator);
-            fmt.format(x, &mut out.buf);
+            fmt.write_rendered(&x_str, out)?;
             break;
         }
         out.buf.extend_from_slice(separator);
@@ -463,14 +465,6 @@ fn print_numbers(
     out.buf.push(b'\n');
     Ok(())
 }
-
-/// `EOVERFLOW` ("Value too large for defined data type")。
-#[cfg(target_os = "linux")]
-const EOVERFLOW: i32 = 75;
-#[cfg(all(unix, not(target_os = "linux")))]
-const EOVERFLOW: i32 = 84;
-#[cfg(not(unix))]
-const EOVERFLOW: i32 = 132;
 
 #[cfg(test)]
 mod tests {
