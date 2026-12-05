@@ -95,6 +95,7 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `basename` | ファイル名からディレクトリ部分と接尾辞を取り除く | [crates/basename](crates/basename/README.md) |
 | `dirname` | ファイル名からディレクトリ部分を取り出す | [crates/dirname](crates/dirname/README.md) |
 | `sleep` | 指定した時間だけ待つ | [crates/sleep](crates/sleep/README.md) |
+| `join` | 2 つのファイルの行を共通のフィールドで結合する | [crates/join](crates/join/README.md) |
 
 ## ビルド・テスト
 
