@@ -320,9 +320,9 @@ impl Signals {
             } else {
                 Mode::IgnoreNoErr
             };
-            for i in 1..=SIGNUM_BOUND {
+            for (i, m) in self.modes.iter_mut().enumerate().skip(1) {
                 if sig2str(i).is_some() {
-                    self.modes[i] = mode;
+                    *m = mode;
                 }
             }
             return Ok(());

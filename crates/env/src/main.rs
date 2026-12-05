@@ -417,8 +417,7 @@ mod platform {
 
     /// シグナルの処理 (GNU の `reset_signal_handlers`) とマスク (`set_signal_proc_mask`) を変更する。
     pub fn apply_signals(signals: &Signals, debug: bool) -> Result<(), Failure> {
-        for signum in 1..=SIGNUM_BOUND {
-            let mode = signals.modes[signum];
+        for (signum, &mode) in signals.modes.iter().enumerate().skip(1) {
             if mode == Mode::Unchanged {
                 continue;
             }

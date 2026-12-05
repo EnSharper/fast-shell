@@ -185,10 +185,19 @@ fn debug_output() {
 #[cfg(unix)]
 #[test]
 fn run_command() {
-    assert_eq!(result(&["printenv", "FSH_A"]), ok("1\n"));
-    assert_eq!(result(&["FSH_A=2", "printenv", "FSH_A"]), ok("2\n"));
-    assert_eq!(result(&["-u", "FSH_A", "printenv", "FSH_A"]).2, 1);
-    assert_eq!(result(&["-S", "printenv FSH_A", "FSH_B"]), ok("1\nx y\n"));
+    // OS によらず同じ結果になるよう、sh の echo で変数を表示する (BSD の printenv は名前を 1 つしか取らない)
+    let show = ["sh", "-c", "echo \"${FSH_A-unset}\""];
+    assert_eq!(result(&show), ok("1\n"));
+    assert_eq!(result(&[&["FSH_A=2"][..], &show].concat()), ok("2\n"));
+    assert_eq!(
+        result(&[&["-u", "FSH_A"][..], &show].concat()),
+        ok("unset\n")
+    );
+    // `'…'` の中の `$` は展開しない。分割した引数の後ろに残りの引数が続く
+    assert_eq!(
+        result(&["-S", "sh -c 'echo \"$FSH_A\"; echo \"$0\"'", "x y"]),
+        ok("1\nx y\n")
+    );
     assert_eq!(result(&["-C", "/", "pwd"]), ok("/\n"));
     assert_eq!(result(&["sh", "-c", "exit 3"]).2, 3);
     let (out, err, code) = result(&["-v", "-C", "/", "sh", "-c", "pwd", "a b"]);
