@@ -1,6 +1,6 @@
 //! fast-shell の各コマンドで共有するユーティリティ群。
 
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, Write};
 
 pub mod bytes;
@@ -47,6 +47,29 @@ pub fn stdin_file() -> io::Result<File> {
         use std::os::windows::io::AsHandle;
         Ok(File::from(io::stdin().as_handle().try_clone_to_owned()?))
     }
+}
+
+/// 開いているファイルのメタデータを取得し、通常ファイルなら `Some` を返す。
+///
+/// 通常ファイル以外 (パイプ・端末・ディレクトリ等) なら `Ok(None)`。
+/// Windows では `Metadata::is_file` がパイプでも真になる (サイズもパイプ内の
+/// データ量になる) ため、`GetFileType` でディスク上のファイルかどうかも確認する。
+pub fn regular_file_metadata(file: &File) -> io::Result<Option<Metadata>> {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_DISK};
+        // SAFETY: `file` が有効なハンドルを所有しており、呼び出し中は閉じられない。
+        let file_type = unsafe { GetFileType(file.as_raw_handle()) };
+        if file_type != FILE_TYPE_DISK {
+            return Ok(None);
+        }
+    }
+    Ok(Some(meta))
 }
 
 /// I/O エラーを GNU coreutils と同じ形式のメッセージ (`strerror` の文字列) にする。

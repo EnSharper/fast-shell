@@ -242,7 +242,7 @@ fn read_files0(list: &OsStr, utf8: bool) -> Result<(Vec<Input>, bool), String> {
     } else {
         File::open(list).map_err(cannot_open)?
     };
-    let is_regular = file.metadata().map(|m| m.is_file()).unwrap_or(false);
+    let is_regular = matches!(fsh_common::regular_file_metadata(&file), Ok(Some(_)));
     let mut data = Vec::new();
     file.read_to_end(&mut data).map_err(|e| {
         format!(
@@ -282,17 +282,16 @@ fn number_width(inputs: &[Input]) -> usize {
     let mut regular_total = 0u64;
     let mut min_width = 1;
     for input in inputs {
-        let meta = match input {
-            Input::StdinUnnamed => fsh_common::stdin_file().and_then(|f| f.metadata()),
-            Input::Named(name) if name == "-" => {
-                fsh_common::stdin_file().and_then(|f| f.metadata())
-            }
-            Input::Named(name) => fs::metadata(name),
+        // Ok(Some(サイズ)): 通常ファイル、Ok(None): それ以外、Err: stat 失敗 (無視する)
+        let regular_len = match input {
+            Input::StdinUnnamed => stdin_regular_len(),
+            Input::Named(name) if name == "-" => stdin_regular_len(),
+            Input::Named(name) => fs::metadata(name).map(|m| m.is_file().then_some(m.len())),
             Input::ZeroLengthName(_) | Input::StdinInList => continue,
         };
-        match meta {
-            Ok(m) if m.is_file() => regular_total = regular_total.saturating_add(m.len()),
-            Ok(_) => min_width = 7,
+        match regular_len {
+            Ok(Some(len)) => regular_total = regular_total.saturating_add(len),
+            Ok(None) => min_width = 7,
             Err(_) => {}
         }
     }
@@ -302,6 +301,12 @@ fn number_width(inputs: &[Input]) -> usize {
         width += 1;
     }
     width.max(min_width)
+}
+
+/// 標準入力が通常ファイルならそのサイズを返す。
+fn stdin_regular_len() -> io::Result<Option<u64>> {
+    let file = fsh_common::stdin_file()?;
+    Ok(fsh_common::regular_file_metadata(&file)?.map(|m| m.len()))
 }
 
 /// 1 行分のカウントを出力する。

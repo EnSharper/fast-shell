@@ -123,10 +123,7 @@ struct Skipped {
 /// ファイルの可能性があるため、末尾付近だけは実際に読む。
 fn skip_by_size(file: &mut File) -> Option<Skipped> {
     const PAGE_SIZE: u64 = 4096;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() {
-        return None;
-    }
+    let meta = fsh_common::regular_file_metadata(file).ok()??;
     let size = meta.len();
     let pos = file.stream_position().ok()?;
     if size % PAGE_SIZE != 0 {
