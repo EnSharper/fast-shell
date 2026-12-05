@@ -153,7 +153,10 @@ fn closed_pipe_exits_quietly() {
     use std::io::Read;
     use std::process::Stdio;
     // パイプの容量を超える出力の途中で読み手が閉じても、シグナルで終了せず終了コード 0
-    let names: Vec<String> = (0..100_000).map(|i| format!("d/{i}")).collect();
+    // macOS の ARG_MAX (1 MiB) に収まるよう、引数は少なく長くする (出力は約 200 KB)
+    let names: Vec<String> = (0..200)
+        .map(|i| format!("{}{i}", "x".repeat(1000)))
+        .collect();
     let mut child = Command::new(BIN)
         .args(["-a"])
         .args(&names)

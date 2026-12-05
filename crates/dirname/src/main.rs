@@ -5,10 +5,15 @@
 
 #![cfg_attr(not(test), no_main)]
 
-// glibc 以外の Linux (musl 等) では、`#![no_main]` のとき std が引数を受け取らず
-// (`.init_array` で受け取るのは glibc のときだけ)、`args_os()` が黙って空になる
-#[cfg(all(target_os = "linux", not(target_env = "gnu")))]
-compile_error!("#![no_main] で引数を受け取れるのは Linux では glibc のときだけ");
+// `#![no_main]` のとき std が引数を受け取れるのは、glibc の Linux (`.init_array`) と
+// Apple (`_NSGetArgv`) と Windows (`GetCommandLineW`) だけ。それ以外の Unix (musl の Linux 等) では
+// `args_os()` が黙って空になるため、ビルドを止める
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
 
