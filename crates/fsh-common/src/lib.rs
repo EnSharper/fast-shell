@@ -1,12 +1,23 @@
 //! fast-shell の各コマンドで共有するユーティリティ群。
 
+use std::fs::File;
 use std::io::{self, Write};
+
+pub mod bytes;
+pub mod locale;
+pub mod osstr;
+pub mod quote;
 
 /// 標準出力用のバッファサイズ (64 KiB)。
 ///
 /// 行単位でフラッシュされる `std::io::Stdout` は遅いため、
 /// 各コマンドはこのサイズの `BufWriter` 経由で出力する。
 pub const OUT_BUF_SIZE: usize = 64 * 1024;
+
+/// 入力の読み込みに使うバッファサイズ (256 KiB)。
+///
+/// システムコール回数を減らしつつ、L2 キャッシュに収まる程度の大きさにしている。
+pub const IN_BUF_SIZE: usize = 256 * 1024;
 
 /// プログラム名とメッセージを `prog: msg` 形式で標準エラーに出力する。
 pub fn report_error(prog: &str, msg: impl std::fmt::Display) {
@@ -20,6 +31,38 @@ pub fn is_broken_pipe(err: &io::Error) -> bool {
     err.kind() == io::ErrorKind::BrokenPipe
 }
 
+/// 標準入力を `File` として取得する (ファイル記述子/ハンドルを複製する)。
+///
+/// `std::io::Stdin` を経由せずに読むことで内部バッファのコピーを避け、
+/// `metadata` (通常ファイルかどうか・サイズ) や `seek` も使えるようにする。
+/// 複製した記述子はファイル位置を元と共有する。
+pub fn stdin_file() -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        Ok(File::from(io::stdin().as_fd().try_clone_to_owned()?))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        Ok(File::from(io::stdin().as_handle().try_clone_to_owned()?))
+    }
+}
+
+/// I/O エラーを GNU coreutils と同じ形式のメッセージ (`strerror` の文字列) にする。
+///
+/// Rust の `io::Error` の `Display` は OS エラーに ` (os error N)` を付けるため、それを取り除く。
+pub fn io_error_message(err: &io::Error) -> String {
+    let msg = err.to_string();
+    if let Some(code) = err.raw_os_error() {
+        let suffix = format!(" (os error {code})");
+        if let Some(stripped) = msg.strip_suffix(&suffix) {
+            return stripped.to_owned();
+        }
+    }
+    msg
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -30,5 +73,21 @@ mod tests {
         assert!(is_broken_pipe(&e));
         let e = io::Error::from(io::ErrorKind::NotFound);
         assert!(!is_broken_pipe(&e));
+    }
+
+    #[test]
+    fn io_error_message_strips_os_error_suffix() {
+        let e = io::Error::from_raw_os_error(2);
+        let msg = io_error_message(&e);
+        assert!(!msg.contains("os error"), "{msg}");
+        assert!(!msg.is_empty());
+        #[cfg(unix)]
+        assert_eq!(msg, "No such file or directory");
+    }
+
+    #[test]
+    fn io_error_message_keeps_custom_message() {
+        let e = io::Error::other("custom failure");
+        assert_eq!(io_error_message(&e), "custom failure");
     }
 }
