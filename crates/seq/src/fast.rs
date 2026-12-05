@@ -25,13 +25,11 @@ fn cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
 /// 数字の列 `num` に `step` を足す。
 #[inline]
 fn add(num: &mut Vec<u8>, step: u64) {
-    // よくある場合: 増分 1 で最後の桁が 9 でない
-    if step == 1 {
-        if let Some(last) = num.last_mut() {
-            if *last < b'9' {
-                *last += 1;
-                return;
-            }
+    // よくある場合: 最後の桁だけが変わる
+    if let Some(last) = num.last_mut() {
+        if step <= u64::from(b'9' - *last) {
+            *last += step as u8;
+            return;
         }
     }
     let mut carry = step;
@@ -83,6 +81,18 @@ pub fn seq_fast(
             }
             continue;
         }
+        if step != 1 {
+            if let Some(count) = b.and_then(|b| remaining(&num, b, step)) {
+                // 残りの個数がわかれば、終わりとの比較を省く
+                for _ in 0..count {
+                    add(&mut num, step);
+                    out.buf.push(sep);
+                    out.buf.extend_from_slice(&num);
+                    out.maybe_flush()?;
+                }
+                break;
+            }
+        }
         add(&mut num, step);
         if past(&num, b) {
             break;
@@ -93,6 +103,17 @@ pub fn seq_fast(
     }
     out.buf.push(b'\n');
     Ok(true)
+}
+
+/// `num` (`b` 以下) の後に `step` ずつ足して `b` を超えない値の個数 (`u128` に収まる場合)。
+fn remaining(num: &[u8], b: &[u8], step: u64) -> Option<u128> {
+    let parse = |s: &[u8]| -> Option<u128> {
+        if s.len() > 38 {
+            return None;
+        }
+        Some(s.iter().fold(0u128, |v, &d| v * 10 + u128::from(d - b'0')))
+    };
+    Some((parse(b)? - parse(num)?) / u128::from(step))
 }
 
 /// `num` が終わり `b` を超えたか。
@@ -184,6 +205,13 @@ mod tests {
         assert_eq!(trim_leading_zeros(b"007"), b"7");
         assert_eq!(trim_leading_zeros(b"000"), b"0");
         assert_eq!(trim_leading_zeros(b"10"), b"10");
+    }
+
+    #[test]
+    fn remaining_count() {
+        assert_eq!(remaining(b"1", b"10", 3), Some(3));
+        assert_eq!(remaining(b"5", b"5", 7), Some(0));
+        assert_eq!(remaining(&[b'1'; 39], &[b'2'; 39], 1), None);
     }
 
     #[test]
