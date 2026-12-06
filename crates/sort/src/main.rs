@@ -148,13 +148,12 @@ fn main() -> ExitCode {
 }
 
 fn write_stdout(data: &[u8]) -> ExitCode {
-    let mut out = io::stdout().lock();
-    match out.write_all(data).and_then(|()| out.flush()) {
+    match fsh_common::write_stdout(data) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if fsh_common::is_broken_pipe(&e) => ExitCode::SUCCESS,
         Err(e) => {
             fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            ExitCode::FAILURE
+            ExitCode::from(SORT_FAILURE)
         }
     }
 }
@@ -325,9 +324,9 @@ fn stdout_without_dup() -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::fd::FromRawFd;
-        // SAFETY: 記述子 1 は起動時から開いている (閉じていれば Rust の起動処理が /dev/null を
-        // 開く)。この File は出力が終わるまで使い、閉じるのは処理の最後で、その後に標準出力へ
-        // 書くことは無い。
+        // SAFETY: 記述子 1 は起動時から開いている (閉じていれば fsh_common::stdfds が起動時に
+        // 逆向きの /dev/null で埋める。開けなければ std が abort する)。この File は出力が
+        // 終わるまで使い、閉じるのは処理の最後で、その後に標準出力へ書くことは無い。
         Ok(unsafe { File::from_raw_fd(1) })
     }
     #[cfg(not(unix))]

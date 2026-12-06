@@ -94,8 +94,8 @@ pub fn parallel(opts: &Options, out: &mut Out, utf8: bool) -> Result<bool, Fatal
         }
     }
     // GNU は標準入力が閉じていて別のファイルが記述子 0 で開かれた場合に
-    // `standard input is closed` とするが、Rust の起動処理は閉じた標準入力を
-    // /dev/null で開き直すため、この状況にはならない
+    // `standard input is closed` とするが、fsh_common::stdfds が起動時に閉じた標準入力を
+    // 逆向きの /dev/null で埋める (開けなければ std が abort する) ため、この状況にはならない
 
     let mut ok = true;
     let mut files_open = nfiles;

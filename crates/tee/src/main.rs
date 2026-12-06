@@ -62,8 +62,7 @@ fn main() -> ExitCode {
         Command::Help => HELP.to_owned(),
         Command::Version => format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")),
     };
-    let mut out = io::stdout().lock();
-    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+    match fsh_common::write_stdout(text.as_bytes()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if is_broken_pipe(&e) => ExitCode::SUCCESS,
         Err(e) => {

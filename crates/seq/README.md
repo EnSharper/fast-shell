@@ -88,8 +88,10 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 - **16 進浮動小数点の非正規化数への丸め**: glibc の `strtold` の内部の丸めの癖 (`fsh_common::xstrtod`
   が `double` について再現しているもの) は再現していない。非正規化数になる値はどのみち
   `ERANGE` で不正な引数になるため、出力に違いが出るのは丸めの結果が 0 か正規化数になる境界の値だけ。
-- **閉じられた標準出力**: `seq 1 >&-` のように標準出力を閉じて起動すると、Rust の起動処理が
-  `/dev/null` を開き直すため、エラーにならない (GNU は `write error: Bad file descriptor`)。
+- **閉じられた標準入出力** (Unix。Windows はルートの README を参照): `>&-`・`<&-` のように
+  標準入出力を閉じて起動すると、起動時に逆向きの `/dev/null` で埋める (`fsh_common::stdfds`) ため、
+  GNU と同じく実際に読み書きしたときに `Bad file descriptor` の
+  エラーになり、終了コードも GNU と同じ。
 - **ヘルプ・バージョン**: 文面は独自 (`seq (fast-shell) <バージョン>`)。メッセージの翻訳には対応しない。
 - **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示する
   (`fsh_common::getopt` の共通の差異)。

@@ -372,3 +372,63 @@ fn write_error_is_reported() {
     assert_eq!(stderr_of(&out), "wc: write error\n");
     assert_eq!(out.status.code(), Some(1));
 }
+
+/// `fds` を閉じて `wc args` を起動する (`wc >&-` などに当たる)。
+#[cfg(unix)]
+fn wc_with_closed(args: &[&str], fds: &'static [i32]) -> Output {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(BIN);
+    cmd.args(args)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: fork 後の子では close (async-signal-safe) だけを呼び、メモリを確保しない。
+    unsafe {
+        cmd.pre_exec(move || {
+            for &fd in fds {
+                libc::close(fd);
+            }
+            Ok(())
+        });
+    }
+    cmd.output().unwrap()
+}
+
+/// 標準出力を閉じて起動すると、GNU と同じく `write error: Bad file descriptor` で失敗する
+/// (Rust の起動処理が開き直す `/dev/null` に書いて成功扱いにならない)。
+#[cfg(unix)]
+#[test]
+fn closed_stdout_is_write_error() {
+    for args in [&["Cargo.toml"][..], &["--help"], &["--version"]] {
+        let out = wc_with_closed(args, &[1]);
+        assert_eq!(
+            stderr_of(&out),
+            "wc: write error: Bad file descriptor\n",
+            "{args:?}"
+        );
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+    }
+    // 何も書かなければ成功する (GNU と同じ)
+    let out = wc_with_closed(&["--files0-from=/dev/null"], &[1]);
+    assert_eq!(stderr_of(&out), "");
+    assert_eq!(out.status.code(), Some(0));
+}
+
+/// 標準入力を閉じて起動すると、読み込みのエラーになる (`/dev/null` の空の入力として数えない)。
+#[cfg(unix)]
+#[test]
+fn closed_stdin_is_read_error() {
+    let out = wc_with_closed(&[], &[0]);
+    assert_eq!(
+        stderr_of(&out),
+        "wc: 'standard input': Bad file descriptor\n"
+    );
+    assert_eq!(stdout_of(&out), "0 0 0\n");
+    assert_eq!(out.status.code(), Some(1));
+    // ファイルだけを読むなら影響しない
+    let out = wc_with_closed(&["-c", "Cargo.toml"], &[0]);
+    assert_eq!(stderr_of(&out), "");
+    assert_eq!(out.status.code(), Some(0));
+}

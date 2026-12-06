@@ -270,6 +270,10 @@ impl TempFactory {
     /// 圧縮プログラムを起動する。記述子が足りなければ `Ok(None)` (GNU の `pipe_fork` の失敗と
     /// 同じく、呼び出し元は圧縮せずに続けるか、開けなかったものとして扱う)。
     fn spawn(&self, cmd: &mut Command) -> Result<Option<Child>, Failure> {
+        // 起動時に閉じていた標準エラー出力は、GNU と同じく閉じたまま子に渡す
+        // (標準入力・標準出力は呼び出し側がパイプかファイルに付け替える)
+        #[cfg(unix)]
+        fsh_common::stdfds::close_in_child(cmd, &[2]);
         match cmd.spawn() {
             Ok(child) => Ok(Some(child)),
             Err(e) if crate::input::too_many_files(&e) => Ok(None),
