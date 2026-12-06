@@ -58,6 +58,23 @@ fn child_probe() {
             r => failures.push(format!("write_stdout: {r:?}")),
         }
     }
+    if closed.contains('1') {
+        // close_in_child を使うと子には閉じた fd 1 が渡り、使わなければ埋めた /dev/null が渡る
+        // (`: 3>&1` は fd 1 が閉じていればリダイレクトの失敗で 0 以外の終了コードになる)
+        for (close, want_ok) in [(true, false), (false, true)] {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", ": 3>&1"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null());
+            if close {
+                fsh_common::stdfds::close_in_child(&mut cmd, &[1]);
+            }
+            match cmd.status() {
+                Ok(st) if st.success() == want_ok => {}
+                r => failures.push(format!("child (close_in_child: {close}): {r:?}")),
+            }
+        }
+    }
     if closed.contains('0') {
         let mut buf = [0u8; 1];
         match fsh_common::stdin_file().and_then(|mut f| f.read(&mut buf)) {

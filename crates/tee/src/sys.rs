@@ -163,8 +163,8 @@ pub unsafe fn stdin_file() -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::fd::FromRawFd;
-        // SAFETY: Rust の起動処理は記述子 0〜2 が開いていることを保証する (閉じていれば
-        // /dev/null を開き直す)。呼び出し側が 1 回だけ呼ぶことを保証するので、
+        // SAFETY: 記述子 0〜2 は起動時から開いている (閉じていれば fsh_common::stdfds が
+        // 起動時に逆向きの /dev/null で埋める。開けなければ std が abort する)。呼び出し側が 1 回だけ呼ぶことを保証するので、
         // 記述子 0 の所有者はこの `File` だけになる。
         Ok(unsafe { File::from_raw_fd(0) })
     }
@@ -186,7 +186,8 @@ pub unsafe fn stdout_file() -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::fd::FromRawFd;
-        // SAFETY: 記述子 1 が開いていることは Rust の起動処理が保証する。呼び出し側が
+        // SAFETY: 記述子 1 は起動時から開いている (閉じていれば fsh_common::stdfds が起動時に
+        // 逆向きの /dev/null で埋める。開けなければ std が abort する)。呼び出し側が
         // 1 回だけ呼ぶことを保証するので、記述子 1 の所有者はこの `File` だけになる。
         Ok(unsafe { File::from_raw_fd(1) })
     }

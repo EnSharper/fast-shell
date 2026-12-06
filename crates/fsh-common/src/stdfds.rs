@@ -54,16 +54,52 @@ pub fn closed_error(fd: i32) -> Option<io::Error> {
 /// 起動時に閉じていた fd 0〜2 を閉じ直す。
 ///
 /// `exec` で別のプログラムに置き換わる直前に呼び、GNU と同じく閉じた fd のまま子に渡す。
-/// 呼んだ後は、閉じ直した fd を読み書きしないこと (後で開いたファイルがその番号を取りうる)。
+///
+/// # Safety
+///
+/// - 起動時に閉じていた fd 0〜2 を所有する値 (`File::from_raw_fd(1)` の `File` など) が
+///   生きていないこと (生きていれば、その値が後で同じ番号を二重に閉じる)。
+/// - 呼んだ後は、閉じ直した fd を読み書きしないこと (後で開いたファイルがその番号を取りうる)。
 #[cfg(unix)]
-pub fn reclose() {
+pub unsafe fn reclose() {
     let mask = CLOSED.load(Ordering::Relaxed);
     for fd in 0..=2 {
         if mask & (1 << fd) != 0 {
-            // SAFETY: 閉じるのは起動時に `fill` が開いた `/dev/null` で、Rust の値が所有して
-            // いるものではない (`stdout_file` などは複製を所有し、元の fd は所有しない)。
+            // SAFETY: 閉じるのは起動時に `fill` が開いた `/dev/null`。それを所有する値が
+            // 生きていないことは呼び出し側が保証する。
             unsafe { libc::close(fd) };
         }
+    }
+}
+
+/// 子プロセスに、起動時に閉じていた fd のうち `fds` (0〜2) を閉じた状態で渡す。
+///
+/// `cmd` の標準入出力の設定で上書きしない (親からそのまま受け継ぐ) fd を `fds` に渡す。
+/// 該当する fd があれば、`exec` の直前 (`pre_exec`。std が標準入出力を付け替えた後) に
+/// 子の中で閉じる。GNU は閉じた fd をそのまま子に渡すため、子の側の挙動 (例: 子の cat が
+/// `standard output: Bad file descriptor` で失敗する) が GNU と同じになる。該当する fd が
+/// 無ければ何もしない (`pre_exec` は `posix_spawn` による高速な起動を妨げるため付けない)。
+#[cfg(unix)]
+pub fn close_in_child(cmd: &mut std::process::Command, fds: &[i32]) {
+    use std::os::unix::process::CommandExt;
+    let mask = fds
+        .iter()
+        .filter(|&&fd| was_closed(fd))
+        .fold(0u8, |m, &fd| m | (1 << fd));
+    if mask == 0 {
+        return;
+    }
+    // SAFETY: fork 後の子では async-signal-safe な close だけを呼び、メモリを確保しない。
+    // 閉じる fd 0〜2 は、子ではこの後 exec するまで誰も使わない。
+    unsafe {
+        cmd.pre_exec(move || {
+            for fd in 0..=2 {
+                if mask & (1 << fd) != 0 {
+                    libc::close(fd);
+                }
+            }
+            Ok(())
+        });
     }
 }
 
@@ -77,7 +113,17 @@ pub fn reclose() {
 /// - `#![no_main]` のコマンド (std の sanitize が走らない) では、GNU と同じく閉じた fd の
 ///   まま動き、読み書きが `EBADF` になる。ここで abort すると、これらのコマンドを
 ///   不必要に動かなくしてしまう。
-#[cfg(unix)]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly",
+    target_os = "illumos",
+    target_os = "solaris",
+    target_vendor = "apple"
+))]
 extern "C" fn fill() {
     let mask = closed_fds();
     if mask == 0 {
@@ -112,7 +158,17 @@ extern "C" fn fill() {
 }
 
 /// 閉じている fd 0〜2 のビット集合を返す。
-#[cfg(unix)]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly",
+    target_os = "illumos",
+    target_os = "solaris",
+    target_vendor = "apple"
+))]
 fn closed_fds() -> u8 {
     // Linux 等では std と同じく poll 1 回で調べる (Apple の poll は閉じた fd に
     // POLLNVAL を立てないので fcntl で調べる)
@@ -149,10 +205,29 @@ fn closed_fds() -> u8 {
 ///
 /// rlib の中の `#[used]` の static は、この crate を使うバイナリには必ずリンクされる
 /// (rustc が `#[used]` の項目を参照するオブジェクトをリンクに加える)。
-#[cfg(unix)]
+///
+/// ELF の OS は `.init_array`、Apple は `__DATA,__mod_init_func` (型 `mod_init_funcs`。`ctor`
+/// crate と同じ書き方) に置く。それ以外の Unix (AIX など) では登録せず、[`was_closed`] は常に偽。
+/// macOS は CI の debug ビルドのテスト (`tests/stdfds.rs`) で確認しているが、release (LTO) の
+/// ビルドでは CI で確かめていない (Linux では release でも確認済み)。
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly",
+    target_os = "illumos",
+    target_os = "solaris"
+))]
 #[used]
-#[cfg_attr(not(target_vendor = "apple"), link_section = ".init_array")]
-#[cfg_attr(target_vendor = "apple", link_section = "__DATA,__mod_init_func")]
+#[link_section = ".init_array"]
+static INIT: extern "C" fn() = fill;
+
+/// [`INIT`] の Apple 版。
+#[cfg(target_vendor = "apple")]
+#[used]
+#[link_section = "__DATA,__mod_init_func,mod_init_funcs"]
 static INIT: extern "C" fn() = fill;
 
 #[cfg(test)]
@@ -166,7 +241,7 @@ mod tests {
         assert!(closed_error(3).is_none());
     }
 
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     #[test]
     fn closed_fds_in_test_process() {
         // テストの実行中は fd 0〜2 が開いている (std の sanitize か `fill` が埋めている)

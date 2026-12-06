@@ -82,10 +82,15 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 閉じている fd を記録し、逆向きの `/dev/null` (fd 0 は書き込み専用、fd 1・2 は読み込み専用) で埋める。
 これで GNU と同じく、実際に読み書きしたときに `Bad file descriptor` のエラーになる。
 
-- 標準入出力の読み書きには `std::io::stdout()`・`stdin()` を使わない (`EBADF` を握りつぶして成功扱いにする)。
-  `fsh_common::stdout_file`・`stdin_file`・`write_stdout` を使う。`clippy.toml` の `disallowed-methods` で禁止している。
+- 標準入出力の読み書きには `std::io::stdout()`・`stdin()`・`print!`・`println!` を使わない (`EBADF` を
+  握りつぶして成功扱いにする)。`fsh_common::stdout_file`・`stdin_file`・`write_stdout` を使う。`clippy.toml` の
+  `disallowed-methods`・`disallowed-macros` で禁止している。
 - 起動時に閉じていたかは `fsh_common::stdfds::was_closed(fd)`・`closed_error(fd)` で参照できる
   (GNU の `fstat` や `close` の失敗を再現する場合に使う)。
+- 子プロセスを起動する場合は、親からそのまま受け継ぐ fd を `fsh_common::stdfds::close_in_child` に渡し、
+  GNU と同じく閉じた状態で子に渡す (exec で置き換わる env は `reclose`)。
+- Windows では何もしない。標準ハンドルが無ければ、書き込み時に `ERROR_INVALID_HANDLE`
+  (`The handle is invalid.`) で失敗する。
 
 ## 実装済みのコマンド
 

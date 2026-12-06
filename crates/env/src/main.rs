@@ -363,7 +363,8 @@ mod platform {
             argv.push(std::ptr::null());
             // 起動時に閉じていた標準入出力は、GNU と同じく閉じたままコマンドに渡す
             // (exec に失敗した後のエラーメッセージも、GNU と同じく閉じた fd に書いて失われる)
-            fsh_common::stdfds::reclose();
+            // SAFETY: env は fd 0〜2 を所有する値を作らず、この直後に exec する。
+            unsafe { fsh_common::stdfds::reclose() };
             // SAFETY: argv は NUL 終端の文字列へのポインタの、ヌルポインタで終わる配列で、
             // 呼び出しの間は `args` が保持する。
             unsafe { libc::execvp(argv[0], argv.as_ptr()) };

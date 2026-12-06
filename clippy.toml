@@ -1,9 +1,14 @@
 # `std::io::stdout()`・`stdin()` は書き込み・読み込みの EBADF (Windows は ERROR_INVALID_HANDLE) を
 # 握りつぶし、成功 (読み込みは 0 バイト) として扱う。`cmd >&-` が黙って成功してしまうため、
 # 標準入出力の読み書きには fsh-common の関数を使う (詳細は crates/fsh-common/src/stdfds.rs)。
+# `print!`・`println!` も内部で `std::io::stdout()` を使うため禁止する。
 # 標準エラー出力 (`std::io::stderr()`・`eprintln!`) は対象外 (GNU もエラーメッセージの
 # 書き込みの失敗では処理を止めない)。
 disallowed-methods = [
     { path = "std::io::stdout", reason = "EBADF を握りつぶすため。fsh_common::stdout_file・write_stdout を使う" },
     { path = "std::io::stdin", reason = "EBADF を握りつぶすため。fsh_common::stdin_file・open_input を使う" },
+]
+disallowed-macros = [
+    { path = "std::print", reason = "内部で io::stdout() を使い EBADF を握りつぶすため。fsh_common::write_stdout などを使う" },
+    { path = "std::println", reason = "内部で io::stdout() を使い EBADF を握りつぶすため。fsh_common::write_stdout などを使う" },
 ]

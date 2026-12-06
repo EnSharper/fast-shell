@@ -97,9 +97,10 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
   `using pclmul hardware support` / `pclmul support not detected` を表示する (GNU は PCLMUL と AVX の有無)。
   aarch64 では PMULL を使っても何も表示しない (GNU 9.4 の aarch64 版は PMULL を使わず、何も表示しない)。
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
-- **閉じられた標準入出力**: `>&-`・`<&-` のように標準入出力を閉じて起動すると、起動時に
-  逆向きの `/dev/null` で埋める (`fsh_common::stdfds`) ため、GNU と同じく実際に読み書きしたときに
-  `Bad file descriptor` のエラーになり、終了コードも GNU と同じ。ただし標準入力を閉じた場合、GNU が終了時に標準入力を
+- **閉じられた標準入出力** (Unix。Windows はルートの README を参照): `>&-`・`<&-` のように
+  標準入出力を閉じて起動すると、起動時に逆向きの `/dev/null` で埋める (`fsh_common::stdfds`) ため、
+  GNU と同じく実際に読み書きしたときに `Bad file descriptor` の
+  エラーになり、終了コードも GNU と同じ。ただし標準入力を閉じた場合、GNU が終了時に標準入力を
   閉じたときの 2 行目のエラー (`cksum: standard input: Bad file descriptor`。md5sum などは各コマンド名) は
   表示しない。
 - **非常に長い一覧** (`--check`): GNU は行番号が `uintmax_t` であふれると `too many checksum lines` で
