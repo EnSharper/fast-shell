@@ -291,15 +291,20 @@ impl Settings<'_> {
     fn sort_recs(&self, data: &[u8], recs: &mut Vec<Rec>) {
         // 安定な並べ替え (-s・-u) は、等しい行を入力の順 (塊の中の位置) で比べる全順序にして
         // 不安定な並べ替えで行う。作業領域を確保しない (スレッドの中でメモリを確保しない)
-        let stable = self.cmp.stable || self.cmp.unique;
-        let f = move |a: &Rec, b: &Rec| {
-            let o = self.rec_cmp(data, a, b);
-            if stable {
-                o.then(a.start.cmp(&b.start))
-            } else {
-                o
-            }
-        };
+        if self.cmp.stable || self.cmp.unique {
+            self.sort_recs_by(recs, |a: &Rec, b: &Rec| {
+                self.rec_cmp(data, a, b).then(a.start.cmp(&b.start))
+            });
+        } else {
+            self.sort_recs_by(recs, |a: &Rec, b: &Rec| self.rec_cmp(data, a, b));
+        }
+    }
+
+    /// 比較関数 `f` (全順序) で並べ替える。
+    fn sort_recs_by<F>(&self, recs: &mut Vec<Rec>, f: F)
+    where
+        F: Fn(&Rec, &Rec) -> Ordering + Sync + Send + Copy,
+    {
         let n = recs.len();
         let threads = self.threads_for(n);
         // マージの複写先。確保できなければ 1 つのスレッドで並べ替える
@@ -739,18 +744,25 @@ impl ChunkReader<'_> {
                 }
                 self.current = Some(inp);
             }
-            let used = Self::usage(data.capacity(), &recs);
-            if !self.grow(&mut data, block, used) {
-                if self.shrink(&recs) {
-                    continue;
+            // 空きがあればまずそこに読む (ファイルの大きさの分を確保してあれば広げずに済む)
+            let spare = data.capacity() - data.len();
+            let limit = if spare > 0 {
+                spare.min(block)
+            } else {
+                let used = Self::usage(data.capacity(), &recs);
+                if !self.grow(&mut data, block, used) {
+                    if self.shrink(&recs) {
+                        continue;
+                    }
+                    return self.out_of_memory(data, recs, line_start);
                 }
-                return self.out_of_memory(data, recs, line_start);
-            }
+                block
+            };
             let inp = self.current.as_mut().expect("開いている");
             // 空きがあるので read_to_end は広げない (読み終えると Take が 0 を返す)
-            let res = Read::by_ref(inp).take(block as u64).read_to_end(&mut data);
+            let res = Read::by_ref(inp).take(limit as u64).read_to_end(&mut data);
             match res {
-                Ok(n) if n < block => {
+                Ok(n) if n < limit => {
                     // ファイルの終わり。最後の行に区切りが無ければ補う
                     if data.len() > line_start && data.last() != Some(&eol) {
                         if data.try_reserve(1).is_err() {
@@ -1068,22 +1080,21 @@ impl Settings<'_> {
         };
         let threads = self.threads_for(recs.len());
         let mut bufs: Vec<Vec<u8>> = vec![Vec::new(); threads];
+        let avg_line = data.len() / recs.len().max(1);
         let mut lo = 0;
         while lo < recs.len() {
             let hi = (lo + threads * GATHER_LINES).min(recs.len());
             if threads <= 1 {
                 gather(lo, hi, &mut bufs[0]);
             } else {
-                // バッファはこのスレッドで確保しておく (glibc はメモリを確保したスレッドごとに
-                // 大きなアドレス空間を予約するので、アドレス空間の上限があると足りなくなる)
+                // バッファは (平均の行の長さから見積もって) このスレッドで確保しておく。
+                // 足りなければ各スレッドで広げる
                 let per = (hi - lo).div_ceil(threads);
+                let want = per.saturating_mul(avg_line.saturating_add(1));
                 let mut reserved = true;
-                for (t, buf) in bufs.iter_mut().enumerate() {
-                    let a = (lo + t * per).min(hi);
-                    let b = (a + per).min(hi);
-                    let need: usize = recs[a..b].iter().map(|r| r.len + 1).sum();
+                for buf in bufs.iter_mut() {
                     buf.clear();
-                    if buf.try_reserve_exact(need).is_err() {
+                    if buf.try_reserve_exact(want).is_err() {
                         reserved = false;
                         break;
                     }
