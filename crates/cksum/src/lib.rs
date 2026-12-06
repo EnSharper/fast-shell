@@ -7,7 +7,6 @@ mod algo;
 mod args;
 mod check;
 mod crc;
-mod md5;
 mod mode;
 mod output;
 
