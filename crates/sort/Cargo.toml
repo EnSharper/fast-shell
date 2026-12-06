@@ -15,7 +15,7 @@ workspace = true
 [dependencies]
 fsh-common = { path = "../fsh-common" }
 # -R (--random-sort) は GNU と同じく MD5 で鍵をハッシュする (cksum と同じ版)
-md-5 = "0.10"
+md-5 = "0.11"
 memchr = "2.7"
 unicode-width = "0.2"
 
