@@ -305,7 +305,8 @@ mod unix {
     ///
     /// # Errors
     ///
-    /// `sigaction` が失敗した場合 (`sig` が不正な番号など)。
+    /// `sigaction` が失敗した場合 (`sig` が不正な番号など。macOS では SIGKILL・SIGSTOP の取得も
+    /// EINVAL で失敗する)。
     pub fn is_ignored(sig: c_int) -> io::Result<bool> {
         Ok(get_action(sig)?.sa_sigaction == libc::SIG_IGN)
     }
@@ -315,7 +316,8 @@ mod unix {
     ///
     /// # Errors
     ///
-    /// 取得か設定に失敗した場合 ([`DispositionError`])。
+    /// 取得か設定に失敗した場合 ([`DispositionError`])。SIGKILL・SIGSTOP は、Linux では設定が
+    /// ([`DispositionError::Set`])、macOS では取得が ([`DispositionError::Get`]) 失敗する。
     pub fn set_disposition(sig: c_int, disposition: Disposition) -> Result<(), DispositionError> {
         let mut act = get_action(sig).map_err(DispositionError::Get)?;
         act.sa_sigaction = match disposition {
@@ -645,12 +647,25 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn dispositions() {
-        // SIGKILL は変更できない (取得はできる)
-        assert!(!is_ignored(libc::SIGKILL).unwrap());
-        assert!(matches!(
-            set_disposition(libc::SIGKILL, Disposition::Ignore),
-            Err(DispositionError::Set(_))
-        ));
+        // SIGKILL・SIGSTOP は変更できない。Linux は取得はできて設定が失敗し、macOS は取得
+        // (`sigaction (sig, NULL, &old)`) も EINVAL で失敗する
+        for sig in [libc::SIGKILL, libc::SIGSTOP] {
+            let got = is_ignored(sig);
+            assert_eq!(got.is_err(), cfg!(target_vendor = "apple"), "{sig}");
+            match got {
+                Ok(ignored) => {
+                    assert!(!ignored);
+                    assert!(matches!(
+                        set_disposition(sig, Disposition::Ignore),
+                        Err(DispositionError::Set(_))
+                    ));
+                }
+                Err(_) => assert!(matches!(
+                    set_disposition(sig, Disposition::Ignore),
+                    Err(DispositionError::Get(_))
+                )),
+            }
+        }
         assert!(matches!(
             set_disposition(-1, Disposition::Default),
             Err(DispositionError::Get(_))
