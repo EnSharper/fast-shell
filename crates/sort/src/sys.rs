@@ -57,7 +57,7 @@ fn windows_memory() -> Option<(f64, f64)> {
     st.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
     // SAFETY: st は書き込み可能で、dwLength に正しい大きさを設定している。
     let ok = unsafe { GlobalMemoryStatusEx(&mut st) };
-    (ok != 0).then(|| (st.ullTotalPhys as f64, st.ullAvailPhys as f64))
+    (ok != 0).then_some((st.ullTotalPhys as f64, st.ullAvailPhys as f64))
 }
 
 /// 資源の上限 (`getrlimit`)。取得できなければ `None`。

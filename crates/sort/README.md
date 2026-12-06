@@ -92,7 +92,11 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 | `sort -S 20M -T . big.txt` (外部マージ) | 4.88 s | 2.18 s | 2.2 倍 |
 | `sort --parallel=1 big.txt` | 7.36 s | 1.82 s | 4.0 倍 |
 | `sort --parallel=1 -n num.txt` | 4.60 s | 865 ms | 5.3 倍 |
-RANDOM_ROWS
+| `sort -R --random-source=num.txt text.txt` | 6.50 s | 454 ms | 14.3 倍 |
+| `sort -V text.txt` | 2.62 s | 2.40 s | 1.1 倍 |
+| `sort small.txt` (1 KiB) | 2.5 ms | 2.3 ms | 1.1 倍 |
+
+`-V` は比較用の値を作らず、毎回 `filevercmp` で比べるため差が小さい。
 
 ## GNU との差異
 
