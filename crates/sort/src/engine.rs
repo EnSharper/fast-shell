@@ -801,9 +801,9 @@ impl Settings<'_> {
         }
         let gather = |lo: usize, hi: usize, buf: &mut Vec<u8>| {
             buf.clear();
-            for i in lo..hi {
+            for (i, r) in (lo..hi).zip(&recs[lo..hi]) {
                 if !self.cmp.unique || keep(i) {
-                    buf.extend_from_slice(self.line(data, &recs[i]));
+                    buf.extend_from_slice(self.line(data, r));
                     buf.push(self.eol);
                 }
             }
