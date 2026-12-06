@@ -2,7 +2,6 @@
 
 mod args;
 mod nl;
-mod regex;
 
 use std::ffi::OsStr;
 use std::fs::File;

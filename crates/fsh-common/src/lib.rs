@@ -16,6 +16,7 @@ pub mod osstr;
 pub mod out;
 pub mod posixver;
 pub mod quote;
+pub mod regex;
 pub mod scan;
 pub mod stdfds;
 pub mod sum;

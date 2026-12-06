@@ -189,6 +189,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "libc",
  "md-5",
+ "memchr",
  "windows-sys",
 ]
 
