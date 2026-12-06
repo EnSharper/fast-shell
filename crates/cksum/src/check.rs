@@ -15,13 +15,14 @@ use fsh_common::xstrtol::{xstrtoumax_base, Status};
 
 use crate::algo::{Algo, Output, ALGORITHM_TAGS, BLAKE2B_MAX_BITS};
 use crate::args::Options;
+use crate::mode::Mode;
 use crate::output::{problematic_chars, push_base64, push_filename};
-use crate::{DigestError, Digester, PROG};
+use crate::{DigestError, Digester};
 
 /// 未指定のアルゴリズムで、タグを探す長さの上限 (最長のタグ `BLAKE2b` / `SHA224` 等の長さ)。
 const MAX_TAG_LEN: usize = 7;
 
-/// 有効な行の最小の長さ (GNU の `MIN_DIGEST_LINE_LENGTH`、`-l 8` の場合)。
+/// `cksum`・`b2sum` で有効な行の最小の長さ (GNU の `MIN_DIGEST_LINE_LENGTH`、`-l 8` の場合)。
 const MIN_DIGEST_LINE_LENGTH: usize = 3;
 
 fn is_white(c: u8) -> bool {
@@ -56,6 +57,12 @@ pub struct Checker<'a> {
     digest_hex_bytes: u64,
     /// BSD 逆順形式 (`DIGEST NAME`) の判定 (-1: 未定、0: 標準形式、1: 逆順形式)。
     bsd_reversed: i8,
+    /// 有効な行の最小の長さ (GNU の `min_digest_line_length`)。
+    min_line_len: usize,
+    /// Base64 のダイジェストを受け付けるか (`cksum` だけ)。
+    base64: bool,
+    /// BSD 形式の行でアルゴリズム名の後ろの `-BITS` を解釈するか (`cksum`・`b2sum`)。
+    tag_length: bool,
 }
 
 impl<'a> Checker<'a> {
@@ -67,6 +74,14 @@ impl<'a> Checker<'a> {
             digest_bits: opts.digest_bits,
             digest_hex_bytes: opts.digest_bits / 4,
             bsd_reversed: -1,
+            min_line_len: if opts.mode.has_length() {
+                MIN_DIGEST_LINE_LENGTH
+            } else {
+                // 16 進数のダイジェスト + 空白 + 1 文字以上のファイル名
+                (opts.digest_bits / 4) as usize + 2
+            },
+            base64: opts.mode == Mode::Cksum,
+            tag_length: opts.mode.has_length(),
         }
     }
 
@@ -87,7 +102,7 @@ impl<'a> Checker<'a> {
             Ok(f) => f,
             Err(e) => {
                 fsh_common::report_error(
-                    PROG,
+                    self.opts.mode.prog(),
                     format!("{shown}: {}", fsh_common::io_error_message(&e)),
                 );
                 return false;
@@ -139,7 +154,7 @@ impl<'a> Checker<'a> {
                 n_misformatted += 1;
                 if self.opts.warn {
                     fsh_common::report_error(
-                        PROG,
+                        self.opts.mode.prog(),
                         format!(
                             "{shown}: {line_number}: improperly formatted {} checksum line",
                             self.algo.tag()
@@ -202,13 +217,13 @@ impl<'a> Checker<'a> {
         }
 
         if read_error {
-            fsh_common::report_error(PROG, format!("{shown}: read error"));
+            fsh_common::report_error(self.opts.mode.prog(), format!("{shown}: read error"));
             return false;
         }
 
         if !properly_formatted {
             fsh_common::report_error(
-                PROG,
+                self.opts.mode.prog(),
                 format!("{shown}: no properly formatted checksum lines found"),
             );
         } else if !self.opts.status_only {
@@ -221,7 +236,7 @@ impl<'a> Checker<'a> {
             };
             if n_misformatted != 0 {
                 fsh_common::report_error(
-                    PROG,
+                    self.opts.mode.prog(),
                     plural(
                         n_misformatted,
                         "WARNING: # line is improperly formatted",
@@ -231,7 +246,7 @@ impl<'a> Checker<'a> {
             }
             if n_open_or_read_failures != 0 {
                 fsh_common::report_error(
-                    PROG,
+                    self.opts.mode.prog(),
                     plural(
                         n_open_or_read_failures,
                         "WARNING: # listed file could not be read",
@@ -241,7 +256,7 @@ impl<'a> Checker<'a> {
             }
             if n_mismatched != 0 {
                 fsh_common::report_error(
-                    PROG,
+                    self.opts.mode.prog(),
                     plural(
                         n_mismatched,
                         "WARNING: # computed checksum did NOT match",
@@ -250,7 +265,10 @@ impl<'a> Checker<'a> {
                 );
             }
             if self.opts.ignore_missing && !matched {
-                fsh_common::report_error(PROG, format!("{shown}: no file was verified"));
+                fsh_common::report_error(
+                    self.opts.mode.prog(),
+                    format!("{shown}: no file was verified"),
+                );
             }
         }
 
@@ -267,7 +285,7 @@ impl<'a> Checker<'a> {
         let n_bytes = (self.digest_bits / 8) as usize;
         let digest = &digest[..n_bytes.min(digest.len())];
         let d_len = expected.len() as u64;
-        if d_len < self.digest_hex_bytes {
+        if self.base64 && d_len < self.digest_hex_bytes {
             let mut b64 = Vec::new();
             push_base64(&mut b64, digest);
             expected == b64.as_slice()
@@ -308,30 +326,9 @@ impl<'a> Checker<'a> {
         let tag = self.algo.tag().as_bytes();
         if s[i..].starts_with(tag) {
             i += tag.len();
-            let length_specified = at(s, i) == b'-';
-            let openssl_format = at(s, i) == b'(';
-            if i < s.len() {
-                s[i] = 0;
+            if self.tag_length {
+                i = self.parse_tag_length(s, i)?;
             }
-            i += 1;
-            if openssl_format {
-                i -= 1;
-                s[i] = b'(';
-            }
-            self.digest_bits = self.algo.bits();
-            if length_specified {
-                let r = xstrtoumax_base(s.get(i..).unwrap_or_default(), 0, None);
-                if !(r.status == Status::Ok
-                    && 0 < r.value
-                    && r.value <= self.digest_bits
-                    && r.value % 8 == 0)
-                {
-                    return None;
-                }
-                i += r.end;
-                self.digest_bits = r.value;
-            }
-            self.digest_hex_bytes = self.digest_bits / 4;
             if at(s, i) == b' ' {
                 i += 1;
             }
@@ -342,7 +339,7 @@ impl<'a> Checker<'a> {
             return None;
         }
 
-        if s_len - i < MIN_DIGEST_LINE_LENGTH + usize::from(at(s, i) == b'\\') {
+        if s_len - i < self.min_line_len + usize::from(at(s, i) == b'\\') {
             return None;
         }
         let digest_start = i;
@@ -386,6 +383,40 @@ impl<'a> Checker<'a> {
             c_str(&s[i..]).to_vec()
         };
         Some(Parsed { digest, file_name })
+    }
+
+    /// BSD 形式の行のアルゴリズム名の直後 (`s[i]`) を解釈し、続きの位置を返す
+    /// (GNU の `split_3` の `HASH_ALGO_BLAKE2 || HASH_ALGO_CKSUM` の部分)。
+    ///
+    /// アルゴリズム名の直後の 1 文字を NUL にし (`(` なら戻す)、`-BITS` があれば
+    /// ダイジェスト長として読む。
+    fn parse_tag_length(&mut self, s: &mut [u8], mut i: usize) -> Option<usize> {
+        let at = |s: &[u8], i: usize| s.get(i).copied().unwrap_or(0);
+        let length_specified = at(s, i) == b'-';
+        let openssl_format = at(s, i) == b'(';
+        if i < s.len() {
+            s[i] = 0;
+        }
+        i += 1;
+        if openssl_format {
+            i -= 1;
+            s[i] = b'(';
+        }
+        self.digest_bits = self.algo.bits();
+        if length_specified {
+            let r = xstrtoumax_base(s.get(i..).unwrap_or_default(), 0, None);
+            if !(r.status == Status::Ok
+                && 0 < r.value
+                && r.value <= self.digest_bits
+                && r.value % 8 == 0)
+            {
+                return None;
+            }
+            i += r.end;
+            self.digest_bits = r.value;
+        }
+        self.digest_hex_bytes = self.digest_bits / 4;
+        Some(i)
     }
 
     /// GNU の `bsd_split_3`。`s[base..base + len]` は `(` の後ろから行末まで。
@@ -433,7 +464,7 @@ impl<'a> Checker<'a> {
     fn valid_digits(&self, s: &[u8], len: usize) -> bool {
         let at = |i: usize| s.get(i).copied().unwrap_or(0);
         let len64 = len as u64;
-        if len64 == base64_length(self.digest_bits / 8) {
+        if self.base64 && len64 == base64_length(self.digest_bits / 8) {
             let n_chars = len.saturating_sub((self.digest_bits % 3) as usize);
             if !(0..n_chars).all(|k| is_base64(at(k))) {
                 return false;

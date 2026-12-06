@@ -106,6 +106,13 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `comm` | ソート済みの 2 つのファイルを行ごとに比較する | [crates/comm](crates/comm/README.md) |
 | `fmt` | 段落を整形する (指定の幅に収まるよう語を詰めて改行し直す) | [crates/fmt](crates/fmt/README.md) |
 | `cksum` | チェックサム・ダイジェスト (CRC・MD5・SHA 系・BLAKE2b・SM3 等) を計算・検証する | [crates/cksum](crates/cksum/README.md) |
+| `md5sum` | MD5 のダイジェストを計算・検証する | [crates/md5sum](crates/md5sum/README.md) |
+| `sha1sum` | SHA-1 のダイジェストを計算・検証する | [crates/sha1sum](crates/sha1sum/README.md) |
+| `sha224sum` | SHA-224 のダイジェストを計算・検証する | [crates/sha224sum](crates/sha224sum/README.md) |
+| `sha256sum` | SHA-256 のダイジェストを計算・検証する | [crates/sha256sum](crates/sha256sum/README.md) |
+| `sha384sum` | SHA-384 のダイジェストを計算・検証する | [crates/sha384sum](crates/sha384sum/README.md) |
+| `sha512sum` | SHA-512 のダイジェストを計算・検証する | [crates/sha512sum](crates/sha512sum/README.md) |
+| `b2sum` | BLAKE2b のダイジェストを計算・検証する | [crates/b2sum](crates/b2sum/README.md) |
 | `sum` | 16 ビットチェックサム (BSD・System V) とブロック数を出力する | [crates/sum](crates/sum/README.md) |
 | `od` | ファイルを 8 進数・16 進数・文字などの形式でダンプする | [crates/od](crates/od/README.md) |
 | `nl` | 行番号を付けて出力する | [crates/nl](crates/nl/README.md) |

@@ -1,0 +1,48 @@
+# sha1sum
+
+SHA-1 (160 ビット) のダイジェストを計算・検証する。GNU coreutils 9.4 の `sha1sum`
+(`digest.c` を単独のアルゴリズムでビルドしたもの) と互換。
+
+処理はすべて [cksum](../cksum/README.md) のライブラリ (`cksum::main`) と共有し、このクレートは
+`cksum::Mode::Sha1sum` を渡して呼ぶだけになっている。
+
+## 対応オプション
+
+| オプション | 内容 |
+|---|---|
+| `-b`, `--binary` / `-t`, `--text` | 2 列目を `*` / 空白にする (読み込み方は変わらない。GNU と同じ) |
+| `--tag` | BSD 形式 (`SHA1 (FILE) = DIGEST`) で出力する |
+| `-z`, `--zero` | 行を NUL で区切り、ファイル名をエスケープしない |
+| `-c`, `--check` | チェックサムの一覧を読んで検証する |
+| `--ignore-missing`, `--quiet`, `--status`, `--strict`, `-w`, `--warn` | 検証時の動作 |
+| `--help`, `--version` | ヘルプ・バージョンの表示 |
+
+`cksum` との違い (GNU と同じ):
+
+- 既定の出力は `DIGEST  FILE` 形式 (`--untagged` 相当)。`-a`・`--untagged`・`--base64`・`--raw`・`--debug` は無い。`-l` も無い。
+- `--tag` と `-t` は同時に使えない (`--tag does not support --text mode`)。`-c` と `--tag` も使えない
+  (`the --tag option is meaningless when verifying checksums`)。
+- `--check` はアルゴリズム名の無い行 (`DIGEST  FILE`、BSD 逆順形式の `DIGEST FILE`) と BSD 形式の行を
+  受け付ける。Base64 のダイジェストは受け付けない。
+
+## 実装
+
+RustCrypto の `sha1` を使う (SHA-NI を実行時に判定して使う)。入力の読み込み・出力・`--check` の解析は cksum と同じ (cksum の README の「実装」を参照)。
+実行ファイルの大きさは cksum とほぼ同じ (全アルゴリズムを含む。約 450 KB)。
+
+### 計測結果
+
+hyperfine による GNU coreutils 9.4 (`/usr/bin/sha1sum`) との比較 (Linux x86-64、4 コアの VM で他の作業と並行、
+ページキャッシュに載った状態)。`big` は 1 GiB の乱数、`small` は 1 KiB、`many/*` は 2000 バイトの
+ファイル 1000 個、`list` は `big` (と `many/*`) の一覧。
+
+| コマンド | GNU | fast-shell | 比 |
+|---|---|---|---|
+| `sha1sum big` | 850 ms | 855 ms | 0.99 倍 |
+
+比が 1 より大きいほど fast-shell が速い。計測は他の作業と並行した VM 上のため、数 % の差は誤差の範囲。
+
+## GNU との差異
+
+cksum の README の「GNU との差異」と同じ (ロケールの判定、SIGPIPE、閉じられた標準入出力、
+非常に長い一覧、不正なオプションの表示、ヘルプ・バージョンの文面、Windows での扱い)。
