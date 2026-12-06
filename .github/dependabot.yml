@@ -4,6 +4,16 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      # RustCrypto のハッシュ (cksum)。どれも digest に依存するので 1 つの PR にまとめる
+      rustcrypto:
+        patterns:
+          - digest
+          - md-5
+          - sha1
+          - sha2
+          - blake2
+          - sm3
   - package-ecosystem: github-actions
     directory: /
     schedule:
