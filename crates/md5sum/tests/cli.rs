@@ -215,6 +215,24 @@ fn check() {
         run(&dir, &["-c"], format!("{HELLO} h\n").as_bytes()),
         ok("h: OK\n".into())
     );
+    // cksum と違い、長さ付きのタグ・Base64・短すぎる行は受け付けない
+    let b64 = "sZRqySSS0jR8YjW00mERhA==";
+    for line in [
+        format!("MD5-128 (h) = {HELLO}\n"),
+        format!("MD5 (h) = {b64}\n"),
+        format!("{b64}  h\n"),
+        format!("{} h\n", &HELLO[..31]),
+    ] {
+        assert_eq!(
+            run(&dir, &["-c"], line.as_bytes()),
+            (
+                String::new(),
+                "md5sum: 'standard input': no properly formatted checksum lines found\n".into(),
+                1
+            ),
+            "{line:?}"
+        );
+    }
 }
 
 #[test]

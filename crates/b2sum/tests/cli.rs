@@ -215,6 +215,33 @@ fn check() {
         run(&dir, &["-c"], format!("{HELLO} h\n").as_bytes()),
         ok("h: OK\n".into())
     );
+    // Base64・短すぎる行は受け付けない
+    let b64 =
+        "9gzkguXMEinznXExMXGo2fTKOofQZr9LIF7/tSgZKnXxTzJx4sGpDh3lPydbTUeT7vL14x6pDSzinS5IHDZDXw==";
+    for line in [
+        format!("BLAKE2b (h) = {b64}\n"),
+        format!("{b64}  h\n"),
+        "ab\n".to_owned(),
+    ] {
+        assert_eq!(
+            run(&dir, &["-c"], line.as_bytes()),
+            (
+                String::new(),
+                "b2sum: 'standard input': no properly formatted checksum lines found\n".into(),
+                1
+            ),
+            "{line:?}"
+        );
+    }
+    // 長さ付きのタグは受け付ける
+    assert_eq!(
+        run(
+            &dir,
+            &["-c"],
+            b"BLAKE2b-8 (h) = 27\nBLAKE2b-16 (h) = 9265\n"
+        ),
+        ok("h: OK\nh: OK\n".into())
+    );
 }
 
 #[test]
