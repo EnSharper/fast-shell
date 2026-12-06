@@ -25,7 +25,7 @@ GNU coreutils 9.4 の `numfmt` と互換。
 | `--help`, `--version` | ヘルプ・バージョンの表示 |
 
 - **数値の計算**: GNU は値を `long double` (x86-64 では 80 ビット拡張倍精度) で計算する。本実装は
-  seq と同じソフトウェアの 80 ビット演算 (仮数 64 ビット・最近接偶数丸め) に除算を加え、GNU と
+  seq・printf・sort と共通のソフトウェアの 80 ビット演算 (`fsh_common::f80`。仮数 64 ビット・最近接偶数丸め) で、GNU と
   同じ順序で計算する (`simple_strtod_int` の桁ごとの `val * 10 + digit`、`powerld` の繰り返しの
   掛け算、`expld` の繰り返しの割り算、`simple_round` の `INTMAX_MAX` を使った分解と整数への変換、
   x87 の範囲外の整数変換が `INT64_MIN` になる点を含む)。出力は glibc の `%.*Lf` / `%Lg` と同じく、

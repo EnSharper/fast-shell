@@ -4,11 +4,11 @@
 //! (GNU は繰り返すたびに書式を読み直すが、結果は同じ)。解析中に見つけたエラー (不正な変換指定・
 //! エスケープ) は、その位置に達したときに報告するため [`Item`] として残し、そこで解析を終える。
 
+use fsh_common::f80::printf::{Flags as FloatFlags, Formatter, Piece, Rendered, Spec};
+use fsh_common::f80::F80;
 use fsh_common::quote::locale_quote_bytes;
 
 use crate::args::Args;
-use crate::f80::F80;
-use crate::float::{Flags as FloatFlags, Formatter, Rendered, Spec};
 use crate::number::{self, Warning};
 use crate::output::Output;
 
@@ -661,7 +661,16 @@ impl<'o> Printer<'o> {
                 if r.len() >= MAX_CONVERSION_LEN {
                     self.out.overflow = true;
                 } else {
-                    r.write_to(self.out);
+                    if let Some(bytes) = r.as_contiguous() {
+                        self.out.buf.extend_from_slice(bytes);
+                    } else {
+                        for p in r.pieces() {
+                            match p {
+                                Piece::Bytes(s) => self.out.buf.extend_from_slice(s),
+                                Piece::Run(b, n) => self.out.repeat(b, n),
+                            }
+                        }
+                    }
                     self.out.maybe_flush();
                 }
             }

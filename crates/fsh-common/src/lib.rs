@@ -5,8 +5,10 @@ use std::fs::{File, Metadata};
 use std::io::{self, Write};
 
 pub mod argmatch;
+pub mod bignum;
 pub mod bytes;
 pub mod ctype;
+pub mod f80;
 pub mod fastcopy;
 pub mod filter;
 pub mod getopt;

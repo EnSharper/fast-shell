@@ -77,8 +77,8 @@ gnulib の `quotearg_buffer_restyled` の `shell_escape_quoting_style` を移植
 ### 浮動小数点数 (80 ビット long double の再現)
 
 GNU printf は値を `long double` で読み、`%Lf` 等で表示する。x86-64 Linux の `long double` は 80 ビットの
-拡張倍精度で、Rust には該当する型が無いため、seq と同じソフトウェアの実装 (`src/f80.rs`・`src/float.rs`・
-`src/bignum.rs`。seq から取り込んだもの) で `strtold` と書式化を行う。値を正確に 10 進展開して最近接偶数で
+拡張倍精度で、Rust には該当する型が無いため、seq・numfmt・sort と共通のソフトウェアの実装
+(`fsh_common::f80`・`fsh_common::f80::printf`・`fsh_common::bignum`) で `strtold` と書式化を行う。値を正確に 10 進展開して最近接偶数で
 丸めるので、x86-64 Linux の GNU と同じ出力になる (`%a` も `0x8p-3` の形)。巨大な精度・幅
 (`%.100000000f`) は 0 や空白の並びをメモリに置かずに少しずつ書き出す。
 

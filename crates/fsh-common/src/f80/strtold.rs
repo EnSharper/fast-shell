@@ -1,181 +1,11 @@
-//! x86 の 80 ビット拡張倍精度 (`long double`) をソフトウェアで再現する。
+//! glibc の `strtold` (C ロケール、x86 の 80 ビット) 相当の解析。
 //!
-//! GNU seq は値を `long double` で計算する (`first + i * step`)。Rust には該当する型が無く、
-//! また x86-64 以外では `long double` の精度が異なる (aarch64 Linux は 128 ビット、Windows と
-//! macOS は 64 ビット) ため、全プラットフォームで x86-64 Linux の GNU seq と同じ結果に
-//! なるよう、仮数 64 ビット・指数 15 ビットの演算を最近接偶数丸めで行う。
-//!
-//! - 値は `mant × 2^exp` (正規化数は `mant` の最上位ビットが立っている)。
-//!   非正規化数は `exp == MIN_EXP` で `mant < 2^63`。
-//! - 無効な演算 (`inf - inf` 等) の結果は x87 と同じく符号の付いた NaN (`-nan` と表示される)。
+//! 10 進数は多倍長整数で割り算して正確に丸める (最近接偶数)。あふれと 0 以外への
+//! アンダーフローは glibc と同じく `ERANGE` になる。
 
-use std::cmp::Ordering;
-
-use fsh_common::ctype::is_space;
-
+use super::{round, Flags, Kind, F80};
 use crate::bignum::{self, BigUint};
-
-/// 最小の指数 (最小の非正規化数は `1 × 2^-16445`、最小の正規化数は `2^63 × 2^-16445`)。
-pub const MIN_EXP: i32 = -16445;
-/// 最大の指数 (最大値は `(2^64 - 1) × 2^16320`)。
-pub const MAX_EXP: i32 = 16320;
-
-/// 値の種類。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Zero,
-    /// `mant × 2^exp` (`mant != 0`)。
-    Finite {
-        mant: u64,
-        exp: i32,
-    },
-    Inf,
-    Nan,
-}
-
-/// 80 ビットの `long double`。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct F80 {
-    pub neg: bool,
-    pub kind: Kind,
-}
-
-/// 丸めの結果の例外 (glibc の `strtold` の `ERANGE` の判定に使う)。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Flags {
-    pub overflow: bool,
-    /// 指数の範囲を無制限として丸めた値が最小の正規化数より小さく、かつ不正確。
-    pub underflow: bool,
-}
-
-impl F80 {
-    pub const ZERO: F80 = F80 {
-        neg: false,
-        kind: Kind::Zero,
-    };
-    pub const INFINITY: F80 = F80 {
-        neg: false,
-        kind: Kind::Inf,
-    };
-    pub fn is_nan(self) -> bool {
-        self.kind == Kind::Nan
-    }
-
-    pub fn is_zero(self) -> bool {
-        self.kind == Kind::Zero
-    }
-
-    pub fn partial_cmp(self, other: F80) -> Option<Ordering> {
-        if self.is_nan() || other.is_nan() {
-            return None;
-        }
-        // 絶対値の順序を表すキー
-        fn key(kind: Kind) -> (u8, i32, u64) {
-            match kind {
-                Kind::Zero => (0, 0, 0),
-                Kind::Finite { mant, exp } => (1, exp, mant),
-                Kind::Inf => (2, 0, 0),
-                Kind::Nan => unreachable!(),
-            }
-        }
-        if self.is_zero() && other.is_zero() {
-            return Some(Ordering::Equal);
-        }
-        let sa = if self.is_zero() { false } else { self.neg };
-        let sb = if other.is_zero() { false } else { other.neg };
-        Some(match (sa, sb) {
-            (false, true) => Ordering::Greater,
-            (true, false) => Ordering::Less,
-            (false, false) => key(self.kind).cmp(&key(other.kind)),
-            (true, true) => key(other.kind).cmp(&key(self.kind)),
-        })
-    }
-}
-
-/// `m × 2^e` (`sticky` なら `m` の最下位より下に 0 でないビットがある) を丸める。
-pub fn round(neg: bool, m: u128, e: i64, sticky: bool) -> (F80, Flags) {
-    let mut flags = Flags::default();
-    if m == 0 {
-        if sticky {
-            flags.underflow = true;
-        }
-        return (
-            F80 {
-                neg,
-                kind: Kind::Zero,
-            },
-            flags,
-        );
-    }
-    let lz = m.leading_zeros();
-    let m = m << lz;
-    let e = e - i64::from(lz);
-    // 仮数を 64 ビットにしたときの指数
-    let mut te = e + 64;
-    // 指数の範囲を無制限として丸めた結果 (アンダーフローの判定用。glibc は丸めの後で判定する)
-    let (unbounded, _) = round_shift(m, 64, sticky);
-    let unbounded_top = te + 63 + i64::from(unbounded >> 64 != 0);
-    let mut drop = 64u64;
-    if te < i64::from(MIN_EXP) {
-        drop += (i64::from(MIN_EXP) - te) as u64;
-        te = i64::from(MIN_EXP);
-    }
-    let (mut rounded, inexact) = round_shift(m, drop, sticky);
-    if rounded >> 64 != 0 {
-        rounded >>= 1;
-        te += 1;
-    }
-    if inexact && unbounded_top < i64::from(MIN_EXP) + 63 {
-        flags.underflow = true;
-    }
-    if rounded == 0 {
-        return (
-            F80 {
-                neg,
-                kind: Kind::Zero,
-            },
-            flags,
-        );
-    }
-    if te > i64::from(MAX_EXP) {
-        flags.overflow = true;
-        return (
-            F80 {
-                neg,
-                kind: Kind::Inf,
-            },
-            flags,
-        );
-    }
-    (
-        F80 {
-            neg,
-            kind: Kind::Finite {
-                mant: rounded as u64,
-                exp: te as i32,
-            },
-        },
-        flags,
-    )
-}
-
-/// `m` を `drop` ビット右にずらして最近接偶数に丸める。戻り値は (結果, 不正確か)。
-fn round_shift(m: u128, drop: u64, sticky: bool) -> (u128, bool) {
-    if drop == 0 {
-        return (m, sticky);
-    }
-    if drop > 128 {
-        return (0, m != 0 || sticky);
-    }
-    let (kept, rest) = if drop == 128 {
-        (0, m)
-    } else {
-        (m >> drop, m & ((1u128 << drop) - 1))
-    };
-    let half = 1u128 << (drop - 1);
-    let round_up = rest > half || (rest == half && (sticky || kept & 1 == 1));
-    (kept + u128::from(round_up), rest != 0 || sticky)
-}
+use crate::ctype::is_space;
 
 /// [`strtold`] の結果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +15,14 @@ pub struct Strtold {
     pub len: usize,
     /// `errno` が `ERANGE` になるか。
     pub range_error: bool,
+}
+
+/// gnulib の `xstrtold (s, NULL, &d, cl_strtold)`。全体が数値で、0 以外への
+/// アンダーフローやあふれが無ければ値を返す。
+pub fn xstrtold(s: &[u8]) -> Option<F80> {
+    let r = strtold(s);
+    let bad = r.len == 0 || r.len != s.len() || (!r.value.is_zero() && r.range_error);
+    (!bad).then_some(r.value)
 }
 
 fn starts_with_ignore_case(s: &[u8], prefix: &[u8]) -> bool {
@@ -426,17 +264,84 @@ fn decimal_to_f80(digits: &[u8], exp: i64) -> (F80, Flags) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::MIN_EXP;
     use super::*;
 
+    fn fin(mant: u64, exp: i32) -> F80 {
+        F80 {
+            neg: false,
+            kind: Kind::Finite { mant, exp },
+        }
+    }
+
     #[test]
-    fn parse() {
+    fn parse_simple() {
+        assert_eq!(xstrtold(b"1"), Some(F80::ONE));
+        assert_eq!(xstrtold(b"0.5"), Some(fin(1 << 63, -64)));
+        // 0.1L = 0xc.ccccccccccccccdp-7
+        assert_eq!(xstrtold(b"0.1"), Some(fin(0xcccc_cccc_cccc_cccd, -67)));
+        assert_eq!(xstrtold(b"1e-1"), Some(fin(0xcccc_cccc_cccc_cccd, -67)));
+        assert_eq!(xstrtold(b"0x1p-2"), Some(fin(1 << 63, -65)));
+        assert_eq!(xstrtold(b" +1"), Some(F80::ONE));
+        assert_eq!(xstrtold(b"inf"), Some(F80::INFINITY));
+        assert_eq!(xstrtold(b"-0"), Some(-F80::ZERO));
+        for bad in ["", "1 ", "x", "1e5000", "1e-4940", "0x"] {
+            assert_eq!(xstrtold(bad.as_bytes()), None, "{bad}");
+        }
+        // 0 へのアンダーフローは許す
+        assert_eq!(xstrtold(b"1e-5000"), Some(F80::ZERO));
+        // 最小の非正規化数はちょうど表せる
+        assert_eq!(xstrtold(b"0x1p-16445"), Some(fin(1, MIN_EXP)));
+    }
+
+    #[test]
+    fn parse_prefix() {
         let r = strtold(b"  -1.5e3x");
         assert_eq!(r.len, 8);
         assert!(r.value.neg);
         assert_eq!(strtold(b"x").len, 0);
         assert_eq!(strtold(b"0x").len, 1);
+        assert_eq!(strtold(b"1e").len, 1);
+        assert_eq!(strtold(b"1e+").len, 1);
+        assert_eq!(strtold(b"0x1p").len, 3);
+        assert_eq!(strtold(b"infinit").len, 3);
+        assert_eq!(strtold(b"infinity").len, 8);
+        assert_eq!(strtold(b"nan(abc_1)x").len, 10);
+        assert_eq!(strtold(b"nan(abc").len, 3);
         assert!(strtold(b"nan").value.is_nan());
+        assert!(strtold(b"-nan").value.neg);
         assert_eq!(strtold(b"-inf").value.kind, Kind::Inf);
         assert!(strtold(b"1e-99999").value.is_zero());
+        assert!(strtold(b"1e-99999").range_error);
+        assert!(strtold(b"1e99999").range_error);
+        assert!(!strtold(b"1e4000").range_error);
+    }
+
+    #[test]
+    fn parse_rounding() {
+        // 64 ビットの仮数に収まらない 16 進数は最近接偶数に丸める
+        assert_eq!(xstrtold(b"0x1.0000000000000001p0"), Some(fin(1 << 63, -63)));
+        assert_eq!(
+            xstrtold(b"0x1.0000000000000003p0"),
+            Some(fin((1 << 63) + 2, -63))
+        );
+        assert_eq!(
+            xstrtold(b"0x1.00000000000000010000000000001p0"),
+            Some(fin((1 << 63) + 1, -63))
+        );
+        // 中間点より少しだけ大きい 10 進数は切り上げる
+        assert_eq!(
+            xstrtold(b"1.0000000000000000000542101086242752217003726400434970855712890625000001"),
+            Some(fin((1 << 63) + 1, -63))
+        );
+        assert_eq!(
+            xstrtold(b"1.0000000000000000000542101086242752217003726400434970855712890625"),
+            Some(fin(1 << 63, -63))
+        );
+        // 最大値
+        assert_eq!(
+            xstrtold(b"1.18973149535723176502e+4932"),
+            Some(fin(u64::MAX, super::super::MAX_EXP))
+        );
     }
 }

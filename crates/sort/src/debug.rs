@@ -2,11 +2,11 @@
 
 use std::io;
 
+use fsh_common::f80;
 use fsh_common::out::Out;
 use fsh_common::quote::locale_quote;
 
 use crate::compare::{getmonth, traverse_raw_number, unit_order, Comparator};
-use crate::f80;
 use crate::key::{begfield, is_blank, limfield, Key};
 use crate::width::mbswidth;
 

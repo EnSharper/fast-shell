@@ -29,7 +29,8 @@
 
 GNU seq は値を `long double` で読み (`strtold`)、`first + i * step` で計算し、`printf ("%Lg")` 等で
 表示する。x86-64 Linux の `long double` は 80 ビットの拡張倍精度 (仮数 64 ビット) で、Rust には
-該当する型が無いため、ソフトウェアで再現している (`src/f80.rs`)。
+該当する型が無いため、ソフトウェアで再現している (printf・numfmt・sort と共通の `fsh_common::f80`。
+多倍長整数は `fsh_common::bignum`)。
 
 - `strtold` 相当の解析は値を正確に丸める (10 進数は多倍長整数で割り算し、最近接偶数丸め)。
   あふれ (`1e5000`) と 0 以外へのアンダーフロー (非正規化数になる `1e-4940`) は glibc と同じく

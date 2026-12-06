@@ -7,13 +7,13 @@
 
 use std::io;
 
+use fsh_common::f80::printf::{Formatter, Spec};
+use fsh_common::f80::{Kind, F80};
 use fsh_common::out::Out;
 use fsh_common::quote::locale_quote_bytes;
 
 use crate::args::{Invalid, Options, Round, Scale};
-use crate::f80::{Kind, F80};
 use crate::fields;
-use crate::printf::{Formatter, Spec};
 
 /// 精度を失わずに扱える桁数 (`LDBL_DIG`)。
 const MAX_UNSCALED_DIGITS: u64 = 18;
@@ -94,7 +94,7 @@ impl<'a> Converter<'a> {
         let mut pow10 = vec![F80::ONE, ten];
         for _ in 2..64 {
             let last = pow10[pow10.len() - 1];
-            pow10.push(last.mul(ten));
+            pow10.push(last * ten);
         }
         Converter {
             o,
@@ -268,9 +268,7 @@ impl<'a> Converter<'a> {
             ));
         }
         if self.o.from_unit != 1 || self.o.to_unit != 1 {
-            val = val
-                .mul(F80::from_u64(self.o.from_unit))
-                .div(F80::from_u64(self.o.to_unit));
+            val = val * F80::from_u64(self.o.from_unit) / F80::from_u64(self.o.to_unit);
         }
         Ok((e.is_ok(), val, precision))
     }
@@ -353,7 +351,7 @@ impl<'a> Converter<'a> {
             }
         }
         if power != 0 {
-            val = val.mul(powerld(F80::from_u64(base), power));
+            val = val * powerld(F80::from_u64(base), power);
         }
         (e, end, val, precision)
     }
@@ -378,12 +376,8 @@ impl<'a> Converter<'a> {
                 return (Sse::InvalidNumber, ptr2, val, 0);
             }
             let exponent = (ptr2 - end) as u64;
-            frac = frac.div(self.pow10(exponent));
-            val = if negative {
-                val.sub(frac)
-            } else {
-                val.add(frac)
-            };
+            frac = frac / self.pow10(exponent);
+            val = if negative { val - frac } else { val + frac };
             precision = exponent;
             end = ptr2;
         }
@@ -487,7 +481,7 @@ impl<'a> Converter<'a> {
                 val = simple_round(val, round);
             } else {
                 let p = self.pow10(precision);
-                val = simple_round(val.mul(p), round).div(p);
+                val = simple_round(val * p, round) / p;
             }
             // int への変換 (精度は 18 以下に制限済み)
             let prec = precision as usize;
@@ -518,10 +512,10 @@ impl<'a> Converter<'a> {
             val = simple_round(val, round);
         } else {
             let p = self.pow10(power_adjust);
-            val = simple_round(val.mul(p), round).div(p);
+            val = simple_round(val * p, round) / p;
         }
         if !val.abs().lt(base_f) {
-            val = val.div(base_f);
+            val = val / base_f;
             power += 1;
         }
         let show_decimal_point = !val.is_zero() && val.abs().lt(F80::from_u64(10)) && power > 0;
@@ -596,14 +590,10 @@ fn strtod_int(buf: &[u8], mut s: usize) -> (Sse, usize, F80, bool) {
             return (Sse::Overflow, end, F80::ZERO, negative);
         }
         match big {
-            Some(v) => big = Some(v.mul(ten).add(F80::from_u64(u64::from(digit)))),
+            Some(v) => big = Some(v * ten + F80::from_u64(u64::from(digit))),
             None if digits < 19 => small = small * 10 + u64::from(digit),
             None => {
-                big = Some(
-                    F80::from_u64(small)
-                        .mul(ten)
-                        .add(F80::from_u64(u64::from(digit))),
-                );
+                big = Some(F80::from_u64(small) * ten + F80::from_u64(u64::from(digit)));
             }
         }
         end += 1;
@@ -614,7 +604,7 @@ fn strtod_int(buf: &[u8], mut s: usize) -> (Sse, usize, F80, bool) {
     }
     let mut val = big.unwrap_or_else(|| F80::from_u64(small));
     if negative {
-        val = val.negate();
+        val = -val;
     }
     (e, end, val, negative)
 }
@@ -626,7 +616,7 @@ fn powerld(base: F80, x: u64) -> F80 {
     }
     let mut result = base;
     for _ in 1..x {
-        result = result.mul(base);
+        result = result * base;
         if !result.is_finite() {
             break;
         }
@@ -641,7 +631,7 @@ fn expld(mut val: F80, base: u64) -> (F80, u64) {
         let b = F80::from_u64(base);
         while !val.abs().lt(b) {
             power += 1;
-            val = val.div(b);
+            val = val / b;
         }
     }
     (val, power)
@@ -702,10 +692,10 @@ fn simple_round(val: F80, t: Round) -> F80 {
 /// `simple_round` を GNU と同じく常に `INTMAX_MAX` で分解して計算する。
 fn simple_round_full(val: F80, t: Round) -> F80 {
     let imax = F80::from_i64(i64::MAX);
-    let mul = val.div(imax).trunc_i64();
-    let base = imax.mul(F80::from_i64(mul));
-    let val = val.sub(base);
-    base.add(F80::from_i64(round_small(val, t)))
+    let mul = (val / imax).trunc_i64();
+    let base = imax * F80::from_i64(mul);
+    let val = val - base;
+    base + F80::from_i64(round_small(val, t))
 }
 
 /// `simple_round` の `switch` の部分 (整数に丸める)。
@@ -717,7 +707,7 @@ fn round_small(val: F80, t: Round) -> i64 {
             exp: -64,
         },
     };
-    let floor = |v: F80| ceil_i64(v.negate()).wrapping_neg();
+    let floor = |v: F80| ceil_i64(-v).wrapping_neg();
     match t {
         Round::Ceiling => ceil_i64(val),
         Round::Floor => floor(val),
@@ -731,9 +721,9 @@ fn round_small(val: F80, t: Round) -> i64 {
         Round::ToZero => val.trunc_i64(),
         Round::Nearest => {
             if val.lt(F80::ZERO) {
-                val.sub(HALF).trunc_i64()
+                (val - HALF).trunc_i64()
             } else {
-                val.add(HALF).trunc_i64()
+                (val + HALF).trunc_i64()
             }
         }
     }
@@ -859,12 +849,12 @@ mod tests {
 
     #[test]
     fn rounding() {
-        let v = F80::from_u64(25).div(F80::from_u64(10));
+        let v = F80::from_u64(25) / F80::from_u64(10);
         assert_eq!(show(simple_round(v, Round::Nearest), 0), "3");
         assert_eq!(show(simple_round(v, Round::FromZero), 0), "3");
         assert_eq!(show(simple_round(v, Round::ToZero), 0), "2");
-        assert_eq!(show(simple_round(v.negate(), Round::Ceiling), 0), "-2");
-        assert_eq!(show(simple_round(v.negate(), Round::Floor), 0), "-3");
+        assert_eq!(show(simple_round(-v, Round::Ceiling), 0), "-2");
+        assert_eq!(show(simple_round(-v, Round::Floor), 0), "-3");
     }
 
     #[test]
@@ -880,7 +870,7 @@ mod tests {
 
     #[test]
     fn division() {
-        let v = F80::from_u64(1).div(F80::from_u64(3));
+        let v = F80::from_u64(1) / F80::from_u64(3);
         assert_eq!(show(v, 20), "0.33333333333333333334");
         assert_eq!(expld(F80::from_u64(123_456), 10).1, 5);
     }
@@ -898,7 +888,7 @@ mod tests {
     }
 
     fn finite(neg: bool, mant: u64, exp: i32) -> F80 {
-        crate::f80::round(neg, u128::from(mant), i64::from(exp), false).0
+        fsh_common::f80::round(neg, u128::from(mant), i64::from(exp), false).0
     }
 
     /// 境目の値と乱数の値。
@@ -907,26 +897,21 @@ mod tests {
         let two62 = finite(false, 1, 62);
         let ulp = finite(false, 1, 0);
         for b in [two62, finite(false, 1, 63), finite(false, 1, 64)] {
-            v.extend([
-                b,
-                b.sub(ulp),
-                b.add(ulp),
-                b.add(F80::ONE.div(F80::from_u64(2))),
-            ]);
+            v.extend([b, b - ulp, b + ulp, b + F80::ONE / F80::from_u64(2)]);
         }
         let ten = F80::from_u64(10);
         let mut p = F80::ONE;
         for _ in 0..40 {
-            let eps = F80::ONE.div(F80::from_u64(1 << 40));
+            let eps = F80::ONE / F80::from_u64(1 << 40);
             v.extend([
                 p,
-                p.sub(F80::ONE),
-                p.add(F80::ONE),
-                p.mul(F80::ONE.sub(eps)),
-                p.mul(F80::ONE.add(eps)),
-                p.sub(F80::ONE.div(F80::from_u64(2))),
+                p - F80::ONE,
+                p + F80::ONE,
+                p * (F80::ONE - eps),
+                p * (F80::ONE + eps),
+                p - F80::ONE / F80::from_u64(2),
             ]);
-            p = p.mul(ten);
+            p = p * ten;
         }
         // 19 桁・20 桁の整数と、exp > 60 の値
         v.extend([
@@ -942,10 +927,10 @@ mod tests {
             let exp = (rng.next() % 160) as i32 - 100;
             v.push(finite(false, mant, exp));
         }
-        let neg: Vec<F80> = v.iter().map(|x| x.negate()).collect();
+        let neg: Vec<F80> = v.iter().map(|&x| -x).collect();
         v.extend(neg);
         v.push(F80::ZERO);
-        v.push(F80::ZERO.negate());
+        v.push(-F80::ZERO);
         v
     }
 
@@ -973,7 +958,7 @@ mod tests {
         let ten = F80::from_u64(10);
         let mut pow10 = vec![F80::ONE];
         for _ in 1..64 {
-            pow10.push(pow10[pow10.len() - 1].mul(ten));
+            pow10.push(pow10[pow10.len() - 1] * ten);
         }
         for v in samples() {
             assert_eq!(expld10_count(v, &pow10), expld(v, 10).1, "{v:?}");
@@ -1016,16 +1001,14 @@ mod tests {
             if digits > MAX_ACCEPTABLE_DIGITS {
                 return (Sse::Overflow, end, F80::ZERO, negative);
             }
-            val = val
-                .mul(F80::from_u64(10))
-                .add(F80::from_u64(u64::from(digit)));
+            val = val * F80::from_u64(10) + F80::from_u64(u64::from(digit));
             end += 1;
         }
         if end == s && at(buf, end) != b'.' {
             return (Sse::InvalidNumber, end, F80::ZERO, negative);
         }
         if negative {
-            val = val.negate();
+            val = -val;
         }
         (e, end, val, negative)
     }
