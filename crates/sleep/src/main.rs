@@ -88,7 +88,7 @@ fn run() -> i32 {
     // GNU の close_stdout と同じく、書き込みに失敗したら終了コード 1
     match fsh_common::stdout_file().and_then(|mut f| f.write_all(text.as_bytes())) {
         Ok(()) => 0,
-        // 読み手が先に終了した場合は静かに終了する (SIGPIPE が無視されている場合だけ起きる)
+        // 読み手が先に終了した場合は静かに終了する
         Err(e) if is_broken_pipe(&e) => 0,
         Err(e) => {
             fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));

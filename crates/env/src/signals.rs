@@ -96,8 +96,11 @@ pub struct InvalidSignal(pub Vec<u8>);
 /// `,` で区切った SIG を順に番号にする (C の `strtok` と同じく空の要素は読み飛ばす)。
 fn for_each_signal(arg: &[u8], mut f: impl FnMut(usize)) -> Result<(), InvalidSignal> {
     for sig in arg.split(|&b| b == b',').filter(|s| !s.is_empty()) {
-        let signum = operand2sig(sig).ok_or_else(|| InvalidSignal(sig.to_vec()))?;
-        // operand2sig は 1..=SIGNUM_BOUND の番号だけを返す
+        // GNU と同じく、operand2sig が受け付ける 0 (EXIT) も不正として拒否する
+        let signum = operand2sig(sig)
+            .filter(|&n| n != 0)
+            .ok_or_else(|| InvalidSignal(sig.to_vec()))?;
+        // ここでの signum は 1..=SIGNUM_BOUND
         f(signum as usize);
     }
     Ok(())
@@ -183,6 +186,14 @@ mod tests {
             Err(InvalidSignal(b"bad".to_vec()))
         );
         assert_eq!(s.modes[2], Mode::Ignore);
+        // 0 (EXIT) は拒否する (GNU の env と同じ)
+        for zero in [&b"0"[..], b"EXIT", b"sigexit", b"128", b"256"] {
+            assert_eq!(
+                s.action(Some(zero), true),
+                Err(InvalidSignal(zero.to_vec()))
+            );
+            assert_eq!(s.block(Some(zero), true), Err(InvalidSignal(zero.to_vec())));
+        }
         let mut s = Signals::default();
         s.action(None, false).unwrap();
         assert_eq!(

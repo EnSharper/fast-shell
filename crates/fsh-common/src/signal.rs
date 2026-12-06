@@ -6,7 +6,7 @@
 //!   共通の番号。Unix では単体テストで libc の定数と一致することを確かめている)。Windows は MSVC の
 //!   `signal.h` の番号。
 //! - SIGPIPE・SIGINT の無視 ([`ignore_sigpipe`]・[`ignore_interrupts`])。
-//! - Unix の `sigaction`・`sigprocmask` のラッパー ([`is_ignored`]・[`set_disposition`]・[`SigMask`]・
+//! - Unix の `sigaction`・`pthread_sigmask` のラッパー ([`is_ignored`]・[`set_disposition`]・[`SigMask`]・
 //!   [`catch`]・[`reraise_default`])。シグナルを受けたときに後始末をして終了するコマンド (csplit 等) と、
 //!   シグナルの処理を変えてコマンドを実行する env が使う。
 //!
@@ -158,42 +158,13 @@ pub fn sig2str_or_number(signum: i32) -> String {
     sig2str(signum).unwrap_or_else(|| signum.to_string())
 }
 
-/// C の `strtol (s, &end, 10)` で `s` 全体を読めたときの値 (範囲外は飽和させる)。
-/// 先頭の空白と符号を受け付ける。数字が無い・後ろに余りがあれば `None`。
-fn strtol_whole(s: &[u8]) -> Option<i128> {
-    let mut i = 0;
-    while i < s.len() && crate::ctype::is_space(s[i]) {
-        i += 1;
-    }
-    let negative = match s.get(i) {
-        Some(b'-') => {
-            i += 1;
-            true
-        }
-        Some(b'+') => {
-            i += 1;
-            false
-        }
-        _ => false,
-    };
-    let digits = s[i..].iter().take_while(|b| b.is_ascii_digit()).count();
-    if digits == 0 || i + digits != s.len() {
-        return None;
-    }
-    let mut n: i128 = 0;
-    for &b in &s[i..] {
-        n = n.saturating_mul(10).saturating_add(i128::from(b - b'0'));
-    }
-    Some(if negative { -n } else { n })
-}
-
 /// シグナル名 (大文字、`SIG` を除く) か番号を番号にする (gnulib の `str2sig`)。
 ///
 /// 番号は `0..=`[`SIGNUM_BOUND`] (0 は `EXIT`) を受け付ける。名前は大文字・小文字を区別し、
 /// `SIG` を付けない。`RTMIN+N`・`RTMAX-N` も受け付ける。
 pub fn str2sig(name: &[u8]) -> Option<i32> {
     if name.first().is_some_and(u8::is_ascii_digit) {
-        let n = strtol_whole(name)?;
+        let n = crate::xstrtol::strtol_whole(name)?;
         return i32::try_from(n)
             .ok()
             .filter(|&n| (0..=SIGNUM_BOUND).contains(&n));
@@ -202,9 +173,10 @@ pub fn str2sig(name: &[u8]) -> Option<i32> {
         return Some(n);
     }
     let (min, max) = rt_range()?;
-    let (min, max) = (i128::from(min), i128::from(max));
+    let (min, max) = (i64::from(min), i64::from(max));
     // `RTMIN+N` (0 <= N <= max - min) と `RTMAX-N` (min - max <= -N <= 0)。後ろが空なら 0
-    let offset = |rest: &[u8]| strtol_whole(rest).or_else(|| rest.is_empty().then_some(0));
+    let offset =
+        |rest: &[u8]| crate::xstrtol::strtol_whole(rest).or_else(|| rest.is_empty().then_some(0));
     let signum = if let Some(rest) = name.strip_prefix(b"RTMIN") {
         let n = offset(rest)?;
         (min > 0 && 0 <= n && n <= max - min).then_some(min + n)
@@ -221,19 +193,20 @@ pub fn str2sig(name: &[u8]) -> Option<i32> {
 /// `--signal=SIG` などの形)。
 ///
 /// 名前は大文字・小文字を区別せず、`SIG` を付けてもよい。番号は (シェルの `$?` の値を
-/// 想定して) 0x7F (255 以上なら 0xFF) で切り詰める (`130` は 2)。`EXIT` (0) と不正な値は
-/// `None` (呼び出し側が `'X': invalid signal` のエラーにする)。
+/// 想定して) 0x7F (255 以上なら 0xFF) で切り詰める (`130` は 2、`128` は 0)。coreutils と同じく
+/// `EXIT` (0) も受け付けて `Some(0)` を返す (env のように 0 を拒否するかは呼び出し側が決める)。
+/// 不正な値は `None` (呼び出し側が `'X': invalid signal` のエラーにする)。
 pub fn operand2sig(operand: &[u8]) -> Option<i32> {
     let signum = if operand.first().is_some_and(u8::is_ascii_digit) {
         // ここでは先頭が数字なので空白・符号は来ない。int に収まらなければ不正
-        let n = strtol_whole(operand)?;
+        let n = crate::xstrtol::strtol_whole(operand)?;
         let n = i32::try_from(n).ok()?;
         n & if n >= 0xFF { 0xFF } else { 0x7F }
     } else {
         let upper = operand.to_ascii_uppercase();
         str2sig(&upper).or_else(|| upper.strip_prefix(b"SIG").and_then(str2sig))?
     };
-    (signum != 0 && sig2str(signum).is_some()).then_some(signum)
+    (signum >= 0 && sig2str(signum).is_some()).then_some(signum)
 }
 
 /// SIGPIPE を無視する (Unix 以外では何もしない)。
@@ -290,6 +263,25 @@ mod unix {
         Set(io::Error),
     }
 
+    impl std::fmt::Display for DispositionError {
+        /// GNU env のメッセージの形 (`failed to get signal action` など。シグナル番号と原因は
+        /// 含めない。原因は [`std::error::Error::source`] で得る)。
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(match self {
+                DispositionError::Get(_) => "failed to get signal action",
+                DispositionError::Set(_) => "failed to set signal action",
+            })
+        }
+    }
+
+    impl std::error::Error for DispositionError {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            match self {
+                DispositionError::Get(e) | DispositionError::Set(e) => Some(e),
+            }
+        }
+    }
+
     /// 現在の処理方法を取得する。
     fn get_action(sig: c_int) -> io::Result<libc::sigaction> {
         // SAFETY: sigaction は全ビットが 0 でも有効な C の構造体 (sigaction が上書きする)。
@@ -332,6 +324,10 @@ mod unix {
     }
 
     /// シグナルの集合 (`sigset_t`)。
+    ///
+    /// マスクを読み書きするメソッド ([`SigMask::current`]・[`SigMask::set_current`]・
+    /// [`SigMask::block_while`]) は `pthread_sigmask` を使い、**呼び出したスレッドの**マスクだけを
+    /// 読み書きする (他のスレッドのマスクは変わらない。単一スレッドのプロセスでは `sigprocmask` と同じ)。
     #[derive(Clone, Copy)]
     pub struct SigMask(libc::sigset_t);
 
@@ -354,16 +350,18 @@ mod unix {
             SigMask(set)
         }
 
-        /// 呼び出したスレッドの現在のシグナルマスク (`sigprocmask (0, NULL, &set)`)。
+        /// 呼び出したスレッドの現在のシグナルマスク (`pthread_sigmask (SIG_BLOCK, NULL, &set)`)。
         ///
         /// # Errors
         ///
-        /// `sigprocmask` が失敗した場合。
+        /// `pthread_sigmask` が失敗した場合。
         pub fn current() -> io::Result<SigMask> {
             let mut set = SigMask::empty();
             // SAFETY: 現在のマスクを有効な sigset_t に読むだけ。
-            if unsafe { libc::sigprocmask(libc::SIG_BLOCK, std::ptr::null(), &mut set.0) } != 0 {
-                return Err(io::Error::last_os_error());
+            let r = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut set.0) };
+            // pthread_sigmask は errno を設定せず、エラー番号を返す
+            if r != 0 {
+                return Err(io::Error::from_raw_os_error(r));
             }
             Ok(set)
         }
@@ -390,11 +388,13 @@ mod unix {
         ///
         /// # Errors
         ///
-        /// `sigprocmask` が失敗した場合。
+        /// `pthread_sigmask` が失敗した場合。
         pub fn set_current(&self) -> io::Result<()> {
             // SAFETY: 初期化済みの sigset_t をマスクに設定する。
-            if unsafe { libc::sigprocmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut()) } != 0 {
-                return Err(io::Error::last_os_error());
+            let r =
+                unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut()) };
+            if r != 0 {
+                return Err(io::Error::from_raw_os_error(r));
             }
             Ok(())
         }
@@ -402,14 +402,15 @@ mod unix {
         /// この集合のシグナルを止めて `f` を実行し、元のマスクに戻す。
         ///
         /// 後始末をするシグナルハンドラー ([`catch`]) が読むデータを更新する区間に使う。
-        /// `sigprocmask` の失敗は無視する (GNU と同じ。引数が正しければ失敗しない)。
+        /// 止めるのは呼び出したスレッドだけ。`pthread_sigmask` の失敗は無視する (GNU と同じ。
+        /// 引数が正しければ失敗しない)。
         pub fn block_while<R>(&self, f: impl FnOnce() -> R) -> R {
             let mut old = SigMask::empty();
             // SAFETY: 初期化済みの sigset_t と、書き込み先の有効な sigset_t へのポインタを渡す。
-            unsafe { libc::sigprocmask(libc::SIG_BLOCK, &self.0, &mut old.0) };
+            unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &self.0, &mut old.0) };
             let r = f();
-            // SAFETY: 直前の sigprocmask で得た `old` を設定し、元のマスクに戻す。
-            unsafe { libc::sigprocmask(libc::SIG_SETMASK, &old.0, std::ptr::null_mut()) };
+            // SAFETY: 直前の pthread_sigmask で得た `old` を設定し、元のマスクに戻す。
+            unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &old.0, std::ptr::null_mut()) };
             r
         }
     }
@@ -440,8 +441,13 @@ mod unix {
     ///
     /// # Safety
     ///
-    /// `handler` は async-signal-safe な処理だけを行うこと (メモリの確保・ロック・`std::io` を
-    /// 使わない)。ハンドラーが読むデータは、返した集合を止めた区間でだけ更新すること。
+    /// - `handler` は async-signal-safe な処理だけを行うこと (メモリの確保・ロック・`std::io` を
+    ///   使わない)。
+    /// - ハンドラーが読むデータは、返した集合を止めた区間 ([`SigMask::block_while`]) でだけ更新すること。
+    /// - シグナルのマスクはスレッドごとで、シグナルはそれを止めていない任意のスレッドに届く。
+    ///   データを更新するスレッドの他に、返した集合のシグナルを受け得るスレッドが無いこと
+    ///   (単一スレッドのプロセスであるか、他のすべてのスレッドが返した集合を常に止めていること)。
+    ///   そうでなければ、ハンドラーが別のスレッドで動き、更新途中のデータを読みうる。
     pub unsafe fn catch(signals: &[c_int], handler: extern "C" fn(c_int)) -> SigMask {
         let mut caught = SigMask::empty();
         for &sig in signals {
@@ -489,8 +495,12 @@ mod tests {
         );
         assert_eq!(operand2sig(b"sigInt"), Some(2));
         assert_eq!(operand2sig(b"INT"), Some(2));
-        assert_eq!(operand2sig(b"0"), None);
-        assert_eq!(operand2sig(b"EXIT"), None);
+        // coreutils の operand2sig と同じく 0 (EXIT) を受け付ける
+        assert_eq!(operand2sig(b"0"), Some(0));
+        assert_eq!(operand2sig(b"EXIT"), Some(0));
+        assert_eq!(operand2sig(b"sigexit"), Some(0));
+        assert_eq!(operand2sig(b"128"), Some(0));
+        assert_eq!(operand2sig(b"256"), Some(0));
         assert_eq!(operand2sig(b"FOO"), None);
         assert_eq!(operand2sig(b""), None);
         assert_eq!(operand2sig(b"2x"), None);
@@ -671,6 +681,17 @@ mod tests {
             Err(DispositionError::Get(_))
         ));
         assert!(is_ignored(-1).is_err());
+        let e = set_disposition(-1, Disposition::Default).unwrap_err();
+        assert_eq!(e.to_string(), "failed to get signal action");
+        let source = std::error::Error::source(&e).unwrap();
+        assert_eq!(
+            source
+                .downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::raw_os_error),
+            Some(libc::EINVAL)
+        );
+        let e = DispositionError::Set(std::io::Error::from_raw_os_error(libc::EINVAL));
+        assert_eq!(e.to_string(), "failed to set signal action");
         // テストの他のスレッドが使わないシグナルで確かめる
         set_disposition(libc::SIGURG, Disposition::Ignore).unwrap();
         assert!(is_ignored(libc::SIGURG).unwrap());
