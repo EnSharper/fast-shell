@@ -123,11 +123,19 @@ pub struct LineReader {
     eol: u8,
 }
 
+/// 行を読むバッファの最小の大きさ。
+const MIN_LINE_BUF: usize = 4096;
+
 impl LineReader {
     pub fn new(reader: Box<dyn Read + Send>, eol: u8, bufsize: usize) -> LineReader {
+        // 確保できなければ小さくする (メモリの上限が厳しいときに中断しない)
+        let mut size = bufsize.max(MIN_LINE_BUF);
+        while size > MIN_LINE_BUF && Vec::<u8>::new().try_reserve_exact(size).is_err() {
+            size /= 2;
+        }
         LineReader {
             reader,
-            buf: vec![0; bufsize.max(4096)],
+            buf: vec![0; size],
             pos: 0,
             filled: 0,
             eof: false,
@@ -161,8 +169,7 @@ impl LineReader {
             }
             searched = self.filled;
             if self.filled == self.buf.len() {
-                let n = self.buf.len() * 2;
-                self.buf.resize(n, 0);
+                self.grow()?;
             }
             let n = read_retry(&mut *self.reader, &mut self.buf[self.filled..])?;
             if n == 0 {
@@ -170,6 +177,24 @@ impl LineReader {
             }
             self.filled += n;
         }
+    }
+
+    /// 長い行のためにバッファを広げる。倍に広げられなければ増やす量を減らしていき、
+    /// 最小の量も確保できなければ `ErrorKind::OutOfMemory` (OS のエラー番号なし) を返す。
+    fn grow(&mut self) -> io::Result<()> {
+        let len = self.buf.len();
+        let mut extra = len;
+        while self.buf.try_reserve_exact(extra).is_err() {
+            if extra <= MIN_LINE_BUF {
+                return Err(io::Error::new(
+                    io::ErrorKind::OutOfMemory,
+                    "memory exhausted",
+                ));
+            }
+            extra = (extra / 2).max(MIN_LINE_BUF);
+        }
+        self.buf.resize(len + extra, 0);
+        Ok(())
     }
 
     pub fn buf(&self) -> &[u8] {

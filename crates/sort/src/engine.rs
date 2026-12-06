@@ -845,6 +845,10 @@ fn read_failure(e: &io::Error, name: &OsStr, utf8: bool) -> Failure {
     if let Some(a) = e.get_ref().and_then(|x| x.downcast_ref::<AbnormalExit>()) {
         return Failure::fatal(a.0.clone());
     }
+    // 長い行のためにバッファを広げられなかった (GNU の xalloc_die と同じ)
+    if e.kind() == io::ErrorKind::OutOfMemory && e.raw_os_error().is_none() {
+        return Failure::fatal("memory exhausted");
+    }
     die("read failed", Some(name), e, utf8)
 }
 
@@ -983,7 +987,6 @@ impl Settings<'_> {
         Ok(())
     }
 
-    /// 先頭から最大 `max` 個の入力をマージして一時ファイルに書く。
     /// 先頭から最大 `max` 個の入力をマージして一時ファイルに書く。記述子が足りずに
     /// 開けなかった入力は `inputs` に残る。
     fn merge_to_temp(

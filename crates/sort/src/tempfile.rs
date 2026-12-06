@@ -214,14 +214,26 @@ impl TempFactory {
         } = reserved;
         match &self.compress {
             Some(prog) => {
-                // 記述子を複製できない (EMFILE 等) 場合も、作れなかったものとして報告する
-                let out = file.try_clone().map_err(|e| {
-                    Failure::fatal(format!(
-                        "cannot create temporary file in {}: {}",
-                        shell_quote_os(&self.dirs[dir], Style::Always, self.utf8),
-                        io_error_message(&e)
-                    ))
-                })?;
+                // 記述子を複製できなければ、圧縮プログラムを起動できないときと同じく
+                // 圧縮せずに書く (GNU は複製せずに起動するので、ここでは失敗しない)。
+                // 記述子不足以外のエラーは、作れなかったものとして報告する
+                let out = match file.try_clone() {
+                    Ok(out) => out,
+                    Err(e) if crate::input::too_many_files(&e) => {
+                        return Ok(TempWriter {
+                            name,
+                            sink: Sink::Plain(BufWriter::with_capacity(write_buf_size(), file)),
+                            spill,
+                        });
+                    }
+                    Err(e) => {
+                        return Err(Failure::fatal(format!(
+                            "cannot create temporary file in {}: {}",
+                            shell_quote_os(&self.dirs[dir], Style::Always, self.utf8),
+                            io_error_message(&e)
+                        )))
+                    }
+                };
                 let Some(mut child) =
                     self.spawn(Command::new(prog).stdin(Stdio::piped()).stdout(out))?
                 else {
@@ -284,6 +296,7 @@ impl TempFactory {
     pub fn open(&self, temp: Temp) -> Result<Box<dyn Read + Send>, Failure> {
         let Temp {
             file,
+            name,
             compressed,
             _slot,
             ..
@@ -293,9 +306,12 @@ impl TempFactory {
             .map_err(|e| self.io_failure(&e))?;
         // 読み終えて閉じるまで、開いている一時ファイルとして数える
         let inner = self.reader(f, compressed)?.ok_or_else(|| {
-            Failure::fatal(io_error_message(&io::Error::from_raw_os_error(
-                crate::input::too_many_files_errno(),
-            )))
+            crate::input::die(
+                "open failed",
+                Some(&name),
+                &io::Error::from_raw_os_error(crate::input::too_many_files_errno()),
+                self.utf8,
+            )
         })?;
         Ok(Box::new(Counted { inner, _slot }))
     }

@@ -480,10 +480,13 @@ fn external_merge_with_few_descriptors() {
         .collect();
     std::fs::write(dir.join("in"), &input).unwrap();
     let expected = sorted_lines(&input, false);
+    // 一時ファイル専用のディレクトリ (名前を残した一時ファイルも、終わったら消えていること)
+    std::fs::create_dir_all(dir.join("tmp")).unwrap();
+    let tmp_is_empty = || std::fs::read_dir(dir.join("tmp")).unwrap().next().is_none();
     for (limit, args) in [
-        ("20", "-S 10K -T ."),
-        ("20", "-S 10K -T . --batch-size=17"),
-        ("12", "-S 10K -T . -u"),
+        ("20", "-S 10K -T tmp"),
+        ("20", "-S 10K -T tmp --batch-size=17"),
+        ("12", "-S 10K -T tmp -u"),
     ] {
         let script = format!("ulimit -n {limit} && exec \"$0\" {args} in");
         let out = Command::new("sh")
@@ -505,7 +508,12 @@ fn external_merge_with_few_descriptors() {
             expected.clone()
         };
         assert!(out.stdout == want, "ulimit -n {limit}; sort {args}");
+        assert!(tmp_is_empty(), "ulimit -n {limit}; sort {args}");
     }
+    let have_gzip = Command::new("sh")
+        .args(["-c", "command -v gzip"])
+        .output()
+        .is_ok_and(|o| o.status.success());
     // -m でも、開けた分ずつマージする (入力の数が記述子の上限よりずっと多くても、
     // 途中の一時ファイルが記述子を持ち続けない)
     for i in 0..200 {
@@ -519,11 +527,16 @@ fn external_merge_with_few_descriptors() {
         std::fs::write(dir.join(format!("p{i:03}")), part).unwrap();
     }
     for (limit, args) in [
-        ("16", "-m -T . p0[0-2]?"),
-        ("32", "-m -T . p*"),
-        ("12", "-m -T . --batch-size=3 p0[0-2]?"),
-        ("8", "-m -T . p0[0-2]?"),
+        ("16", "-m -T tmp p0[0-2]?"),
+        ("32", "-m -T tmp p*"),
+        ("12", "-m -T tmp --batch-size=3 p0[0-2]?"),
+        ("8", "-m -T tmp p0[0-2]?"),
+        // 圧縮プログラムを起動できない (記述子を複製できない) ときは圧縮せずに書く
+        ("10", "-m -T tmp --compress-program=gzip p0[0-2]?"),
     ] {
+        if args.contains("gzip") && !have_gzip {
+            continue;
+        }
         let script = format!("ulimit -n {limit} && exec \"$0\" {args}");
         let out = Command::new("sh")
             .args(["-c", &script, BIN])
@@ -547,6 +560,7 @@ fn external_merge_with_few_descriptors() {
             sorted_lines(&parts, false)
         };
         assert!(out.stdout == want, "ulimit -n {limit}; sort {args}");
+        assert!(tmp_is_empty(), "ulimit -n {limit}; sort {args}");
     }
 }
 
