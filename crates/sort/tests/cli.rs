@@ -1,0 +1,600 @@
+//! `sort` バイナリを実際に起動して出力を確認する結合テスト。
+//!
+//! 期待値は GNU coreutils 9.4 の `sort` の出力 (`LC_ALL=C`) に合わせている。
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+const BIN: &str = env!("CARGO_BIN_EXE_sort");
+
+/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
+fn workdir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("sort-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn sort_env(dir: &Path, args: &[&str], stdin: &[u8], env: &[(&str, &str)]) -> Output {
+    let mut cmd = Command::new(BIN);
+    cmd.args(args)
+        .current_dir(dir)
+        .env_remove("LC_CTYPE")
+        .env_remove("LC_COLLATE")
+        .env_remove("LANG")
+        .env_remove("POSIXLY_CORRECT")
+        .env_remove("_POSIX2_VERSION")
+        .env_remove("TMPDIR")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().unwrap();
+    let mut pipe = child.stdin.take().unwrap();
+    let data = stdin.to_vec();
+    // 出力が大きくても詰まらないよう、別スレッドで書き込む。
+    // 標準入力を読まない場合に書き込みが EPIPE になっても無視する
+    let writer = std::thread::spawn(move || {
+        let _ = pipe.write_all(&data);
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    out
+}
+
+fn sort_in(dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
+    sort_env(dir, args, stdin, &[])
+}
+
+/// 標準入力から読み、終了コード・標準出力・標準エラー出力を確かめる。
+#[track_caller]
+fn check(args: &[&str], stdin: &[u8], code: i32, stdout: &[u8], stderr: &[u8]) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let out = sort_in(dir, args, stdin);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(stderr),
+        "{args:?}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(stdout),
+        "{args:?}"
+    );
+    assert_eq!(out.status.code(), Some(code), "{args:?}");
+}
+
+/// 行を並べ替えた期待値 (バイト順)。
+fn sorted_lines(input: &[u8], unique: bool) -> Vec<u8> {
+    let mut lines: Vec<&[u8]> = input
+        .split(|&c| c == b'\n')
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines.sort();
+    if unique {
+        lines.dedup();
+    }
+    let mut out = Vec::new();
+    for l in lines {
+        out.extend_from_slice(l);
+        out.push(b'\n');
+    }
+    out
+}
+
+#[test]
+fn default() {
+    check(
+        &[],
+        b"b\na\nc\nB\n\n10\n9\n",
+        0,
+        b"\n10\n9\nB\na\nb\nc\n",
+        b"",
+    );
+}
+
+#[test]
+fn no_trailing_newline() {
+    check(&[], b"b\na", 0, b"a\nb\n", b"");
+}
+
+#[test]
+fn reverse() {
+    check(&["-r"], b"b\na\nc\n", 0, b"c\nb\na\n", b"");
+}
+
+#[test]
+fn numeric() {
+    check(
+        &["-n"],
+        b"10\n9\n-1\n1.5\n.5\nabc\n-0\n0\n 3\n1e3\n",
+        0,
+        b"-1\n-0\n0\nabc\n.5\n1e3\n1.5\n 3\n9\n10\n",
+        b"",
+    );
+}
+
+#[test]
+fn numeric_reverse_stable() {
+    check(
+        &["-nrs"],
+        b"1 b\n2 a\n1 a\n2 b\n",
+        0,
+        b"2 a\n2 b\n1 b\n1 a\n",
+        b"",
+    );
+}
+
+#[test]
+fn general_numeric() {
+    check(
+        &["-g"],
+        b"1e3\n-inf\nnan\n0x10\n1.5\nabc\n-nan\ninf\n2\n",
+        0,
+        b"abc\n-nan\nnan\n-inf\n1.5\n2\n0x10\n1e3\ninf\n",
+        b"",
+    );
+}
+
+#[test]
+fn human_numeric() {
+    check(
+        &["-h"],
+        b"1K\n1M\n1023\n2K\n-1G\n0\n1k\n",
+        0,
+        b"-1G\n0\n1023\n1K\n1k\n2K\n1M\n",
+        b"",
+    );
+}
+
+#[test]
+fn month() {
+    check(
+        &["-M"],
+        b"FEB\njan\n  Mar\nxyz\nDecember\n",
+        0,
+        b"xyz\njan\nFEB\n  Mar\nDecember\n",
+        b"",
+    );
+}
+
+#[test]
+fn version() {
+    check(
+        &["-V"],
+        b"a10\na2\na1.0~rc1\na1.0\n.hidden\nfile.tar.gz\nfile.tar\n",
+        0,
+        b".hidden\na1.0~rc1\na1.0\na2\na10\nfile.tar\nfile.tar.gz\n",
+        b"",
+    );
+}
+
+#[test]
+fn key_field() {
+    check(
+        &["-k2,2"],
+        b"x b\ny a\nz c\nw a\n",
+        0,
+        b"w a\ny a\nx b\nz c\n",
+        b"",
+    );
+}
+
+#[test]
+fn key_char() {
+    check(
+        &["-k1.2,1.3"],
+        b"aZb\nbYa\ncXc\n",
+        0,
+        b"cXc\nbYa\naZb\n",
+        b"",
+    );
+}
+
+#[test]
+fn key_numeric_tab() {
+    check(
+        &["-t,", "-k3n"],
+        b"a,b,10\nc,d,9\ne,f,100\ng,h,9\n",
+        0,
+        b"c,d,9\ng,h,9\na,b,10\ne,f,100\n",
+        b"",
+    );
+}
+
+#[test]
+fn key_multiple() {
+    check(
+        &["-t:", "-k2,2", "-k1,1r"],
+        b"a:1\nb:1\nc:0\n",
+        0,
+        b"c:0\nb:1\na:1\n",
+        b"",
+    );
+}
+
+#[test]
+fn key_blank() {
+    check(
+        &["-k2b,2"],
+        b"a   z\nb y\nc  x\n",
+        0,
+        b"c  x\nb y\na   z\n",
+        b"",
+    );
+}
+
+#[test]
+fn fold_case() {
+    check(&["-f"], b"b\nA\na\nB\n", 0, b"A\na\nB\nb\n", b"");
+}
+
+#[test]
+fn dictionary() {
+    check(&["-d"], b"b-c\nb,a\n_a\n", 0, b"_a\nb,a\nb-c\n", b"");
+}
+
+#[test]
+fn ignore_nonprinting() {
+    check(&["-i"], b"b\x01a\nab\n", 0, b"ab\nb\x01a\n", b"");
+}
+
+#[test]
+fn unique() {
+    check(&["-u"], b"b\na\nb\na\n", 0, b"a\nb\n", b"");
+}
+
+#[test]
+fn unique_key() {
+    check(&["-u", "-k1,1"], b"a 2\nb 1\na 1\n", 0, b"a 2\nb 1\n", b"");
+}
+
+#[test]
+fn unique_numeric() {
+    check(&["-nu"], b"1\n01\n1.0\n2\n", 0, b"1\n2\n", b"");
+}
+
+#[test]
+fn zero_terminated() {
+    check(&["-z"], b"b\0a\nc\0a\0", 0, b"a\0a\nc\0b\0", b"");
+}
+
+#[test]
+fn obsolete_key() {
+    check(&["+1", "-2"], b"x b\ny a\n", 0, b"y a\nx b\n", b"");
+}
+
+#[test]
+fn check_disorder() {
+    check(&["-c"], b"a\nc\nb\n", 1, b"", b"sort: -:3: disorder: b\n");
+}
+
+#[test]
+fn check_quiet() {
+    check(&["-C"], b"a\nc\nb\n", 1, b"", b"");
+}
+
+#[test]
+fn check_sorted() {
+    check(&["-c"], b"a\nb\n", 0, b"", b"");
+}
+
+#[test]
+fn check_unique() {
+    check(&["-cu"], b"a\na\n", 1, b"", b"sort: -:2: disorder: a\n");
+}
+
+#[test]
+fn debug() {
+    check(
+        &["--debug", "-k2n"],
+        b"a 10\nb 2\n",
+        0,
+        b"b 2\n  _\n___\na 10\n  __\n____\n",
+        b"sort: text ordering performed using simple byte comparison\nsort: key 1 is numeric and spans multiple fields\nsort: note numbers use '.' as a decimal point in this locale\n",
+    );
+}
+
+#[test]
+fn debug_plain() {
+    check(
+        &["--debug"],
+        b"b\ta\na\n",
+        0,
+        b"a\n_\nb>a\n___\n",
+        b"sort: text ordering performed using simple byte comparison\n",
+    );
+}
+
+#[test]
+fn sort_option() {
+    check(&["--sort=numeric"], b"10\n9\n", 0, b"9\n10\n", b"");
+}
+
+#[test]
+fn bad_sort_option() {
+    check(
+        &["--sort=foo"],
+        b"",
+        1,
+        b"",
+        b"sort: invalid argument 'foo' for '--sort'\nValid arguments are:\n  - 'general-numeric'\n  - 'human-numeric'\n  - 'month'\n  - 'numeric'\n  - 'random'\n  - 'version'\nTry 'sort --help' for more information.\n",
+    );
+}
+
+#[test]
+fn incompatible() {
+    check(
+        &["-nM"],
+        b"",
+        2,
+        b"",
+        b"sort: options '-Mn' are incompatible\n",
+    );
+}
+
+#[test]
+fn bad_key() {
+    check(
+        &["-k0"],
+        b"",
+        2,
+        b"",
+        b"sort: field number is zero: invalid field specification '0'\n",
+    );
+}
+
+#[test]
+fn bad_key_char() {
+    check(
+        &["-k1.0"],
+        b"",
+        2,
+        b"",
+        b"sort: character offset is zero: invalid field specification '1.0'\n",
+    );
+}
+
+#[test]
+fn bad_buffer() {
+    check(
+        &["-S", "1x"],
+        b"",
+        2,
+        b"",
+        b"sort: invalid suffix in -S argument '1x'\n",
+    );
+}
+
+#[test]
+fn bad_option() {
+    check(
+        &["--foo"],
+        b"",
+        2,
+        b"",
+        b"sort: unrecognized option '--foo'\nTry 'sort --help' for more information.\n",
+    );
+}
+
+#[test]
+fn missing_file() {
+    check(
+        &["nonexistent-file"],
+        b"",
+        2,
+        b"",
+        b"sort: cannot read: nonexistent-file: No such file or directory\n",
+    );
+}
+
+#[test]
+fn check_extra_operand() {
+    check(
+        &["-c", "a", "b"],
+        b"",
+        2,
+        b"",
+        b"sort: extra operand 'b' not allowed with -c\n",
+    );
+}
+
+#[test]
+fn debug_check() {
+    check(
+        &["-c", "--debug"],
+        b"",
+        2,
+        b"",
+        b"sort: options '-c --debug' are incompatible\n",
+    );
+}
+
+#[test]
+fn multichar_tab() {
+    check(
+        &["-t", "ab"],
+        b"",
+        2,
+        b"",
+        b"sort: multi-character tab 'ab'\n",
+    );
+}
+
+#[test]
+fn empty_tab() {
+    check(&["-t", ""], b"", 2, b"", b"sort: empty tab\n");
+}
+
+#[test]
+fn bad_parallel() {
+    check(
+        &["--parallel=0"],
+        b"",
+        2,
+        b"",
+        b"sort: number in parallel must be nonzero\n",
+    );
+}
+
+#[test]
+fn bad_batch_size() {
+    check(
+        &["--batch-size=1"],
+        b"",
+        2,
+        b"",
+        b"sort: invalid --batch-size argument '1'\nsort: minimum --batch-size argument is '2'\n",
+    );
+}
+/// 小さいメモリの上限で一時ファイルを使ったマージになる。
+#[test]
+fn external_merge() {
+    let dir = workdir("external");
+    let input: Vec<u8> = (0..20000u32)
+        .flat_map(|i| format!("{}\n", (i * 7919) % 10007).into_bytes())
+        .collect();
+    for args in [
+        &["-S", "1", "-T", "."][..],
+        &["-S", "1", "--batch-size=2", "-T", "."],
+        &["-S", "1", "-u", "-T", "."],
+    ] {
+        let out = sort_in(&dir, args, &input);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        let unique = args.contains(&"-u");
+        assert_eq!(out.stdout, sorted_lines(&input, unique), "{args:?}");
+    }
+    // 一時ファイルは残らない
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+}
+
+/// 並列に並べ替えても結果は同じ。
+#[test]
+fn parallel() {
+    let input: Vec<u8> = (0..400_000u32)
+        .flat_map(|i| format!("{:x}\n", i.wrapping_mul(2_654_435_761)).into_bytes())
+        .collect();
+    let expected = sorted_lines(&input, false);
+    for n in ["1", "2", "4"] {
+        let out = sort_in(Path::new("."), &["--parallel", n], &input);
+        assert_eq!(out.status.code(), Some(0));
+        assert!(out.stdout == expected, "--parallel {n}");
+    }
+}
+
+#[test]
+fn random_source() {
+    let dir = workdir("random");
+    let src: Vec<u8> = (0..4096u32).map(|i| ((i * 37 + 11) % 256) as u8).collect();
+    std::fs::write(dir.join("src"), src).unwrap();
+    let input = b"a\nb\nc\nd\ne\nA\na\n";
+    let out = sort_in(&dir, &["-R", "--random-source=src"], input);
+    assert_eq!(out.stdout, b"b\nA\na\na\nc\nd\ne\n");
+    let out = sort_in(&dir, &["-fR", "--random-source=src"], input);
+    assert_eq!(out.stdout, b"c\nd\ne\nb\nA\na\na\n");
+    std::fs::write(dir.join("short"), b"x\n").unwrap();
+    let out = sort_in(&dir, &["-R", "--random-source=short"], b"");
+    assert_eq!(out.stderr, b"sort: 'short': end of file\n");
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn output_same_as_input() {
+    let dir = workdir("same");
+    std::fs::write(dir.join("f1"), b"3\n1\n").unwrap();
+    std::fs::write(dir.join("f2"), b"2\n").unwrap();
+    let out = sort_in(&dir, &["-o", "f1", "f1", "f2"], b"");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(std::fs::read(dir.join("f1")).unwrap(), b"1\n2\n3\n");
+    // -m でも入力を壊さない
+    let out = sort_in(&dir, &["-m", "-o", "f2", "f1", "f2"], b"");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(std::fs::read(dir.join("f2")).unwrap(), b"1\n2\n2\n3\n");
+}
+
+#[test]
+fn merge() {
+    let dir = workdir("merge");
+    std::fs::write(dir.join("a"), b"1\n3\n5\n").unwrap();
+    std::fs::write(dir.join("b"), b"2\n3\n4\n").unwrap();
+    let out = sort_in(&dir, &["-m", "a", "b"], b"");
+    assert_eq!(out.stdout, b"1\n2\n3\n3\n4\n5\n");
+    let out = sort_in(&dir, &["-mu", "a", "-", "b"], b"0\n3\n");
+    assert_eq!(out.stdout, b"0\n1\n2\n3\n4\n5\n");
+}
+
+#[test]
+fn check_file() {
+    let dir = workdir("check");
+    std::fs::write(dir.join("f1"), b"3\n1\n").unwrap();
+    let out = sort_in(&dir, &["-c", "f1"], b"");
+    assert_eq!(out.stderr, b"sort: f1:2: disorder: 1\n");
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn files0_from() {
+    let dir = workdir("files0");
+    std::fs::write(dir.join("f1"), b"3\n1\n").unwrap();
+    std::fs::write(dir.join("f2"), b"2\n").unwrap();
+    std::fs::write(dir.join("list"), b"f1\0f2\0").unwrap();
+    std::fs::write(dir.join("list2"), b"f1\0\0").unwrap();
+    let out = sort_in(&dir, &["--files0-from=list"], b"");
+    assert_eq!(out.stdout, b"1\n2\n3\n");
+    let out = sort_in(&dir, &["--files0-from=list2"], b"");
+    assert_eq!(
+        out.stderr,
+        b"sort: list2:2: invalid zero-length file name\n"
+    );
+    assert_eq!(out.status.code(), Some(2));
+    let out = sort_in(&dir, &["--files0-from=list", "f1"], b"");
+    assert_eq!(
+        out.stderr,
+        b"sort: extra operand 'f1'\nfile operands cannot be combined with --files0-from\n\
+          Try 'sort --help' for more information.\n"
+    );
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn utf8_locale_is_byte_order() {
+    let out = sort_env(
+        Path::new("."),
+        &["--debug"],
+        "é\nz\nÉ\na\n".as_bytes(),
+        &[("LC_ALL", "C.UTF-8")],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "a\n_\nz\n_\nÉ\n_\né\n_\n"
+    );
+}
+
+#[test]
+fn posix2_obsolete_key() {
+    // 単独の +POS は _POSIX2_VERSION が新しくてもキーとして扱う
+    let out = sort_env(
+        Path::new("."),
+        &["+1"],
+        b"x b\ny a\n",
+        &[("_POSIX2_VERSION", "200809")],
+    );
+    assert_eq!(out.stdout, b"y a\nx b\n");
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn version_and_help() {
+    let out = sort_in(Path::new("."), &["--version"], b"");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout.starts_with(b"sort (fast-shell) "));
+    let out = sort_in(Path::new("."), &["--help"], b"");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out
+        .stdout
+        .starts_with(b"Usage: sort [OPTION]... [FILE]...\n"));
+}
