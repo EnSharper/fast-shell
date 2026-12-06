@@ -58,21 +58,24 @@ use dfa::Dfa;
 use parse::Look;
 use pike::Pike;
 
-/// 構文のフラグ (glibc の `re_syntax_options` のうち、tac・csplit・nl の違いに関わるもの)。
+/// 構文 (glibc の `re_syntax_options` のうち、tac・csplit・nl の違いに関わるフラグの組)。
+///
+/// GNU との比較で検証しているのは [`Syntax::EMACS`] と [`Syntax::POSIX_BASIC_LENIENT`] だけなので、
+/// 公開するのはこの 2 つの組に限る (個々のフラグはクレートの中だけで使う)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Syntax(u32);
 
 impl Syntax {
     /// `RE_BK_PLUS_QM`: `\+` `\?` が演算子 (無ければ `+` `?` が演算子)。
-    pub const BK_PLUS_QM: Syntax = Syntax(1);
+    pub(crate) const BK_PLUS_QM: Syntax = Syntax(1);
     /// `RE_CHAR_CLASSES`: 角括弧式の中の `[:alpha:]` 等。
-    pub const CHAR_CLASSES: Syntax = Syntax(1 << 1);
+    pub(crate) const CHAR_CLASSES: Syntax = Syntax(1 << 1);
     /// `RE_DOT_NEWLINE`: `.` が改行に一致する。
-    pub const DOT_NEWLINE: Syntax = Syntax(1 << 2);
+    pub(crate) const DOT_NEWLINE: Syntax = Syntax(1 << 2);
     /// `RE_DOT_NOT_NULL`: `.` が NUL に一致しない。
-    pub const DOT_NOT_NULL: Syntax = Syntax(1 << 3);
+    pub(crate) const DOT_NOT_NULL: Syntax = Syntax(1 << 3);
     /// `RE_INTERVALS`: 区間指定 `\{m,n\}`。
-    pub const INTERVALS: Syntax = Syntax(1 << 4);
+    pub(crate) const INTERVALS: Syntax = Syntax(1 << 4);
 
     /// glibc の `RE_SYNTAX_EMACS` (値 0。GNU tac)。
     pub const EMACS: Syntax = Syntax(0);
@@ -85,30 +88,42 @@ impl Syntax {
         .union(Syntax::INTERVALS);
 
     /// 両方のフラグを合わせたもの。
-    pub const fn union(self, other: Syntax) -> Syntax {
+    pub(crate) const fn union(self, other: Syntax) -> Syntax {
         Syntax(self.0 | other.0)
     }
 
     /// `other` のフラグをすべて含むか。
-    pub const fn contains(self, other: Syntax) -> bool {
+    pub(crate) const fn contains(self, other: Syntax) -> bool {
         self.0 & other.0 == other.0
     }
 }
 
-/// パターンのエラー (glibc の `re_compile_pattern` の文言)。
+/// パターンのエラー (glibc の `re_compile_pattern` のエラーコードと文言。表示は [`fmt::Display`])。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
+    /// `REG_BADPAT`: Invalid regular expression
     BadPat,
+    /// `REG_ECOLLATE`: Invalid collation character
     Collate,
+    /// `REG_ECTYPE`: Invalid character class name
     Ctype,
+    /// `REG_EESCAPE`: Trailing backslash
     Escape,
+    /// `REG_ESUBREG`: Invalid back reference
     Subreg,
+    /// `REG_EBRACK`: Unmatched [, [^, [:, [., or [=
     Brack,
+    /// `REG_EPAREN`: Unmatched ( or \(
     Paren,
+    /// `REG_EBRACE`: Unmatched \{
     Brace,
+    /// `REG_BADBR`: Invalid content of \{\}
     BadBr,
+    /// `REG_ERANGE`: Invalid range end
     Range,
+    /// `REG_ESIZE`: Regular expression too big
     Size,
+    /// `REG_ERPAREN`: Unmatched ) or \)
     RParen,
 }
 
@@ -144,6 +159,38 @@ impl fmt::Display for SearchError {
 }
 
 impl std::error::Error for SearchError {}
+
+/// 構文解析・コンパイルの再帰を深くしうる字句 (`\(` と後置演算子) の数がこれ以下のパターンは、
+/// 呼び出したスレッドで構文解析・コンパイルする (1 MiB のスタック (Windows の既定) に十分
+/// 収まる。字句 1 つあたりのスタックは、リリースビルドで最大 840 バイト程度、デバッグビルドで
+/// 最大 3.8 KiB 程度)。
+const INLINE_DEPTH_TOKENS: usize = if cfg!(debug_assertions) { 100 } else { 400 };
+
+/// それより多いパターンの構文解析・コンパイルに使うスタックの大きさ: 基本の大きさ + 字句
+/// 1 つあたりの大きさ (計測した最悪の場合の 2 倍以上)。字句の数は [`parse::MAX_DEPTH`] で
+/// 頭打ちにする (それより深い構文木はエラーになる)。
+const STACK_BASE: usize = 1 << 20;
+const STACK_PER_TOKEN: usize = if cfg!(debug_assertions) { 8192 } else { 2048 };
+
+/// 構文解析・コンパイルの再帰を深くしうる字句の数の見積もり (多めに数える)。
+fn depth_tokens(pattern: &[u8]) -> usize {
+    let mut n = 0;
+    let mut i = 0;
+    while i < pattern.len() {
+        match pattern[i] {
+            b'*' | b'+' | b'?' => n += 1,
+            b'\\' => {
+                if matches!(pattern.get(i + 1), Some(b'(' | b'{' | b'+' | b'?')) {
+                    n += 1;
+                }
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    n
+}
 
 /// 照合の方式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +247,8 @@ impl Fast {
 #[derive(Debug)]
 pub struct Regex {
     prog: Vec<Inst>,
+    /// `Inst::Set` の集合。
+    sets: Box<[ByteSet]>,
     mode: Mode,
     /// UTF-8 の `.` が一致する ASCII の文字。
     dot: ByteSet,
@@ -213,6 +262,8 @@ pub struct Regex {
     prefilter: Prefilter,
     /// 空文字列に一致しうるか (すべての位置が候補になる)。
     can_be_empty: bool,
+    /// 一致の最短の長さ (バイト)。
+    min_len: usize,
     /// 一致は行頭からしか始まらない (パターンが `^` や `` \` `` で始まる。1 行の照合用)。
     anchored: bool,
     /// 固定の文字列のパターン (1 行の照合用)。
@@ -230,7 +281,31 @@ pub struct Regex {
 
 impl Regex {
     /// `pattern` を構文 `syntax` でコンパイルする。`utf8` は LC_CTYPE が UTF-8 かどうか。
+    ///
+    /// 構文解析とコンパイルは構文木を再帰でたどるため、グループや後置演算子の多いパターン
+    /// (深い入れ子がありうる) は、その数に応じた大きさのスタックを持つスレッドで行う (GNU と
+    /// 同じく 1 万段を超えるグループの入れ子も受け付けるため。普通のパターンでは費用はかからない)。
     pub fn new(pattern: &[u8], syntax: Syntax, utf8: bool) -> Result<Regex, Error> {
+        let tokens = depth_tokens(pattern);
+        if tokens <= INLINE_DEPTH_TOKENS {
+            return Self::build(pattern, syntax, utf8);
+        }
+        let stack = STACK_BASE + tokens.min(parse::MAX_DEPTH) * STACK_PER_TOKEN;
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(stack)
+                .spawn_scoped(scope, || Self::build(pattern, syntax, utf8))
+                // スタックを確保できなければ、大きすぎるパターンとして扱う
+                .map_or(Err(Error::Size), |handle| {
+                    handle
+                        .join()
+                        .unwrap_or_else(|e| std::panic::resume_unwind(e))
+                })
+        })
+    }
+
+    /// [`Regex::new`] の本体。
+    fn build(pattern: &[u8], syntax: Syntax, utf8: bool) -> Result<Regex, Error> {
         let parsed = parse::parse(pattern, syntax, utf8)?;
         let mode = if !utf8 {
             Mode::Bytes
@@ -251,9 +326,10 @@ impl Regex {
         } else {
             None
         };
+        let min_len = parse::min_len(&node);
         let program = compile::compile(&node)?;
         drop(node);
-        let (first, can_be_empty) = compile::first_bytes(&program.prog);
+        let (first, can_be_empty) = compile::first_bytes(&program.prog, &program.sets);
         let n = program.prog.len();
         let anchored = matches!(
             program.prog[0],
@@ -265,14 +341,16 @@ impl Regex {
             dot: parse::dot_set(syntax).ascii_only(),
             has_backref: parsed.has_backref,
             n_marks: program.n_marks,
+            sets: program.sets.into_boxed_slice(),
             referenced: parsed.referenced,
             prefilter: Prefilter::new(&first),
             first,
             can_be_empty,
+            min_len,
             anchored,
             fast,
             required,
-            pike: RefCell::new(Pike::new(n)),
+            pike: RefCell::new(Pike::new(n, mode == Mode::Bytes)),
             backtrack: RefCell::new(Backtrack::default()),
             dfa: None,
             state_limit: None,
@@ -284,11 +362,16 @@ impl Regex {
     /// 改行を含まない 1 行 `line` の中に一致する部分があるか (glibc の
     /// `re_search (re, line, len, 0, len, NULL)` が -1 以外を返すか)。
     ///
-    /// 行頭・行末のアンカーは `line` の先頭・末尾にだけ一致するものとして扱う
-    /// (`line` に改行があると結果は正しくない)。後方参照の照合で調べる状態が多すぎる場合は
+    /// 行頭・行末のアンカーは `line` の先頭・末尾にだけ一致するものとして扱う。`line` は改行を
+    /// 含んではならない (含むと結果は正しくない。デバッグビルドでは検査する)。改行を含む
+    /// バッファには [`Regex::search_backward`] を使う。後方参照の照合で調べる状態が多すぎる場合は
     /// [`SearchError`] (glibc の `re_search` が -2 を返す場合に当たる)。
     #[inline]
     pub fn is_match(&self, line: &[u8]) -> Result<bool, SearchError> {
+        debug_assert!(
+            memchr::memchr(b'\n', line).is_none(),
+            "Regex::is_match: line contains a newline"
+        );
         match &self.fast {
             Some(fast) => Ok(fast.is_match(line)),
             None => self.is_match_general(line),
@@ -297,6 +380,9 @@ impl Regex {
 
     /// 固定の文字列でないパターンの [`Regex::is_match`]。
     fn is_match_general(&self, hay: &[u8]) -> Result<bool, SearchError> {
+        if hay.len() < self.min_len {
+            return Ok(false);
+        }
         if let Some(req) = &self.required {
             if req.find(hay).is_none() {
                 return Ok(false);
@@ -329,6 +415,9 @@ impl Regex {
     /// `hay.len() - 1` から 0 へ向かって探し、最初に見つかった一致 (その開始位置での最長一致)
     /// の範囲を返す (GNU tac の `re_search (re, buf, len, len - 1, -(len - 1), regs)`)。
     pub fn search_backward(&self, hay: &[u8]) -> Result<Option<(usize, usize)>, SearchError> {
+        if hay.len() < self.min_len {
+            return Ok(None);
+        }
         let mut searcher = self.has_backref.then(|| Searcher::new(self, hay));
         let mut s = hay.len();
         while s > 0 {
@@ -404,7 +493,7 @@ impl Regex {
         let b = *hay.get(pos)?;
         match inst {
             Inst::Byte(c) => (b == *c).then_some(1),
-            Inst::Set(set) => set.contains(b).then_some(1),
+            Inst::Set(i) => self.sets[*i as usize].contains(b).then_some(1),
             Inst::Any => match self.mode {
                 Mode::Utf8Chars => match decode(hay, pos) {
                     Some((c, n)) if !c.is_ascii() || self.dot.contains(c as u8) => Some(n),

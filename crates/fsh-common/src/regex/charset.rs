@@ -1,7 +1,7 @@
 //! バイト集合・文字クラス・UTF-8 の判定。
 
 /// 256 ビットのバイト集合。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct ByteSet([u64; 4]);
 
 impl ByteSet {

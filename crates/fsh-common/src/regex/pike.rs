@@ -3,8 +3,9 @@
 use super::compile::Inst;
 use super::{Mode, Regex};
 
-/// 位置 `pos % LOOKAHEAD` ごとにスレッドの集合を持つ (1 文字は最大 6 バイト)。
-const LOOKAHEAD: usize = 7;
+/// 位置 `pos & mask` ごとにスレッドの集合を持つ (UTF-8 の 1 文字は最大 6 バイトなので、7 個以上の
+/// 2 のべきの 8 個。1 バイト = 1 文字なら 2 個)。
+const LOOKAHEAD: usize = 8;
 
 /// 後方参照の無いパターンの照合 (後方参照のあるパターンでは、後方参照を任意のバイト列と
 /// みなした近似。本来の一致を必ず含む)。
@@ -12,13 +13,18 @@ const LOOKAHEAD: usize = 7;
 pub(super) struct Pike {
     sets: Vec<SparseSet>,
     stack: Vec<usize>,
+    /// 集合の数 - 1 (集合の数は 2 のべき)。
+    mask: usize,
 }
 
 impl Pike {
-    pub(super) fn new(n: usize) -> Self {
+    /// 命令数 `n` のプログラム用の作業領域 (`bytes` は 1 バイト = 1 文字か)。
+    pub(super) fn new(n: usize, bytes: bool) -> Self {
+        let lookahead = if bytes { 2 } else { LOOKAHEAD };
         Pike {
-            sets: (0..LOOKAHEAD).map(|_| SparseSet::new(n)).collect(),
+            sets: (0..lookahead).map(|_| SparseSet::new(n)).collect(),
             stack: Vec::new(),
+            mask: lookahead - 1,
         }
     }
 
@@ -34,7 +40,7 @@ impl Pike {
     pub(super) fn run(&mut self, re: &Regex, hay: &[u8], s: usize) -> Option<usize> {
         self.clear();
         let mut best = None;
-        if self.add(re, hay, s % LOOKAHEAD, 0, s) {
+        if self.add(re, hay, s & self.mask, 0, s) {
             best = Some(s);
         }
         let mut pos = s;
@@ -42,20 +48,20 @@ impl Pike {
         // 1 バイト = 1 文字なら、スレッドが無くなった時点で終わる
         let max_idle = if re.mode == Mode::Bytes { 1 } else { LOOKAHEAD };
         while pos <= hay.len() && idle < max_idle && !(re.has_backref && best.is_some()) {
-            let slot = pos % LOOKAHEAD;
+            let slot = pos & self.mask;
             if self.sets[slot].is_empty() {
                 idle += 1;
             } else {
                 idle = 0;
                 let cur = std::mem::replace(&mut self.sets[slot], SparseSet::new(0));
-                for &pc in cur.iter() {
+                for pc in cur.iter() {
                     let next = match re.prog[pc] {
                         // 任意のバイト列とみなす (1 バイト進めて同じ命令に留まる)
                         Inst::Backref(_) => (pos < hay.len()).then_some((pc, 1)),
                         ref inst => re.step(inst, hay, pos).map(|n| (pc + 1, n)),
                     };
                     if let Some((pc, n)) = next {
-                        if self.add(re, hay, (pos + n) % LOOKAHEAD, pc, pos + n) {
+                        if self.add(re, hay, (pos + n) & self.mask, pc, pos + n) {
                             best = best.max(Some(pos + n));
                         }
                     }
@@ -79,14 +85,14 @@ impl Pike {
             }
         }
         loop {
-            if re.can_start(hay, pos) && self.add(re, hay, pos % LOOKAHEAD, 0, pos) {
+            if re.can_start(hay, pos) && self.add(re, hay, pos & self.mask, 0, pos) {
                 return true;
             }
-            let slot = pos % LOOKAHEAD;
+            let slot = pos & self.mask;
             if !self.sets[slot].is_empty() {
                 let cur = std::mem::replace(&mut self.sets[slot], SparseSet::new(0));
                 let mut found = false;
-                for &pc in cur.iter() {
+                for pc in cur.iter() {
                     let next = match re.prog[pc] {
                         // 後方参照は任意のバイト列とみなす: 1 バイト進めて同じ命令に留まる
                         // (先へ進む空遷移は `add` で加えてある)
@@ -94,7 +100,7 @@ impl Pike {
                         ref inst => re.step(inst, hay, pos).map(|n| (pc + 1, n)),
                     };
                     if let Some((pc, n)) = next {
-                        if self.add(re, hay, (pos + n) % LOOKAHEAD, pc, pos + n) {
+                        if self.add(re, hay, (pos + n) & self.mask, pc, pos + n) {
                             found = true;
                             break;
                         }
@@ -155,28 +161,31 @@ impl Pike {
     }
 }
 
-/// 挿入順を保つ疎集合。
+/// 挿入順を保つ疎集合 (命令数は [`super::compile`] の上限で `u32` に収まる)。
+///
+/// `sparse` は 0 で確保するだけなので (calloc)、触れたページだけが実際に使われる。`dense` は
+/// 必要に応じて伸ばす。
 #[derive(Debug)]
 struct SparseSet {
-    dense: Vec<usize>,
-    sparse: Vec<usize>,
+    dense: Vec<u32>,
+    sparse: Vec<u32>,
 }
 
 impl SparseSet {
     fn new(n: usize) -> Self {
         SparseSet {
-            dense: Vec::with_capacity(n),
+            dense: Vec::new(),
             sparse: vec![0; n],
         }
     }
 
     fn insert(&mut self, x: usize) -> bool {
-        let i = self.sparse[x];
-        if i < self.dense.len() && self.dense[i] == x {
+        let i = self.sparse[x] as usize;
+        if i < self.dense.len() && self.dense[i] as usize == x {
             return false;
         }
-        self.sparse[x] = self.dense.len();
-        self.dense.push(x);
+        self.sparse[x] = self.dense.len() as u32;
+        self.dense.push(x as u32);
         true
     }
 
@@ -188,7 +197,7 @@ impl SparseSet {
         self.dense.clear();
     }
 
-    fn iter(&self) -> std::slice::Iter<'_, usize> {
-        self.dense.iter()
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.dense.iter().map(|&x| x as usize)
     }
 }

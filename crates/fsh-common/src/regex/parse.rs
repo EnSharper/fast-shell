@@ -61,11 +61,13 @@ pub(super) const MAX_REF_GROUPS: usize = 9;
 /// glibc の `RE_DUP_MAX`。
 const RE_DUP_MAX: i64 = 0x7fff;
 
-/// グループの入れ子の上限 (構文解析の再帰の深さ)。
-pub(super) const MAX_NEST: usize = 500;
+/// グループの入れ子の上限 (構文解析の再帰の深さ)。GNU は 1 万数千段まで受け付け、2 万段では
+/// スタックがあふれて異常終了する。
+pub(super) const MAX_NEST: usize = 20_000;
 
-/// 繰り返しを重ねた構文木の深さの上限 (コンパイル・破棄の再帰の深さ)。
-pub(super) const MAX_DEPTH: usize = 1500;
+/// 構文木の深さ (グループの段数と、まとめられない繰り返しを重ねた数を含む) の上限
+/// (コンパイル・破棄の再帰の深さ)。
+pub(super) const MAX_DEPTH: usize = 60_000;
 
 /// 構文解析の結果。
 pub(super) struct Parsed {
@@ -89,6 +91,7 @@ pub(super) fn parse(pattern: &[u8], syntax: Syntax, utf8: bool) -> Result<Parsed
         needs_chars: false,
         has_backref: false,
         referenced: 0,
+        max_depth: MAX_DEPTH,
     };
     let node = p.parse_reg_exp(0, true)?;
     // 最上位の `\)` は parse_expression でエラーになるので、末尾まで読んでいる
@@ -162,6 +165,7 @@ struct Parser<'a> {
     needs_chars: bool,
     has_backref: bool,
     referenced: u32,
+    max_depth: usize,
 }
 
 impl Parser<'_> {
@@ -315,6 +319,8 @@ impl Parser<'_> {
         };
         // 繰り返しを重ねた木の深さ (必要になったときに求める)
         let mut depth = None;
+        // 本体がグループを含むか (必要になったときに求める)
+        let mut has_group = None;
         loop {
             let (t, len) = self.peek(false);
             let (min, max) = match t {
@@ -330,12 +336,18 @@ impl Parser<'_> {
             if t != Token::OpenDup {
                 self.pos += len;
             }
-            let d = depth.get_or_insert_with(|| node_depth(&node));
-            *d += 1;
-            if *d > MAX_DEPTH {
-                return Err(Error::Size);
-            }
-            node = repeat(node, min, max);
+            let has_group = *has_group.get_or_insert_with(|| contains_group(&node));
+            node = match merge_repeat(node, min, max, has_group) {
+                Ok(merged) => merged,
+                Err(node) => {
+                    let d = depth.get_or_insert_with(|| node_depth(&node));
+                    *d += 1;
+                    if *d > self.max_depth {
+                        return Err(Error::Size);
+                    }
+                    repeat(node, min, max)
+                }
+            };
         }
         Ok(node)
     }
@@ -665,6 +677,43 @@ fn node_depth(node: &Node) -> usize {
     max
 }
 
+/// 上限の無い繰り返しに重ねた繰り返しを、意味を変えずに 1 つにまとめる (`a**` は `a*`、
+/// `a\+*` は `a*`、`a*\{2\}` は `a*`、`a\+\{3\}` は `a\{3,\}`、`a\?*` は `a*`)。
+///
+/// 重ねた繰り返しの数だけ構文木が深くならないようにする (GNU は `a` の後ろに `*` が数千個
+/// 続くパターンも受け付ける)。本体にグループがあると、空の反復でのグループの値が変わりうる
+/// ので、まとめない (`has_group` は本体がグループを含むか)。まとめられなければ `Err(node)` を返す。
+fn merge_repeat(node: Node, min: u32, max: Option<u32>, has_group: bool) -> Result<Node, Node> {
+    if has_group || max == Some(0) {
+        return Err(node);
+    }
+    let Node::Repeat(inner, a, b) = node else {
+        return Err(node);
+    };
+    // (x{a,}){min,max} は、a が 0 か 1 なら x{a*min,} (max >= 1 なので上限は無いまま)。
+    // (x?){min,} は x*。
+    let merged_min = match (a, b) {
+        (0 | 1, None) => a * min,
+        (0, Some(1)) if max.is_none() => 0,
+        _ => return Err(Node::Repeat(inner, a, b)),
+    };
+    Ok(Node::Repeat(inner, merged_min, None))
+}
+
+/// `node` がグループを含むか (再帰を使わずに調べる)。
+fn contains_group(node: &Node) -> bool {
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        match n {
+            Node::Group(..) => return true,
+            Node::Repeat(inner, _, _) => stack.push(inner),
+            Node::Concat(v) | Node::Alt(v) => stack.extend(v.iter()),
+            _ => {}
+        }
+    }
+    false
+}
+
 /// 繰り返しを付ける (glibc と同じく `{0}` と `{0,0}` は空になる)。
 fn repeat(node: Node, min: u32, max: Option<u32>) -> Node {
     if matches!(node, Node::Empty) || (min == 0 && max == Some(0)) {
@@ -735,6 +784,18 @@ fn literal_bytes(node: &Node, out: &mut Vec<u8>) -> bool {
             true
         }
         _ => false,
+    }
+}
+
+/// 一致の最短の長さ (バイト。これより短い対象には一致しない)。
+pub(super) fn min_len(node: &Node) -> usize {
+    match node {
+        Node::Empty | Node::Look(_) | Node::Backref(_) => 0,
+        Node::Byte(_) | Node::Set(_) | Node::Any | Node::Class(_) => 1,
+        Node::Group(inner, _) => min_len(inner),
+        Node::Concat(v) => v.iter().fold(0, |n, m| n.saturating_add(min_len(m))),
+        Node::Alt(v) => v.iter().map(min_len).min().unwrap_or(0),
+        Node::Repeat(inner, min, _) => min_len(inner).saturating_mul(*min as usize),
     }
 }
 

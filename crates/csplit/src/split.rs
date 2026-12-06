@@ -7,12 +7,12 @@ use fsh_common::io_error_message;
 use fsh_common::osstr;
 use fsh_common::out::Out;
 use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
+use fsh_common::regex::Regex;
 
 use crate::format::Suffix;
 use crate::input::{Input, LoadError};
 use crate::signals::Tracker;
 use crate::PROG;
-use fsh_common::regex::Regex;
 
 /// 処理を終える理由。
 #[derive(Debug)]

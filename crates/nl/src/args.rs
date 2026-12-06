@@ -13,9 +13,8 @@ use std::ffi::OsString;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
-use fsh_common::xstrtol::{error_message_with_errno, EOVERFLOW_MESSAGE, ERANGE_MESSAGE};
-
 use fsh_common::regex::{Regex, Syntax};
+use fsh_common::xstrtol::{error_message_with_errno, EOVERFLOW_MESSAGE, ERANGE_MESSAGE};
 
 /// 行の番号付けの方式 (`-b` `-h` `-f` の STYLE)。
 #[derive(Debug)]

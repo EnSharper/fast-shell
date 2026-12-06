@@ -1,16 +1,27 @@
 //! 遅延構築の DFA (改行を含まない 1 行の照合用)。
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::compile::Inst;
 use super::parse::Look;
 use super::{Mode, Regex};
 
-/// DFA の状態の数の上限 (超えたら作り直す)。
-const DFA_MAX_STATES: usize = 2048;
+/// DFA の状態の数の上限 (超えたら作り直す。遷移表は状態あたり 1 KiB)。
+const DFA_MAX_STATES: usize = 8192;
 
-/// DFA を作り直す回数の上限 (超えたらその正規表現では DFA を使わない)。
-const DFA_MAX_RESETS: u32 = 4;
+/// 状態の命令の集合の大きさの合計の上限 (語数。超えたら作り直す。命令の多いパターンで
+/// メモリを使いすぎないようにする。128 MiB)。
+const DFA_MAX_WORDS: usize = 32 << 20;
+
+/// 状態がほとんど使い回されないまま DFA を作り直した回数の上限 (超えたらその正規表現では
+/// DFA を使わない)。
+const DFA_MAX_RESETS: u32 = 1;
+
+/// 作り直すまでに照合したバイト数が、作った状態 1 つあたりこれ未満なら「使い回されなかった」
+/// とみなす (RE2 と同じ考え方。状態を作る費用は Pike VM で 1 バイト進める費用と同程度なので、
+/// 状態を作ってばかりなら Pike VM の方が速い)。
+const DFA_MIN_BYTES_PER_STATE: usize = 10;
 
 /// 遷移が未計算であることを表す値。
 const UNKNOWN: u32 = u32::MAX;
@@ -27,18 +38,22 @@ const UNKNOWN: u32 = u32::MAX;
 #[derive(Debug)]
 pub(super) struct Dfa {
     /// 状態ごとの命令の集合。
-    sets: Vec<Vec<usize>>,
+    sets: Vec<Arc<[u32]>>,
     /// `trans[state * 256 + byte]` = 遷移先 << 2 | 行末なら一致 << 1 | 途中なら一致。
     trans: Vec<u32>,
-    ids: HashMap<Vec<usize>, u32>,
+    ids: HashMap<Arc<[u32]>, u32>,
+    /// `sets` の大きさの合計。
+    words: usize,
     /// 位置 0 の状態 (行の長さが 0 か) ごと: (状態, 一致するか)。
     start: [Option<(u32, bool)>; 2],
     /// 行の途中で何も進行していない状態 (開始のスレッドだけ)。
     idle: Option<u32>,
     stack: Vec<usize>,
     seen: Vec<bool>,
-    /// 状態数の上限に達して作り直した回数。
+    /// 状態がほとんど使い回されないまま作り直した回数。
     resets: u32,
+    /// 前回作り直してから照合したバイト数 (行の長さの合計)。
+    scanned: usize,
 }
 
 impl Dfa {
@@ -57,11 +72,13 @@ impl Dfa {
             sets: Vec::new(),
             trans: Vec::new(),
             ids: HashMap::new(),
+            words: 0,
             start: [None; 2],
             idle: None,
             stack: Vec::new(),
             seen: Vec::new(),
             resets: 0,
+            scanned: 0,
         })
     }
 
@@ -69,6 +86,7 @@ impl Dfa {
         self.sets.clear();
         self.trans.clear();
         self.ids.clear();
+        self.words = 0;
         self.start = [None; 2];
         self.idle = None;
     }
@@ -80,7 +98,7 @@ impl Dfa {
         kernel: &[usize],
         at_start: bool,
         at_end: bool,
-    ) -> (Vec<usize>, bool) {
+    ) -> (Vec<u32>, bool) {
         self.seen.clear();
         self.seen.resize(re.prog.len(), false);
         self.stack.clear();
@@ -112,34 +130,42 @@ impl Dfa {
                 }
                 Inst::Backref(_) => {
                     // 任意のバイト列: 集合に残して 1 バイトずつ消費し、空として先へも進む
-                    set.push(pc);
+                    set.push(pc as u32);
                     self.stack.push(pc + 1);
                 }
-                _ => set.push(pc),
+                _ => set.push(pc as u32),
             }
         }
         set.sort_unstable();
         (set, matched)
     }
 
-    fn intern(&mut self, set: Vec<usize>) -> u32 {
-        if let Some(&id) = self.ids.get(&set) {
+    fn intern(&mut self, set: Vec<u32>) -> u32 {
+        if let Some(&id) = self.ids.get(&set[..]) {
             return id;
         }
         let id = self.sets.len() as u32;
-        self.sets.push(set.clone());
+        self.words += set.len();
+        let set: Arc<[u32]> = set.into();
+        self.sets.push(Arc::clone(&set));
         self.ids.insert(set, id);
         self.trans.extend(std::iter::repeat_n(UNKNOWN, 256));
         id
+    }
+
+    /// 状態が多すぎるか (作り直しが必要か)。
+    fn full(&self) -> bool {
+        self.sets.len() > DFA_MAX_STATES || self.words > DFA_MAX_WORDS
     }
 
     /// 状態 `state` からバイト `b` での遷移を求める。
     fn compute(&mut self, re: &Regex, state: u32, b: u8) -> u32 {
         let mut kernel: Vec<usize> = self.sets[state as usize]
             .iter()
-            .filter_map(|&pc| match &re.prog[pc] {
+            .map(|&pc| pc as usize)
+            .filter_map(|pc| match &re.prog[pc] {
                 Inst::Byte(c) if *c == b => Some(pc + 1),
-                Inst::Set(set) if set.contains(b) => Some(pc + 1),
+                Inst::Set(i) if re.sets[*i as usize].contains(b) => Some(pc + 1),
                 Inst::Backref(_) => Some(pc),
                 _ => None,
             })
@@ -158,14 +184,18 @@ impl Dfa {
     /// 改行を含まない `hay` の中に一致があるか。状態が多すぎて作り直しが続く場合は `None`
     /// (Pike VM に任せる)。
     pub(super) fn search(&mut self, re: &Regex, hay: &[u8]) -> Option<bool> {
-        if self.sets.len() > DFA_MAX_STATES {
-            if self.resets >= DFA_MAX_RESETS {
-                // 作り直しが続くパターンでは DFA を使わない (Pike VM に任せる)
-                return None;
+        if self.full() {
+            if self.scanned < self.sets.len() * DFA_MIN_BYTES_PER_STATE {
+                if self.resets >= DFA_MAX_RESETS {
+                    // 状態を作ってばかりのパターンでは DFA を使わない (Pike VM に任せる)
+                    return None;
+                }
+                self.resets += 1;
             }
-            self.resets += 1;
+            self.scanned = 0;
             self.reset();
         }
+        self.scanned = self.scanned.saturating_add(hay.len());
         let empty = usize::from(hay.is_empty());
         let (mut state, matched) = match self.start[empty] {
             Some(s) => s,
@@ -194,7 +224,7 @@ impl Dfa {
             let b = hay[pos];
             let mut t = self.trans[state as usize * 256 + usize::from(b)];
             if t == UNKNOWN {
-                if self.sets.len() > DFA_MAX_STATES {
+                if self.full() {
                     return None;
                 }
                 t = self.compute(re, state, b);

@@ -1,3 +1,4 @@
+use super::compile::Inst;
 use super::parse::{MAX_DEPTH, MAX_NEST};
 use super::*;
 
@@ -264,7 +265,9 @@ fn csplit_brackets() {
 fn csplit_period() {
     assert!(m("a.b", b"axb"));
     assert!(!m("a.b", b"a\0b"));
-    assert!(m("a.b", b"a\nb"));
+    // 改行を含むバッファ (`search_backward`) では `.` が改行に一致する
+    let re = Regex::new(b"a.b", P, false).unwrap();
+    assert_eq!(re.search_backward(b"a\nb"), Ok(Some((0, 3))));
     assert!(mu("a.b", "aéb".as_bytes()));
     assert!(!mu("a.b", b"a\xffb"));
     assert!(m("a.b", b"a\xffb"));
@@ -464,11 +467,54 @@ fn nl_backrefs_on_long_lines() {
 }
 
 #[test]
-fn nl_deep_nesting_is_rejected() {
+fn deep_nesting() {
+    // 呼び出したスレッドのスタックには収まらない深い入れ子も受け付ける (大きなスタックの
+    // スレッドで構文解析する。GNU と同じ 1 万段以上はリリースビルドで確認済み。デバッグビルドの
+    // テストの時間を抑えるため、ここでは 2000 段にする)
+    let n = 2_000;
+    let nest = format!("{}a{}", "\\(".repeat(n), "\\)".repeat(n));
+    assert!(m(&nest, b"xa"));
+    assert!(!m(&nest, b"x"));
+    let nest_star = format!("{}a{}", "\\(".repeat(n), "\\)*".repeat(n));
+    assert!(m(&nest_star, b""));
+    // 上限を超えるとエラー (GNU は 2 万段で異常終了する)
     assert_eq!(err(&"\\(".repeat(MAX_NEST + 1)), Error::Size);
+    let group_stars = format!("\\(a\\){}", "*".repeat(MAX_DEPTH));
+    assert_eq!(err(&group_stars), Error::Size);
+    let group_stars = format!("\\(a\\){}", "*".repeat(5_000));
+    assert!(m(&group_stars, b"aa"));
+}
+
+#[test]
+fn stacked_postfix_operators_are_merged() {
+    // 本体にグループの無い重ねた繰り返しは 1 つにまとめる (構文木が深くならない)
     let stars = format!("a{}", "*".repeat(MAX_DEPTH + 1));
-    assert_eq!(err(&stars), Error::Size);
+    assert!(m(&stars, b"x"));
     assert!(Regex::new(b"a**\\{2\\}", P, false).is_ok());
+    for (pat, yes, no) in [
+        ("^a\\+*$", &b"aaa"[..], &b"b"[..]),
+        ("^xa\\+\\{3\\}$", b"xaaa", b"xaa"),
+        ("^xa*\\{2\\}$", b"x", b"xb"),
+        ("^xa\\?*$", b"xaaaa", b"xb"),
+        ("^xa\\?\\+$", b"xaa", b"xab"),
+        ("^x\\{2,\\}*y$", b"y", b"xy"),
+    ] {
+        assert!(m(pat, yes), "{pat}");
+        assert!(!m(pat, no), "{pat}");
+    }
+    // 上限のある繰り返しの後ろはまとめない
+    assert!(!m("^\\(a\\{2,3\\}\\)*$", b"a"));
+    assert!(!m("^a\\{2,3\\}*$", b"a"));
+    assert!(m("^a\\{2,3\\}*$", b"aaaaa"));
+}
+
+#[test]
+fn large_interval_programs() {
+    // GNU が受け付ける約 600 万命令のパターン
+    let re = Regex::new(b"a\\{20000\\}\\{210\\}", P, false).unwrap();
+    assert!(!re.is_match(b"aaa").unwrap());
+    assert_eq!(err("a\\{30000\\}\\{300\\}"), Error::Size);
+    assert!(std::mem::size_of::<Inst>() <= 24);
 }
 
 #[test]
@@ -579,7 +625,8 @@ fn syntax_differences() {
     assert_eq!(search("a.b", b"a\0b", false), Some((0, 3)));
     assert_eq!(search("a.b", b"a\nb", false), None);
     // POSIX: . は NUL 以外 (改行を含む)
-    assert!(m("a.b", b"a\nb"));
+    let re = Regex::new(b"a.b", P, false).unwrap();
+    assert_eq!(re.search_backward(b"a\nb"), Ok(Some((0, 3))));
     assert!(!m("a.b", b"a\0b"));
     assert!(m("a?", b"a?"));
     assert!(!m("ab?", b"a"));

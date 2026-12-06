@@ -1,5 +1,7 @@
 //! 構文木から命令列へのコンパイル。
 
+use std::collections::HashMap;
+
 use super::charset::{ByteSet, Class};
 use super::parse::{Look, Node};
 use super::Error;
@@ -8,7 +10,8 @@ use super::Error;
 #[derive(Clone, Debug)]
 pub(super) enum Inst {
     Byte(u8),
-    Set(ByteSet),
+    /// [`Program::sets`] の中の番号の集合 (命令を小さく保つため、集合は別に持つ)。
+    Set(u32),
     /// UTF-8 の `.` (1 文字)。C ロケールの `.` は `Set` にする。
     Any,
     Class(Box<Class>),
@@ -27,14 +30,20 @@ pub(super) enum Inst {
     Match,
 }
 
-/// コンパイル後の命令数の上限 (区間指定の展開で巨大になる場合。glibc はメモリ不足になる)。
-const MAX_PROGRAM: usize = 1 << 22;
+/// コンパイル後の命令数の上限 (区間指定の展開で巨大になる場合)。
+///
+/// 命令は 64 ビットで 24 バイト、Pike VM の作業領域は触れた分だけ命令あたり最大 16 バイト
+/// (C ロケール) なので、上限いっぱいでも 400 MB 程度に収まる。GNU は同じ大きさのパターン
+/// (`.\{30000\}\{200\}` で約 600 万命令) に 1 GB 以上を使う。
+pub(super) const MAX_PROGRAM: usize = 1 << 23;
 
 /// コンパイルの結果。
 pub(super) struct Program {
     pub(super) prog: Vec<Inst>,
     /// 繰り返しの数 (`Mark` の番号の数)。
     pub(super) n_marks: usize,
+    /// `Inst::Set` の集合。
+    pub(super) sets: Vec<ByteSet>,
 }
 
 /// `node` をコンパイルする (末尾に `Match` を置く)。
@@ -42,18 +51,23 @@ pub(super) fn compile(node: &Node) -> Result<Program, Error> {
     let mut c = Compiler {
         prog: Vec::new(),
         n_marks: 0,
+        sets: Vec::new(),
+        set_ids: HashMap::new(),
     };
     c.compile(node)?;
     c.push(Inst::Match)?;
     Ok(Program {
         prog: c.prog,
         n_marks: c.n_marks,
+        sets: c.sets,
     })
 }
 
 struct Compiler {
     prog: Vec<Inst>,
     n_marks: usize,
+    sets: Vec<ByteSet>,
+    set_ids: HashMap<ByteSet, u32>,
 }
 
 impl Compiler {
@@ -69,7 +83,14 @@ impl Compiler {
         match node {
             Node::Empty => {}
             Node::Byte(b) => self.push(Inst::Byte(*b))?,
-            Node::Set(set) => self.push(Inst::Set(*set))?,
+            Node::Set(set) => {
+                let next = self.sets.len() as u32;
+                let id = *self.set_ids.entry(*set).or_insert(next);
+                if id == next {
+                    self.sets.push(*set);
+                }
+                self.push(Inst::Set(id))?;
+            }
             Node::Any => self.push(Inst::Any)?,
             Node::Class(c) => self.push(Inst::Class(c.clone()))?,
             Node::Look(l) => self.push(Inst::Look(*l))?,
@@ -148,7 +169,7 @@ impl Compiler {
 }
 
 /// 一致の先頭になりうるバイトの集合 (glibc の fastmap) と、空文字列に一致しうるかを求める。
-pub(super) fn first_bytes(prog: &[Inst]) -> (ByteSet, bool) {
+pub(super) fn first_bytes(prog: &[Inst], sets: &[ByteSet]) -> (ByteSet, bool) {
     let mut set = ByteSet::default();
     let mut seen = vec![false; prog.len()];
     let mut stack = vec![0];
@@ -158,7 +179,7 @@ pub(super) fn first_bytes(prog: &[Inst]) -> (ByteSet, bool) {
         }
         match &prog[pc] {
             Inst::Byte(b) => set.insert(*b),
-            Inst::Set(s) => set.union(s),
+            Inst::Set(i) => set.union(&sets[*i as usize]),
             // UTF-8 の `.` は、ASCII 以外は不正なバイトにも一致しうるので全部を候補にする
             Inst::Any => set.union(&ByteSet::all()),
             Inst::Class(c) => {
