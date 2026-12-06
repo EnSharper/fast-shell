@@ -1,11 +1,8 @@
 //! `numfmt`: 数値を人間が読みやすい形式に変換する (GNU coreutils 互換)。
 
 mod args;
-mod bignum;
 mod convert;
-mod f80;
 mod fields;
-mod printf;
 
 use std::io::{self, Read};
 use std::process::ExitCode;

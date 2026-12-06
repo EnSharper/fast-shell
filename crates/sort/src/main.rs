@@ -1,11 +1,9 @@
 //! `sort`: テキストファイルの行を並べ替える (GNU coreutils 互換)。
 
 mod args;
-mod bignum;
 mod compare;
 mod debug;
 mod engine;
-mod f80;
 mod input;
 mod key;
 mod sys;
