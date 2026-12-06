@@ -106,6 +106,7 @@ fast-shell: <https://github.com/EnSharper/fast-shell>
 ";
 
 fn main() -> ExitCode {
+    sys::limit_malloc_arenas();
     let utf8 = locale::ctype_is_utf8();
     let loc = sys::locale_info();
     let env = Env {
@@ -338,33 +339,12 @@ fn check_output(outfile: Option<&OsStr>, utf8: bool) -> Result<Output, Failure> 
 }
 
 /// `-m` の入力 `name` が出力先と同じファイルか (GNU の `avoid_trashing_input` の判定)。
-fn same_as_output(
-    name: &OsStr,
-    outfile: Option<&OsStr>,
-    out_meta: Option<&std::fs::Metadata>,
-) -> bool {
-    let is_stdin = name == "-";
-    if outfile.is_some_and(|o| o == name) && !is_stdin {
+/// `out_id` は出力先のファイルの識別子。
+fn same_as_output(name: &OsStr, outfile: Option<&OsStr>, out_id: Option<sys::FileId>) -> bool {
+    if outfile.is_some_and(|o| o == name) && name != "-" {
         return true;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let Some(out) = out_meta else {
-            return false;
-        };
-        let m = if is_stdin {
-            fsh_common::stdin_file().and_then(|f| f.metadata())
-        } else {
-            std::fs::metadata(name)
-        };
-        m.is_ok_and(|m| m.dev() == out.dev() && m.ino() == out.ino())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = out_meta;
-        false
-    }
+    out_id.is_some_and(|out| sys::file_id_of(name) == Some(out))
 }
 
 fn run(o: Options, utf8: bool, loc: &sys::LocaleInfo) -> Result<ExitCode, Failure> {
@@ -501,6 +481,11 @@ fn run(o: Options, utf8: bool, loc: &sys::LocaleInfo) -> Result<ExitCode, Failur
         temps: &temps,
         // GNU の merge_node は 64 ビットで 128 バイト。スレッドあたり 2 個を確保する
         threads_oom: threads as f64 * 256.0 > sys::physmem_total(),
+        // 標準入出力・出力先・入力・作成中の一時ファイル (と複製)・圧縮プログラムとの
+        // パイプの分を残す
+        max_temps: usize::try_from(sys::open_max().saturating_sub(10))
+            .unwrap_or(usize::MAX)
+            .max(2),
     };
 
     if let Some(c) = checkonly {
@@ -530,12 +515,14 @@ fn run(o: Options, utf8: bool, loc: &sys::LocaleInfo) -> Result<ExitCode, Failur
 
     if merge {
         let mut inputs: Vec<MergeInput> = files.into_iter().map(MergeInput::File).collect();
-        let out_meta = match outfile.as_deref() {
-            Some(name) => std::fs::metadata(name).ok(),
-            None => fsh_common::stdout_file().and_then(|f| f.metadata()).ok(),
+        let out_id = match outfile.as_deref() {
+            Some(name) => sys::file_id_of(name),
+            None => fsh_common::stdout_file()
+                .ok()
+                .and_then(|f| sys::file_id(&f)),
         };
         engine::avoid_trashing_input(&set, &mut inputs, |name| {
-            same_as_output(name, outfile.as_deref(), out_meta.as_ref())
+            same_as_output(name, outfile.as_deref(), out_id)
         })?;
         set.merge(inputs, &mut output)?;
     } else {

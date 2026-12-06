@@ -469,6 +469,64 @@ fn external_merge() {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
 }
 
+/// 記述子の上限が低くても、一時ファイルをマージしながら並べ替えられる
+/// (開いたままの一時ファイルが上限を超えない)。
+#[cfg(unix)]
+#[test]
+fn external_merge_with_few_descriptors() {
+    let dir = workdir("fewfds");
+    let input: Vec<u8> = (0..60000u32)
+        .flat_map(|i| format!("{:08}\n", i.wrapping_mul(2_654_435_761) % 1_000_000).into_bytes())
+        .collect();
+    std::fs::write(dir.join("in"), &input).unwrap();
+    let expected = sorted_lines(&input, false);
+    for (limit, args) in [
+        ("20", "-S 10K -T ."),
+        ("20", "-S 10K -T . --batch-size=17"),
+        ("12", "-S 10K -T . -u"),
+    ] {
+        let script = format!("ulimit -n {limit} && exec \"$0\" {args} in");
+        let out = Command::new("sh")
+            .args(["-c", &script, BIN])
+            .current_dir(&dir)
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "",
+            "ulimit -n {limit}; sort {args}"
+        );
+        assert_eq!(out.status.code(), Some(0));
+        let unique = args.contains("-u");
+        let want = if unique {
+            sorted_lines(&input, true)
+        } else {
+            expected.clone()
+        };
+        assert!(out.stdout == want, "ulimit -n {limit}; sort {args}");
+    }
+    // -m でも、開けた分ずつマージする
+    for i in 0..30 {
+        let part: Vec<u8> = expected
+            .split_inclusive(|&c| c == b'\n')
+            .skip(i)
+            .step_by(30)
+            .flatten()
+            .copied()
+            .collect();
+        std::fs::write(dir.join(format!("p{i:02}")), part).unwrap();
+    }
+    let out = Command::new("sh")
+        .args(["-c", "ulimit -n 16 && exec \"$0\" -m -T . p*", BIN])
+        .current_dir(&dir)
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert!(out.stdout == expected);
+}
+
 /// 並列に並べ替えても結果は同じ。
 #[test]
 fn parallel() {

@@ -60,6 +60,17 @@ fn windows_memory() -> Option<(f64, f64)> {
     (ok != 0).then_some((st.ullTotalPhys as f64, st.ullAvailPhys as f64))
 }
 
+/// glibc の malloc がスレッドごとにアリーナ (64 MiB 単位のアドレス空間の予約) を作らない
+/// ようにする。並べ替えのスレッドはほとんどメモリを確保しないが、アドレス空間の上限
+/// (`ulimit -v`) があると、予約だけで上限を超えて確保に失敗するため。
+pub fn limit_malloc_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: mallopt は引数の値を読むだけで、スレッドを作る前の起動直後に一度だけ呼ぶ。
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 1);
+    }
+}
+
 /// 資源の上限 (`getrlimit`)。取得できなければ `None`。
 #[cfg(unix)]
 fn rlimit(resource: libc::c_int) -> Option<u64> {
@@ -113,8 +124,17 @@ pub fn default_sort_size(min_sort_size: u64) -> u64 {
     let mem = avail.max(total / 8.0);
     size = size.min(total * 0.75);
     size = size.min(mem);
+    // 32 ビットのアドレス空間では、データと行の配列などを合わせて確保できる大きさに抑える
+    // (GNU はアドレス空間の半分 (SIZE_MAX / 2) を上限にし、確保に失敗すると小さくして
+    // 再試行する。本実装も確保に失敗すると塊を小さくする)
+    if usize::BITS < 64 {
+        size = size.min(MAX_SORT_SIZE_32BIT);
+    }
     (size as u64).max(min_sort_size)
 }
+
+/// 32 ビットのターゲットでの既定のメモリの上限。
+const MAX_SORT_SIZE_32BIT: f64 = (512u64 << 20) as f64;
 
 /// 既定のスレッド数に使うプロセッサの数 (gnulib の `num_processors (NPROC_CURRENT_OVERRIDABLE)`)。
 pub fn num_processors() -> u64 {
@@ -171,5 +191,66 @@ pub fn locale_info() -> LocaleInfo {
             }
         }
         LocaleInfo { ok: true, collate }
+    }
+}
+
+/// ファイルの識別子 (GNU の `SAME_INODE` の比較に使う)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileId(u64, u64);
+
+/// 開いているファイルの識別子。取得できなければ `None`。
+#[cfg(unix)]
+pub fn file_id(file: &std::fs::File) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().ok()?;
+    Some(FileId(meta.dev(), meta.ino()))
+}
+
+/// 開いているファイルの識別子 (ボリュームのシリアル番号とファイルインデックス)。
+#[cfg(windows)]
+pub fn file_id(file: &std::fs::File) -> Option<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `file` が有効なハンドルを所有しており、`info` は書き込み可能な構造体。
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    if ok == 0 {
+        return None;
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Some(FileId(u64::from(info.dwVolumeSerialNumber), index))
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn file_id(_file: &std::fs::File) -> Option<FileId> {
+    None
+}
+
+/// 名前で指定したファイルの識別子 (`-` は標準入力)。取得できなければ `None`。
+pub fn file_id_of(name: &std::ffi::OsStr) -> Option<FileId> {
+    if name == "-" {
+        return file_id(&fsh_common::stdin_file().ok()?);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(name).ok()?;
+        Some(FileId(meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // 属性を読むだけの権限で開く (FILE_READ_ATTRIBUTES)。書き込み中のファイルも開ける
+        let f = std::fs::OpenOptions::new()
+            .access_mode(0x80)
+            .open(name)
+            .ok()?;
+        file_id(&f)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
     }
 }

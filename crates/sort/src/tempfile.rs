@@ -39,9 +39,16 @@ impl Temp {
     }
 }
 
+/// 作っただけで書き込みを始めていない一時ファイル。
+pub struct Reserved {
+    file: File,
+    name: OsString,
+    /// 作ったディレクトリ (`-T` の何番目か)。
+    dir: usize,
+}
+
 /// 書き込み中の一時ファイル。
 pub struct TempWriter {
-    file: File,
     name: OsString,
     sink: Sink,
 }
@@ -49,6 +56,7 @@ pub struct TempWriter {
 enum Sink {
     Plain(BufWriter<File>),
     Compress {
+        file: File,
         stdin: BufWriter<ChildStdin>,
         child: Child,
     },
@@ -68,7 +76,7 @@ impl TempFactory {
         }
     }
 
-    fn create_file(&self) -> Result<(File, OsString), Failure> {
+    fn create_file(&self) -> Result<(File, OsString, usize), Failure> {
         let i = self.next.fetch_add(1, Ordering::Relaxed) % self.dirs.len();
         let dir = &self.dirs[i];
         let mut attempt = 0u32;
@@ -99,7 +107,7 @@ impl TempFactory {
                 Ok(f) => {
                     #[cfg(not(windows))]
                     let _ = std::fs::remove_file(&path);
-                    return Ok((f, path.into_os_string()));
+                    return Ok((f, path.into_os_string(), i));
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < 100 => {
                     attempt += 1;
@@ -117,23 +125,45 @@ impl TempFactory {
 
     /// 一時ファイルを作って書き込みを始める。
     pub fn create(&self) -> Result<TempWriter, Failure> {
-        let (file, name) = self.create_file()?;
-        let sink = match &self.compress {
+        let reserved = self.reserve()?;
+        self.start(reserved)
+    }
+
+    /// 書き込みを始めずに一時ファイルだけを作る (記述子を確保しておく)。
+    pub fn reserve(&self) -> Result<Reserved, Failure> {
+        let (file, name, dir) = self.create_file()?;
+        Ok(Reserved { file, name, dir })
+    }
+
+    /// 作っておいた一時ファイルに書き込みを始める。
+    pub fn start(&self, reserved: Reserved) -> Result<TempWriter, Failure> {
+        let Reserved { file, name, dir } = reserved;
+        match &self.compress {
             Some(prog) => {
-                let out = file.try_clone().map_err(|e| self.io_failure(&e))?;
+                // 記述子を複製できない (EMFILE 等) 場合も、作れなかったものとして報告する
+                let out = file.try_clone().map_err(|e| {
+                    Failure::fatal(format!(
+                        "cannot create temporary file in {}: {}",
+                        shell_quote_os(&self.dirs[dir], Style::Always, self.utf8),
+                        io_error_message(&e)
+                    ))
+                })?;
                 let mut child = self.spawn(Command::new(prog).stdin(Stdio::piped()).stdout(out))?;
                 let stdin = child.stdin.take().expect("標準入力をパイプにした");
-                Sink::Compress {
-                    stdin: BufWriter::with_capacity(WRITE_BUF, stdin),
-                    child,
-                }
+                Ok(TempWriter {
+                    name,
+                    sink: Sink::Compress {
+                        file,
+                        stdin: BufWriter::with_capacity(WRITE_BUF, stdin),
+                        child,
+                    },
+                })
             }
-            None => Sink::Plain(BufWriter::with_capacity(
-                WRITE_BUF,
-                file.try_clone().map_err(|e| self.io_failure(&e))?,
-            )),
-        };
-        Ok(TempWriter { file, name, sink })
+            None => Ok(TempWriter {
+                name,
+                sink: Sink::Plain(BufWriter::with_capacity(WRITE_BUF, file)),
+            }),
+        }
     }
 
     fn io_failure(&self, e: &io::Error) -> Failure {
@@ -160,8 +190,8 @@ impl TempFactory {
     }
 
     /// 書き終えた一時ファイルを読む。
-    pub fn open(&self, temp: &Temp) -> Result<Box<dyn Read + Send>, Failure> {
-        let mut f = temp.file.try_clone().map_err(|e| self.io_failure(&e))?;
+    pub fn open(&self, temp: Temp) -> Result<Box<dyn Read + Send>, Failure> {
+        let mut f = temp.file;
         f.seek(SeekFrom::Start(0))
             .map_err(|e| self.io_failure(&e))?;
         if !temp.compressed {
@@ -249,22 +279,26 @@ impl TempWriter {
     /// 書き込みを終える。
     pub fn finish(self, factory: &TempFactory) -> Result<Temp, Failure> {
         match self.sink {
-            Sink::Plain(mut w) => {
-                w.flush().map_err(|e| factory.io_failure(&e))?;
+            Sink::Plain(w) => {
+                let file = w.into_inner().map_err(|e| factory.io_failure(e.error()))?;
                 Ok(Temp {
-                    file: self.file,
+                    file,
                     name: self.name,
                     compressed: false,
                 })
             }
-            Sink::Compress { stdin, mut child } => {
+            Sink::Compress {
+                file,
+                stdin,
+                mut child,
+            } => {
                 let flushed = stdin.into_inner().map(drop);
                 let status = child.wait().map_err(|e| factory.io_failure(&e))?;
                 if flushed.is_err() || !status.success() {
                     return Err(factory.abnormal());
                 }
                 Ok(Temp {
-                    file: self.file,
+                    file,
                     name: self.name,
                     compressed: true,
                 })

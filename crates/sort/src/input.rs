@@ -34,16 +34,33 @@ pub fn die(message: &str, file: Option<&OsStr>, err: &io::Error, utf8: bool) -> 
 
 /// 入力ファイル `name` (`-` は標準入力) を開く。
 pub fn open(name: &OsStr, utf8: bool) -> Result<Input, Failure> {
-    match fsh_common::open_input(name) {
-        Ok(Some(f)) => Ok(Input {
-            file: Some(f),
-            name: name.to_owned(),
-        }),
-        Ok(None) => Ok(Input {
-            file: None,
-            name: name.to_owned(),
-        }),
-        Err(e) => Err(die("open failed", Some(name), &e, utf8)),
+    open_raw(name).map_err(|e| die("open failed", Some(name), &e, utf8))
+}
+
+/// 入力ファイル `name` を開く (エラーは呼び出し元で表示する)。
+pub fn open_raw(name: &OsStr) -> io::Result<Input> {
+    let file = fsh_common::open_input(name)?;
+    Ok(Input {
+        file,
+        name: name.to_owned(),
+    })
+}
+
+/// 記述子が足りずに開けなかったか (`EMFILE`・`ENFILE`)。
+pub fn too_many_files(e: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE))
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_TOO_MANY_OPEN_FILES
+        e.raw_os_error() == Some(4)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = e;
+        false
     }
 }
 
