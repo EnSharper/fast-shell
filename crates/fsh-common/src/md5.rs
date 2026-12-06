@@ -18,7 +18,7 @@
 //! - 第 2 ラウンドの `G = (b & d) | (c & !d)` は 2 つの項のビットが重ならないので和で表し、
 //!   `b` に依存しない `c & !d` を先に足しておく。
 //!
-//! これで GNU が使う OpenSSL のアセンブリ実装とほぼ同じ速さになる (README の計測結果を参照)。
+//! これで GNU が使う OpenSSL のアセンブリ実装とほぼ同じ速さになる (`crates/cksum/README.md` と `crates/md5sum/README.md` の計測結果を参照)。
 
 /// ブロックの大きさ (バイト)。
 const BLOCK: usize = 64;
