@@ -164,8 +164,8 @@ pub unsafe fn stdin_file() -> io::Result<File> {
     {
         use std::os::fd::FromRawFd;
         // SAFETY: 記述子 0〜2 は起動時から開いている (閉じていれば fsh_common::stdfds が
-        // 起動時に逆向きの /dev/null で埋める。開けなければ std が abort する)。呼び出し側が 1 回だけ呼ぶことを保証するので、
-        // 記述子 0 の所有者はこの `File` だけになる。
+        // 起動時に逆向きの /dev/null で埋める。開けなければ std が abort する)。呼び出し側が
+        // 1 回だけ呼ぶことを保証するので、記述子 0 の所有者はこの `File` だけになる。
         Ok(unsafe { File::from_raw_fd(0) })
     }
     #[cfg(not(unix))]

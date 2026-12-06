@@ -325,8 +325,8 @@ fn stdout_without_dup() -> io::Result<File> {
     {
         use std::os::fd::FromRawFd;
         // SAFETY: 記述子 1 は起動時から開いている (閉じていれば fsh_common::stdfds が起動時に
-        // 逆向きの /dev/null で埋める。開けなければ std が abort する)。この File は出力が終わるまで使い、閉じるのは処理の最後で、その後に標準出力へ
-        // 書くことは無い。
+        // 逆向きの /dev/null で埋める。開けなければ std が abort する)。この File は出力が
+        // 終わるまで使い、閉じるのは処理の最後で、その後に標準出力へ書くことは無い。
         Ok(unsafe { File::from_raw_fd(1) })
     }
     #[cfg(not(unix))]
