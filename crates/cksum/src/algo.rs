@@ -3,7 +3,7 @@
 use digest::{Digest, Update, VariableOutput};
 use fsh_common::sum;
 
-use crate::crc;
+use crate::{crc, md5};
 
 /// `-a` で選ぶアルゴリズム (GNU の `enum Algorithm` と同じ並び)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,7 +80,7 @@ pub enum Hasher {
     Bsd(u16),
     Sysv(u32),
     Crc(crc::Impl, u32),
-    Md5(md5::Md5),
+    Md5(Box<md5::Md5>),
     Sha1(sha1::Sha1),
     Sha224(sha2::Sha224),
     Sha256(sha2::Sha256),
@@ -108,7 +108,7 @@ impl Hasher {
             Algo::Bsd => Hasher::Bsd(0),
             Algo::Sysv => Hasher::Sysv(0),
             Algo::Crc => Hasher::Crc(crc::detect(), 0),
-            Algo::Md5 => Hasher::Md5(md5::Md5::new()),
+            Algo::Md5 => Hasher::Md5(Box::default()),
             Algo::Sha1 => Hasher::Sha1(sha1::Sha1::new()),
             Algo::Sha224 => Hasher::Sha224(sha2::Sha224::new()),
             Algo::Sha256 => Hasher::Sha256(sha2::Sha256::new()),
@@ -130,7 +130,7 @@ impl Hasher {
             Hasher::Bsd(c) => *c = sum::bsd_update(*c, data),
             Hasher::Sysv(s) => *s = sum::sysv_update(*s, data),
             Hasher::Crc(imp, c) => *c = crc::update(*imp, *c, data),
-            Hasher::Md5(h) => Update::update(h, data),
+            Hasher::Md5(h) => h.update(data),
             Hasher::Sha1(h) => Update::update(h, data),
             Hasher::Sha224(h) => Update::update(h, data),
             Hasher::Sha256(h) => Update::update(h, data),
