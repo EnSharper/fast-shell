@@ -215,7 +215,7 @@ fn check() {
         run(&dir, &["-c"], format!("{HELLO} h\n").as_bytes()),
         ok("h: OK\n".into())
     );
-    // cksum と違い、長さ付きのタグ・Base64・短すぎる行は受け付けない
+    // 長さ付きのタグ・Base64 は cksum と違って受け付けず、短すぎる行も受け付けない
     let b64 = "sZRqySSS0jR8YjW00mERhA==";
     for line in [
         format!("MD5-128 (h) = {HELLO}\n"),
