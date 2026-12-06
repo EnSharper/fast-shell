@@ -65,52 +65,47 @@ pub struct Settings<'a> {
     /// GNU が並べ替えのスレッドの管理領域を確保できずに `memory exhausted` で終わる
     /// (`--parallel` が非常に大きい)。
     pub threads_oom: bool,
-    /// 開いたままにしておく一時ファイルの数の上限 (記述子の上限から決める)。
-    pub max_temps: usize,
 }
 
 /// 最終の出力先。
 pub struct Output {
-    out: Out,
+    /// 書き始めたら作る (`-o` のファイルを切り詰めてから)。
+    out: Option<Out>,
+    /// 書き始める前の出力先。
+    file: Option<File>,
     /// `-o` のファイル名 (`None` は標準出力)。
     name: Option<OsString>,
-    /// `-o` で開いたファイル (書き始める前に切り詰める)。
-    truncate: Option<File>,
-    started: bool,
 }
 
 impl Output {
     pub fn new(file: File, name: Option<OsString>) -> Output {
-        let truncate = if name.is_some() {
-            file.try_clone().ok()
-        } else {
-            None
-        };
         Output {
-            out: Out::new("sort", file),
+            out: None,
+            file: Some(file),
             name,
-            truncate,
-            started: false,
         }
     }
 
-    /// 書き始める前に `-o` のファイルを切り詰める (GNU の `stream_open (file, "w")`)。
-    fn start(&mut self, utf8: bool) -> Result<(), Failure> {
-        self.started = true;
-        if let Some(f) = self.truncate.take() {
-            if let Err(e) = f.set_len(0) {
-                let regular = f.metadata().map_or(true, |m| m.is_file());
-                if regular {
-                    let name = self.name.as_deref().unwrap_or_default();
-                    return Err(Failure::fatal(format!(
-                        "{}: error truncating: {}",
-                        shell_quote_os(name, Style::IfNeeded, utf8),
-                        fsh_common::io_error_message(&e)
-                    )));
+    /// 書き始める (`-o` のファイルは切り詰める。GNU の `stream_open (file, "w")`)。
+    fn out(&mut self, utf8: bool) -> Result<&mut Out, Failure> {
+        if self.out.is_none() {
+            let file = self.file.take().expect("書き始める前の出力先がある");
+            if self.name.is_some() {
+                if let Err(e) = file.set_len(0) {
+                    let regular = file.metadata().map_or(true, |m| m.is_file());
+                    if regular {
+                        let name = self.name.as_deref().unwrap_or_default();
+                        return Err(Failure::fatal(format!(
+                            "{}: error truncating: {}",
+                            shell_quote_os(name, Style::IfNeeded, utf8),
+                            fsh_common::io_error_message(&e)
+                        )));
+                    }
                 }
             }
+            self.out = Some(Out::new("sort", file));
         }
-        Ok(())
+        Ok(self.out.as_mut().expect("作った"))
     }
 
     fn fail(&self, e: &io::Error, utf8: bool) -> Failure {
@@ -134,10 +129,8 @@ impl Output {
 
     /// 出力を書き出して終える。
     pub fn finish(mut self, utf8: bool) -> Result<(), Failure> {
-        if !self.started {
-            self.start(utf8)?;
-        }
-        self.out.flush().map_err(|e| {
+        let r = self.out(utf8)?.flush();
+        r.map_err(|e| {
             if fsh_common::is_broken_pipe(&e) {
                 Failure::BrokenPipe
             } else {
@@ -157,22 +150,18 @@ trait Sink {
 impl Sink for Output {
     #[inline]
     fn line(&mut self, line: &[u8], set: &Settings<'_>) -> Result<(), Failure> {
-        if !self.started {
-            self.start(set.utf8)?;
-        }
+        let out = self.out(set.utf8)?;
         let r = if set.debug {
-            debug::write_debug_line(&mut self.out, line, set.cmp, set.utf8)
+            debug::write_debug_line(out, line, set.cmp, set.utf8)
         } else {
-            self.out.write(line).and_then(|()| self.out.push(set.eol))
+            out.write(line).and_then(|()| out.push(set.eol))
         };
         r.map_err(|e| self.fail(&e, set.utf8))
     }
 
     fn block(&mut self, data: &[u8], set: &Settings<'_>) -> Result<(), Failure> {
-        if !self.started {
-            self.start(set.utf8)?;
-        }
-        self.out.write(data).map_err(|e| self.fail(&e, set.utf8))
+        let r = self.out(set.utf8)?.write(data);
+        r.map_err(|e| self.fail(&e, set.utf8))
     }
 }
 
@@ -500,6 +489,8 @@ struct ChunkReader<'a> {
     current: Option<Input>,
     /// 前の塊に入りきらなかったデータ。
     carry: Vec<u8>,
+    /// 返した塊の `data` のうち、次の塊に回す部分の開始位置 (`recycle` で `carry` に移す)。
+    carry_from: Option<usize>,
     eol: u8,
     utf8: bool,
     nthreads: usize,
@@ -656,9 +647,11 @@ impl ChunkReader<'_> {
     }
 
     /// `line_start` までを塊として返し、残りは次の塊に回す。
-    fn cut(&mut self, mut data: Vec<u8>, recs: Vec<Rec>, line_start: usize) -> Chunk {
-        self.carry = data[line_start..].to_vec();
-        data.truncate(line_start);
+    ///
+    /// 残りを写すとメモリが足りないことがあるので、`data` はそのまま返し、使い終わってから
+    /// `recycle` で残りを先頭に詰める。
+    fn cut(&mut self, data: Vec<u8>, recs: Vec<Rec>, line_start: usize) -> Chunk {
+        self.carry_from = Some(line_start);
         Chunk {
             data,
             recs,
@@ -684,6 +677,16 @@ impl ChunkReader<'_> {
         Ok(chunk)
     }
 
+    /// 使い終わった塊の `data` を受け取り、次の塊に回す部分を先頭に詰めて残す
+    /// (領域は残りの大きさまで縮める)。
+    fn recycle(&mut self, mut data: Vec<u8>) {
+        if let Some(from) = self.carry_from.take() {
+            data.drain(..from);
+            data.shrink_to_fit();
+            self.carry = data;
+        }
+    }
+
     /// まだ行が無いうちに確保に失敗したら、上限を半分にしてやり直す (GNU の `initbuf`)。
     fn shrink(&mut self, recs: &[Rec]) -> bool {
         if recs.is_empty() && self.budget > MIN_BUDGET {
@@ -705,6 +708,7 @@ impl ChunkReader<'_> {
     }
 
     fn next_chunk(&mut self) -> Result<Chunk, Failure> {
+        debug_assert!(self.carry_from.is_none(), "前の塊を recycle していない");
         let mut data = std::mem::take(&mut self.carry);
         let mut recs: Vec<Rec> = Vec::new();
         let mut line_start = 0;
@@ -714,10 +718,27 @@ impl ChunkReader<'_> {
         loop {
             let block = (self.budget / 4).clamp(4096, 64 << 20);
             // 読んだ部分を行に分ける
-            match split_lines(&data, scanned, line_start, eol, nthreads, &mut recs) {
+            let mut end = data.len();
+            let split = loop {
+                match split_lines(&data[..end], scanned, line_start, eol, nthreads, &mut recs) {
+                    Some(next) => break Some(next),
+                    // 行がまだ無ければ上限を下げ、分ける範囲も狭めてやり直す
+                    // (メモリが足りないときに、読んだ分の行の配列を確保できなくても止まらない)
+                    None if recs.is_empty() && end - scanned > 4096 => {
+                        self.shrink(&recs);
+                        end = scanned + (end - scanned) / 2;
+                    }
+                    None => break None,
+                }
+            };
+            match split {
                 Some(next) => line_start = next,
                 None if self.shrink(&recs) => continue,
                 None => return self.out_of_memory(data, recs, line_start),
+            }
+            if end < data.len() {
+                // 範囲を狭めて分けた (メモリが足りない)。分けた行までで区切る
+                return self.out_of_memory(data, recs, line_start);
             }
             scanned = data.len();
             if !recs.is_empty() && Self::usage(data.capacity(), &recs) >= self.budget {
@@ -794,6 +815,8 @@ struct Source {
     name: OsString,
     cur: (usize, usize),
     rec: Rec,
+    /// 閉じて開き直せる入力 (名前のあるファイルと閉じてある一時ファイル)。
+    origin: Option<MergeInput>,
 }
 
 impl Source {
@@ -850,26 +873,57 @@ impl Settings<'_> {
             let Some(input) = inputs.pop_front() else {
                 break;
             };
-            let (reader, name): (Box<dyn Read + Send>, OsString) = match input {
-                MergeInput::File(name) => match input::open_raw(&name) {
-                    Ok(inp) => (Box::new(inp), name),
-                    Err(e) if input::too_many_files(&e) && opened >= 2 => {
-                        inputs.push_front(MergeInput::File(name));
-                        break;
+            let (reader, name, origin): (Box<dyn Read + Send>, OsString, Option<MergeInput>) =
+                match input {
+                    MergeInput::File(name) => match input::open_raw(&name) {
+                        Ok(inp) => {
+                            let origin = (name != "-").then(|| MergeInput::File(name.clone()));
+                            (Box::new(inp), name, origin)
+                        }
+                        Err(e) if input::too_many_files(&e) && opened >= 2 => {
+                            inputs.push_front(MergeInput::File(name));
+                            break;
+                        }
+                        Err(e) => return Err(die("open failed", Some(&name), &e, self.utf8)),
+                    },
+                    MergeInput::Temp(t) if t.is_closed() => match self.temps.reopen(&t) {
+                        Ok(f) => match self.temps.reader(f, t.compressed())? {
+                            Some(reader) => {
+                                let name = t.name().to_owned();
+                                (reader, name, Some(MergeInput::Temp(t)))
+                            }
+                            // 展開するプログラムを起動できない (記述子が足りない)
+                            None if opened >= 2 => {
+                                inputs.push_front(MergeInput::Temp(t));
+                                break;
+                            }
+                            None => {
+                                return Err(die(
+                                    "open failed",
+                                    Some(t.name()),
+                                    &io::Error::from_raw_os_error(input::too_many_files_errno()),
+                                    self.utf8,
+                                ))
+                            }
+                        },
+                        Err(e) if input::too_many_files(&e) && opened >= 2 => {
+                            inputs.push_front(MergeInput::Temp(t));
+                            break;
+                        }
+                        Err(e) => return Err(die("open failed", Some(t.name()), &e, self.utf8)),
+                    },
+                    MergeInput::Temp(t) => {
+                        let name = t.name().to_owned();
+                        (self.temps.open(t)?, name, None)
                     }
-                    Err(e) => return Err(die("open failed", Some(&name), &e, self.utf8)),
-                },
-                MergeInput::Temp(t) => {
-                    let name = t.name().to_owned();
-                    (self.temps.open(t)?, name)
-                }
-            };
+                };
             opened += 1;
             let mut src = Source {
                 reader: LineReader::new(reader, self.eol, bufsize),
                 name,
                 cur: (0, 0),
                 rec: Rec::default(),
+                origin,
             };
             if src.advance(self)? {
                 srcs.push(src);
@@ -930,6 +984,8 @@ impl Settings<'_> {
     }
 
     /// 先頭から最大 `max` 個の入力をマージして一時ファイルに書く。
+    /// 先頭から最大 `max` 個の入力をマージして一時ファイルに書く。記述子が足りずに
+    /// 開けなかった入力は `inputs` に残る。
     fn merge_to_temp(
         &self,
         inputs: &mut VecDeque<MergeInput>,
@@ -940,6 +996,17 @@ impl Settings<'_> {
         let srcs = self.open_sources(inputs, max)?;
         self.merge_sources(srcs, &mut sink)?;
         sink.w.finish(self.temps)
+    }
+
+    /// `inputs` をすべてマージして 1 つの一時ファイルにする。
+    fn merge_all_to_temp(&self, mut inputs: VecDeque<MergeInput>) -> Result<Temp, Failure> {
+        loop {
+            let t = self.merge_to_temp(&mut inputs, usize::MAX)?;
+            if inputs.is_empty() {
+                return Ok(t);
+            }
+            inputs.push_front(MergeInput::Temp(t));
+        }
     }
 
     /// GNU の `merge`。入力が `nmerge` 個を超えれば、一時ファイルにまとめながらマージする。
@@ -963,20 +1030,20 @@ impl Settings<'_> {
             inputs = out;
         }
         loop {
-            // 記述子が足りずにすべてを開けなかったときに使う一時ファイルを先に作っておく
-            let reserved = if inputs.iter().any(|i| matches!(i, MergeInput::File(_))) {
-                Some(self.temps.reserve()?)
-            } else {
-                None
-            };
-            let srcs = self.open_sources(&mut inputs, usize::MAX)?;
+            let mut srcs = self.open_sources(&mut inputs, usize::MAX)?;
             if inputs.is_empty() {
-                drop(reserved);
                 return self.merge_sources(srcs, output);
             }
-            let reserved = reserved.expect("ファイルの入力があるときだけ開けないことがある");
+            // 記述子が足りずにすべてを開けなかった。最後に開いた入力を閉じて記述子を空け、
+            // 開けた分を一時ファイルにまとめてから続ける (GNU の `merge` と同じ)
+            if srcs.len() > 2 && srcs.last().is_some_and(|s| s.origin.is_some()) {
+                let mut last = srcs.pop().expect("入力がある");
+                let origin = last.origin.take().expect("開き直せる入力");
+                drop(last);
+                inputs.push_front(origin);
+            }
             let mut sink = TempSink {
-                w: self.temps.start(reserved)?,
+                w: self.temps.create()?,
             };
             self.merge_sources(srcs, &mut sink)?;
             inputs.push_front(MergeInput::Temp(sink.w.finish(self.temps)?));
@@ -994,13 +1061,13 @@ impl Settings<'_> {
             next_file: 0,
             current: None,
             carry: Vec::new(),
+            carry_from: None,
             eol: self.eol,
             utf8: self.utf8,
             nthreads: self.nthreads,
             budget: usable_budget(self.budget),
         };
-        // 一度にマージする数。開いたままの一時ファイルの記述子が上限を超えないようにする
-        let nmerge = self.nmerge.min(self.max_temps).max(2);
+        let nmerge = self.nmerge.max(2);
         // (段, 一時ファイル)。段は先頭から広義単調減少
         let mut temps: Vec<(u32, Temp)> = Vec::new();
         loop {
@@ -1023,27 +1090,23 @@ impl Settings<'_> {
                 self.write_recs(&data, &recs, &mut sink)?;
                 temps.push((0, sink.w.finish(self.temps)?));
             }
-            drop(data);
             drop(recs);
+            reader.recycle(data);
             if last {
                 break;
             }
-            while temps.len() >= nmerge {
+            // 名前で開き直す一時ファイル (記述子を持たない) は、GNU と同じく入力を
+            // 読み終えてからまとめてマージする (読んでいる入力の分の記述子が要らない)
+            while temps.len() >= nmerge && temps.last().is_some_and(|(_, t)| !t.is_closed()) {
                 let level = temps[temps.len() - nmerge].0;
-                // 段の違うものしか残っていなくても、記述子の上限に達したらすべてまとめる
-                let from = if temps[temps.len() - 1].0 == level {
-                    temps.len() - nmerge
-                } else if temps.len() >= self.max_temps {
-                    0
-                } else {
+                if temps[temps.len() - 1].0 != level {
                     break;
-                };
-                let top = temps[from].0;
-                let mut batch: VecDeque<MergeInput> = temps
-                    .drain(from..)
+                }
+                let batch: VecDeque<MergeInput> = temps
+                    .drain(temps.len() - nmerge..)
                     .map(|(_, t)| MergeInput::Temp(t))
                     .collect();
-                temps.push((top + 1, self.merge_to_temp(&mut batch, usize::MAX)?));
+                temps.push((level + 1, self.merge_all_to_temp(batch)?));
             }
         }
         let inputs = temps
@@ -1069,56 +1132,57 @@ impl Settings<'_> {
             }
             return Ok(());
         }
-        let gather = |lo: usize, hi: usize, buf: &mut Vec<u8>| {
+        // lo..hi の行を buf に集める。メモリが足りずに広げられなければ、集められなかった
+        // 最初の行の位置を返す (呼び出し元が 1 行ずつ書く)
+        let gather = |lo: usize, hi: usize, buf: &mut Vec<u8>| -> usize {
             buf.clear();
             for (i, r) in (lo..hi).zip(&recs[lo..hi]) {
                 if !self.cmp.unique || keep(i) {
-                    buf.extend_from_slice(self.line(data, r));
+                    let line = self.line(data, r);
+                    if buf.try_reserve(line.len() + 1).is_err() {
+                        return i;
+                    }
+                    buf.extend_from_slice(line);
                     buf.push(self.eol);
                 }
             }
+            hi
         };
         let threads = self.threads_for(recs.len());
-        let mut bufs: Vec<Vec<u8>> = vec![Vec::new(); threads];
+        let mut bufs: Vec<(Vec<u8>, usize, usize)> = vec![(Vec::new(), 0, 0); threads];
         let avg_line = data.len() / recs.len().max(1);
         let mut lo = 0;
         while lo < recs.len() {
             let hi = (lo + threads * GATHER_LINES).min(recs.len());
+            let per = (hi - lo).div_ceil(threads);
+            // バッファは (平均の行の長さから見積もって) このスレッドで確保しておく。
+            // 足りなければ広げ、広げられなければ残りを 1 行ずつ書く
+            let want = per.saturating_mul(avg_line.saturating_add(1));
+            for (buf, _, _) in bufs.iter_mut() {
+                buf.clear();
+                let _ = buf.try_reserve_exact(want);
+            }
             if threads <= 1 {
-                gather(lo, hi, &mut bufs[0]);
+                let (buf, stop, end) = &mut bufs[0];
+                *stop = gather(lo, hi, buf);
+                *end = hi;
             } else {
-                // バッファは (平均の行の長さから見積もって) このスレッドで確保しておく。
-                // 足りなければ各スレッドで広げる
-                let per = (hi - lo).div_ceil(threads);
-                let want = per.saturating_mul(avg_line.saturating_add(1));
-                let mut reserved = true;
-                for buf in bufs.iter_mut() {
-                    buf.clear();
-                    if buf.try_reserve_exact(want).is_err() {
-                        reserved = false;
-                        break;
-                    }
-                }
-                if !reserved {
-                    // メモリが足りなければ 1 行ずつ書く
-                    drop(std::mem::take(&mut bufs));
-                    for (i, r) in (lo..recs.len()).zip(&recs[lo..]) {
-                        if !self.cmp.unique || keep(i) {
-                            sink.line(self.line(data, r), self)?;
-                        }
-                    }
-                    return Ok(());
-                }
                 parallel_scope(|s| {
-                    for (t, buf) in bufs.iter_mut().enumerate() {
+                    for (t, (buf, stop, end)) in bufs.iter_mut().enumerate() {
                         let a = (lo + t * per).min(hi);
                         let b = (a + per).min(hi);
-                        s.spawn(move || gather(a, b, buf));
+                        *end = b;
+                        s.spawn(move || *stop = gather(a, b, buf));
                     }
                 });
             }
-            for buf in &bufs {
+            for (buf, stop, end) in &bufs {
                 sink.block(buf, self)?;
+                for (i, r) in (*stop..*end).zip(&recs[*stop..*end]) {
+                    if !self.cmp.unique || keep(i) {
+                        sink.line(self.line(data, r), self)?;
+                    }
+                }
             }
             lo = hi;
         }
@@ -1192,6 +1256,8 @@ pub fn avoid_trashing_input(
         let input = std::mem::replace(slot, MergeInput::File(OsString::new()));
         let mut one = VecDeque::from([input]);
         *slot = MergeInput::Temp(set.merge_to_temp(&mut one, 1)?);
+        // 入力が 1 つなら必ず開けて写し終える (残りは無い)
+        debug_assert!(one.is_empty(), "写していない入力が残った");
     }
     Ok(())
 }

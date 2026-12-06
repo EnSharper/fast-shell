@@ -97,6 +97,21 @@ pub fn open_max() -> u64 {
     20
 }
 
+/// 開いたままにしておく一時ファイルの数の上限。標準入出力・出力先・入力・作成中の
+/// 一時ファイル・圧縮プログラムとのパイプの分を記述子の上限から引く。超えた分は名前を
+/// 残して閉じる。Windows には記述子の上限が無いので制限しない (閉じたときに削除される
+/// ように開くため、名前で開き直せない)。
+pub fn max_open_temps() -> usize {
+    #[cfg(windows)]
+    {
+        usize::MAX
+    }
+    #[cfg(not(windows))]
+    {
+        usize::try_from(open_max().saturating_sub(10)).unwrap_or(usize::MAX)
+    }
+}
+
 /// 既定のメモリの上限 (GNU の `default_sort_size`)。
 pub fn default_sort_size(min_sort_size: u64) -> u64 {
     let mut size = usize::MAX as f64;

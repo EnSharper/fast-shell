@@ -46,6 +46,19 @@ pub fn open_raw(name: &OsStr) -> io::Result<Input> {
     })
 }
 
+/// 記述子が足りないことを表す OS のエラー番号。
+pub fn too_many_files_errno() -> i32 {
+    #[cfg(unix)]
+    {
+        libc::EMFILE
+    }
+    #[cfg(not(unix))]
+    {
+        // ERROR_TOO_MANY_OPEN_FILES
+        4
+    }
+}
+
 /// 記述子が足りずに開けなかったか (`EMFILE`・`ENFILE`)。
 pub fn too_many_files(e: &io::Error) -> bool {
     #[cfg(unix)]

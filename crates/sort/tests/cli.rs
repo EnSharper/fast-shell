@@ -506,25 +506,95 @@ fn external_merge_with_few_descriptors() {
         };
         assert!(out.stdout == want, "ulimit -n {limit}; sort {args}");
     }
-    // -m でも、開けた分ずつマージする
-    for i in 0..30 {
+    // -m でも、開けた分ずつマージする (入力の数が記述子の上限よりずっと多くても、
+    // 途中の一時ファイルが記述子を持ち続けない)
+    for i in 0..200 {
         let part: Vec<u8> = expected
             .split_inclusive(|&c| c == b'\n')
             .skip(i)
-            .step_by(30)
+            .step_by(200)
             .flatten()
             .copied()
             .collect();
-        std::fs::write(dir.join(format!("p{i:02}")), part).unwrap();
+        std::fs::write(dir.join(format!("p{i:03}")), part).unwrap();
     }
-    let out = Command::new("sh")
-        .args(["-c", "ulimit -n 16 && exec \"$0\" -m -T . p*", BIN])
-        .current_dir(&dir)
-        .env("LC_ALL", "C")
-        .output()
-        .unwrap();
+    for (limit, args) in [
+        ("16", "-m -T . p0[0-2]?"),
+        ("32", "-m -T . p*"),
+        ("12", "-m -T . --batch-size=3 p0[0-2]?"),
+        ("8", "-m -T . p0[0-2]?"),
+    ] {
+        let script = format!("ulimit -n {limit} && exec \"$0\" {args}");
+        let out = Command::new("sh")
+            .args(["-c", &script, BIN])
+            .current_dir(&dir)
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "",
+            "ulimit -n {limit}; sort {args}"
+        );
+        assert_eq!(out.status.code(), Some(0));
+        let want: Vec<u8> = if args.ends_with("p*") {
+            expected.clone()
+        } else {
+            let mut parts = Vec::new();
+            for i in 0..30 {
+                parts.extend(std::fs::read(dir.join(format!("p{i:03}"))).unwrap());
+            }
+            sorted_lines(&parts, false)
+        };
+        assert!(out.stdout == want, "ulimit -n {limit}; sort {args}");
+    }
+}
+
+/// -m は、すべての入力を一度に開ければ一時ファイルを作らない (一時ディレクトリが
+/// 無くてもよい。GNU と同じ)。
+#[test]
+fn merge_without_temp_dir() {
+    let dir = workdir("mergenotmp");
+    std::fs::write(dir.join("a"), "1\n3\n5\n").unwrap();
+    std::fs::write(dir.join("b"), "2\n4\n6\n").unwrap();
+    let missing = dir.join("nonexistent");
+    let run = |args: &[&std::ffi::OsStr], tmpdir: &std::path::Path| {
+        Command::new(BIN)
+            .args(args)
+            .current_dir(&dir)
+            .env("LC_ALL", "C")
+            .env("TMPDIR", tmpdir)
+            .output()
+            .unwrap()
+    };
+    let out = run(&["-m".as_ref(), "a".as_ref(), "b".as_ref()], &missing);
     assert_eq!(String::from_utf8_lossy(&out.stderr), "");
-    assert!(out.stdout == expected);
+    assert_eq!(out.stdout, b"1\n2\n3\n4\n5\n6\n");
+    let out = run(
+        &[
+            "-m".as_ref(),
+            "-T".as_ref(),
+            missing.as_os_str(),
+            "a".as_ref(),
+            "b".as_ref(),
+        ],
+        &dir,
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(out.stdout, b"1\n2\n3\n4\n5\n6\n");
+    let out = run(
+        &[
+            "-m".as_ref(),
+            "-o".as_ref(),
+            "c".as_ref(),
+            "a".as_ref(),
+            "b".as_ref(),
+        ],
+        &missing,
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(std::fs::read(dir.join("c")).unwrap(), b"1\n2\n3\n4\n5\n6\n");
 }
 
 /// 並列に並べ替えても結果は同じ。

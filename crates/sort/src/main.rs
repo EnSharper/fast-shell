@@ -319,6 +319,23 @@ fn readable(name: &OsStr) -> io::Result<()> {
     }
 }
 
+/// 標準出力を `File` として取得する。Unix では記述子を複製しない (記述子の上限が低いときに
+/// 一時ファイルや入力に使える記述子を減らさないため。GNU も複製しない)。
+fn stdout_without_dup() -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::FromRawFd;
+        // SAFETY: 記述子 1 は起動時から開いている (閉じていれば Rust の起動処理が /dev/null を
+        // 開く)。この File は出力が終わるまで使い、閉じるのは処理の最後で、その後に標準出力へ
+        // 書くことは無い。
+        Ok(unsafe { File::from_raw_fd(1) })
+    }
+    #[cfg(not(unix))]
+    {
+        fsh_common::stdout_file()
+    }
+}
+
 /// 出力ファイルを (切り詰めずに) 開く (GNU の `check_output`)。
 fn check_output(outfile: Option<&OsStr>, utf8: bool) -> Result<Output, Failure> {
     match outfile {
@@ -332,7 +349,7 @@ fn check_output(outfile: Option<&OsStr>, utf8: bool) -> Result<Output, Failure> 
             Err(e) => Err(die("open failed", Some(name), &e, utf8)),
         },
         None => {
-            let f = fsh_common::stdout_file().map_err(|e| die("open failed", None, &e, utf8))?;
+            let f = stdout_without_dup().map_err(|e| die("open failed", None, &e, utf8))?;
             Ok(Output::new(f, None))
         }
     }
@@ -457,7 +474,7 @@ fn run(o: Options, utf8: bool, loc: &sys::LocaleInfo) -> Result<ExitCode, Failur
         hard_collate,
         random_state: random,
     };
-    let temps = TempFactory::new(temp_dirs, compress_program, utf8);
+    let temps = TempFactory::new(temp_dirs, compress_program, utf8, sys::max_open_temps());
     let threads = if nthreads == 0 {
         sys::num_processors().min(8)
     } else {
@@ -481,11 +498,6 @@ fn run(o: Options, utf8: bool, loc: &sys::LocaleInfo) -> Result<ExitCode, Failur
         temps: &temps,
         // GNU の merge_node は 64 ビットで 128 バイト。スレッドあたり 2 個を確保する
         threads_oom: threads as f64 * 256.0 > sys::physmem_total(),
-        // 標準入出力・出力先・入力・作成中の一時ファイル (と複製)・圧縮プログラムとの
-        // パイプの分を残す
-        max_temps: usize::try_from(sys::open_max().saturating_sub(10))
-            .unwrap_or(usize::MAX)
-            .max(2),
     };
 
     if let Some(c) = checkonly {
