@@ -210,6 +210,7 @@ impl F80 {
             return None;
         }
         // 絶対値の順序を表すキー (非正規化数は `MIN_EXP` で仮数が小さいので、この順序で並ぶ)
+        #[inline(always)]
         fn key(kind: Kind) -> (u8, i32, u64) {
             match kind {
                 Kind::Zero => (0, 0, 0),
