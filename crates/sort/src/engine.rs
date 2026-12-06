@@ -1,0 +1,764 @@
+//! 並べ替え・マージ・検査の本体。
+//!
+//! - 入力をメモリの上限 (`-S`、指定が無ければ物理メモリから決める) まで読み、行の配列を
+//!   並べ替える。各行には最初のキーの比較の順序を保つ 64 ビットの値 (`pfx`) を先に求めて
+//!   おき、それが等しいときだけキーを比べ直す。
+//! - 行が多ければ、配列を `--parallel` 個に分けてスレッドで並べ替え、並列にマージする。
+//! - 上限に収まらなければ、並べ替えた塊を一時ファイルに書き、最後に `--batch-size` 個ずつ
+//!   マージする (GNU の `merge` と同じ手順)。
+
+use std::cmp::Ordering;
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{self, Read, Write};
+
+use fsh_common::out::Out;
+use fsh_common::quote::{shell_quote_os, Style};
+
+use crate::compare::{bytes_prefix, Comparator};
+use crate::debug;
+use crate::input::{self, die, Failure, Input, LineReader};
+use crate::key::key_bounds;
+use crate::tempfile::{AbnormalExit, Temp, TempFactory, TempWriter};
+
+/// 並べ替える行。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Rec {
+    /// 最初のキーの比較の順序を保つ値。
+    pub pfx: u64,
+    /// 行の開始位置。
+    pub start: usize,
+    /// 行の長さ (区切りを含まない)。
+    pub len: usize,
+    /// 最初のキーの範囲 (行の先頭からの位置)。`u32::MAX` なら比較のたびに求める。
+    pub kb: u32,
+    pub kl: u32,
+}
+
+/// 1 行あたりに見積もるメモリ (行の配列とマージ用の作業領域)。
+const PER_LINE: usize = 2 * std::mem::size_of::<Rec>();
+
+/// 並列に処理する最小の行数 (GNU の `SUBTHREAD_LINES_HEURISTIC`)。
+const SUBTHREAD_LINES: usize = 128 * 1024;
+
+/// 並べ替えの設定。
+pub struct Settings<'a> {
+    pub cmp: &'a Comparator,
+    pub eol: u8,
+    /// 最終の出力に `--debug` の注釈を付ける。
+    pub debug: bool,
+    pub utf8: bool,
+    pub nthreads: usize,
+    pub nmerge: usize,
+    /// メモリの上限 (バイト)。
+    pub budget: usize,
+    pub temps: &'a TempFactory,
+    /// GNU が並べ替えのスレッドの管理領域を確保できずに `memory exhausted` で終わる
+    /// (`--parallel` が非常に大きい)。
+    pub threads_oom: bool,
+}
+
+/// 最終の出力先。
+pub struct Output {
+    out: Out,
+    /// `-o` のファイル名 (`None` は標準出力)。
+    name: Option<OsString>,
+    /// `-o` で開いたファイル (書き始める前に切り詰める)。
+    truncate: Option<File>,
+    started: bool,
+}
+
+impl Output {
+    pub fn new(file: File, name: Option<OsString>) -> Output {
+        let truncate = if name.is_some() {
+            file.try_clone().ok()
+        } else {
+            None
+        };
+        Output {
+            out: Out::new("sort", file),
+            name,
+            truncate,
+            started: false,
+        }
+    }
+
+    /// 書き始める前に `-o` のファイルを切り詰める (GNU の `stream_open (file, "w")`)。
+    fn start(&mut self, utf8: bool) -> Result<(), Failure> {
+        self.started = true;
+        if let Some(f) = self.truncate.take() {
+            if let Err(e) = f.set_len(0) {
+                let regular = f.metadata().map_or(true, |m| m.is_file());
+                if regular {
+                    let name = self.name.as_deref().unwrap_or_default();
+                    return Err(Failure::fatal(format!(
+                        "{}: error truncating: {}",
+                        shell_quote_os(name, Style::IfNeeded, utf8),
+                        fsh_common::io_error_message(&e)
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn fail(&self, e: &io::Error, utf8: bool) -> Failure {
+        if fsh_common::is_broken_pipe(e) {
+            return Failure::BrokenPipe;
+        }
+        die("write failed", self.name.as_deref(), e, utf8)
+    }
+
+    /// 出力を書き出して終える。
+    pub fn finish(mut self, utf8: bool) -> Result<(), Failure> {
+        if !self.started {
+            self.start(utf8)?;
+        }
+        self.out.flush().map_err(|e| {
+            if fsh_common::is_broken_pipe(&e) {
+                Failure::BrokenPipe
+            } else {
+                die("fflush failed", self.name.as_deref(), &e, utf8)
+            }
+        })
+    }
+}
+
+/// 行の書き出し先 (最終の出力か一時ファイル)。
+trait Sink {
+    fn line(&mut self, line: &[u8], set: &Settings<'_>) -> Result<(), Failure>;
+}
+
+impl Sink for Output {
+    #[inline]
+    fn line(&mut self, line: &[u8], set: &Settings<'_>) -> Result<(), Failure> {
+        if !self.started {
+            self.start(set.utf8)?;
+        }
+        let r = if set.debug {
+            debug::write_debug_line(&mut self.out, line, set.cmp, set.utf8)
+        } else {
+            self.out.write(line).and_then(|()| self.out.push(set.eol))
+        };
+        r.map_err(|e| self.fail(&e, set.utf8))
+    }
+}
+
+struct TempSink {
+    w: TempWriter,
+}
+
+impl Sink for TempSink {
+    #[inline]
+    fn line(&mut self, line: &[u8], set: &Settings<'_>) -> Result<(), Failure> {
+        self.w
+            .write_all(line)
+            .and_then(|()| self.w.write_all(&[set.eol]))
+            .map_err(|e| die("write failed", Some(self.w.name()), &e, set.utf8))
+    }
+}
+
+impl Settings<'_> {
+    #[inline]
+    fn line<'d>(&self, data: &'d [u8], r: &Rec) -> &'d [u8] {
+        &data[r.start..r.start + r.len]
+    }
+
+    /// 行を比べる (`pfx` が等しいときに呼ぶ)。
+    #[inline]
+    fn full_cmp(&self, la: &[u8], ra: &Rec, lb: &[u8], rb: &Rec) -> Ordering {
+        let cmp = self.cmp;
+        if cmp.keys.is_empty() {
+            let o = la.cmp(lb);
+            return if cmp.reverse { o.reverse() } else { o };
+        }
+        let first = if ra.kb == u32::MAX || rb.kb == u32::MAX {
+            None
+        } else {
+            Some((
+                (ra.kb as usize, ra.kl as usize),
+                (rb.kb as usize, rb.kl as usize),
+            ))
+        };
+        cmp.compare(la, lb, first)
+    }
+
+    #[inline]
+    fn rec_cmp(&self, data: &[u8], a: &Rec, b: &Rec) -> Ordering {
+        match a.pfx.cmp(&b.pfx) {
+            Ordering::Equal => self.full_cmp(self.line(data, a), a, self.line(data, b), b),
+            o => o,
+        }
+    }
+
+    /// 行 `line` の `pfx` とキーの範囲を求める。
+    fn prepare_one(&self, line: &[u8], r: &mut Rec) {
+        let cmp = self.cmp;
+        match cmp.keys.first() {
+            None => {
+                let p = bytes_prefix(line);
+                r.pfx = if cmp.reverse { !p } else { p };
+                r.kb = u32::MAX;
+                r.kl = u32::MAX;
+            }
+            Some(key) => {
+                let (b, l) = key_bounds(line, key, cmp.tab);
+                r.pfx = cmp.prefix(line, (b, l));
+                match (u32::try_from(b), u32::try_from(l)) {
+                    (Ok(b), Ok(l)) if b != u32::MAX && l != u32::MAX => {
+                        r.kb = b;
+                        r.kl = l;
+                    }
+                    _ => {
+                        r.kb = u32::MAX;
+                        r.kl = u32::MAX;
+                    }
+                }
+            }
+        }
+    }
+
+    fn threads_for(&self, n: usize) -> usize {
+        if n < SUBTHREAD_LINES {
+            1
+        } else {
+            self.nthreads.clamp(1, n / (SUBTHREAD_LINES / 2))
+        }
+    }
+
+    /// 全行の `pfx` を求める。
+    fn prepare(&self, data: &[u8], recs: &mut [Rec]) {
+        let threads = self.threads_for(recs.len());
+        if threads <= 1 {
+            for r in recs.iter_mut() {
+                let line = &data[r.start..r.start + r.len];
+                self.prepare_one(line, r);
+            }
+            return;
+        }
+        let per = recs.len().div_ceil(threads);
+        std::thread::scope(|s| {
+            for part in recs.chunks_mut(per) {
+                s.spawn(move || {
+                    for r in part.iter_mut() {
+                        let line = &data[r.start..r.start + r.len];
+                        self.prepare_one(line, r);
+                    }
+                });
+            }
+        });
+    }
+
+    /// 行を並べ替える。
+    fn sort_recs(&self, data: &[u8], recs: &mut Vec<Rec>) {
+        let stable = self.cmp.stable || self.cmp.unique;
+        let f = |a: &Rec, b: &Rec| self.rec_cmp(data, a, b);
+        let n = recs.len();
+        let threads = self.threads_for(n);
+        if threads <= 1 {
+            if stable {
+                recs.sort_by(f);
+            } else {
+                recs.sort_unstable_by(f);
+            }
+            return;
+        }
+        let per = n.div_ceil(threads);
+        std::thread::scope(|s| {
+            for part in recs.chunks_mut(per) {
+                s.spawn(move || {
+                    if stable {
+                        part.sort_by(f);
+                    } else {
+                        part.sort_unstable_by(f);
+                    }
+                });
+            }
+        });
+        let mut runs: Vec<(usize, usize)> =
+            (0..n).step_by(per).map(|s| (s, (s + per).min(n))).collect();
+        let mut tmp = vec![Rec::default(); n];
+        let mut src_is_recs = true;
+        while runs.len() > 1 {
+            let (src, dst): (&[Rec], &mut [Rec]) = if src_is_recs {
+                (&recs[..], &mut tmp[..])
+            } else {
+                (&tmp[..], &mut recs[..])
+            };
+            let pairs = runs.len() / 2;
+            let per_pair = (threads / pairs).max(1);
+            let mut next_runs = Vec::with_capacity(runs.len().div_ceil(2));
+            std::thread::scope(|s| {
+                let mut rest = dst;
+                let mut offset = 0;
+                for pair in runs.chunks(2) {
+                    let (lo, hi) = (pair[0].0, pair[pair.len() - 1].1);
+                    let (out, tail) = std::mem::take(&mut rest).split_at_mut(hi - offset);
+                    let out = &mut out[lo - offset..];
+                    rest = tail;
+                    offset = hi;
+                    next_runs.push((lo, hi));
+                    if pair.len() == 1 {
+                        out.copy_from_slice(&src[lo..hi]);
+                        continue;
+                    }
+                    let mid = pair[0].1;
+                    let (a, b) = (&src[lo..mid], &src[mid..hi]);
+                    if per_pair > 1 {
+                        par_merge(a, b, out, per_pair, &f);
+                    } else {
+                        s.spawn(move || seq_merge(a, b, out, &f));
+                    }
+                }
+            });
+            runs = next_runs;
+            src_is_recs = !src_is_recs;
+        }
+        if !src_is_recs {
+            std::mem::swap(recs, &mut tmp);
+        }
+    }
+}
+
+/// 安定なマージ (等しければ `a` を先にする)。
+fn seq_merge<F: Fn(&Rec, &Rec) -> Ordering>(a: &[Rec], b: &[Rec], out: &mut [Rec], f: &F) {
+    let (mut i, mut j, mut k) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        if f(&b[j], &a[i]) == Ordering::Less {
+            out[k] = b[j];
+            j += 1;
+        } else {
+            out[k] = a[i];
+            i += 1;
+        }
+        k += 1;
+    }
+    let ra = a.len() - i;
+    out[k..k + ra].copy_from_slice(&a[i..]);
+    out[k + ra..].copy_from_slice(&b[j..]);
+}
+
+/// マージした結果の先頭 `k` 個のうち `a` から来るものの数。
+fn corank<F: Fn(&Rec, &Rec) -> Ordering>(k: usize, a: &[Rec], b: &[Rec], f: &F) -> usize {
+    let mut lo = k.saturating_sub(b.len());
+    let mut hi = k.min(a.len());
+    while lo < hi {
+        let i = lo + (hi - lo) / 2;
+        let j = k - i;
+        if f(&b[j - 1], &a[i]) != Ordering::Less {
+            lo = i + 1;
+        } else {
+            hi = i;
+        }
+    }
+    lo
+}
+
+/// `threads` 個のスレッドで安定なマージをする。
+fn par_merge<F: Fn(&Rec, &Rec) -> Ordering + Sync>(
+    a: &[Rec],
+    b: &[Rec],
+    out: &mut [Rec],
+    threads: usize,
+    f: &F,
+) {
+    let n = out.len();
+    let per = n.div_ceil(threads);
+    std::thread::scope(|s| {
+        let mut rest = out;
+        let mut prev = (0, 0);
+        let mut k = 0;
+        while k < n {
+            let next_k = (k + per).min(n);
+            let i = corank(next_k, a, b, f);
+            let cur = (i, next_k - i);
+            let (part, tail) = std::mem::take(&mut rest).split_at_mut(next_k - k);
+            rest = tail;
+            let (pa, pb) = (&a[prev.0..cur.0], &b[prev.1..cur.1]);
+            s.spawn(move || seq_merge(pa, pb, part, f));
+            prev = cur;
+            k = next_k;
+        }
+    });
+}
+
+/// 入力を塊ごとに読む。
+struct ChunkReader<'a> {
+    files: &'a [OsString],
+    next_file: usize,
+    current: Option<Input>,
+    /// 前の塊に入りきらなかったデータ。
+    carry: Vec<u8>,
+    eol: u8,
+    utf8: bool,
+}
+
+/// 読んだ塊。
+struct Chunk {
+    data: Vec<u8>,
+    recs: Vec<Rec>,
+    /// 入力をすべて読み終えた。
+    last: bool,
+}
+
+impl ChunkReader<'_> {
+    fn next_chunk(&mut self, budget: usize) -> Result<Chunk, Failure> {
+        let mut data = std::mem::take(&mut self.carry);
+        let mut recs: Vec<Rec> = Vec::new();
+        let mut line_start = 0;
+        let mut scanned = 0;
+        let eol = self.eol;
+        let block = (budget / 4).clamp(4096, 64 << 20);
+        loop {
+            // 読んだ部分を行に分ける
+            for p in memchr::memchr_iter(eol, &data[scanned..]) {
+                let end = scanned + p;
+                recs.push(Rec {
+                    pfx: 0,
+                    start: line_start,
+                    len: end - line_start,
+                    kb: 0,
+                    kl: 0,
+                });
+                line_start = end + 1;
+            }
+            scanned = data.len();
+            if !recs.is_empty() && line_start + recs.len() * PER_LINE >= budget {
+                self.carry = data[line_start..].to_vec();
+                data.truncate(line_start);
+                return Ok(Chunk {
+                    data,
+                    recs,
+                    last: false,
+                });
+            }
+            if self.current.is_none() {
+                if self.next_file == self.files.len() {
+                    return Ok(Chunk {
+                        data,
+                        recs,
+                        last: true,
+                    });
+                }
+                let name = &self.files[self.next_file];
+                self.next_file += 1;
+                let inp = input::open(name, self.utf8)?;
+                if let Some(size) = inp.size_hint() {
+                    let want = usize::try_from(size)
+                        .unwrap_or(usize::MAX)
+                        .min(budget)
+                        .saturating_add(1);
+                    data.reserve(want);
+                }
+                self.current = Some(inp);
+            }
+            let inp = self.current.as_mut().expect("開いている");
+            let res = Read::by_ref(inp).take(block as u64).read_to_end(&mut data);
+            match res {
+                Ok(n) if n < block => {
+                    // ファイルの終わり。最後の行に区切りが無ければ補う
+                    if data.len() > line_start && data.last() != Some(&eol) {
+                        data.push(eol);
+                    }
+                    self.current = None;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    let name = inp.name.clone();
+                    return Err(die("read failed", Some(&name), &e, self.utf8));
+                }
+            }
+        }
+    }
+}
+
+/// マージの入力。
+pub enum MergeInput {
+    File(OsString),
+    Temp(Temp),
+}
+
+/// マージ中の 1 つの入力。
+struct Source {
+    reader: LineReader,
+    name: OsString,
+    cur: (usize, usize),
+    rec: Rec,
+}
+
+impl Source {
+    fn line(&self) -> &[u8] {
+        &self.reader.buf()[self.cur.0..self.cur.1]
+    }
+
+    /// 次の行に進む。終わりなら偽。
+    fn advance(&mut self, set: &Settings<'_>) -> Result<bool, Failure> {
+        match self.reader.next_line() {
+            Ok(Some(r)) => {
+                self.cur = r;
+                let line = &self.reader.buf()[r.0..r.1];
+                let mut rec = Rec::default();
+                set.prepare_one(line, &mut rec);
+                self.rec = rec;
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Err(e) => Err(read_failure(&e, &self.name, set.utf8)),
+        }
+    }
+}
+
+fn read_failure(e: &io::Error, name: &OsStr, utf8: bool) -> Failure {
+    if let Some(a) = e.get_ref().and_then(|x| x.downcast_ref::<AbnormalExit>()) {
+        return Failure::fatal(a.0.clone());
+    }
+    die("read failed", Some(name), e, utf8)
+}
+
+impl Settings<'_> {
+    fn src_cmp(&self, a: &Source, b: &Source) -> Ordering {
+        match a.rec.pfx.cmp(&b.rec.pfx) {
+            Ordering::Equal => self.full_cmp(a.line(), &a.rec, b.line(), &b.rec),
+            o => o,
+        }
+    }
+
+    fn open_merge_input(
+        &self,
+        input: &MergeInput,
+    ) -> Result<(Box<dyn Read + Send>, OsString), Failure> {
+        match input {
+            MergeInput::File(name) => {
+                let inp = input::open(name, self.utf8)?;
+                Ok((Box::new(inp), name.clone()))
+            }
+            MergeInput::Temp(t) => Ok((self.temps.open(t)?, t.name().to_owned())),
+        }
+    }
+
+    /// 入力をマージして `sink` に書く (GNU の `mergefps`)。
+    fn merge_into(&self, inputs: &[MergeInput], sink: &mut dyn Sink) -> Result<(), Failure> {
+        let bufsize = (self.budget / inputs.len().max(1)).clamp(64 << 10, 4 << 20);
+        let mut srcs: Vec<Source> = Vec::with_capacity(inputs.len());
+        for inp in inputs {
+            let (reader, name) = self.open_merge_input(inp)?;
+            let mut src = Source {
+                reader: LineReader::new(reader, self.eol, bufsize),
+                name,
+                cur: (0, 0),
+                rec: Rec::default(),
+            };
+            if src.advance(self)? {
+                srcs.push(src);
+            }
+        }
+        // 入力の順序を保って並べる (等しい行は先の入力を先にする)
+        let mut ord: Vec<usize> = (0..srcs.len()).collect();
+        ord.sort_by(|&x, &y| self.src_cmp(&srcs[x], &srcs[y]).then(x.cmp(&y)));
+        let unique = self.cmp.unique;
+        let mut saved: Option<(Vec<u8>, Rec)> = None;
+        while let Some(&s) = ord.first() {
+            {
+                let src = &srcs[s];
+                let line = src.line();
+                if unique {
+                    let dup = match &saved {
+                        Some((text, rec)) => {
+                            rec.pfx == src.rec.pfx
+                                && self.full_cmp(text, rec, line, &src.rec) == Ordering::Equal
+                        }
+                        None => false,
+                    };
+                    if !dup {
+                        sink.line(line, self)?;
+                        let (text, rec) = saved.get_or_insert_with(|| (Vec::new(), Rec::default()));
+                        text.clear();
+                        text.extend_from_slice(line);
+                        *rec = src.rec;
+                    }
+                } else {
+                    sink.line(line, self)?;
+                }
+            }
+            if !srcs[s].advance(self)? {
+                ord.remove(0);
+                continue;
+            }
+            // 新しい行を残りの中の位置に入れる
+            let (mut lo, mut hi) = (1, ord.len());
+            while lo < hi {
+                let probe = lo + (hi - lo) / 2;
+                let o = self.src_cmp(&srcs[s], &srcs[ord[probe]]);
+                if o == Ordering::Less || (o == Ordering::Equal && s < ord[probe]) {
+                    hi = probe;
+                } else {
+                    lo = probe + 1;
+                }
+            }
+            ord.copy_within(1..lo, 0);
+            ord[lo - 1] = s;
+        }
+        Ok(())
+    }
+
+    fn merge_to_temp(&self, inputs: &[MergeInput]) -> Result<Temp, Failure> {
+        let w = self.temps.create()?;
+        let mut sink = TempSink { w };
+        self.merge_into(inputs, &mut sink)?;
+        sink.w.finish(self.temps)
+    }
+
+    /// GNU の `merge`。入力が `nmerge` 個を超えれば、一時ファイルにまとめながらマージする。
+    pub fn merge(&self, mut inputs: Vec<MergeInput>, output: &mut Output) -> Result<(), Failure> {
+        let nmerge = self.nmerge.max(2);
+        while inputs.len() > nmerge {
+            let mut out: Vec<MergeInput> = Vec::new();
+            let mut remaining = inputs;
+            let mut pos = 0;
+            while remaining.len() - pos >= nmerge {
+                let t = self.merge_to_temp(&remaining[pos..pos + nmerge])?;
+                out.push(MergeInput::Temp(t));
+                pos += nmerge;
+            }
+            let remainder = remaining.len() - pos;
+            let cheap_slots = nmerge - out.len() % nmerge;
+            if cheap_slots < remainder {
+                let nshort = remainder - cheap_slots + 1;
+                let t = self.merge_to_temp(&remaining[pos..pos + nshort])?;
+                out.push(MergeInput::Temp(t));
+                pos += nshort;
+            }
+            out.extend(remaining.drain(pos..));
+            inputs = out;
+        }
+        self.merge_into(&inputs, output)
+    }
+
+    /// `files` を並べ替えて `output` に書く (GNU の `sort`)。
+    pub fn sort(&self, files: &[OsString], output: &mut Output) -> Result<(), Failure> {
+        let mut reader = ChunkReader {
+            files,
+            next_file: 0,
+            current: None,
+            carry: Vec::new(),
+            eol: self.eol,
+            utf8: self.utf8,
+        };
+        let mut temps: Vec<MergeInput> = Vec::new();
+        loop {
+            let Chunk {
+                data,
+                mut recs,
+                last,
+            } = reader.next_chunk(self.budget)?;
+            if self.threads_oom && recs.len() > 1 {
+                return Err(Failure::fatal("memory exhausted"));
+            }
+            self.prepare(&data, &mut recs);
+            self.sort_recs(&data, &mut recs);
+            if last && temps.is_empty() {
+                return self.write_recs(&data, &recs, output);
+            }
+            if !recs.is_empty() {
+                let w = self.temps.create()?;
+                let mut sink = TempSink { w };
+                self.write_recs(&data, &recs, &mut sink)?;
+                temps.push(MergeInput::Temp(sink.w.finish(self.temps)?));
+            }
+            if last {
+                break;
+            }
+        }
+        self.merge(temps, output)
+    }
+
+    /// 並べ替えた行を書く (`-u` なら同じキーの 2 行目以降を除く)。
+    fn write_recs(&self, data: &[u8], recs: &[Rec], sink: &mut dyn Sink) -> Result<(), Failure> {
+        if self.cmp.unique {
+            let mut prev: Option<&Rec> = None;
+            for r in recs {
+                if let Some(p) = prev {
+                    if self.rec_cmp(data, p, r) == Ordering::Equal {
+                        continue;
+                    }
+                }
+                prev = Some(r);
+                sink.line(self.line(data, r), self)?;
+            }
+        } else {
+            for r in recs {
+                sink.line(self.line(data, r), self)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `-c` / `-C`: 並んでいるか調べる (GNU の `check`)。並んでいれば真。
+    pub fn check(&self, name: &OsStr, diagnose: bool) -> Result<bool, Failure> {
+        let inp = input::open(name, self.utf8)?;
+        let mut reader = LineReader::new(Box::new(inp), self.eol, 1 << 20);
+        let mut prev: Vec<u8> = Vec::new();
+        let mut prev_rec = Rec::default();
+        let mut have_prev = false;
+        let mut lineno: u64 = 0;
+        loop {
+            let r = match reader.next_line() {
+                Ok(Some(r)) => r,
+                Ok(None) => return Ok(true),
+                Err(e) => return Err(read_failure(&e, name, self.utf8)),
+            };
+            lineno += 1;
+            let line = &reader.buf()[r.0..r.1];
+            let mut rec = Rec::default();
+            self.prepare_one(line, &mut rec);
+            if have_prev {
+                let o = match prev_rec.pfx.cmp(&rec.pfx) {
+                    Ordering::Equal => self.full_cmp(&prev, &prev_rec, line, &rec),
+                    o => o,
+                };
+                let disorder = if self.cmp.unique {
+                    o != Ordering::Less
+                } else {
+                    o == Ordering::Greater
+                };
+                if disorder {
+                    if diagnose {
+                        let mut msg = Vec::new();
+                        msg.extend_from_slice(b"sort: ");
+                        msg.extend_from_slice(&fsh_common::osstr::to_bytes(name));
+                        msg.extend_from_slice(format!(":{lineno}: disorder: ").as_bytes());
+                        msg.extend_from_slice(line);
+                        msg.push(self.eol);
+                        let _ = io::stderr().write_all(&msg);
+                    }
+                    return Ok(false);
+                }
+            }
+            prev.clear();
+            prev.extend_from_slice(line);
+            prev_rec = rec;
+            have_prev = true;
+        }
+    }
+}
+
+/// `-m` の出力が入力のどれかと同じファイルなら、その入力を一時ファイルに写す
+/// (GNU の `avoid_trashing_input`)。
+pub fn avoid_trashing_input(
+    set: &Settings<'_>,
+    inputs: &mut [MergeInput],
+    same_as_output: impl Fn(&OsStr) -> bool,
+) -> Result<(), Failure> {
+    for i in 0..inputs.len() {
+        let same = match &inputs[i] {
+            MergeInput::File(name) => same_as_output(name),
+            MergeInput::Temp(_) => false,
+        };
+        if !same {
+            continue;
+        }
+        let t = set.merge_to_temp(&inputs[i..=i])?;
+        inputs[i] = MergeInput::Temp(t);
+    }
+    Ok(())
+}

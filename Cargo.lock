@@ -365,6 +365,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sort"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "md-5",
+ "memchr",
+ "unicode-width",
+ "windows-sys",
+]
+
+[[package]]
 name = "split"
 version = "0.1.0-alpha.1"
 dependencies = [

@@ -1,0 +1,918 @@
+//! 行の比較 (GNU sort の `keycompare`・`compare` と、各種の比較関数)。
+//!
+//! 文字列の比較は常にバイト列の大小で行う。glibc の C.UTF-8 の照合順序はコードポイント順
+//! (`strcoll` が `strcmp` と同じ) なので、C・POSIX・C.UTF-8 では GNU と同じ結果になる。
+
+use std::cmp::Ordering;
+
+use md5::{Digest, Md5};
+
+use crate::f80::{self, Kind, F80};
+use crate::key::{is_blank, key_bounds, Ignore, Key, Tab};
+
+/// 比較の設定。
+#[derive(Clone)]
+pub struct Comparator {
+    pub keys: Vec<Key>,
+    pub tab: Tab,
+    /// 最後の比較 (行全体のバイト比較) を逆順にする (`-r`)。
+    pub reverse: bool,
+    /// `-s`: 最後の比較をしない。
+    pub stable: bool,
+    /// `-u`: 最後の比較をしない (同じキーの行を 1 つにする)。
+    pub unique: bool,
+    /// `LC_COLLATE` が C・POSIX 以外 (GNU の `hard_LC_COLLATE`)。`-R` のハッシュの入力が変わる。
+    pub hard_collate: bool,
+    /// `-R` の MD5 の初期状態 (乱数の 16 バイトを処理した状態)。
+    pub random_state: Option<Md5>,
+}
+
+/// `diff` の符号を `reversed` なら反転する (GNU の `diff_reversed`)。
+#[inline]
+fn diff_reversed(diff: Ordering, reversed: bool) -> Ordering {
+    if reversed {
+        diff.reverse()
+    } else {
+        diff
+    }
+}
+
+/// C 文字列として読むときの `s[i]` (範囲外は NUL)。
+#[inline]
+fn at(s: &[u8], i: usize) -> u8 {
+    s.get(i).copied().unwrap_or(0)
+}
+
+#[inline]
+fn is_digit(c: u8) -> bool {
+    c.is_ascii_digit()
+}
+
+fn skip_blanks(s: &[u8]) -> &[u8] {
+    let n = s.iter().take_while(|&&c| is_blank(c)).count();
+    &s[n..]
+}
+
+/// gnulib の `fraccompare` (小数点は `.`)。
+fn fraccompare(a: &[u8], b: &[u8]) -> Ordering {
+    let (mut i, mut j) = (0, 0);
+    if at(a, 0) == b'.' && at(b, 0) == b'.' {
+        loop {
+            i += 1;
+            j += 1;
+            if at(a, i) != at(b, j) {
+                break;
+            }
+            if !is_digit(at(a, i)) {
+                return Ordering::Equal;
+            }
+        }
+        let (ca, cb) = (at(a, i), at(b, j));
+        if is_digit(ca) && is_digit(cb) {
+            return ca.cmp(&cb);
+        }
+        if is_digit(ca) {
+            return trailing_nonzero(a, i);
+        }
+        if is_digit(cb) {
+            return trailing_nonzero(b, j).reverse();
+        }
+        return Ordering::Equal;
+    }
+    if at(a, 0) == b'.' {
+        return trailing_nonzero(a, 1);
+    }
+    if at(b, 0) == b'.' {
+        return trailing_nonzero(b, 1).reverse();
+    }
+    Ordering::Equal
+}
+
+/// `s[i..]` の 0 を読み飛ばした後に数字があれば `Greater`。
+fn trailing_nonzero(s: &[u8], mut i: usize) -> Ordering {
+    while at(s, i) == b'0' {
+        i += 1;
+    }
+    if is_digit(at(s, i)) {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    }
+}
+
+/// gnulib の `strnumcmp` (小数点は `.`、桁区切りなし)。
+pub fn strnumcmp(a: &[u8], b: &[u8]) -> Ordering {
+    let (mut i, mut j) = (0usize, 0usize);
+    let mut ta = at(a, 0);
+    let mut tb = at(b, 0);
+    if ta == b'-' {
+        loop {
+            i += 1;
+            ta = at(a, i);
+            if ta != b'0' {
+                break;
+            }
+        }
+        if tb != b'-' {
+            if ta == b'.' {
+                loop {
+                    i += 1;
+                    ta = at(a, i);
+                    if ta != b'0' {
+                        break;
+                    }
+                }
+            }
+            if is_digit(ta) {
+                return Ordering::Less;
+            }
+            while tb == b'0' {
+                j += 1;
+                tb = at(b, j);
+            }
+            if tb == b'.' {
+                loop {
+                    j += 1;
+                    tb = at(b, j);
+                    if tb != b'0' {
+                        break;
+                    }
+                }
+            }
+            return if is_digit(tb) {
+                Ordering::Less
+            } else {
+                Ordering::Equal
+            };
+        }
+        loop {
+            j += 1;
+            tb = at(b, j);
+            if tb != b'0' {
+                break;
+            }
+        }
+        while ta == tb && is_digit(ta) {
+            i += 1;
+            ta = at(a, i);
+            j += 1;
+            tb = at(b, j);
+        }
+        if (ta == b'.' && !is_digit(tb)) || (tb == b'.' && !is_digit(ta)) {
+            return fraccompare(&b[j.min(b.len())..], &a[i.min(a.len())..]);
+        }
+        let tmp = tb.cmp(&ta);
+        let log_a = count_digits(a, &mut i, ta);
+        let log_b = count_digits(b, &mut j, tb);
+        if log_a != log_b {
+            return if log_a < log_b {
+                Ordering::Greater
+            } else {
+                Ordering::Less
+            };
+        }
+        if log_a == 0 {
+            return Ordering::Equal;
+        }
+        tmp
+    } else if tb == b'-' {
+        loop {
+            j += 1;
+            tb = at(b, j);
+            if tb != b'0' {
+                break;
+            }
+        }
+        if tb == b'.' {
+            loop {
+                j += 1;
+                tb = at(b, j);
+                if tb != b'0' {
+                    break;
+                }
+            }
+        }
+        if is_digit(tb) {
+            return Ordering::Greater;
+        }
+        while ta == b'0' {
+            i += 1;
+            ta = at(a, i);
+        }
+        if ta == b'.' {
+            loop {
+                i += 1;
+                ta = at(a, i);
+                if ta != b'0' {
+                    break;
+                }
+            }
+        }
+        if is_digit(ta) {
+            Ordering::Greater
+        } else {
+            Ordering::Equal
+        }
+    } else {
+        while ta == b'0' {
+            i += 1;
+            ta = at(a, i);
+        }
+        while tb == b'0' {
+            j += 1;
+            tb = at(b, j);
+        }
+        while ta == tb && is_digit(ta) {
+            i += 1;
+            ta = at(a, i);
+            j += 1;
+            tb = at(b, j);
+        }
+        if (ta == b'.' && !is_digit(tb)) || (tb == b'.' && !is_digit(ta)) {
+            return fraccompare(&a[i.min(a.len())..], &b[j.min(b.len())..]);
+        }
+        let tmp = ta.cmp(&tb);
+        let log_a = count_digits(a, &mut i, ta);
+        let log_b = count_digits(b, &mut j, tb);
+        if log_a != log_b {
+            return if log_a < log_b {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+        }
+        if log_a == 0 {
+            return Ordering::Equal;
+        }
+        tmp
+    }
+}
+
+/// 現在の文字 `c` (= `s[*i]`) から続く数字の個数を数え、`*i` を進める。
+fn count_digits(s: &[u8], i: &mut usize, mut c: u8) -> usize {
+    let mut n = 0;
+    while is_digit(c) {
+        n += 1;
+        *i += 1;
+        c = at(s, *i);
+    }
+    n
+}
+
+/// GNU の `numcompare` (`-n`)。
+pub fn numcompare(a: &[u8], b: &[u8]) -> Ordering {
+    strnumcmp(skip_blanks(a), skip_blanks(b))
+}
+
+/// 数値の文字列を読み (数字・小数点のみ)、最大の数字と終わりの位置を返す
+/// (GNU の `traverse_raw_number`。桁区切りは無い)。
+pub fn traverse_raw_number(s: &[u8], start: usize) -> (u8, usize) {
+    let mut p = start;
+    let mut max_digit = 0u8;
+    while is_digit(at(s, p)) {
+        max_digit = max_digit.max(at(s, p));
+        p += 1;
+    }
+    if at(s, p) == b'.' {
+        p += 1;
+        while is_digit(at(s, p)) {
+            max_digit = max_digit.max(at(s, p));
+            p += 1;
+        }
+    }
+    (max_digit, p)
+}
+
+/// 単位の文字の大きさ (GNU の `unit_order`)。
+pub fn unit_order(c: u8) -> i32 {
+    match c {
+        b'K' | b'k' => 1,
+        b'M' => 2,
+        b'G' => 3,
+        b'T' => 4,
+        b'P' => 5,
+        b'E' => 6,
+        b'Z' => 7,
+        b'Y' => 8,
+        b'R' => 9,
+        b'Q' => 10,
+        _ => 0,
+    }
+}
+
+/// GNU の `find_unit_order`。`s` は空白を読み飛ばした後の文字列。
+pub fn find_unit_order(s: &[u8]) -> i32 {
+    let minus = at(s, 0) == b'-';
+    let (max_digit, p) = traverse_raw_number(s, usize::from(minus));
+    if max_digit > b'0' {
+        let order = unit_order(at(s, p));
+        if minus {
+            -order
+        } else {
+            order
+        }
+    } else {
+        0
+    }
+}
+
+/// GNU の `human_numcompare` (`-h`)。
+pub fn human_numcompare(a: &[u8], b: &[u8]) -> Ordering {
+    let a = skip_blanks(a);
+    let b = skip_blanks(b);
+    find_unit_order(a)
+        .cmp(&find_unit_order(b))
+        .then_with(|| strnumcmp(a, b))
+}
+
+/// `strtold` で読んだ値。`None` は数値として読めなかった。
+pub fn parse_general(s: &[u8]) -> Option<F80> {
+    let end = s.iter().position(|&c| c == 0).unwrap_or(s.len());
+    let r = f80::strtold(&s[..end]);
+    (r.len != 0).then_some(r.value)
+}
+
+/// GNU の `general_numcompare` (`-g`) を、読み終えた値で行う。
+pub fn general_cmp_values(a: Option<F80>, b: Option<F80>) -> Ordering {
+    let (a, b) = match (a, b) {
+        (None, None) => return Ordering::Equal,
+        (None, Some(_)) => return Ordering::Less,
+        (Some(_), None) => return Ordering::Greater,
+        (Some(a), Some(b)) => (a, b),
+    };
+    if let Some(o) = a.partial_cmp(b) {
+        return o;
+    }
+    match (a.is_nan(), b.is_nan()) {
+        // 数値は NaN より後ろ
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        // NaN 同士は `%Lf` の表示 (`-nan` と `nan`) の strcmp で比べる
+        _ => b.neg.cmp(&a.neg),
+    }
+}
+
+/// GNU の `general_numcompare`。
+pub fn general_numcompare(a: &[u8], b: &[u8]) -> Ordering {
+    general_cmp_values(parse_general(a), parse_general(b))
+}
+
+/// 月の名前 (C ロケールの略称)。
+const MONTHS: [&[u8; 3]; 12] = [
+    b"JAN", b"FEB", b"MAR", b"APR", b"MAY", b"JUN", b"JUL", b"AUG", b"SEP", b"OCT", b"NOV", b"DEC",
+];
+
+/// GNU の `getmonth`。月の番号 (1〜12、不明なら 0) と、名前の直後の位置を返す。
+pub fn getmonth(s: &[u8]) -> (u8, usize) {
+    let start = s.iter().take_while(|&&c| is_blank(c)).count();
+    if s.len() >= start + 3 {
+        let name = [
+            s[start].to_ascii_uppercase(),
+            s[start + 1].to_ascii_uppercase(),
+            s[start + 2].to_ascii_uppercase(),
+        ];
+        if let Some(m) = MONTHS.iter().position(|m| **m == name) {
+            return (m as u8 + 1, start + 3);
+        }
+    }
+    (0, 0)
+}
+
+/// gnulib の `filenvercmp` (`-V`)。
+pub fn filevercmp(a: &[u8], b: &[u8]) -> Ordering {
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => return Ordering::Equal,
+        (true, false) => return Ordering::Less,
+        (false, true) => return Ordering::Greater,
+        _ => {}
+    }
+    if a[0] == b'.' {
+        if b[0] != b'.' {
+            return Ordering::Less;
+        }
+        let adot = a.len() == 1;
+        let bdot = b.len() == 1;
+        if adot || bdot {
+            return bdot.cmp(&adot);
+        }
+        let adotdot = a[1] == b'.' && a.len() == 2;
+        let bdotdot = b[1] == b'.' && b.len() == 2;
+        if adotdot || bdotdot {
+            return bdotdot.cmp(&adotdot);
+        }
+    } else if b[0] == b'.' {
+        return Ordering::Greater;
+    }
+    let ap = file_prefixlen(a);
+    let bp = file_prefixlen(b);
+    let one_pass_only = ap == a.len() && bp == b.len();
+    let result = verrevcmp(&a[..ap], &b[..bp]);
+    if result != Ordering::Equal || one_pass_only {
+        result
+    } else {
+        verrevcmp(a, b)
+    }
+}
+
+/// 拡張子 (`(\.[A-Za-z~][A-Za-z0-9~]*)*$`) を除いた長さ (gnulib の `file_prefixlen`)。
+fn file_prefixlen(s: &[u8]) -> usize {
+    let n = s.len();
+    let mut prefixlen = 0;
+    let mut i = 0;
+    loop {
+        if i == n {
+            return prefixlen;
+        }
+        i += 1;
+        prefixlen = i;
+        while i + 1 < n && s[i] == b'.' && (s[i + 1].is_ascii_alphabetic() || s[i + 1] == b'~') {
+            i += 2;
+            while i < n && (s[i].is_ascii_alphanumeric() || s[i] == b'~') {
+                i += 1;
+            }
+        }
+    }
+}
+
+/// gnulib の `order`。
+fn order(s: &[u8], pos: usize) -> i32 {
+    if pos == s.len() {
+        return -1;
+    }
+    let c = s[pos];
+    if c.is_ascii_digit() {
+        0
+    } else if c.is_ascii_alphabetic() {
+        i32::from(c)
+    } else if c == b'~' {
+        -2
+    } else {
+        i32::from(c) + 256
+    }
+}
+
+/// gnulib の `verrevcmp`。
+fn verrevcmp(s1: &[u8], s2: &[u8]) -> Ordering {
+    let (l1, l2) = (s1.len(), s2.len());
+    let (mut p1, mut p2) = (0, 0);
+    while p1 < l1 || p2 < l2 {
+        let mut first_diff = 0i32;
+        while (p1 < l1 && !s1[p1].is_ascii_digit()) || (p2 < l2 && !s2[p2].is_ascii_digit()) {
+            let c1 = order(s1, p1);
+            let c2 = order(s2, p2);
+            if c1 != c2 {
+                return c1.cmp(&c2);
+            }
+            p1 += 1;
+            p2 += 1;
+        }
+        while p1 < l1 && s1[p1] == b'0' {
+            p1 += 1;
+        }
+        while p2 < l2 && s2[p2] == b'0' {
+            p2 += 1;
+        }
+        while p1 < l1 && p2 < l2 && s1[p1].is_ascii_digit() && s2[p2].is_ascii_digit() {
+            if first_diff == 0 {
+                first_diff = i32::from(s1[p1]) - i32::from(s2[p2]);
+            }
+            p1 += 1;
+            p2 += 1;
+        }
+        if p1 < l1 && s1[p1].is_ascii_digit() {
+            return Ordering::Greater;
+        }
+        if p2 < l2 && s2[p2].is_ascii_digit() {
+            return Ordering::Less;
+        }
+        if first_diff != 0 {
+            return first_diff.cmp(&0);
+        }
+    }
+    Ordering::Equal
+}
+
+impl Comparator {
+    /// キー `text` の `-R` のハッシュ値 (GNU の `compare_random` の MD5)。
+    pub fn random_digest(&self, text: &[u8]) -> [u8; 16] {
+        let mut h = self.random_state.clone().unwrap_or_default();
+        if self.hard_collate {
+            // strxfrm (C.UTF-8 では恒等変換) した NUL 区切りの各部分を、終端の NUL を
+            // 含めて順に処理する
+            for_each_xfrm_segment(text, |seg| h.update(seg));
+        } else {
+            h.update(text);
+        }
+        h.finalize().into()
+    }
+
+    /// GNU の `compare_random`。
+    fn compare_random(&self, a: &[u8], b: &[u8]) -> Ordering {
+        let da = self.random_digest(a);
+        let db = self.random_digest(b);
+        da.cmp(&db).then_with(|| {
+            if self.hard_collate {
+                let mut xa = Vec::new();
+                let mut xb = Vec::new();
+                for_each_xfrm_segment(a, |s| xa.extend_from_slice(s));
+                for_each_xfrm_segment(b, |s| xb.extend_from_slice(s));
+                xa.cmp(&xb)
+            } else {
+                a.cmp(b)
+            }
+        })
+    }
+
+    /// 1 つのキーを比べる (変換・無視の済んでいない生のキー)。
+    fn compare_one_key(&self, key: &Key, ta: &[u8], tb: &[u8]) -> Ordering {
+        let special = key.is_numeric() || key.month || key.random || key.version;
+        if special {
+            if key.ignore != Ignore::None || key.translate {
+                let ca = transform(ta, key);
+                let cb = transform(tb, key);
+                return self.compare_special(key, &ca, &cb);
+            }
+            return self.compare_special(key, ta, tb);
+        }
+        if key.ignore != Ignore::None {
+            let ignore = key.ignore;
+            let mut ia = ta.iter().filter(|&&c| !ignore.ignores(c));
+            let mut ib = tb.iter().filter(|&&c| !ignore.ignores(c));
+            loop {
+                match (ia.next(), ib.next()) {
+                    (None, None) => return Ordering::Equal,
+                    (None, Some(_)) => return Ordering::Less,
+                    (Some(_), None) => return Ordering::Greater,
+                    (Some(&x), Some(&y)) => {
+                        let (x, y) = if key.translate {
+                            (x.to_ascii_uppercase(), y.to_ascii_uppercase())
+                        } else {
+                            (x, y)
+                        };
+                        if x != y {
+                            return x.cmp(&y);
+                        }
+                    }
+                }
+            }
+        }
+        if key.translate {
+            let n = ta.len().min(tb.len());
+            for i in 0..n {
+                let (x, y) = (ta[i].to_ascii_uppercase(), tb[i].to_ascii_uppercase());
+                if x != y {
+                    return x.cmp(&y);
+                }
+            }
+            return ta.len().cmp(&tb.len());
+        }
+        ta.cmp(tb)
+    }
+
+    fn compare_special(&self, key: &Key, a: &[u8], b: &[u8]) -> Ordering {
+        if key.numeric {
+            numcompare(a, b)
+        } else if key.general_numeric {
+            general_numcompare(a, b)
+        } else if key.human_numeric {
+            human_numcompare(a, b)
+        } else if key.month {
+            getmonth(a).0.cmp(&getmonth(b).0)
+        } else if key.random {
+            self.compare_random(a, b)
+        } else {
+            filevercmp(a, b)
+        }
+    }
+
+    /// キーで比べる (GNU の `keycompare`)。`first` は最初のキーの範囲 (計算済みなら)。
+    pub fn keycompare(&self, a: &[u8], b: &[u8], first: Option<KeyPos>) -> Ordering {
+        for (n, key) in self.keys.iter().enumerate() {
+            let ((ba, la), (bb, lb)) = match first {
+                Some(p) if n == 0 => p,
+                _ => (key_bounds(a, key, self.tab), key_bounds(b, key, self.tab)),
+            };
+            // 終了位置が開始位置より前なら空のキー
+            let ta = &a[ba..la.max(ba)];
+            let tb = &b[bb..lb.max(bb)];
+            let diff = self.compare_one_key(key, ta, tb);
+            if diff != Ordering::Equal {
+                return diff_reversed(diff, key.reverse);
+            }
+        }
+        Ordering::Equal
+    }
+
+    /// 行を比べる (GNU の `compare`)。
+    pub fn compare(&self, a: &[u8], b: &[u8], first: Option<KeyPos>) -> Ordering {
+        if !self.keys.is_empty() {
+            let diff = self.keycompare(a, b, first);
+            if diff != Ordering::Equal || self.unique || self.stable {
+                return diff;
+            }
+        }
+        diff_reversed(a.cmp(b), self.reverse)
+    }
+}
+
+/// 最初のキーの範囲 (行 a と行 b の `(開始, 終了)`)。
+pub type KeyPos = ((usize, usize), (usize, usize));
+
+/// `-d` / `-i` / `-f` を適用したキーの写し。
+fn transform(s: &[u8], key: &Key) -> Vec<u8> {
+    s.iter()
+        .filter(|&&c| !key.ignore.ignores(c))
+        .map(|&c| {
+            if key.translate {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// `strxfrm` (C.UTF-8 では恒等変換) で変換した NUL 区切りの各部分を、終端の NUL を含めて渡す。
+fn for_each_xfrm_segment(text: &[u8], mut f: impl FnMut(&[u8])) {
+    let mut p = 0;
+    while p < text.len() {
+        let q = memchr::memchr(0, &text[p..]).map_or(text.len(), |i| p + i);
+        f(&text[p..q]);
+        f(b"\0");
+        p = q + 1;
+    }
+}
+
+/// F80 の大小関係を保つ (同じ値なら同じ) 63 ビット未満の符号なし整数 (絶対値)。
+fn f80_magnitude_code(v: F80) -> u64 {
+    match v.kind {
+        Kind::Zero => 0,
+        Kind::Finite { mant, exp } => {
+            let e = (i64::from(exp) - i64::from(f80::MIN_EXP)) as u64;
+            1 + ((e << 46) | (mant >> 18))
+        }
+        Kind::Inf => 1 << 62,
+        Kind::Nan => 0,
+    }
+}
+
+/// `-g` の比較の順序を保つ 64 ビットの値 (同じ値でも等しいとは限らない)。
+pub fn general_prefix(v: Option<F80>) -> u64 {
+    match v {
+        None => 0,
+        Some(v) if v.is_nan() => {
+            if v.neg {
+                1
+            } else {
+                2
+            }
+        }
+        Some(v) => {
+            let m = f80_magnitude_code(v);
+            if v.neg {
+                (1 << 63) - m
+            } else {
+                (1 << 63) + m
+            }
+        }
+    }
+}
+
+/// `-n` の比較の順序を保つ 64 ビットの値。`s` は空白を読み飛ばす前のキー。
+pub fn numeric_prefix(s: &[u8]) -> u64 {
+    let s = skip_blanks(s);
+    let mut i = 0;
+    let neg = at(s, 0) == b'-';
+    if neg {
+        i = 1;
+    }
+    while at(s, i) == b'0' {
+        i += 1;
+    }
+    let int_start = i;
+    while is_digit(at(s, i)) {
+        i += 1;
+    }
+    let int_len = i - int_start;
+    const CAP: usize = 0x7fff;
+    let code: u64;
+    if int_len >= CAP {
+        code = (CAP as u64) << 48;
+    } else {
+        // 整数部と小数部の先頭 12 桁を 4 ビットずつ詰める
+        let mut bcd: u64 = 0;
+        let mut n = 0;
+        let mut j = int_start;
+        while n < 12 && j < i {
+            bcd = bcd << 4 | u64::from(s[j] - b'0');
+            n += 1;
+            j += 1;
+        }
+        if n < 12 && at(s, i) == b'.' {
+            let mut k = i + 1;
+            while n < 12 && is_digit(at(s, k)) {
+                bcd = bcd << 4 | u64::from(s[k] - b'0');
+                n += 1;
+                k += 1;
+            }
+        }
+        bcd <<= 4 * (12 - n);
+        code = ((int_len as u64) << 48) | bcd;
+    }
+    if neg {
+        (1 << 63) - code
+    } else {
+        (1 << 63) + code
+    }
+}
+
+/// `-h` の比較の順序を保つ 64 ビットの値。
+pub fn human_prefix(s: &[u8]) -> u64 {
+    let t = skip_blanks(s);
+    let order = find_unit_order(t);
+    (((order + 10) as u64) << 59) | (numeric_prefix(t) >> 5)
+}
+
+/// テキストのキー (`-d` / `-i` / `-f` を適用) の先頭 8 バイト (足りなければ 0 で埋める)。
+pub fn text_prefix(s: &[u8], key: Option<&Key>) -> u64 {
+    match key {
+        Some(k) if k.ignore != Ignore::None || k.translate => {
+            let mut v = 0u64;
+            let mut n = 0;
+            for &c in s {
+                if k.ignore.ignores(c) {
+                    continue;
+                }
+                let c = if k.translate {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                };
+                v = v << 8 | u64::from(c);
+                n += 1;
+                if n == 8 {
+                    return v;
+                }
+            }
+            if n == 0 {
+                0
+            } else {
+                v << (8 * (8 - n))
+            }
+        }
+        _ => bytes_prefix(s),
+    }
+}
+
+/// `s` の先頭 8 バイトをビッグエンディアンで読んだ値 (足りなければ 0 で埋める)。
+#[inline]
+pub fn bytes_prefix(s: &[u8]) -> u64 {
+    if s.len() >= 8 {
+        u64::from_be_bytes(s[..8].try_into().unwrap_or([0; 8]))
+    } else {
+        let mut buf = [0u8; 8];
+        buf[..s.len()].copy_from_slice(s);
+        u64::from_be_bytes(buf)
+    }
+}
+
+impl Comparator {
+    /// 行 `line` の最初のキー (キーが無ければ行全体) の比較の順序を保つ 64 ビットの値。
+    /// `bounds` は最初のキーの範囲。
+    pub fn prefix(&self, line: &[u8], bounds: (usize, usize)) -> u64 {
+        let Some(key) = self.keys.first() else {
+            let p = bytes_prefix(line);
+            return if self.reverse { !p } else { p };
+        };
+        let (b, l) = bounds;
+        let text = &line[b..l.max(b)];
+        let special = key.is_numeric() || key.month || key.random || key.version;
+        let p = if special && (key.ignore != Ignore::None || key.translate) {
+            let t = transform(text, key);
+            self.special_prefix(key, &t)
+        } else if special {
+            self.special_prefix(key, text)
+        } else {
+            text_prefix(text, Some(key))
+        };
+        if key.reverse {
+            !p
+        } else {
+            p
+        }
+    }
+
+    fn special_prefix(&self, key: &Key, text: &[u8]) -> u64 {
+        if key.numeric {
+            numeric_prefix(text)
+        } else if key.general_numeric {
+            general_prefix(parse_general(text))
+        } else if key.human_numeric {
+            human_prefix(text)
+        } else if key.month {
+            u64::from(getmonth(text).0)
+        } else if key.random {
+            let d = self.random_digest(text);
+            u64::from_be_bytes(d[..8].try_into().unwrap_or([0; 8]))
+        } else {
+            // -V は先頭で決められないので、常に比べ直す
+            0
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn n(a: &str, b: &str) -> Ordering {
+        numcompare(a.as_bytes(), b.as_bytes())
+    }
+
+    #[test]
+    fn numeric() {
+        assert_eq!(n("1", "2"), Ordering::Less);
+        assert_eq!(n("10", "9"), Ordering::Greater);
+        assert_eq!(n("-1", "1"), Ordering::Less);
+        assert_eq!(n("-0", "0"), Ordering::Equal);
+        assert_eq!(n("1.50", "1.5"), Ordering::Equal);
+        assert_eq!(n("  007", "7"), Ordering::Equal);
+        assert_eq!(n("-10", "-9"), Ordering::Less);
+        assert_eq!(n("-.5", "-0.4"), Ordering::Less);
+        assert_eq!(n("abc", ""), Ordering::Equal);
+        assert_eq!(n(".1", "0.09"), Ordering::Greater);
+    }
+
+    #[test]
+    fn numeric_prefix_is_monotone() {
+        let vals = [
+            "-100",
+            "-99.5",
+            "-1",
+            "-0.5",
+            "-0",
+            "0",
+            "",
+            "x",
+            "0.0001",
+            "0.5",
+            "1",
+            "1.5",
+            "9",
+            "10",
+            "99",
+            "100",
+            "1000000000000000000",
+        ];
+        for a in vals {
+            for b in vals {
+                let o = n(a, b);
+                let pa = numeric_prefix(a.as_bytes());
+                let pb = numeric_prefix(b.as_bytes());
+                if o == Ordering::Less {
+                    assert!(pa <= pb, "{a} {b}");
+                }
+                if o == Ordering::Equal {
+                    assert_eq!(pa, pb, "{a} {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn human() {
+        let h = |a: &str, b: &str| human_numcompare(a.as_bytes(), b.as_bytes());
+        assert_eq!(h("2K", "1M"), Ordering::Less);
+        assert_eq!(h("1023", "1K"), Ordering::Less);
+        assert_eq!(h("-1M", "-1K"), Ordering::Less);
+        assert_eq!(h("0K", "1"), Ordering::Less);
+    }
+
+    #[test]
+    fn version() {
+        let v = |a: &str, b: &str| filevercmp(a.as_bytes(), b.as_bytes());
+        assert_eq!(v("a1", "a10"), Ordering::Less);
+        assert_eq!(v("a2", "a10"), Ordering::Less);
+        assert_eq!(v("1.0~rc1", "1.0"), Ordering::Less);
+        assert_eq!(v(".", ".."), Ordering::Less);
+        assert_eq!(v("a.tar.gz", "a.tar"), Ordering::Greater);
+    }
+
+    #[test]
+    fn months() {
+        assert_eq!(getmonth(b"  jan"), (1, 5));
+        assert_eq!(getmonth(b"Decx"), (12, 3));
+        assert_eq!(getmonth(b"ja"), (0, 0));
+    }
+
+    #[test]
+    fn general() {
+        let g = |a: &str, b: &str| general_numcompare(a.as_bytes(), b.as_bytes());
+        assert_eq!(g("x", "nan"), Ordering::Less);
+        assert_eq!(g("nan", "-inf"), Ordering::Less);
+        assert_eq!(g("-nan", "nan"), Ordering::Less);
+        assert_eq!(g("1e3", "999"), Ordering::Greater);
+        assert_eq!(g("-0", "0"), Ordering::Equal);
+        assert_eq!(g("0x10", "15"), Ordering::Greater);
+    }
+}
