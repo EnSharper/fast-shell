@@ -1,9 +1,9 @@
 //! アルゴリズムの一覧と、ストリームのダイジェスト計算。
 
 use digest::{Digest, Update, VariableOutput};
-use fsh_common::sum;
+use fsh_common::{md5, sum};
 
-use crate::{crc, md5};
+use crate::crc;
 
 /// `-a` で選ぶアルゴリズム (GNU の `enum Algorithm` と同じ並び)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

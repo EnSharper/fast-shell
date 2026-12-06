@@ -5,7 +5,7 @@
 
 use std::cmp::Ordering;
 
-use md5::{Digest, Md5};
+use fsh_common::md5::Md5;
 
 use crate::f80::{self, Kind, F80};
 use crate::key::{is_blank, key_bounds, Ignore, Key, Tab};
@@ -503,7 +503,7 @@ impl Comparator {
         } else {
             h.update(text);
         }
-        h.finalize().into()
+        h.finalize()
     }
 
     /// GNU の `compare_random`。

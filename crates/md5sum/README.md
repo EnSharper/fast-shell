@@ -27,7 +27,7 @@ MD5 (128 ビット) のダイジェストを計算・検証する。GNU coreutil
 
 ## 実装
 
-RustCrypto の `md-5` ではなく自前の実装 (`crates/cksum/src/md5.rs`) を使う。入力の読み込み・出力・`--check` の解析は cksum と同じ (cksum の README の「実装」を参照)。
+RustCrypto の `md-5` ではなく自前の実装 (`fsh_common::md5`。sort の `-R` と共通) を使う。入力の読み込み・出力・`--check` の解析は cksum と同じ (cksum の README の「実装」を参照)。
 実行ファイルの大きさは cksum とほぼ同じ (全アルゴリズムを含む。約 450 KB)。
 
 ### 計測結果

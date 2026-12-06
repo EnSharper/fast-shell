@@ -11,6 +11,7 @@ pub mod fastcopy;
 pub mod filter;
 pub mod getopt;
 pub mod locale;
+pub mod md5;
 pub mod osstr;
 pub mod out;
 pub mod posixver;

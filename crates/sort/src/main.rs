@@ -20,11 +20,11 @@ use std::process::ExitCode;
 use args::{ArgError, Command, Env, Options};
 use compare::Comparator;
 use engine::{MergeInput, Output, Settings};
+use fsh_common::md5::Md5;
 use fsh_common::quote::{locale_quote, locale_quote_bytes, shell_quote_os, Style};
 use fsh_common::{io_error_message, locale, osstr, posixver};
 use input::{die, Failure};
 use key::{Ignore, Key};
-use md5::{Digest, Md5};
 use tempfile::TempFactory;
 
 const PROG: &str = "sort";
@@ -256,7 +256,7 @@ fn random_state(source: Option<&OsStr>, utf8: bool) -> Result<Md5, Failure> {
         }
     }
     let mut md5 = Md5::new();
-    md5.update(buf);
+    md5.update(&buf);
     Ok(md5)
 }
 
