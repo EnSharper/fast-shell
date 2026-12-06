@@ -383,13 +383,10 @@ fn bad_option() {
 
 #[test]
 fn missing_file() {
-    check(
-        &["nonexistent-file"],
-        b"",
-        2,
-        b"",
-        b"sort: cannot read: nonexistent-file: No such file or directory\n",
-    );
+    // OS のエラーの文面は環境によって異なる (Windows では OS の文言になる)
+    let enoent = fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2));
+    let stderr = format!("sort: cannot read: nonexistent-file: {enoent}\n");
+    check(&["nonexistent-file"], b"", 2, b"", stderr.as_bytes());
 }
 
 #[test]

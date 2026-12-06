@@ -695,9 +695,8 @@ pub fn numeric_prefix(s: &[u8]) -> u64 {
     }
     let int_len = i - int_start;
     const CAP: usize = 0x7fff;
-    let code: u64;
-    if int_len >= CAP {
-        code = (CAP as u64) << 48;
+    let code: u64 = if int_len >= CAP {
+        (CAP as u64) << 48
     } else {
         // 整数部と小数部の先頭 12 桁を 4 ビットずつ詰める
         let mut bcd: u64 = 0;
@@ -717,8 +716,8 @@ pub fn numeric_prefix(s: &[u8]) -> u64 {
             }
         }
         bcd <<= 4 * (12 - n);
-        code = ((int_len as u64) << 48) | bcd;
-    }
+        ((int_len as u64) << 48) | bcd
+    };
     if neg {
         (1 << 63) - code
     } else {
