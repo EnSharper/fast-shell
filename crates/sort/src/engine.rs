@@ -41,6 +41,9 @@ const PER_LINE: usize = 2 * std::mem::size_of::<Rec>();
 /// 並列に処理する最小の行数 (GNU の `SUBTHREAD_LINES_HEURISTIC`)。
 const SUBTHREAD_LINES: usize = 128 * 1024;
 
+/// 書き出すときに 1 つのスレッドが一度に集める行数。
+const GATHER_LINES: usize = 32 * 1024;
+
 /// 並べ替えの設定。
 pub struct Settings<'a> {
     pub cmp: &'a Comparator,
@@ -127,6 +130,8 @@ impl Output {
 /// 行の書き出し先 (最終の出力か一時ファイル)。
 trait Sink {
     fn line(&mut self, line: &[u8], set: &Settings<'_>) -> Result<(), Failure>;
+    /// 区切りまで含めて並べた複数の行を書く (`--debug` の注釈は付けない)。
+    fn block(&mut self, data: &[u8], set: &Settings<'_>) -> Result<(), Failure>;
 }
 
 impl Sink for Output {
@@ -142,6 +147,13 @@ impl Sink for Output {
         };
         r.map_err(|e| self.fail(&e, set.utf8))
     }
+
+    fn block(&mut self, data: &[u8], set: &Settings<'_>) -> Result<(), Failure> {
+        if !self.started {
+            self.start(set.utf8)?;
+        }
+        self.out.write(data).map_err(|e| self.fail(&e, set.utf8))
+    }
 }
 
 struct TempSink {
@@ -154,6 +166,12 @@ impl Sink for TempSink {
         self.w
             .write_all(line)
             .and_then(|()| self.w.write_all(&[set.eol]))
+            .map_err(|e| die("write failed", Some(self.w.name()), &e, set.utf8))
+    }
+
+    fn block(&mut self, data: &[u8], set: &Settings<'_>) -> Result<(), Failure> {
+        self.w
+            .write_all(data)
             .map_err(|e| die("write failed", Some(self.w.name()), &e, set.utf8))
     }
 }
@@ -391,7 +409,108 @@ struct ChunkReader<'a> {
     carry: Vec<u8>,
     eol: u8,
     utf8: bool,
+    nthreads: usize,
 }
+
+/// `data[scanned..]` の中の行を `recs` に加え、次の行の開始位置を返す。
+/// `line_start` は `scanned` より前から続いている行の開始位置。
+///
+/// 大きいときは区間に分けて、区切りを数えてから各区間の行を並列に書き込む
+/// (新しく確保した行の配列へのページフォールトも並列になる)。
+fn split_lines(
+    data: &[u8],
+    scanned: usize,
+    line_start: usize,
+    eol: u8,
+    nthreads: usize,
+    recs: &mut Vec<Rec>,
+) -> usize {
+    let len = data.len() - scanned;
+    let threads = nthreads.min(len / SPLIT_BYTES).max(1);
+    if threads <= 1 {
+        let mut start = line_start;
+        for p in memchr::memchr_iter(eol, &data[scanned..]) {
+            let end = scanned + p;
+            recs.push(Rec {
+                pfx: 0,
+                start,
+                len: end - start,
+                kb: 0,
+                kl: 0,
+            });
+            start = end + 1;
+        }
+        return start;
+    }
+    let per = len.div_ceil(threads);
+    let ranges: Vec<(usize, usize)> = (0..threads)
+        .map(|t| {
+            let from = (scanned + t * per).min(data.len());
+            (from, (from + per).min(data.len()))
+        })
+        .collect();
+    // 各区間の区切りの位置 (最後のもの) と数
+    let counts: Vec<(usize, Option<usize>)> = std::thread::scope(|s| {
+        let handles: Vec<_> = ranges
+            .iter()
+            .map(|&(from, to)| {
+                s.spawn(move || {
+                    let part = &data[from..to];
+                    let n = memchr::memchr_iter(eol, part).count();
+                    (n, memchr::memrchr(eol, part).map(|p| from + p))
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("行を数えるスレッドが異常終了した"))
+            .collect()
+    });
+    let total: usize = counts.iter().map(|c| c.0).sum();
+    let base = recs.len();
+    recs.reserve(total);
+    let spare = &mut recs.spare_capacity_mut()[..total];
+    std::thread::scope(|s| {
+        let mut rest = spare;
+        let mut start = line_start;
+        for (&(from, to), &(n, last)) in ranges.iter().zip(&counts) {
+            let (mine, tail) = std::mem::take(&mut rest).split_at_mut(n);
+            rest = tail;
+            let first_start = start;
+            if let Some(last) = last {
+                start = last + 1;
+            }
+            s.spawn(move || {
+                let mut start = first_start;
+                for (slot, p) in mine
+                    .iter_mut()
+                    .zip(memchr::memchr_iter(eol, &data[from..to]))
+                {
+                    let end = from + p;
+                    slot.write(Rec {
+                        pfx: 0,
+                        start,
+                        len: end - start,
+                        kb: 0,
+                        kl: 0,
+                    });
+                    start = end + 1;
+                }
+            });
+        }
+    });
+    // SAFETY: 各区間のスレッドが、数えた区切りと同じ数の要素 (合計 total 個) を
+    // spare_capacity_mut の先頭から隙間なく書き込んだ。
+    unsafe { recs.set_len(base + total) };
+    counts
+        .iter()
+        .rev()
+        .find_map(|c| c.1)
+        .map_or(line_start, |last| last + 1)
+}
+
+/// 並列に行を探す最小の大きさ (1 スレッドあたり)。
+const SPLIT_BYTES: usize = 1 << 20;
 
 /// 読んだ塊。
 struct Chunk {
@@ -409,19 +528,10 @@ impl ChunkReader<'_> {
         let mut scanned = 0;
         let eol = self.eol;
         let block = (budget / 4).clamp(4096, 64 << 20);
+        let nthreads = self.nthreads;
         loop {
             // 読んだ部分を行に分ける
-            for p in memchr::memchr_iter(eol, &data[scanned..]) {
-                let end = scanned + p;
-                recs.push(Rec {
-                    pfx: 0,
-                    start: line_start,
-                    len: end - line_start,
-                    kb: 0,
-                    kl: 0,
-                });
-                line_start = end + 1;
-            }
+            line_start = split_lines(&data, scanned, line_start, eol, nthreads, &mut recs);
             scanned = data.len();
             if !recs.is_empty() && line_start + recs.len() * PER_LINE >= budget {
                 self.carry = data[line_start..].to_vec();
@@ -643,6 +753,7 @@ impl Settings<'_> {
             carry: Vec::new(),
             eol: self.eol,
             utf8: self.utf8,
+            nthreads: self.nthreads,
         };
         let mut temps: Vec<MergeInput> = Vec::new();
         loop {
@@ -673,22 +784,51 @@ impl Settings<'_> {
     }
 
     /// 並べ替えた行を書く (`-u` なら同じキーの 2 行目以降を除く)。
+    ///
+    /// 行の内容は並べ替えた順に散らばっているので、複数のスレッドで書き出す内容を
+    /// バッファに集めてから順に書く。
     fn write_recs(&self, data: &[u8], recs: &[Rec], sink: &mut dyn Sink) -> Result<(), Failure> {
-        if self.cmp.unique {
-            let mut prev: Option<&Rec> = None;
-            for r in recs {
-                if let Some(p) = prev {
-                    if self.rec_cmp(data, p, r) == Ordering::Equal {
-                        continue;
-                    }
+        // -u: 直前の行と等しい行を除く (並んでいるので、同じキーの最初の行と比べるのと同じ)
+        let keep =
+            |i: usize| i == 0 || self.rec_cmp(data, &recs[i - 1], &recs[i]) != Ordering::Equal;
+        if self.debug {
+            for (i, r) in recs.iter().enumerate() {
+                if !self.cmp.unique || keep(i) {
+                    sink.line(self.line(data, r), self)?;
                 }
-                prev = Some(r);
-                sink.line(self.line(data, r), self)?;
             }
-        } else {
-            for r in recs {
-                sink.line(self.line(data, r), self)?;
+            return Ok(());
+        }
+        let gather = |lo: usize, hi: usize, buf: &mut Vec<u8>| {
+            buf.clear();
+            for i in lo..hi {
+                if !self.cmp.unique || keep(i) {
+                    buf.extend_from_slice(self.line(data, &recs[i]));
+                    buf.push(self.eol);
+                }
             }
+        };
+        let threads = self.threads_for(recs.len());
+        let mut bufs: Vec<Vec<u8>> = vec![Vec::new(); threads];
+        let mut lo = 0;
+        while lo < recs.len() {
+            let hi = (lo + threads * GATHER_LINES).min(recs.len());
+            if threads <= 1 {
+                gather(lo, hi, &mut bufs[0]);
+            } else {
+                let per = (hi - lo).div_ceil(threads);
+                std::thread::scope(|s| {
+                    for (t, buf) in bufs.iter_mut().enumerate() {
+                        let a = (lo + t * per).min(hi);
+                        let b = (a + per).min(hi);
+                        s.spawn(move || gather(a, b, buf));
+                    }
+                });
+            }
+            for buf in &bufs {
+                sink.block(buf, self)?;
+            }
+            lo = hi;
         }
         Ok(())
     }
