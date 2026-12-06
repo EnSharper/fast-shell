@@ -62,15 +62,6 @@ pub extern "C" fn main(
     }
 }
 
-/// 他のコマンドと同じく SIGPIPE を無視し、読み手が終了したら EPIPE で静かに終了する。
-fn ignore_sigpipe() {
-    #[cfg(unix)]
-    // SAFETY: SIGPIPE の処理を SIG_IGN (無視) にするだけで、ハンドラは登録しない。
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-    }
-}
-
 /// 唯一の引数 `arg` を解釈して終了コードを返す。
 fn run(arg: &OsStr) -> i32 {
     let text = if arg == "--help" {
@@ -81,7 +72,7 @@ fn run(arg: &OsStr) -> i32 {
         return EXIT_STATUS;
     };
     // 書き込むときだけ設定する (引数を無視する通常の場合にシステムコールを増やさない)
-    ignore_sigpipe();
+    fsh_common::signal::ignore_sigpipe();
     // GNU の close_stdout と同じく、書き込みに失敗したら EXIT_FAILURE (1) で終了する
     match fsh_common::stdout_file().and_then(|mut out| out.write_all(text.as_bytes())) {
         Ok(()) => EXIT_STATUS,

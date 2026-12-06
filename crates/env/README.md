@@ -48,7 +48,7 @@
   標準の起動処理は SIGPIPE を無視に変え、それが `exec` したコマンドに引き継がれてしまう点でも、
   省く必要がある (環境を出力するときだけ SIGPIPE を無視する)。
 - 環境は libc の `environ` を直接変更し (`putenv`・`unsetenv`)、そのまま `execvp` する。
-  環境を出力するときは `environ` を複製せずに読み、まとめて 1 回の `write` で書く。
+  環境を出力するときは `environ` を複製せずに読み (`fsh_common::environ`)、まとめて 1 回の `write` で書く。
 
 ### 計測結果
 

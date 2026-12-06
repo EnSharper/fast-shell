@@ -344,7 +344,7 @@ impl<'a> Splitter<'a> {
                 let mut msg = format!(
                     "with FILE={}, signal {} from command: ",
                     self.quotef(name),
-                    sys::signal_name(sig)
+                    fsh_common::signal::sig2str_or_number(sig)
                 )
                 .into_bytes();
                 msg.extend_from_slice(&filter());
