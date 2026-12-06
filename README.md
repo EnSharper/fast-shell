@@ -127,6 +127,7 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 | `numfmt` | 数値を人間が読みやすい単位付きの形式 (1.0K・2.0Mi 等) に変換する、またはその逆を行う | [crates/numfmt](crates/numfmt/README.md) |
 | `env` | 環境を変更してコマンドを実行する (環境の出力・`-S` の分割・シグナルの指定) | [crates/env](crates/env/README.md) |
 | `csplit` | ファイルを文脈 (行番号・正規表現) で複数のファイルに分割する | [crates/csplit](crates/csplit/README.md) |
+| `sort` | テキストファイルの行を並べ替える (キー・数値・外部マージ・並列化に対応) | [crates/sort](crates/sort/README.md) |
 
 ## ビルド・テスト
 
