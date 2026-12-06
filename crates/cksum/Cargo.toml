@@ -16,7 +16,7 @@ workspace = true
 fsh-common = { path = "../fsh-common" }
 # ダイジェストは RustCrypto のクレートを使う (理由は README を参照)
 blake2 = "0.10"
-digest = "0.10"
+digest = "0.11"
 md-5 = "0.10"
 sha1 = "0.10"
 sha2 = "0.10"
