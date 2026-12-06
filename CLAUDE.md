@@ -90,6 +90,7 @@ Linux の標準シェルコマンドを Rust で高速に再実装するプロ�
 - Unix 専用 API (`std::os::unix`, `libc` 等) を使う場合は `#[cfg(unix)]` / `#[cfg(windows)]` で分岐し、全ターゲットでビルドが通るようにする。
 - 32bit ターゲットがあるため、ファイルサイズやオフセットは `usize` ではなく `u64` で扱う。
 - 出力は `fsh_common::OUT_BUF_SIZE` の `BufWriter` 経由で行い、EPIPE は静かに終了する。
+- 標準入出力の読み書きに `io::stdout()`・`io::stdin()` を使わない (EBADF などのエラーを握りつぶすため。`clippy.toml` の `disallowed-methods` で禁止している)。`fsh_common` の `stdout_file`・`stdin_file`・`write_stdout` などを使う。閉じた標準入出力で起動したときの扱いは `fsh_common::stdfds` を参照。
 - PR 前に `cargo fmt --all`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` を通す。
 - プラットフォーム依存のコードを変更した場合は `cargo check --workspace --target <target>` で各ターゲットのビルドを確認する (`rustup target add <target>` が必要)。
 - 高速化を謳う変更は hyperfine による GNU 版との比較結果を PR に記載する。
