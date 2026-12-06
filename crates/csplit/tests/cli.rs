@@ -368,3 +368,80 @@ fn signal_removes_files() {
         assert_eq!(files(&dir).len(), if kept { 2 } else { 0 }, "{args:?}");
     }
 }
+
+/// 出力ファイルの書き込みに失敗したときのメッセージの形 (GNU の stdio と同じ判定)。
+///
+/// 失敗した 4 KiB のブロックがいっぱいになってから書き出される (`fwrite` で気づく) なら
+/// `write error for 'xx00': ...`、閉じるまでいっぱいにならない (`fclose` で気づく) なら
+/// `xx00: ...` になる。どちらも作ったファイルを消して終了コード 1 で終わる。書き込みエラーに
+/// GNU が先に気づく場合は、ほかのエラー (行番号が範囲外・一致しない) を表示しない。
+/// 期待値は GNU coreutils 9.4 で、SIGXFSZ を無視してファイルサイズの上限を付けて確かめた。
+#[cfg(unix)]
+#[test]
+fn write_error_forms() {
+    use std::os::unix::process::CommandExt;
+
+    let small = seq(3000);
+    let big = seq(100_000);
+    for (name, limit, input, args, err) in [
+        // 2000 行目の手前 (8893 B) は失敗した 8 KiB 目のブロック (〜12 KiB) を超えない
+        (
+            "we-fclose",
+            8 << 10,
+            &small,
+            &["in", "2000"][..],
+            "csplit: xx00: File too large\n",
+        ),
+        // 2999 行目の手前 (13880 B) は失敗した 4 KiB 目のブロック (〜8 KiB) を超える
+        (
+            "we-fwrite",
+            4 << 10,
+            &small,
+            &["in", "/2999/"][..],
+            "csplit: write error for 'xx00': File too large\n",
+        ),
+        // 入力が尽きる前に GNU は fwrite で失敗に気づく
+        (
+            "we-range",
+            500 << 10,
+            &big,
+            &["in", "200000"][..],
+            "csplit: write error for 'xx00': File too large\n",
+        ),
+        (
+            "we-nomatch",
+            500 << 10,
+            &big,
+            &["in", "/nomatch/"][..],
+            "csplit: write error for 'xx00': File too large\n",
+        ),
+    ] {
+        let dir = workdir(name);
+        std::fs::write(dir.join("in"), input).unwrap();
+        let mut cmd = Command::new(BIN);
+        cmd.args(args)
+            .current_dir(&dir)
+            .env_remove("POSIXLY_CORRECT")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null());
+        // SAFETY: fork と exec の間では async-signal-safe な signal と setrlimit だけを呼ぶ。
+        unsafe {
+            cmd.pre_exec(move || {
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                let lim = libc::rlimit {
+                    rlim_cur: limit,
+                    rlim_max: limit,
+                };
+                if libc::setrlimit(libc::RLIMIT_FSIZE, &lim) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "", "{name}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), err, "{name}");
+        assert_eq!(files(&dir).keys().collect::<Vec<_>>(), ["in"], "{name}");
+    }
+}

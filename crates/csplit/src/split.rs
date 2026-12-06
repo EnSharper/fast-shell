@@ -190,6 +190,9 @@ impl Splitter {
 
     /// 読み込みのエラーを表示する。
     fn load_error(&mut self, e: LoadError) -> Exit {
+        if let Err(x) = self.flush_check() {
+            return x;
+        }
         match e {
             LoadError::Read(e) => {
                 self.stdout
@@ -269,10 +272,14 @@ impl Splitter {
         self.bytes_written += e - s;
         let (input, out) = self.out_file();
         input.save(s, e, &mut |d| out.write(d))?;
-        // 書き込みの失敗に GNU と近い時点で気づけるよう、ファイルの先頭のほうは小さな単位で
-        // 書き出す (4 KiB から倍々に、1 MiB まで)
-        let threshold = self.sink.pos.clamp(STDIO_BLOCK, 1 << 20);
-        if self.sink.failed.is_none() && self.bytes_written - self.sink.pos > threshold {
+        self.check_write(false)
+    }
+
+    /// 溜めている書き込みを書き出し、GNU ならすでに `fwrite` で気づいている書き込みの失敗が
+    /// あれば報告する。書き込みは大きな単位にまとめるので、ほかのエラーを表示する前に呼んで、
+    /// GNU と同じく書き込みエラーのほうを先に (それだけを) 表示する。
+    fn flush_check(&mut self) -> Result<(), Exit> {
+        if self.sink.failed.is_none() {
             if let Some(data) = self.input.pending_data() {
                 self.sink.write(data)?;
             }
@@ -288,6 +295,7 @@ impl Splitter {
         match r.map_err(|e| self.load_error(e))? {
             Some(n) => Ok(n),
             None => {
+                self.flush_check()?;
                 self.stdout.report_error("input disappeared");
                 Err(Exit::Die)
             }
@@ -302,6 +310,7 @@ impl Splitter {
     fn write_to_file(&mut self, last_line: i64, ignore: bool, i: usize) -> Result<(), Exit> {
         let first_line = self.first_line()?;
         let out_of_range = |s: &mut Splitter| {
+            s.flush_check()?;
             let msg = format!(
                 "{}: line number out of range",
                 locale_quote_bytes(&s.controls[i].arg, s.utf8)
@@ -332,6 +341,9 @@ impl Splitter {
 
     /// 行番号が入力の範囲外 (GNU の `handle_line_error`)。
     fn handle_line_error(&mut self, i: usize, repetition: u64) -> Exit {
+        if let Err(x) = self.flush_check() {
+            return x;
+        }
         let n = self.controls[i].lines_required.to_string();
         let mut msg = format!(
             "{PROG}: {}: line number out of range",
@@ -375,6 +387,9 @@ impl Splitter {
 
     /// 正規表現が見つからない (GNU の `regexp_error`)。
     fn regexp_error(&mut self, i: usize, repetition: u64, ignore: bool) -> Exit {
+        if let Err(x) = self.flush_check() {
+            return x;
+        }
         let mut msg = format!(
             "{PROG}: {}: match not found",
             locale_quote_bytes(&self.controls[i].arg, self.utf8)
@@ -421,6 +436,7 @@ impl Splitter {
             let re = self.controls[i].regex.as_ref();
             match re.map(|re| re.is_match(text)) {
                 Some(Err(_)) => {
+                    self.flush_check()?;
                     self.stdout
                         .report_error("error in regular expression search");
                     return Err(Exit::Fatal);

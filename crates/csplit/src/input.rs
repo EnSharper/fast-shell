@@ -137,14 +137,24 @@ impl Input {
             self.base = self.head;
         }
         if self.buf.len() - self.filled < need {
-            let new_len = (self.filled + need).max(self.buf.len().saturating_mul(2));
-            // GNU は確保に失敗すると xalloc_die で終わる (csplit.c で定義され、cleanup_fatal を呼ぶ)
+            let min_len = self.filled.checked_add(need).ok_or(LoadError::NoMemory)?;
+            let mut new_len = min_len.max(self.buf.len().saturating_mul(2));
+            // 倍の大きさを確保できなければ (32 ビットのアドレス空間など)、必要な分だけで試す。
+            // それも失敗したら、GNU の xalloc_die (csplit.c で定義され、cleanup_fatal を呼ぶ)
+            // と同じ扱いにする。
             if self
                 .buf
                 .try_reserve_exact(new_len - self.buf.len())
                 .is_err()
             {
-                return Err(LoadError::NoMemory);
+                new_len = min_len;
+                if self
+                    .buf
+                    .try_reserve_exact(new_len - self.buf.len())
+                    .is_err()
+                {
+                    return Err(LoadError::NoMemory);
+                }
             }
             self.buf.resize(new_len, 0);
         }
