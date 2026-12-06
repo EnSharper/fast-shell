@@ -1,10 +1,44 @@
-//! seq の printf.rs の複製 (numfmt で使う部分だけ。共通化の候補)。glibc の `printf` の
-//! `%Lf` `%Le` `%Lg` `%La` (大文字を含む) と同じ書式で 80 ビットの値を文字列にする処理。
+//! glibc の `printf` の `%Lf` `%Le` `%Lg` `%La` (大文字を含む) と同じ書式で 80 ビットの値を
+//! 文字列にする処理と、書式 1 つ分の検査 (GNU seq の `long_double_format`)。
 //!
 //! 10 進数への変換は値を正確に展開してから最近接偶数で丸める (glibc と同じ結果になる)。
+//! 巨大な精度・幅 (`%.1200000000f` 等) でも 0 や空白の並びをメモリに置かないよう、結果は
+//! [`Rendered`] (バイト列と並びの組) で返す。書き出し先は呼び出し側が [`Rendered::pieces`] で扱う。
 
+use super::{Kind, F80};
 use crate::bignum::{self, BigUint};
-use crate::f80::{Kind, F80};
+
+/// 書式の誤り (GNU の `long_double_format` のエラー)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormatError {
+    /// `format %s has no %% directive`
+    NoDirective,
+    /// `format %s ends in %%`
+    EndsInPercent,
+    /// `format %s has unknown %%%c directive`
+    Unknown(u8),
+    /// `format %s has too many %% directives`
+    TooMany,
+}
+
+impl FormatError {
+    /// エラーメッセージ (`quoted` は引用した書式)。
+    pub fn message(self, quoted: &str) -> Vec<u8> {
+        match self {
+            FormatError::NoDirective => format!("format {quoted} has no % directive").into_bytes(),
+            FormatError::EndsInPercent => format!("format {quoted} ends in %").into_bytes(),
+            FormatError::Unknown(c) => {
+                let mut v = format!("format {quoted} has unknown %").into_bytes();
+                v.push(c);
+                v.extend_from_slice(b" directive");
+                v
+            }
+            FormatError::TooMany => {
+                format!("format {quoted} has too many % directives").into_bytes()
+            }
+        }
+    }
+}
 
 /// 変換指定のフラグ。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -28,12 +62,18 @@ pub struct Spec {
     pub prefix: Vec<u8>,
     /// 変換指定の後ろに出力する文字列。
     pub suffix: Vec<u8>,
+    /// フラグ (`-` `+` ` ` `#` `0`)。
     pub flags: Flags,
+    /// 最小の幅 (指定が無ければ 0)。
     pub width: usize,
+    /// 精度 (`.` が無ければ `None`。`.` だけなら `Some(0)`)。
     pub precision: Option<usize>,
     /// 変換文字 (`e` `f` `g` `a` `E` `F` `G` `A`)。
     pub conv: u8,
 }
+
+/// 幅・精度の上限 (glibc は `INT_MAX` を超えると `EOVERFLOW` で失敗する)。
+pub const MAX_WIDTH: usize = i32::MAX as usize;
 
 impl Spec {
     /// `%.{prec}Lf` (`width` があれば `%0{width}.{prec}Lf`)。
@@ -62,6 +102,89 @@ impl Spec {
             conv: b'g',
         }
     }
+
+    /// glibc の `printf` が `EOVERFLOW` で失敗する幅・精度か。
+    pub fn overflows(&self) -> bool {
+        self.width > MAX_WIDTH || self.precision.is_some_and(|p| p > MAX_WIDTH)
+    }
+}
+
+/// GNU seq の `long_double_format`。`%` の指定が 1 つで、変換文字が `efgaEFGA` であること。
+pub fn parse(fmt: &[u8]) -> Result<Spec, FormatError> {
+    // C 文字列として扱う (fmt[i] の先は NUL)
+    let at = |i: usize| fmt.get(i).copied().unwrap_or(0);
+    let mut prefix = Vec::new();
+    let mut i = 0;
+    while !(at(i) == b'%' && at(i + 1) != b'%') {
+        if at(i) == 0 {
+            return Err(FormatError::NoDirective);
+        }
+        prefix.push(at(i));
+        i += usize::from(at(i) == b'%') + 1;
+    }
+    i += 1;
+    let mut flags = Flags::default();
+    loop {
+        match at(i) {
+            b'-' => flags.left = true,
+            b'+' => flags.plus = true,
+            b'#' => flags.alt = true,
+            b'0' => flags.zero = true,
+            b' ' => flags.space = true,
+            // 桁区切り: C ロケールでは何もしない
+            b'\'' => {}
+            _ => break,
+        }
+        i += 1;
+    }
+    let (width, end) = parse_decimal(fmt, i);
+    i = end;
+    let mut precision = None;
+    if at(i) == b'.' {
+        let (p, end) = parse_decimal(fmt, i + 1);
+        precision = Some(p);
+        i = end;
+    }
+    if at(i) == b'L' {
+        i += 1;
+    }
+    let conv = at(i);
+    if conv == 0 {
+        return Err(FormatError::EndsInPercent);
+    }
+    if !b"efgaEFGA".contains(&conv) {
+        return Err(FormatError::Unknown(conv));
+    }
+    i += 1;
+    let mut suffix = Vec::new();
+    loop {
+        if at(i) == b'%' && at(i + 1) != b'%' {
+            return Err(FormatError::TooMany);
+        }
+        if at(i) == 0 {
+            break;
+        }
+        suffix.push(at(i));
+        i += usize::from(at(i) == b'%') + 1;
+    }
+    Ok(Spec {
+        prefix,
+        suffix,
+        flags,
+        width,
+        precision,
+        conv,
+    })
+}
+
+/// 10 進数字の並びを読む (飽和させる)。
+fn parse_decimal(s: &[u8], mut i: usize) -> (usize, usize) {
+    let mut v: usize = 0;
+    while let Some(&c) = s.get(i).filter(|c| c.is_ascii_digit()) {
+        v = v.saturating_mul(10).saturating_add(usize::from(c - b'0'));
+        i += 1;
+    }
+    (v, i)
 }
 
 /// 書式化した文字列。`bytes` の途中に、同じバイトの長い並び (`runs`) を挟んだもの。
@@ -79,9 +202,11 @@ pub struct Rendered {
 const SMALL_RUN: usize = 64;
 
 /// 文字列の断片。
-#[derive(Clone, Copy)]
-enum Piece<'a> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Piece<'a> {
+    /// そのまま出力するバイト列。
     Bytes(&'a [u8]),
+    /// バイト `.0` を `.1` 個。
     Run(u8, usize),
 }
 
@@ -126,13 +251,24 @@ impl Rendered {
         }
     }
 
-    /// 長さ (バイト数)。
+    /// 長さ (並びを含むバイト数)。
     pub fn len(&self) -> usize {
         self.bytes.len() + self.runs.iter().map(|r| r.2).sum::<usize>()
     }
 
-    /// 断片を順に返す。
-    fn pieces(&self) -> impl Iterator<Item = Piece<'_>> {
+    /// 空の文字列か。
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty() && self.runs.iter().all(|r| r.2 == 0)
+    }
+
+    /// 長い並びを含まなければ、全体のバイト列。
+    #[inline]
+    pub fn as_contiguous(&self) -> Option<&[u8]> {
+        self.runs.is_empty().then_some(&self.bytes[..])
+    }
+
+    /// 断片を順に返す (空の断片は返さない)。
+    pub fn pieces(&self) -> impl Iterator<Item = Piece<'_>> {
         let mut at = 0;
         let mut runs = self.runs.iter();
         let mut next_run = runs.next();
@@ -166,6 +302,59 @@ impl Rendered {
                 Piece::Run(b, n) => out.resize(out.len() + n, b),
             }
         }
+    }
+
+    /// 並びをそれぞれ最大 `cap` 個 (1 以上) に縮めて `out` に追加する。
+    pub fn write_capped(&self, out: &mut Vec<u8>, cap: usize) {
+        for p in self.pieces() {
+            match p {
+                Piece::Bytes(s) => out.extend_from_slice(s),
+                Piece::Run(b, n) => out.resize(out.len() + n.min(cap), b),
+            }
+        }
+    }
+
+    /// 文字列として等しいか。
+    pub fn same_as(&self, other: &Rendered) -> bool {
+        if self.len() != other.len() {
+            return false;
+        }
+        let mut a = self.pieces();
+        let mut b = other.pieces();
+        let (mut pa, mut pb) = (a.next(), b.next());
+        loop {
+            let (x, y) = match (pa, pb) {
+                (None, None) => return true,
+                (Some(x), Some(y)) => (x, y),
+                _ => return false,
+            };
+            let len = |p: Piece<'_>| match p {
+                Piece::Bytes(s) => s.len(),
+                Piece::Run(_, n) => n,
+            };
+            let k = len(x).min(len(y));
+            let equal = match (x, y) {
+                (Piece::Bytes(s), Piece::Bytes(t)) => s[..k] == t[..k],
+                (Piece::Bytes(s), Piece::Run(c, _)) | (Piece::Run(c, _), Piece::Bytes(s)) => {
+                    s[..k].iter().all(|&d| d == c)
+                }
+                (Piece::Run(c, _), Piece::Run(d, _)) => c == d,
+            };
+            if !equal {
+                return false;
+            }
+            pa = rest_of(x, k).or_else(|| a.next());
+            pb = rest_of(y, k).or_else(|| b.next());
+        }
+    }
+}
+
+/// 断片 `p` の先頭 `k` 個を除いた残り (空なら `None`)。
+fn rest_of(p: Piece<'_>, k: usize) -> Option<Piece<'_>> {
+    match p {
+        Piece::Bytes(s) if s.len() > k => Some(Piece::Bytes(&s[k..])),
+        Piece::Run(b, n) if n > k => Some(Piece::Run(b, n - k)),
+        _ => None,
     }
 }
 
@@ -220,12 +409,14 @@ impl Digits {
 /// 書式に従って値を文字列にする。作業用のバッファを使い回す。
 #[derive(Debug)]
 pub struct Formatter {
+    /// 使う書式 (差し替えてよい)。
     pub spec: Spec,
     digits: Digits,
     rendered: Rendered,
 }
 
 impl Formatter {
+    /// `spec` の書式で書式化する。
     pub fn new(spec: Spec) -> Self {
         Formatter {
             spec,
@@ -730,4 +921,143 @@ fn push_u128(out: &mut Vec<u8>, mut v: u128) {
         v /= 10;
     }
     out.extend_from_slice(&buf[i..]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::f80::xstrtold;
+
+    fn fmt(spec: &str, v: &str) -> String {
+        let mut f = Formatter::new(parse(spec.as_bytes()).unwrap());
+        let mut out = Vec::new();
+        f.format(xstrtold(v.as_bytes()).unwrap(), &mut out);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn parse_errors() {
+        assert_eq!(parse(b"abc"), Err(FormatError::NoDirective));
+        assert_eq!(parse(b"%%"), Err(FormatError::NoDirective));
+        assert_eq!(parse(b"abc%"), Err(FormatError::EndsInPercent));
+        assert_eq!(parse(b"%5.3L"), Err(FormatError::EndsInPercent));
+        assert_eq!(parse(b"%d"), Err(FormatError::Unknown(b'd')));
+        assert_eq!(parse(b"%lf"), Err(FormatError::Unknown(b'l')));
+        assert_eq!(parse(b"%f%g"), Err(FormatError::TooMany));
+        assert_eq!(parse(b"%f%"), Err(FormatError::TooMany));
+        let s = parse(b"a%%b%-+#0 '12.3Lgc%%d").unwrap();
+        assert_eq!(s.prefix, b"a%b");
+        assert_eq!(s.suffix, b"c%d");
+        assert_eq!((s.width, s.precision, s.conv), (12, Some(3), b'g'));
+    }
+
+    #[test]
+    fn fixed_and_exponential() {
+        assert_eq!(fmt("%f", "1"), "1.000000");
+        assert_eq!(fmt("%.0f", "0.5"), "0");
+        assert_eq!(fmt("%.0f", "1.5"), "2");
+        assert_eq!(fmt("%.0f", "2.5"), "2");
+        assert_eq!(fmt("%#.0f", "2"), "2.");
+        assert_eq!(fmt("%.1f", "0.25"), "0.2");
+        assert_eq!(fmt("%.20f", "0.1"), "0.10000000000000000000");
+        assert_eq!(fmt("%.25f", "0.1"), "0.1000000000000000000013553");
+        assert_eq!(fmt("%e", "0"), "0.000000e+00");
+        assert_eq!(fmt("%e", "123456"), "1.234560e+05");
+        assert_eq!(fmt("%.2E", "-9.999"), "-1.00E+01");
+        assert_eq!(fmt("%+08.2f", "3.14159"), "+0003.14");
+        assert_eq!(fmt("%-8.2f|", "3.14159"), "3.14    |");
+        assert_eq!(fmt("% f", "1"), " 1.000000");
+        assert_eq!(fmt("%010f", "inf"), "       inf");
+        assert_eq!(fmt("%e", "1e-4900"), "1.000000e-4900");
+        assert_eq!(fmt("%.3e", "1e4932"), "1.000e+4932");
+    }
+
+    #[test]
+    fn general_format() {
+        assert_eq!(fmt("%g", "0"), "0");
+        assert_eq!(fmt("%g", "-0"), "-0");
+        assert_eq!(fmt("%g", "100000"), "100000");
+        assert_eq!(fmt("%g", "1000000"), "1e+06");
+        assert_eq!(fmt("%g", "0.0001"), "0.0001");
+        assert_eq!(fmt("%g", "0.00001"), "1e-05");
+        assert_eq!(fmt("%g", "0.1"), "0.1");
+        assert_eq!(fmt("%g", "123.456789"), "123.457");
+        assert_eq!(fmt("%#g", "1"), "1.00000");
+        assert_eq!(fmt("%.0g", "15"), "2e+01");
+        assert_eq!(fmt("%G", "1e-10"), "1E-10");
+        assert_eq!(fmt("%g", "999999.5"), "1e+06");
+        // glibc の癖: 繰り上がりで指数表記に変わると、`#` があっても小数部の 0 を出さない
+        assert_eq!(fmt("%#.2g", "99.5"), "1.e+02");
+        assert_eq!(fmt("%#g", "999999.7"), "1.e+06");
+        assert_eq!(fmt("%#010.3G", "999.7"), "00001.E+03");
+        assert_eq!(fmt("%#.4g", "-9999.7"), "-1.e+04");
+        assert_eq!(fmt("%#.3g", "99999.6"), "1.00e+05");
+        assert_eq!(fmt("%#.2g", "0.000099996"), "0.00010");
+    }
+
+    #[test]
+    fn rendered_runs() {
+        let mut r = Rendered::default();
+        r.extend(b"1.");
+        r.repeat(b'0', 100);
+        r.extend(b"e+00");
+        r.insert_fill(0, b' ', 3);
+        r.insert_fill(0, b'#', 200);
+        assert_eq!(r.len(), 200 + 3 + 2 + 100 + 4);
+        let mut v = Vec::new();
+        r.write_to_vec(&mut v);
+        let expected = [
+            "#".repeat(200),
+            "   1.".to_owned(),
+            "0".repeat(100),
+            "e+00".to_owned(),
+        ]
+        .concat();
+        assert_eq!(v, expected.as_bytes());
+        let mut capped = Vec::new();
+        r.write_capped(&mut capped, 2);
+        assert_eq!(capped, b"##   1.00e+00");
+
+        // 並びの切れ目が違っても、同じ文字列なら等しい
+        let mut a = Rendered::default();
+        a.extend(b"1.");
+        a.extend(&[b'0'; 30]);
+        a.repeat(b'0', 70);
+        let mut b = Rendered::default();
+        b.extend(b"1.");
+        b.repeat(b'0', 100);
+        assert!(a.same_as(&b) && b.same_as(&a));
+        b.push(b'1');
+        assert!(!a.same_as(&b));
+        a.push(b'2');
+        assert!(!a.same_as(&b));
+    }
+
+    #[test]
+    fn huge_precision_uses_runs() {
+        let mut f = Formatter::new(parse(b"%.1000000f").unwrap());
+        let mut r = Rendered::default();
+        f.render(xstrtold(b"0.5").unwrap(), &mut r);
+        assert_eq!(r.len(), 1_000_002);
+        assert!(r.bytes.len() < 100);
+        let mut f = Formatter::new(parse(b"%#.1000000g").unwrap());
+        f.render(xstrtold(b"0").unwrap(), &mut r);
+        assert_eq!(r.len(), 1_000_001);
+        assert!(r.bytes.len() < 100);
+    }
+
+    #[test]
+    fn hexadecimal() {
+        assert_eq!(fmt("%a", "1"), "0x8p-3");
+        assert_eq!(fmt("%a", "2"), "0x8p-2");
+        assert_eq!(fmt("%a", "3"), "0xcp-2");
+        assert_eq!(fmt("%a", "0.1"), "0xc.ccccccccccccccdp-7");
+        assert_eq!(fmt("%A", "0.1"), "0XC.CCCCCCCCCCCCCCDP-7");
+        assert_eq!(fmt("%a", "0"), "0x0p+0");
+        assert_eq!(fmt("%.0a", "0x1.fp0"), "0x1p+1");
+        assert_eq!(fmt("%.1a", "0.1"), "0xc.dp-7");
+        assert_eq!(fmt("%#a", "1"), "0x8.p-3");
+        assert_eq!(fmt("%010a", "1"), "0x00008p-3");
+        assert_eq!(fmt("%a", "0x1p-16445"), "0x0.000000000000001p-16385");
+    }
 }

@@ -5,9 +5,9 @@
 
 use std::cmp::Ordering;
 
+use fsh_common::f80::{self, Kind, F80};
 use fsh_common::md5::Md5;
 
-use crate::f80::{self, Kind, F80};
 use crate::key::{is_blank, key_bounds, Ignore, Key, Tab};
 
 /// 比較の設定。

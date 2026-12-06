@@ -4,9 +4,8 @@
 //! 必要があるため)。
 
 use fsh_common::ctype::is_space;
+use fsh_common::f80::{self, F80};
 use fsh_common::xstrtol::strtoumax;
-
-use crate::f80::{self, F80};
 
 /// 数値の解釈で出す警告。
 #[derive(Debug, PartialEq, Eq)]

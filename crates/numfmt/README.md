@@ -25,10 +25,11 @@ GNU coreutils 9.4 の `numfmt` と互換。
 | `--help`, `--version` | ヘルプ・バージョンの表示 |
 
 - **数値の計算**: GNU は値を `long double` (x86-64 では 80 ビット拡張倍精度) で計算する。本実装は
-  seq と同じソフトウェアの 80 ビット演算 (仮数 64 ビット・最近接偶数丸め) に除算を加え、GNU と
-  同じ順序で計算する (`simple_strtod_int` の桁ごとの `val * 10 + digit`、`powerld` の繰り返しの
-  掛け算、`expld` の繰り返しの割り算、`simple_round` の `INTMAX_MAX` を使った分解と整数への変換、
-  x87 の範囲外の整数変換が `INT64_MIN` になる点を含む)。出力は glibc の `%.*Lf` / `%Lg` と同じく、
+  seq・printf・sort と共通のソフトウェアの 80 ビット演算 (`fsh_common::f80`。仮数 64 ビット・
+  最近接偶数丸め) で、GNU と同じ順序で計算する (`simple_strtod_int` の桁ごとの
+  `val * 10 + digit`、`powerld` の繰り返しの掛け算、`expld` の繰り返しの割り算、`simple_round` の
+  `INTMAX_MAX` を使った分解と整数への変換、x87 の範囲外の整数変換が `INT64_MIN` になる点を含む)。
+  出力は glibc の `%.*Lf` / `%Lg` と同じく、
   2 進数の値を正確に 10 進数に展開して丸める。このため丸めや表示の結果 (`0.1` の誤差の伝わり方、
   `--round` の境目、`value too large` の判定) が x86-64 Linux の GNU と一致する。
 - **行の扱い**: GNU と同じく行を C の文字列として扱う。行の中の NUL より後ろは無視し (出力もしない)、

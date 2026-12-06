@@ -16,9 +16,6 @@
 compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
-mod bignum;
-mod f80;
-mod float;
 mod format;
 mod number;
 mod output;

@@ -1,22 +1,19 @@
 //! `seq`: 数値の列を出力する (GNU coreutils 互換)。
 
 mod args;
-mod bignum;
-mod f80;
 mod fast;
 mod output;
-mod printf;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
 
 use args::{Command, Options};
-use f80::F80;
 use fsh_common::ctype::is_space;
+use fsh_common::f80::printf::{self, Formatter, Piece, Rendered, Spec};
+use fsh_common::f80::{self, F80};
 use fsh_common::quote::{locale_quote, locale_quote_bytes};
 use fsh_common::{io_error_message, is_broken_pipe, locale};
 use output::Output;
-use printf::{Formatter, Rendered, Spec};
 
 const PROG: &str = "seq";
 
@@ -437,33 +434,61 @@ fn print_numbers(
     let mut x0_str = Rendered::default();
     let mut x_text = Vec::new();
     loop {
-        let x0 = x;
-        fmt.write(x, out)?;
+        fmt.render(x, &mut x_str);
+        write_formatted(&fmt.spec, &x_str, out)?;
         out.maybe_flush()?;
-        x = first.add(i.mul(step));
-        i = i.add(F80::ONE);
+        x = first + i * step;
+        i = i + F80::ONE;
         if past_last(x) {
             // LAST を少し超えた値が LAST と同じに表示され、直前の値とは異なる表示になるなら、
             // 丸めの誤差とみなしてその値も出力する (`seq 0 0.000001 0.000003` 等)。
             // 前置き・後置きはどちらも同じなので、数値の部分だけを比べる。
+            // (x_str には直前の値の表示が入っているので、x0_str に移して使う)
+            std::mem::swap(&mut x_str, &mut x0_str);
             fmt.render(x, &mut x_str);
             // 0 や空白の長い並びは、縮めても値 (と解釈できるかどうか) が変わらない
             x_text.clear();
             x_str.write_capped(&mut x_text, 2);
-            let print_extra = f80::xstrtold(&x_text).is_some_and(|v| v.eq(last)) && {
-                fmt.render(x0, &mut x0_str);
-                !x0_str.same_as(&x_str)
-            };
+            let print_extra =
+                f80::xstrtold(&x_text).is_some_and(|v| v.num_eq(last)) && !x0_str.same_as(&x_str);
             if !print_extra {
                 break;
             }
             out.buf.extend_from_slice(separator);
-            fmt.write_rendered(&x_str, out)?;
+            write_formatted(&fmt.spec, &x_str, out)?;
             break;
         }
         out.buf.extend_from_slice(separator);
     }
     out.buf.push(b'\n');
+    Ok(())
+}
+
+/// 書き出すときの並びの 1 回分の長さ。
+const RUN_CHUNK: usize = 4096;
+
+/// [`Formatter::render`] の結果 `r` に書式の前置き・後置きを付けて `out` に書き出す
+/// (長い並びは少しずつ追加して書き出す)。
+fn write_formatted(spec: &Spec, r: &Rendered, out: &mut Output) -> io::Result<()> {
+    out.buf.extend_from_slice(&spec.prefix);
+    if let Some(bytes) = r.as_contiguous() {
+        out.buf.extend_from_slice(bytes);
+    } else {
+        for p in r.pieces() {
+            match p {
+                Piece::Bytes(s) => out.buf.extend_from_slice(s),
+                Piece::Run(b, mut n) => {
+                    while n > 0 {
+                        let c = n.min(RUN_CHUNK);
+                        out.buf.resize(out.buf.len() + c, b);
+                        out.maybe_flush()?;
+                        n -= c;
+                    }
+                }
+            }
+        }
+    }
+    out.buf.extend_from_slice(&spec.suffix);
     Ok(())
 }
 
