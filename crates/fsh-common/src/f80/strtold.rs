@@ -3,7 +3,7 @@
 //! 10 進数は多倍長整数で割り算して正確に丸める (最近接偶数)。あふれと 0 以外への
 //! アンダーフローは glibc と同じく `ERANGE` になる。
 
-use super::{round, Flags, Kind, F80};
+use super::{round_parts, Kind, RoundFlags, F80};
 use crate::bignum::{self, BigUint};
 use crate::ctype::is_space;
 
@@ -58,7 +58,7 @@ pub fn strtold(s: &[u8]) -> Strtold {
         } else {
             3
         };
-        (F80::INFINITY, n, Flags::default())
+        (F80::INFINITY, n, RoundFlags::default())
     } else if starts_with_ignore_case(rest, b"nan") {
         let mut n = 3;
         if rest.get(3) == Some(&b'(') {
@@ -76,7 +76,7 @@ pub fn strtold(s: &[u8]) -> Strtold {
                 kind: Kind::Nan,
             },
             n,
-            Flags::default(),
+            RoundFlags::default(),
         )
     } else if let Some(r) = parse_hex(rest) {
         r
@@ -126,7 +126,7 @@ fn parse_exponent(s: &[u8], start: usize) -> Option<(i64, usize)> {
     (i > digits_start).then_some((if negative { -e } else { e }, i))
 }
 
-fn parse_hex(s: &[u8]) -> Option<(F80, usize, Flags)> {
+fn parse_hex(s: &[u8]) -> Option<(F80, usize, RoundFlags)> {
     if !(s.len() > 2 && s[0] == b'0' && matches!(s[1], b'x' | b'X')) {
         return None;
     }
@@ -167,11 +167,11 @@ fn parse_hex(s: &[u8]) -> Option<(F80, usize, Flags)> {
             i = end;
         }
     }
-    let (v, flags) = round(false, mant, exp2, sticky);
+    let (v, flags) = round_parts(false, mant, exp2, sticky);
     Some((v, i, flags))
 }
 
-fn parse_dec(s: &[u8]) -> Option<(F80, usize, Flags)> {
+fn parse_dec(s: &[u8]) -> Option<(F80, usize, RoundFlags)> {
     let int_end = skip(s, 0, u8::is_ascii_digit);
     let (frac_start, frac_end) = if s.get(int_end) == Some(&b'.') {
         (int_end + 1, skip(s, int_end + 1, u8::is_ascii_digit))
@@ -203,7 +203,7 @@ fn parse_dec(s: &[u8]) -> Option<(F80, usize, Flags)> {
 const MAX_DIGITS: usize = 13000;
 
 /// `digits × 10^exp` を丸める。
-fn decimal_to_f80(digits: &[u8], exp: i64) -> (F80, Flags) {
+fn decimal_to_f80(digits: &[u8], exp: i64) -> (F80, RoundFlags) {
     let start = digits
         .iter()
         .position(|&d| d != b'0')
@@ -215,7 +215,7 @@ fn decimal_to_f80(digits: &[u8], exp: i64) -> (F80, Flags) {
         exp += 1;
     }
     if digits.is_empty() {
-        return (F80::ZERO, Flags::default());
+        return (F80::ZERO, RoundFlags::default());
     }
     let mut sticky = false;
     if digits.len() > MAX_DIGITS {
@@ -228,7 +228,7 @@ fn decimal_to_f80(digits: &[u8], exp: i64) -> (F80, Flags) {
     if magnitude > 4934 {
         return (
             F80::INFINITY,
-            Flags {
+            RoundFlags {
                 overflow: true,
                 underflow: false,
             },
@@ -237,7 +237,7 @@ fn decimal_to_f80(digits: &[u8], exp: i64) -> (F80, Flags) {
     if magnitude < -4952 {
         return (
             F80::ZERO,
-            Flags {
+            RoundFlags {
                 overflow: false,
                 underflow: true,
             },
@@ -247,7 +247,7 @@ fn decimal_to_f80(digits: &[u8], exp: i64) -> (F80, Flags) {
     if exp >= 0 {
         n.mul_pow10(exp as u64);
         let (top, shift, below) = n.top_u128();
-        return round(false, top, shift, below || sticky);
+        return round_parts(false, top, shift, below || sticky);
     }
     // n / 10^-exp を、商が 126〜127 ビットになるよう 2 の冪で拡大して割る
     let mut den = BigUint::from_u128(1);
@@ -259,7 +259,7 @@ fn decimal_to_f80(digits: &[u8], exp: i64) -> (F80, Flags) {
         den.shl(k.unsigned_abs());
     }
     let (q, rem) = bignum::div_u128(n, &den);
-    round(false, q, -k, rem || sticky)
+    round_parts(false, q, -k, rem || sticky)
 }
 
 #[cfg(test)]

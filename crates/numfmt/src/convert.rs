@@ -888,7 +888,7 @@ mod tests {
     }
 
     fn finite(neg: bool, mant: u64, exp: i32) -> F80 {
-        fsh_common::f80::round(neg, u128::from(mant), i64::from(exp), false).0
+        fsh_common::f80::round_parts(neg, u128::from(mant), i64::from(exp), false).0
     }
 
     /// 境目の値と乱数の値。

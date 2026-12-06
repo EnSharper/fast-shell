@@ -62,8 +62,11 @@ pub struct Spec {
     pub prefix: Vec<u8>,
     /// 変換指定の後ろに出力する文字列。
     pub suffix: Vec<u8>,
+    /// フラグ (`-` `+` ` ` `#` `0`)。
     pub flags: Flags,
+    /// 最小の幅 (指定が無ければ 0)。
     pub width: usize,
+    /// 精度 (`.` が無ければ `None`。`.` だけなら `Some(0)`)。
     pub precision: Option<usize>,
     /// 変換文字 (`e` `f` `g` `a` `E` `F` `G` `A`)。
     pub conv: u8,
@@ -248,11 +251,12 @@ impl Rendered {
         }
     }
 
-    /// 長さ (バイト数)。
+    /// 長さ (並びを含むバイト数)。
     pub fn len(&self) -> usize {
         self.bytes.len() + self.runs.iter().map(|r| r.2).sum::<usize>()
     }
 
+    /// 空の文字列か。
     pub fn is_empty(&self) -> bool {
         self.bytes.is_empty() && self.runs.iter().all(|r| r.2 == 0)
     }
@@ -405,12 +409,14 @@ impl Digits {
 /// 書式に従って値を文字列にする。作業用のバッファを使い回す。
 #[derive(Debug)]
 pub struct Formatter {
+    /// 使う書式 (差し替えてよい)。
     pub spec: Spec,
     digits: Digits,
     rendered: Rendered,
 }
 
 impl Formatter {
+    /// `spec` の書式で書式化する。
     pub fn new(spec: Spec) -> Self {
         Formatter {
             spec,

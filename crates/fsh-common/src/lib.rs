@@ -5,7 +5,7 @@ use std::fs::{File, Metadata};
 use std::io::{self, Write};
 
 pub mod argmatch;
-pub mod bignum;
+pub(crate) mod bignum;
 pub mod bytes;
 pub mod ctype;
 pub mod f80;

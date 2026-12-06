@@ -27,13 +27,18 @@ pub const MAX_EXP: i32 = 16320;
 /// 値の種類。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// 0 (符号は [`F80::neg`])。
     Zero,
-    /// `mant × 2^exp` (`mant != 0`)。
+    /// 0 以外の有限の値 `mant × 2^exp`。不変条件は [`F80`] を参照。
     Finite {
+        /// 仮数 (0 以外)。
         mant: u64,
+        /// 指数 (`MIN_EXP..=MAX_EXP`)。
         exp: i32,
     },
+    /// 無限大。
     Inf,
+    /// NaN (ペイロードは持たない)。
     Nan,
 }
 
@@ -43,25 +48,41 @@ pub enum Kind {
 /// [`F80::partial_cmp`]・[`F80::lt`]・[`F80::num_eq`] を使う。
 ///
 /// 四則演算 (`+` `-` `*` `/`) と符号の反転 (`-x`) は x87 と同じく最近接偶数に丸める。
+///
+/// # 不変条件
+///
+/// [`Kind::Finite`] の値は次を満たすこと ([`round_parts`] と演算の結果は満たす)。
+/// 満たさない値を直接作ると、比較 ([`F80::partial_cmp`] の (指数, 仮数) の辞書順) や
+/// 書式化の結果が正しくなくなる。
+///
+/// - `mant != 0`。
+/// - 正規化数は `mant` の最上位ビットが立っている (`mant >= 2^63`)。
+/// - 非正規化数 (`mant < 2^63`) は `exp == MIN_EXP`。
+/// - `MIN_EXP <= exp <= MAX_EXP`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct F80 {
+    /// 符号 (真なら負。0・無限大・NaN にも付く)。
     pub neg: bool,
+    /// 値の種類と絶対値。
     pub kind: Kind,
 }
 
 /// 丸めの結果の例外 (glibc の `strtold` の `ERANGE` の判定に使う)。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Flags {
+pub struct RoundFlags {
+    /// 丸めた値が最大値を超えた (結果は無限大)。
     pub overflow: bool,
     /// 指数の範囲を無制限として丸めた値が最小の正規化数より小さく、かつ不正確。
     pub underflow: bool,
 }
 
 impl F80 {
+    /// `+0`。
     pub const ZERO: F80 = F80 {
         neg: false,
         kind: Kind::Zero,
     };
+    /// `1`。
     pub const ONE: F80 = F80 {
         neg: false,
         kind: Kind::Finite {
@@ -69,6 +90,7 @@ impl F80 {
             exp: -63,
         },
     };
+    /// `+inf`。
     pub const INFINITY: F80 = F80 {
         neg: false,
         kind: Kind::Inf,
@@ -111,16 +133,19 @@ impl F80 {
         }
     }
 
+    /// NaN か。
     #[inline]
     pub fn is_nan(self) -> bool {
         self.kind == Kind::Nan
     }
 
+    /// 有限の値 (0 を含む) か。
     #[inline]
     pub fn is_finite(self) -> bool {
         matches!(self.kind, Kind::Zero | Kind::Finite { .. })
     }
 
+    /// `0` または `-0` か。
     #[inline]
     pub fn is_zero(self) -> bool {
         self.kind == Kind::Zero
@@ -204,12 +229,15 @@ impl F80 {
     }
 
     /// 数値としての大小関係 (NaN が含まれれば `None`。`0` と `-0` は等しい)。
+    // クレートをまたぐと展開されず、numfmt・sort -g の比較が関数呼び出しになって遅くなる
+    // (callgrind の命令数・hyperfine で確認)
     #[inline(always)]
     pub fn partial_cmp(self, other: F80) -> Option<Ordering> {
         if self.is_nan() || other.is_nan() {
             return None;
         }
-        // 絶対値の順序を表すキー (非正規化数は `MIN_EXP` で仮数が小さいので、この順序で並ぶ)
+        // 絶対値の順序を表すキー (非正規化数は `MIN_EXP` で仮数が小さいので、この順序で並ぶ)。
+        // 内側の関数は呼び出し元の `inline` を引き継がないため、同じ理由で展開を指定する
         #[inline(always)]
         fn key(kind: Kind) -> (u8, i32, u64) {
             match kind {
@@ -320,7 +348,7 @@ impl Mul for F80 {
             },
             (Kind::Finite { mant: ma, exp: ea }, Kind::Finite { mant: mb, exp: eb }) => {
                 let m = u128::from(ma) * u128::from(mb);
-                round(neg, m, i64::from(ea) + i64::from(eb), false).0
+                round_parts(neg, m, i64::from(ea) + i64::from(eb), false).0
             }
         }
     }
@@ -348,7 +376,7 @@ impl Div for F80 {
                 // 2 のべき乗で割る場合は指数をずらすだけ (丸めは非正規化数の場合だけ起きる)
                 if mb.is_power_of_two() {
                     let e = i64::from(ea) - i64::from(eb) - i64::from(mb.trailing_zeros());
-                    return round(neg, u128::from(ma), e, false).0;
+                    return round_parts(neg, u128::from(ma), e, false).0;
                 }
                 // 仮数を正規化してから 128 ビットの商を 2 段階で求める
                 let la = ma.leading_zeros();
@@ -369,7 +397,7 @@ impl Div for F80 {
                 let sticky = num2 != 0;
                 let m = (q1 << 2) | q2;
                 let e = i64::from(ea) - i64::from(la) - (i64::from(eb) - i64::from(lb)) - 66;
-                round(neg, m, e, sticky).0
+                round_parts(neg, m, e, sticky).0
             }
         }
     }
@@ -392,7 +420,7 @@ fn add_finite(na: bool, ma: u64, ea: i32, nb: bool, mb: u64, eb: i32) -> F80 {
     };
     let e = i64::from(big.2) - i64::from(GUARD);
     if big.0 == small.0 {
-        return round(big.0, a + b, e, sticky).0;
+        return round_parts(big.0, a + b, e, sticky).0;
     }
     // 指数が同じでも (ea, ma) の比較で a >= b にしてある
     if a == b && !sticky {
@@ -400,12 +428,13 @@ fn add_finite(na: bool, ma: u64, ea: i32, nb: bool, mb: u64, eb: i32) -> F80 {
     }
     // 切り捨てた分 (sticky) だけ b は大きいので、1 引いて sticky を残す
     let diff = a - b - u128::from(sticky);
-    round(big.0, diff, e, sticky).0
+    round_parts(big.0, diff, e, sticky).0
 }
 
-/// `m × 2^e` (`sticky` なら `m` の最下位より下に 0 でないビットがある) を丸める。
-pub fn round(neg: bool, m: u128, e: i64, sticky: bool) -> (F80, Flags) {
-    let mut flags = Flags::default();
+/// `±m × 2^e` (`sticky` なら `m` の最下位より下に 0 でないビットがある) を最近接偶数に丸めて
+/// `F80` にし、あふれ・アンダーフローの例外を返す (`neg` は符号)。
+pub fn round_parts(neg: bool, m: u128, e: i64, sticky: bool) -> (F80, RoundFlags) {
+    let mut flags = RoundFlags::default();
     if m == 0 {
         if sticky {
             flags.underflow = true;
@@ -586,7 +615,10 @@ mod tests {
         assert_eq!(F80::from_u64(1), F80::ONE);
         assert_eq!(F80::from_i64(i64::MIN), -fin(1 << 63, 0));
         for v in [0, 1, 7, 1 << 40, u64::MAX] {
-            assert_eq!(F80::from_u64(v), round(false, u128::from(v), 0, false).0);
+            assert_eq!(
+                F80::from_u64(v),
+                round_parts(false, u128::from(v), 0, false).0
+            );
             assert_eq!(F80::from_u64(v).trunc_u64(), Some(v));
         }
         assert_eq!(F80::from_i64(-5).trunc_u64(), None);
@@ -626,20 +658,20 @@ mod tests {
     #[test]
     fn rounding() {
         // 正規化数・非正規化数の境目
-        let (v, f) = round(false, 1, i64::from(MIN_EXP), false);
-        assert_eq!((v, f), (fin(1, MIN_EXP), Flags::default()));
-        let (v, f) = round(false, 1, i64::from(MIN_EXP) - 1, false);
+        let (v, f) = round_parts(false, 1, i64::from(MIN_EXP), false);
+        assert_eq!((v, f), (fin(1, MIN_EXP), RoundFlags::default()));
+        let (v, f) = round_parts(false, 1, i64::from(MIN_EXP) - 1, false);
         assert_eq!(v, F80::ZERO);
         assert!(f.underflow);
-        let (v, f) = round(false, 3, i64::from(MIN_EXP) - 1, false);
+        let (v, f) = round_parts(false, 3, i64::from(MIN_EXP) - 1, false);
         assert_eq!(v, fin(2, MIN_EXP));
         assert!(f.underflow);
         // 最大値を超えるとあふれる
-        let (v, f) = round(true, u128::MAX, i64::from(MAX_EXP) - 64, false);
+        let (v, f) = round_parts(true, u128::MAX, i64::from(MAX_EXP) - 64, false);
         assert_eq!(v, -F80::INFINITY);
         assert!(f.overflow);
-        let (v, f) = round(false, u128::from(u64::MAX), i64::from(MAX_EXP), false);
-        assert_eq!((v, f), (fin(u64::MAX, MAX_EXP), Flags::default()));
+        let (v, f) = round_parts(false, u128::from(u64::MAX), i64::from(MAX_EXP), false);
+        assert_eq!((v, f), (fin(u64::MAX, MAX_EXP), RoundFlags::default()));
     }
 
     #[test]

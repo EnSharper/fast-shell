@@ -4,7 +4,7 @@
 //! (GNU は繰り返すたびに書式を読み直すが、結果は同じ)。解析中に見つけたエラー (不正な変換指定・
 //! エスケープ) は、その位置に達したときに報告するため [`Item`] として残し、そこで解析を終える。
 
-use fsh_common::f80::printf::{Flags as FloatFlags, Formatter, Piece, Rendered, Spec};
+use fsh_common::f80::printf::{Flags, Formatter, Piece, Rendered, Spec};
 use fsh_common::f80::F80;
 use fsh_common::quote::locale_quote_bytes;
 
@@ -640,7 +640,7 @@ impl<'o> Printer<'o> {
                 let spec = Spec {
                     prefix: Vec::new(),
                     suffix: Vec::new(),
-                    flags: FloatFlags {
+                    flags: Flags {
                         left,
                         plus: d.plus,
                         space: d.space,

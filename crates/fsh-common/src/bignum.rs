@@ -238,6 +238,9 @@ impl Ord for BigUint {
 }
 
 /// `num ÷ den` の商 (2^128 未満であること) と、余りが 0 でないか。
+// 呼び出し元 (strtold) に展開されるとループの最適化が悪くなり、sort -g が 4% 遅くなる
+// (callgrind の命令数で確認)
+#[inline(never)]
 pub fn div_u128(mut num: BigUint, den: &BigUint) -> (u128, bool) {
     let mut q = 0u128;
     let mut shifted = den.clone();
