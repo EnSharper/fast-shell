@@ -336,24 +336,6 @@ fn stdout_without_dup() -> io::Result<File> {
     }
 }
 
-/// 標準出力のファイルの識別子 (`-m` の入力が出力先と同じかの判定に使う)。
-fn stdout_id() -> Option<sys::FileId> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::FromRawFd;
-        // SAFETY: 記述子 1 は起動時から開いている (閉じていれば Rust の起動処理が /dev/null を
-        // 開く)。ManuallyDrop で包むので、この File を捨てても記述子は閉じない。
-        let f = std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(1) });
-        sys::file_id(&f)
-    }
-    #[cfg(not(unix))]
-    {
-        fsh_common::stdout_file()
-            .ok()
-            .and_then(|f| sys::file_id(&f))
-    }
-}
-
 /// 出力ファイルを (切り詰めずに) 開く (GNU の `check_output`)。
 fn check_output(outfile: Option<&OsStr>, utf8: bool) -> Result<Output, Failure> {
     match outfile {
@@ -545,10 +527,7 @@ fn run(o: Options, utf8: bool, loc: &sys::LocaleInfo) -> Result<ExitCode, Failur
 
     if merge {
         let mut inputs: Vec<MergeInput> = files.into_iter().map(MergeInput::File).collect();
-        let out_id = match outfile.as_deref() {
-            Some(name) => sys::file_id_of(name),
-            None => stdout_id(),
-        };
+        let out_id = output.file_id();
         engine::avoid_trashing_input(&set, &mut inputs, |name| {
             same_as_output(name, outfile.as_deref(), out_id)
         })?;

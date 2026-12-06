@@ -78,6 +78,12 @@ pub struct Output {
 }
 
 impl Output {
+    /// 書き始める前の出力先のファイルの識別子 (`-m` の入力が出力先と同じかの判定に使う。
+    /// GNU の `avoid_trashing_input` が標準出力か `-o` のファイルを `fstat` するのと同じ)。
+    pub fn file_id(&self) -> Option<crate::sys::FileId> {
+        self.file.as_ref().and_then(crate::sys::file_id)
+    }
+
     pub fn new(file: File, name: Option<OsString>) -> Output {
         Output {
             out: None,
