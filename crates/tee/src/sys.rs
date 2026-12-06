@@ -1,4 +1,4 @@
-//! プラットフォーム依存の処理 (シグナル・パイプの判定・poll・close)。
+//! プラットフォーム依存の処理 (パイプの判定・poll・close)。
 
 use std::fs::File;
 use std::io;
@@ -11,20 +11,6 @@ pub enum PollEvent {
     /// 出力先のパイプの読み手が終了した。
     #[cfg_attr(not(unix), expect(dead_code, reason = "Unix 以外では poll を使わない"))]
     BrokenOutput,
-}
-
-/// SIGINT を無視する (`-i`)。Windows では Ctrl+C を無視する。
-pub fn ignore_interrupts() {
-    #[cfg(unix)]
-    // SAFETY: シグナルの処理方法を SIG_IGN にするだけで、ハンドラは登録しない。
-    unsafe {
-        libc::signal(libc::SIGINT, libc::SIG_IGN);
-    }
-    #[cfg(windows)]
-    // SAFETY: ハンドラに NULL を渡すと、呼び出したプロセスが Ctrl+C を無視するようになる。
-    unsafe {
-        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1);
-    }
 }
 
 /// 入力が poll で待つ意味のあるもの (通常ファイル・ブロックデバイス以外) か

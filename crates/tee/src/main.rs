@@ -203,7 +203,7 @@ fn open_output(name: &OsStr, append: bool) -> io::Result<File> {
 /// コマンド本体。全出力先に正常に書けたら真。
 fn run(opts: &Options, utf8: bool) -> bool {
     if opts.ignore_interrupts {
-        sys::ignore_interrupts();
+        fsh_common::signal::ignore_interrupts();
     }
     let mode = opts.output_error;
     let mut tee = Tee {

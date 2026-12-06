@@ -12,29 +12,11 @@ mod imp {
     use std::ffi::{c_char, c_int, CString};
     use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
+    use fsh_common::signal::{self, SigMask};
+
     /// シグナルハンドラーが消すファイル名 (NUL 終端) の配列と個数。
     static NAMES: AtomicPtr<*const c_char> = AtomicPtr::new(std::ptr::null_mut());
     static COUNT: AtomicUsize = AtomicUsize::new(0);
-
-    /// GNU と同じ対象のシグナル (SIGPIPE を除く)。
-    fn signals() -> Vec<c_int> {
-        let common = [
-            libc::SIGALRM,
-            libc::SIGHUP,
-            libc::SIGINT,
-            libc::SIGQUIT,
-            libc::SIGTERM,
-            libc::SIGPROF,
-            libc::SIGVTALRM,
-            libc::SIGXCPU,
-            libc::SIGXFSZ,
-        ];
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        let extra = [libc::SIGPOLL];
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        let extra: [c_int; 0] = [];
-        common.into_iter().chain(extra).collect()
-    }
 
     extern "C" fn handler(sig: c_int) {
         let names = NAMES.load(Ordering::Acquire);
@@ -46,72 +28,37 @@ mod imp {
                 libc::unlink(*names.add(i));
             }
         }
-        // SAFETY: 既定の動作に戻して同じシグナルを送り直す (ハンドラーから戻ると止めていた
-        // シグナルが届き、既定の動作で終了する)。signal・raise は async-signal-safe。
-        unsafe {
-            libc::signal(sig, libc::SIG_DFL);
-            libc::raise(sig);
-        }
+        // ハンドラーから戻ると止めていたシグナルが届き、既定の動作で終了する
+        signal::reraise_default(sig);
     }
 
     /// 作ったファイルの記録。
     pub struct Tracker {
-        caught: libc::sigset_t,
+        caught: SigMask,
         names: Vec<CString>,
         ptrs: Vec<*const c_char>,
     }
 
     impl Tracker {
-        /// ハンドラーを設定する (無視されているシグナルはそのまま)。
+        /// ハンドラーを設定する (無視されているシグナルはそのまま)。GNU と同じ対象
+        /// ([`signal::TERMINATING_SIGNALS`]。SIGPIPE を除く)。
         pub fn install() -> Tracker {
-            // SAFETY: sigset_t・sigaction はゼロ初期化が有効な値の C の構造体で、sigset_t は
-            // sigemptyset で初期化してから使う。sigaction には有効な構造体へのポインタを渡す。
-            // 設定する `handler` が読む NAMES・COUNT は、最初は空 (COUNT が 0) で、以降は
-            // 対象のシグナルを止めた区間 ([`Tracker::critical`] の中の push・pop・clear) でだけ
-            // 更新するため、ハンドラーが更新途中の配列を読むことはない。
-            unsafe {
-                let mut caught: libc::sigset_t = std::mem::zeroed();
-                libc::sigemptyset(&mut caught);
-                let sigs = signals();
-                for &sig in &sigs {
-                    let mut old: libc::sigaction = std::mem::zeroed();
-                    libc::sigaction(sig, std::ptr::null(), &mut old);
-                    if old.sa_sigaction != libc::SIG_IGN {
-                        libc::sigaddset(&mut caught, sig);
-                    }
-                }
-                let mut act: libc::sigaction = std::mem::zeroed();
-                act.sa_sigaction = handler as extern "C" fn(c_int) as libc::sighandler_t;
-                act.sa_mask = caught;
-                act.sa_flags = 0;
-                for &sig in &sigs {
-                    if libc::sigismember(&caught, sig) == 1 {
-                        libc::sigaction(sig, &act, std::ptr::null_mut());
-                    }
-                }
-                Tracker {
-                    caught,
-                    names: Vec::new(),
-                    ptrs: Vec::new(),
-                }
+            // SAFETY: `handler` は unlink・signal・raise (async-signal-safe) だけを呼ぶ。
+            // `handler` が読む NAMES・COUNT は、最初は空 (COUNT が 0) で、以降は対象のシグナルを
+            // 止めた区間 ([`Tracker::critical`] の中の push・pop・clear) でだけ更新するため、
+            // ハンドラーが更新途中の配列を読むことはない。
+            let caught = unsafe { signal::catch(signal::TERMINATING_SIGNALS, handler) };
+            Tracker {
+                caught,
+                names: Vec::new(),
+                ptrs: Vec::new(),
             }
         }
 
         /// 対象のシグナルを止めて `f` を実行する。
         pub fn critical<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-            // SAFETY: sigset_t はゼロ初期化が有効な値の C の構造体 (sigprocmask が上書きする)。
-            let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
-            // SAFETY: install で初期化した `self.caught` と、書き込み先の有効な sigset_t への
-            // ポインタを渡す。
-            unsafe {
-                libc::sigprocmask(libc::SIG_BLOCK, &self.caught, &mut old);
-            }
-            let r = f(self);
-            // SAFETY: 直前の sigprocmask で得た有効な `old` へのポインタを渡し、元のマスクに戻す。
-            unsafe {
-                libc::sigprocmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
-            }
-            r
+            let caught = self.caught;
+            caught.block_while(|| f(self))
         }
 
         fn publish(&self) {

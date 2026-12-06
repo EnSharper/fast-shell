@@ -326,6 +326,13 @@ pub fn strtoimax(s: &[u8], base: u32) -> Strtoimax {
     }
 }
 
+/// C の `strtol (s, &end, 10)` で `s` 全体を読めたとき (`*end == '\0'`) の値。範囲外は
+/// `i64` に飽和させる。先頭の空白と符号を受け付け、数字が無い・後ろに余りがあれば `None`。
+pub(crate) fn strtol_whole(s: &[u8]) -> Option<i64> {
+    let r = strtoimax(s, 10);
+    (r.end != 0 && r.end == s.len()).then_some(r.value)
+}
+
 /// `c` を基数 `base` の数字として読んだ値。数字でなければ `None`。
 fn digit_value(c: u8, base: u32) -> Option<u32> {
     char::from(c).to_digit(base)

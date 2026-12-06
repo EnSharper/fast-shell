@@ -53,22 +53,14 @@ pub extern "C" fn main(
     run()
 }
 
-/// 他のコマンドと同じく SIGPIPE を無視し、読み手が終了したら EPIPE で静かに終了する。
-fn ignore_sigpipe() {
-    #[cfg(unix)]
-    // SAFETY: SIGPIPE の処理を SIG_IGN (無視) にするだけで、ハンドラは登録しない。
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-    }
-}
-
 /// コマンド本体。終了コードを返す。
 #[cfg_attr(
     test,
     expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
 )]
 fn run() -> i32 {
-    ignore_sigpipe();
+    // 他のコマンドと同じく SIGPIPE を無視し、読み手が終了したら EPIPE で静かに終了する
+    fsh_common::signal::ignore_sigpipe();
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let out = match args::parse(std::env::args_os().skip(1), posixly_correct) {
         Ok(Command::Help) => HELP.as_bytes().to_vec(),

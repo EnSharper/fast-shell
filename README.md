@@ -92,6 +92,19 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 - Windows では何もしない。標準ハンドルが無ければ、書き込み時に `ERROR_INVALID_HANDLE`
   (`The handle is invalid.`) で失敗する。
 
+### シグナルと環境 (`fsh_common::signal`・`fsh_common::environ`)
+
+- SIGPIPE: Rust の標準の起動処理は SIGPIPE を無視に設定するため、各コマンドは出力先の読み手が終了したら
+  (EPIPE) シグナルで終了せずに静かに終了する。`#![no_main]` のコマンドは書き込む前に
+  `fsh_common::signal::ignore_sigpipe` を呼んで同じ動作にする (コマンドを `exec` する env と、待っている間の
+  sleep は、GNU と同じく SIGPIPE を既定の動作のままにする)。
+- シグナル名と番号の対応は `fsh_common::signal` の `sig2str`・`str2sig`・`operand2sig` (gnulib・coreutils と
+  同じ規則) を使う。`sigaction`・`sigprocmask` は `is_ignored`・`set_disposition`・`SigMask` で扱い、
+  シグナルを受けたら後始末をして終了する処理 (GNU の csplit の `interrupt_handler`) は `catch`・
+  `SigMask::block_while`・`reraise_default` で組み立てる。
+- 環境 (`environ`) を `=` の無い要素も含めてそのまま読むには `fsh_common::environ::for_each_entry`・
+  `lookup` を使う (env・printenv)。
+
 ## 実装済みのコマンド
 
 | コマンド | 内容 | 詳細 |

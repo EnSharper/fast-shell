@@ -31,7 +31,6 @@ name = "basename"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
- "libc",
 ]
 
 [[package]]
@@ -142,7 +141,6 @@ name = "dirname"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
- "libc",
 ]
 
 [[package]]
@@ -159,7 +157,6 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
  "libc",
- "windows-sys",
 ]
 
 [[package]]
@@ -197,7 +194,6 @@ name = "fsh-false"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
- "libc",
 ]
 
 [[package]]
@@ -205,7 +201,6 @@ name = "fsh-true"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
- "libc",
 ]
 
 [[package]]
@@ -306,7 +301,6 @@ name = "printenv"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
- "libc",
 ]
 
 [[package]]
@@ -314,7 +308,6 @@ name = "printf"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
- "libc",
 ]
 
 [[package]]
@@ -322,7 +315,6 @@ name = "pwd"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
- "libc",
 ]
 
 [[package]]
@@ -408,7 +400,6 @@ name = "sleep"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
- "libc",
 ]
 
 [[package]]
@@ -477,7 +468,6 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
  "libc",
- "windows-sys",
 ]
 
 [[package]]

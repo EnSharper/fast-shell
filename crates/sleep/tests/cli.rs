@@ -103,3 +103,23 @@ fn infinite_sleep_until_killed() {
         child.wait().unwrap();
     }
 }
+
+/// 待っている間は SIGPIPE を無視しない (GNU と同じく、受けたら既定の動作で終了する)。
+#[cfg(unix)]
+#[test]
+fn sigpipe_while_sleeping_terminates() {
+    use std::os::unix::process::ExitStatusExt;
+    let mut child = Command::new(BIN).arg("10").spawn().unwrap();
+    let start = Instant::now();
+    // 起動直後 (main の前) ではなく、待っている間に送る
+    std::thread::sleep(Duration::from_millis(200));
+    let pid = child.id().to_string();
+    let status = Command::new("kill")
+        .args(["-s", "PIPE", &pid])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let status = child.wait().unwrap();
+    assert_eq!(status.signal(), Some(13));
+    assert!(start.elapsed() < Duration::from_secs(5));
+}

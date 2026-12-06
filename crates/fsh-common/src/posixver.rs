@@ -38,37 +38,7 @@ pub fn posix2_version_from(value: Option<&OsStr>) -> i32 {
 fn strtol_whole(s: &[u8]) -> Option<i64> {
     // C 文字列と同じく NUL 以降は無視する
     let s = &s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())];
-    let mut i = 0;
-    while i < s.len() && matches!(s[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
-        i += 1;
-    }
-    let negative = match s.get(i) {
-        Some(b'-') => {
-            i += 1;
-            true
-        }
-        Some(b'+') => {
-            i += 1;
-            false
-        }
-        _ => false,
-    };
-    let digits = &s[i..];
-    if digits.is_empty() {
-        // 数字が無ければ変換されず e は先頭を指す (空白だけの値も不正)
-        return None;
-    }
-    let mut v: i64 = 0;
-    for &c in digits {
-        if !c.is_ascii_digit() {
-            return None;
-        }
-        let d = i64::from(c - b'0');
-        v = v
-            .saturating_mul(10)
-            .saturating_add(if negative { -d } else { d });
-    }
-    Some(v)
+    crate::xstrtol::strtol_whole(s)
 }
 
 #[cfg(test)]

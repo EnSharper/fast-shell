@@ -20,7 +20,7 @@ mod args;
 use std::io::Write;
 
 use args::{Command, Options};
-use fsh_common::{io_error_message, is_broken_pipe, osstr};
+use fsh_common::{environ, io_error_message, is_broken_pipe, osstr};
 
 const PROG: &str = "printenv";
 
@@ -53,22 +53,14 @@ pub extern "C" fn main(
     run()
 }
 
-/// 他のコマンドと同じく SIGPIPE を無視し、読み手が終了したら EPIPE で静かに終了する。
-fn ignore_sigpipe() {
-    #[cfg(unix)]
-    // SAFETY: SIGPIPE の処理を SIG_IGN (無視) にするだけで、ハンドラは登録しない。
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-    }
-}
-
 /// コマンド本体。終了コードを返す。
 #[cfg_attr(
     test,
     expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
 )]
 fn run() -> i32 {
-    ignore_sigpipe();
+    // 他のコマンドと同じく SIGPIPE を無視し、読み手が終了したら EPIPE で静かに終了する
+    fsh_common::signal::ignore_sigpipe();
     let (out, status) = match args::parse(std::env::args_os().skip(1)) {
         Ok(Command::Help) => (HELP.as_bytes().to_vec(), 0),
         Ok(Command::Version) => (
@@ -105,10 +97,13 @@ fn run() -> i32 {
 fn print_env(opts: &Options) -> (Vec<u8>, i32) {
     let mut out = Vec::new();
     if opts.names.is_empty() {
-        env::for_each_entry(|entry| {
-            out.extend_from_slice(entry);
-            out.push(opts.line_end);
-        });
+        // SAFETY: printenv は単一スレッドで環境を変更しない (渡す関数も出力用のバッファに書くだけ)。
+        unsafe {
+            environ::for_each_entry(|entry| {
+                out.extend_from_slice(entry);
+                out.push(opts.line_end);
+            });
+        }
         return (out, 0);
     }
     let mut matches = 0;
@@ -118,117 +113,22 @@ fn print_env(opts: &Options) -> (Vec<u8>, i32) {
         if name.contains(&b'=') {
             continue;
         }
-        let found = env::lookup(&name, |value| {
-            out.extend_from_slice(value);
-            out.push(opts.line_end);
-        });
+        // SAFETY: 同上。
+        let found = unsafe {
+            environ::lookup(&name, |value| {
+                out.extend_from_slice(value);
+                out.push(opts.line_end);
+            })
+        };
         matches += usize::from(found);
     }
     let status = if matches == opts.names.len() { 0 } else { 1 };
     (out, status)
 }
 
-/// 環境変数の読み出し。
-#[cfg(unix)]
-mod env {
-    use std::ffi::{c_char, CStr};
-
-    /// 環境 (`environ`) の各要素を、`=` の無いものも含めてそのまま (複製せずに) 順に `f` に渡す
-    /// (GNU と同じ)。借用は `f` の呼び出しの間だけ有効。
-    pub fn for_each_entry(mut f: impl FnMut(&[u8])) {
-        let mut p = environ();
-        if p.is_null() {
-            return;
-        }
-        // SAFETY: `environ` は NUL 終端の文字列へのポインタの、ヌルポインタで終わる配列。
-        // このプロセス (単一スレッド) は環境を変更せず、`f` も環境を変更しない
-        // (このモジュールの呼び出し側は出力用のバッファに書くだけ) ため、読む間は有効なまま。
-        unsafe {
-            while !(*p).is_null() {
-                f(CStr::from_ptr(*p).to_bytes());
-                p = p.add(1);
-            }
-        }
-    }
-
-    /// `name` (空でなく `=` を含まない) の値をすべて (重複していれば環境の順に) `found` に渡す。
-    /// 1 つでも見つかれば真。
-    pub fn lookup(name: &[u8], mut found: impl FnMut(&[u8])) -> bool {
-        let mut matched = false;
-        if name.is_empty() {
-            return false;
-        }
-        for_each_entry(|entry| {
-            if let Some(value) = entry
-                .strip_prefix(name)
-                .and_then(|rest| rest.strip_prefix(b"="))
-            {
-                found(value);
-                matched = true;
-            }
-        });
-        matched
-    }
-
-    #[cfg(not(target_vendor = "apple"))]
-    fn environ() -> *const *const c_char {
-        extern "C" {
-            static environ: *const *const c_char;
-        }
-        // SAFETY: libc が定義する `environ` を読むだけ (書き換えない)。
-        unsafe { environ }
-    }
-
-    #[cfg(target_vendor = "apple")]
-    fn environ() -> *const *const c_char {
-        // SAFETY: `_NSGetEnviron` は `environ` へのポインタを返す (ヌルにならない)。
-        unsafe { (*libc::_NSGetEnviron()).cast_const().cast() }
-    }
-}
-
-/// 環境変数の読み出し (Windows)。変数名の大文字・小文字を区別しない。
-#[cfg(not(unix))]
-mod env {
-    use fsh_common::osstr;
-
-    /// 環境の各要素を `NAME=VALUE` の形で順に `f` に渡す。
-    pub fn for_each_entry(mut f: impl FnMut(&[u8])) {
-        for (k, v) in std::env::vars_os() {
-            let mut entry = osstr::to_bytes(&k).into_owned();
-            entry.push(b'=');
-            entry.extend_from_slice(&osstr::to_bytes(&v));
-            f(&entry);
-        }
-    }
-
-    /// `name` (空でなく `=` を含まない) の値を `found` に渡す。見つかれば真。
-    pub fn lookup(name: &[u8], mut found: impl FnMut(&[u8])) -> bool {
-        if name.is_empty() {
-            return false;
-        }
-        match std::env::var_os(osstr::from_bytes(name)) {
-            Some(value) => {
-                found(&osstr::to_bytes(&value));
-                true
-            }
-            None => false,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn lookup_requires_exact_name() {
-        // テストの実行環境には PATH がある前提
-        let mut values = Vec::new();
-        assert!(env::lookup(b"PATH", |v| values.push(v.to_vec())));
-        assert!(!values.is_empty());
-        assert!(!env::lookup(b"", |_| {}));
-        assert!(!env::lookup(b"FSH_PRINTENV_SURELY_UNSET_VARIABLE", |_| {}));
-    }
 
     #[test]
     fn names_with_equals_are_silent_failures() {
