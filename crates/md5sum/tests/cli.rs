@@ -13,6 +13,11 @@ const HELLO: &str = "b1946ac92492d2347c6235b4d2611184";
 /// `x` のダイジェスト。
 const X: &str = "9dd4e461268c8034f5c8564e155c67a6";
 
+/// 存在しないファイルを開いたときのエラーの文面 (OS によって異なる)。
+fn enoent() -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2))
+}
+
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。
 fn workdir(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("md5sum-{name}"));
@@ -83,6 +88,7 @@ fn stdin_and_files() {
     );
 }
 
+#[cfg(unix)] // Windows では `\` がパスの区切りになる
 #[test]
 fn file_name_escaping() {
     let dir = workdir("escape");
@@ -110,7 +116,7 @@ fn errors() {
         run(&dir, &["nosuch", "h"], b""),
         (
             format!("{HELLO}  h\n"),
-            "md5sum: nosuch: No such file or directory\n".into(),
+            format!("md5sum: nosuch: {}\n", enoent()),
             1
         )
     );
@@ -164,22 +170,20 @@ fn check() {
         run(&dir, &["-c", "-w", "-"], list.as_bytes()),
         (
             "h: FAILED\nnosuch: FAILED open or read\n".into(),
-            "md5sum: 'standard input': 2: improperly formatted MD5 checksum line\n\
-             md5sum: nosuch: No such file or directory\n\
+            format!(
+                "md5sum: 'standard input': 2: improperly formatted MD5 checksum line\n\
+             md5sum: nosuch: {}\n\
              md5sum: WARNING: 1 line is improperly formatted\n\
              md5sum: WARNING: 1 listed file could not be read\n\
-             md5sum: WARNING: 1 computed checksum did NOT match\n"
-                .into(),
+             md5sum: WARNING: 1 computed checksum did NOT match\n",
+                enoent()
+            ),
             1
         )
     );
     assert_eq!(
         run(&dir, &["-c", "--status"], list.as_bytes()),
-        (
-            String::new(),
-            "md5sum: nosuch: No such file or directory\n".into(),
-            1
-        )
+        (String::new(), format!("md5sum: nosuch: {}\n", enoent()), 1)
     );
     let list = format!("{HELLO}  h\n{HELLO}  nosuch\n");
     assert_eq!(

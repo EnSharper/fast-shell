@@ -13,6 +13,11 @@ const HELLO: &str = "f572d396fae9206628714fb2ce00f72e94f2258f";
 /// `x` のダイジェスト。
 const X: &str = "11f6ad8ec52a2984abaafd7c3b516503785c2072";
 
+/// 存在しないファイルを開いたときのエラーの文面 (OS によって異なる)。
+fn enoent() -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2))
+}
+
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。
 fn workdir(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("sha1sum-{name}"));
@@ -83,6 +88,7 @@ fn stdin_and_files() {
     );
 }
 
+#[cfg(unix)] // Windows では `\` がパスの区切りになる
 #[test]
 fn file_name_escaping() {
     let dir = workdir("escape");
@@ -110,7 +116,7 @@ fn errors() {
         run(&dir, &["nosuch", "h"], b""),
         (
             format!("{HELLO}  h\n"),
-            "sha1sum: nosuch: No such file or directory\n".into(),
+            format!("sha1sum: nosuch: {}\n", enoent()),
             1
         )
     );
@@ -164,22 +170,20 @@ fn check() {
         run(&dir, &["-c", "-w", "-"], list.as_bytes()),
         (
             "h: FAILED\nnosuch: FAILED open or read\n".into(),
-            "sha1sum: 'standard input': 2: improperly formatted SHA1 checksum line\n\
-             sha1sum: nosuch: No such file or directory\n\
+            format!(
+                "sha1sum: 'standard input': 2: improperly formatted SHA1 checksum line\n\
+             sha1sum: nosuch: {}\n\
              sha1sum: WARNING: 1 line is improperly formatted\n\
              sha1sum: WARNING: 1 listed file could not be read\n\
-             sha1sum: WARNING: 1 computed checksum did NOT match\n"
-                .into(),
+             sha1sum: WARNING: 1 computed checksum did NOT match\n",
+                enoent()
+            ),
             1
         )
     );
     assert_eq!(
         run(&dir, &["-c", "--status"], list.as_bytes()),
-        (
-            String::new(),
-            "sha1sum: nosuch: No such file or directory\n".into(),
-            1
-        )
+        (String::new(), format!("sha1sum: nosuch: {}\n", enoent()), 1)
     );
     let list = format!("{HELLO}  h\n{HELLO}  nosuch\n");
     assert_eq!(

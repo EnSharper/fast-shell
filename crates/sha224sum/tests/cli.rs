@@ -13,6 +13,11 @@ const HELLO: &str = "2d6d67d91d0badcdd06cbbba1fe11538a68a37ec9c2e26457ceff12b";
 /// `x` のダイジェスト。
 const X: &str = "54a2f7f92a5f975d8096af77a126edda7da60c5aa872ef1b871701ae";
 
+/// 存在しないファイルを開いたときのエラーの文面 (OS によって異なる)。
+fn enoent() -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2))
+}
+
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。
 fn workdir(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("sha224sum-{name}"));
@@ -83,6 +88,7 @@ fn stdin_and_files() {
     );
 }
 
+#[cfg(unix)] // Windows では `\` がパスの区切りになる
 #[test]
 fn file_name_escaping() {
     let dir = workdir("escape");
@@ -110,7 +116,7 @@ fn errors() {
         run(&dir, &["nosuch", "h"], b""),
         (
             format!("{HELLO}  h\n"),
-            "sha224sum: nosuch: No such file or directory\n".into(),
+            format!("sha224sum: nosuch: {}\n", enoent()),
             1
         )
     );
@@ -164,12 +170,14 @@ fn check() {
         run(&dir, &["-c", "-w", "-"], list.as_bytes()),
         (
             "h: FAILED\nnosuch: FAILED open or read\n".into(),
-            "sha224sum: 'standard input': 2: improperly formatted SHA224 checksum line\n\
-             sha224sum: nosuch: No such file or directory\n\
+            format!(
+                "sha224sum: 'standard input': 2: improperly formatted SHA224 checksum line\n\
+             sha224sum: nosuch: {}\n\
              sha224sum: WARNING: 1 line is improperly formatted\n\
              sha224sum: WARNING: 1 listed file could not be read\n\
-             sha224sum: WARNING: 1 computed checksum did NOT match\n"
-                .into(),
+             sha224sum: WARNING: 1 computed checksum did NOT match\n",
+                enoent()
+            ),
             1
         )
     );
@@ -177,7 +185,7 @@ fn check() {
         run(&dir, &["-c", "--status"], list.as_bytes()),
         (
             String::new(),
-            "sha224sum: nosuch: No such file or directory\n".into(),
+            format!("sha224sum: nosuch: {}\n", enoent()),
             1
         )
     );

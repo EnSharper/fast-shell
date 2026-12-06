@@ -13,6 +13,11 @@ const HELLO: &str = "1d0f284efe3edea4b9ca3bd514fa134b17eae361ccc7a1eefeff801b9bd
 /// `x` のダイジェスト。
 const X: &str = "d752c2c51fba0e29aa190570a9d4253e44077a058d3297fa3a5630d5bd012622f97c28acaed313b5c83bb990caa7da85";
 
+/// 存在しないファイルを開いたときのエラーの文面 (OS によって異なる)。
+fn enoent() -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2))
+}
+
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。
 fn workdir(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("sha384sum-{name}"));
@@ -83,6 +88,7 @@ fn stdin_and_files() {
     );
 }
 
+#[cfg(unix)] // Windows では `\` がパスの区切りになる
 #[test]
 fn file_name_escaping() {
     let dir = workdir("escape");
@@ -110,7 +116,7 @@ fn errors() {
         run(&dir, &["nosuch", "h"], b""),
         (
             format!("{HELLO}  h\n"),
-            "sha384sum: nosuch: No such file or directory\n".into(),
+            format!("sha384sum: nosuch: {}\n", enoent()),
             1
         )
     );
@@ -164,12 +170,14 @@ fn check() {
         run(&dir, &["-c", "-w", "-"], list.as_bytes()),
         (
             "h: FAILED\nnosuch: FAILED open or read\n".into(),
-            "sha384sum: 'standard input': 2: improperly formatted SHA384 checksum line\n\
-             sha384sum: nosuch: No such file or directory\n\
+            format!(
+                "sha384sum: 'standard input': 2: improperly formatted SHA384 checksum line\n\
+             sha384sum: nosuch: {}\n\
              sha384sum: WARNING: 1 line is improperly formatted\n\
              sha384sum: WARNING: 1 listed file could not be read\n\
-             sha384sum: WARNING: 1 computed checksum did NOT match\n"
-                .into(),
+             sha384sum: WARNING: 1 computed checksum did NOT match\n",
+                enoent()
+            ),
             1
         )
     );
@@ -177,7 +185,7 @@ fn check() {
         run(&dir, &["-c", "--status"], list.as_bytes()),
         (
             String::new(),
-            "sha384sum: nosuch: No such file or directory\n".into(),
+            format!("sha384sum: nosuch: {}\n", enoent()),
             1
         )
     );

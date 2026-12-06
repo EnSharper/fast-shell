@@ -7,6 +7,7 @@ name = "b2sum"
 version = "0.1.0-alpha.1"
 dependencies = [
  "cksum",
+ "fsh-common",
 ]
 
 [[package]]
@@ -252,6 +253,7 @@ name = "md5sum"
 version = "0.1.0-alpha.1"
 dependencies = [
  "cksum",
+ "fsh-common",
 ]
 
 [[package]]
@@ -346,6 +348,7 @@ name = "sha1sum"
 version = "0.1.0-alpha.1"
 dependencies = [
  "cksum",
+ "fsh-common",
 ]
 
 [[package]]
@@ -364,6 +367,7 @@ name = "sha224sum"
 version = "0.1.0-alpha.1"
 dependencies = [
  "cksum",
+ "fsh-common",
 ]
 
 [[package]]
@@ -371,6 +375,7 @@ name = "sha256sum"
 version = "0.1.0-alpha.1"
 dependencies = [
  "cksum",
+ "fsh-common",
 ]
 
 [[package]]
@@ -378,6 +383,7 @@ name = "sha384sum"
 version = "0.1.0-alpha.1"
 dependencies = [
  "cksum",
+ "fsh-common",
 ]
 
 [[package]]
@@ -385,6 +391,7 @@ name = "sha512sum"
 version = "0.1.0-alpha.1"
 dependencies = [
  "cksum",
+ "fsh-common",
 ]
 
 [[package]]

@@ -13,6 +13,11 @@ const HELLO: &str = "e7c22b994c59d9cf2b48e549b1e24666636045930d3da7c1acb299d1c3b
 /// `x` のダイジェスト。
 const X: &str = "a4abd4448c49562d828115d13a1fccea927f52b4d5459297f8b43e42da89238bc13626e43dcb38ddb082488927ec904fb42057443983e88585179d50551afe62";
 
+/// 存在しないファイルを開いたときのエラーの文面 (OS によって異なる)。
+fn enoent() -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2))
+}
+
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。
 fn workdir(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("sha512sum-{name}"));
@@ -83,6 +88,7 @@ fn stdin_and_files() {
     );
 }
 
+#[cfg(unix)] // Windows では `\` がパスの区切りになる
 #[test]
 fn file_name_escaping() {
     let dir = workdir("escape");
@@ -110,7 +116,7 @@ fn errors() {
         run(&dir, &["nosuch", "h"], b""),
         (
             format!("{HELLO}  h\n"),
-            "sha512sum: nosuch: No such file or directory\n".into(),
+            format!("sha512sum: nosuch: {}\n", enoent()),
             1
         )
     );
@@ -164,12 +170,14 @@ fn check() {
         run(&dir, &["-c", "-w", "-"], list.as_bytes()),
         (
             "h: FAILED\nnosuch: FAILED open or read\n".into(),
-            "sha512sum: 'standard input': 2: improperly formatted SHA512 checksum line\n\
-             sha512sum: nosuch: No such file or directory\n\
+            format!(
+                "sha512sum: 'standard input': 2: improperly formatted SHA512 checksum line\n\
+             sha512sum: nosuch: {}\n\
              sha512sum: WARNING: 1 line is improperly formatted\n\
              sha512sum: WARNING: 1 listed file could not be read\n\
-             sha512sum: WARNING: 1 computed checksum did NOT match\n"
-                .into(),
+             sha512sum: WARNING: 1 computed checksum did NOT match\n",
+                enoent()
+            ),
             1
         )
     );
@@ -177,7 +185,7 @@ fn check() {
         run(&dir, &["-c", "--status"], list.as_bytes()),
         (
             String::new(),
-            "sha512sum: nosuch: No such file or directory\n".into(),
+            format!("sha512sum: nosuch: {}\n", enoent()),
             1
         )
     );

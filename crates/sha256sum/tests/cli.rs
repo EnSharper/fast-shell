@@ -13,6 +13,11 @@ const HELLO: &str = "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f
 /// `x` のダイジェスト。
 const X: &str = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881";
 
+/// 存在しないファイルを開いたときのエラーの文面 (OS によって異なる)。
+fn enoent() -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2))
+}
+
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。
 fn workdir(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("sha256sum-{name}"));
@@ -83,6 +88,7 @@ fn stdin_and_files() {
     );
 }
 
+#[cfg(unix)] // Windows では `\` がパスの区切りになる
 #[test]
 fn file_name_escaping() {
     let dir = workdir("escape");
@@ -110,7 +116,7 @@ fn errors() {
         run(&dir, &["nosuch", "h"], b""),
         (
             format!("{HELLO}  h\n"),
-            "sha256sum: nosuch: No such file or directory\n".into(),
+            format!("sha256sum: nosuch: {}\n", enoent()),
             1
         )
     );
@@ -164,12 +170,14 @@ fn check() {
         run(&dir, &["-c", "-w", "-"], list.as_bytes()),
         (
             "h: FAILED\nnosuch: FAILED open or read\n".into(),
-            "sha256sum: 'standard input': 2: improperly formatted SHA256 checksum line\n\
-             sha256sum: nosuch: No such file or directory\n\
+            format!(
+                "sha256sum: 'standard input': 2: improperly formatted SHA256 checksum line\n\
+             sha256sum: nosuch: {}\n\
              sha256sum: WARNING: 1 line is improperly formatted\n\
              sha256sum: WARNING: 1 listed file could not be read\n\
-             sha256sum: WARNING: 1 computed checksum did NOT match\n"
-                .into(),
+             sha256sum: WARNING: 1 computed checksum did NOT match\n",
+                enoent()
+            ),
             1
         )
     );
@@ -177,7 +185,7 @@ fn check() {
         run(&dir, &["-c", "--status"], list.as_bytes()),
         (
             String::new(),
-            "sha256sum: nosuch: No such file or directory\n".into(),
+            format!("sha256sum: nosuch: {}\n", enoent()),
             1
         )
     );

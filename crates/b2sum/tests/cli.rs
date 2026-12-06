@@ -13,6 +13,11 @@ const HELLO: &str = "f60ce482e5cc1229f39d71313171a8d9f4ca3a87d066bf4b205effb5281
 /// `x` のダイジェスト。
 const X: &str = "0909377ad35110cafb2909e185672b7f2728d1f5094f8ad68d6fac6274bf1f499485a80ea364c04ed006d29459ea3cb7c600280e2f83e032529906f88ae30d0a";
 
+/// 存在しないファイルを開いたときのエラーの文面 (OS によって異なる)。
+fn enoent() -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2))
+}
+
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。
 fn workdir(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("b2sum-{name}"));
@@ -83,6 +88,7 @@ fn stdin_and_files() {
     );
 }
 
+#[cfg(unix)] // Windows では `\` がパスの区切りになる
 #[test]
 fn file_name_escaping() {
     let dir = workdir("escape");
@@ -110,7 +116,7 @@ fn errors() {
         run(&dir, &["nosuch", "h"], b""),
         (
             format!("{HELLO}  h\n"),
-            "b2sum: nosuch: No such file or directory\n".into(),
+            format!("b2sum: nosuch: {}\n", enoent()),
             1
         )
     );
@@ -164,22 +170,20 @@ fn check() {
         run(&dir, &["-c", "-w", "-"], list.as_bytes()),
         (
             "h: FAILED\nnosuch: FAILED open or read\n".into(),
-            "b2sum: 'standard input': 2: improperly formatted BLAKE2b checksum line\n\
-             b2sum: nosuch: No such file or directory\n\
+            format!(
+                "b2sum: 'standard input': 2: improperly formatted BLAKE2b checksum line\n\
+             b2sum: nosuch: {}\n\
              b2sum: WARNING: 1 line is improperly formatted\n\
              b2sum: WARNING: 1 listed file could not be read\n\
-             b2sum: WARNING: 1 computed checksum did NOT match\n"
-                .into(),
+             b2sum: WARNING: 1 computed checksum did NOT match\n",
+                enoent()
+            ),
             1
         )
     );
     assert_eq!(
         run(&dir, &["-c", "--status"], list.as_bytes()),
-        (
-            String::new(),
-            "b2sum: nosuch: No such file or directory\n".into(),
-            1
-        )
+        (String::new(), format!("b2sum: nosuch: {}\n", enoent()), 1)
     );
     let list = format!("{HELLO}  h\n{HELLO}  nosuch\n");
     assert_eq!(
