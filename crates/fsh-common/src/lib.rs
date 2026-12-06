@@ -19,6 +19,7 @@ pub mod out;
 pub mod posixver;
 pub mod quote;
 pub mod scan;
+pub mod stdfds;
 pub mod sum;
 pub mod tabstops;
 pub mod xstrtod;
@@ -80,6 +81,18 @@ fn write_error_bytes(w: &mut impl Write, prog: &str, msg: &[u8]) -> io::Result<(
     w.write_all(&line)
 }
 
+/// GNU の `close_stdout` が、書き込みに失敗した後の終了時に表示する `write error` を表示する。
+///
+/// GNU は終了時の `fclose (stdout)` が成功すれば原因を付けず (`errno` を 0 にする)、失敗すれば
+/// その `errno` を付ける。`fclose` が失敗するのは起動時に標準出力が閉じていた場合 (`EBADF`) なので、
+/// [`stdfds::was_closed`] で判断して `write error: Bad file descriptor` にする。
+pub fn report_close_stdout_write_error(prog: &str) {
+    match stdfds::closed_error(1) {
+        Some(e) => report_error(prog, format!("write error: {}", io_error_message(&e))),
+        None => report_error(prog, "write error"),
+    }
+}
+
 /// 書き込みエラーが EPIPE (パイプの読み手が終了) かどうか。
 ///
 /// `cmd | head` のような使い方で EPIPE はエラー扱いせず静かに終了する。
@@ -92,6 +105,10 @@ pub fn is_broken_pipe(err: &io::Error) -> bool {
 /// `std::io::Stdin` を経由せずに読むことで内部バッファのコピーを避け、
 /// `metadata` (通常ファイルかどうか・サイズ) や `seek` も使えるようにする。
 /// 複製した記述子はファイル位置を元と共有する。
+#[expect(
+    clippy::disallowed_methods,
+    reason = "標準入力の記述子を借りて複製するだけで、`std::io` 経由では読み書きしない"
+)]
 pub fn stdin_file() -> io::Result<File> {
     #[cfg(unix)]
     {
@@ -109,6 +126,10 @@ pub fn stdin_file() -> io::Result<File> {
 ///
 /// `std::io::Stdout` を経由せずに書くことで、行バッファリングや
 /// (Windows のコンソールでの) UTF-8 の検証を避け、任意のバイト列をそのまま書き込める。
+#[expect(
+    clippy::disallowed_methods,
+    reason = "標準出力の記述子を借りて複製するだけで、`std::io` 経由では読み書きしない"
+)]
 pub fn stdout_file() -> io::Result<File> {
     #[cfg(unix)]
     {
@@ -120,6 +141,19 @@ pub fn stdout_file() -> io::Result<File> {
         use std::os::windows::io::AsHandle;
         Ok(File::from(io::stdout().as_handle().try_clone_to_owned()?))
     }
+}
+
+/// `data` を標準出力に書く (`--help`・`--version` の出力など、1 回で書き終える出力用)。
+///
+/// `std::io::Stdout` は書き込みの `EBADF` (Windows は `ERROR_INVALID_HANDLE`) を握りつぶして
+/// 成功扱いにするため、`cmd --help >&-` が黙って成功してしまう。[`stdout_file`] の複製に直接
+/// 書き、GNU と同じく書き込みエラーを返す ([`stdfds`] を参照)。
+///
+/// # Errors
+///
+/// 標準出力の複製か書き込みに失敗した場合 (EPIPE を含む。扱いは呼び出し側で決める)。
+pub fn write_stdout(data: &[u8]) -> io::Result<()> {
+    stdout_file()?.write_all(data)
 }
 
 /// 入力のファイル `name` (`-` は標準入力) を開く。

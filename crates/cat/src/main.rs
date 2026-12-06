@@ -90,9 +90,7 @@ fn main() -> ExitCode {
 }
 
 fn write_stdout(data: &[u8]) -> Result<(), Fatal> {
-    let mut out = io::stdout().lock();
-    out.write_all(data)?;
-    out.flush()?;
+    fsh_common::write_stdout(data)?;
     Ok(())
 }
 
@@ -106,6 +104,11 @@ struct Output {
 
 impl Output {
     fn open() -> io::Result<Self> {
+        // 起動時に閉じていた標準出力は、GNU と同じく fstat の失敗として扱う
+        // (`standard output: Bad file descriptor` で、何も読まずに終了する)
+        if let Some(e) = fsh_common::stdfds::closed_error(1) {
+            return Err(e);
+        }
         let file = fsh_common::stdout_file()?;
         #[cfg(unix)]
         {

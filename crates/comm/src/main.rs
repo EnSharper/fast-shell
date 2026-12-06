@@ -78,9 +78,7 @@ fn main() -> ExitCode {
 }
 
 fn write_stdout(data: &[u8]) -> io::Result<()> {
-    let mut out = io::stdout().lock();
-    out.write_all(data)?;
-    out.flush()
+    fsh_common::write_stdout(data)
 }
 
 /// 書き込みエラーの終了処理 (GNU の `write_error` / `close_stdout`)。
@@ -123,7 +121,7 @@ fn is_interactive(file: &File) -> bool {
 /// 出力を書き出してからエラーを表示し、終了コード 1 を返す (GNU の `error`)。
 ///
 /// 書き出せなかった場合は、GNU (終了時の `close_stdout`) と同じく続けて
-/// `write error` (理由は付けない) を表示する。
+/// `write error` を表示する (理由は起動時に標準出力が閉じていた場合だけ付ける)。
 fn fail<W: Write>(comm: &mut Comm<File, W>, msg: impl std::fmt::Display) -> ExitCode {
     let flushed = comm.flush();
     if flushed.as_ref().is_err_and(is_broken_pipe) {
@@ -131,7 +129,7 @@ fn fail<W: Write>(comm: &mut Comm<File, W>, msg: impl std::fmt::Display) -> Exit
     }
     fsh_common::report_error(PROG, msg);
     if flushed.is_err() {
-        fsh_common::report_error(PROG, "write error");
+        fsh_common::report_close_stdout_write_error(PROG);
     }
     ExitCode::FAILURE
 }

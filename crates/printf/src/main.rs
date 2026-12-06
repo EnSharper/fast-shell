@@ -193,7 +193,7 @@ fn finish(out: &mut Output, status: i32) -> i32 {
         Finish::Error(detail) => {
             match detail {
                 Some(d) => fsh_common::report_error(PROG, format!("write error: {d}")),
-                None => fsh_common::report_error(PROG, "write error"),
+                None => fsh_common::report_close_stdout_write_error(PROG),
             }
             1
         }

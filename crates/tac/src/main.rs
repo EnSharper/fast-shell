@@ -84,7 +84,7 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Err(None) => {
-            fsh_common::report_error(PROG, "write error");
+            fsh_common::report_close_stdout_write_error(PROG);
             ExitCode::FAILURE
         }
     }

@@ -4,7 +4,7 @@ mod args;
 mod convert;
 mod fields;
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::process::ExitCode;
 
 use args::{ArgError, Command, Invalid, Options};
@@ -301,8 +301,7 @@ impl LineReader {
 }
 
 fn write_stdout(data: &[u8]) -> ExitCode {
-    let mut out = io::stdout().lock();
-    match out.write_all(data).and_then(|()| out.flush()) {
+    match fsh_common::write_stdout(data) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => write_failure(&e),
     }

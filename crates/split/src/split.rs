@@ -265,6 +265,9 @@ impl<'a> Splitter<'a> {
             .arg(filter)
             .env("FILE", os_from_bytes(name))
             .stdin(Stdio::piped());
+        // 起動時に閉じていた標準出力・標準エラー出力は、GNU と同じく閉じたまま子に渡す
+        #[cfg(unix)]
+        fsh_common::stdfds::close_in_child(&mut cmd, &[1, 2]);
         match cmd.spawn() {
             Ok(mut child) => {
                 let stdin = child.stdin.take().map_or(Target::Dead, Target::Pipe);

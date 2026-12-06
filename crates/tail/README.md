@@ -95,11 +95,12 @@ GNU と同じく、切り詰めは「大きさが前回より小さくなった�
   非正規化数へのアンダーフローを不正とする扱いを含む)。ただし小数点は常に `.` で、
   `de_DE` などのロケールの小数点 (`,`) は受け付けない。また、非正規化数をちょうど表す
   700 桁を超える 10 進数では、GNU と判定が異なる場合がある。
-- **閉じられた標準入出力**: 標準入力・標準出力を閉じて起動すると、Rust の起動処理が
-  `/dev/null` を開き直すため、エラーにならない。`tail <&-` では GNU は
-  `tail: cannot fstat 'standard input': Bad file descriptor` と `tail: -: Bad file descriptor` を
-  表示して終了コード 1 になるが、本実装は空の入力として扱い何も表示せず終了コード 0 になる。
-  `tail >&-` も同様にエラーにならない。
+- **閉じられた標準入出力** (Unix。Windows はルートの README を参照): `>&-`・`<&-` のように
+  標準入出力を閉じて起動すると、起動時に逆向きの `/dev/null` で埋める (`fsh_common::stdfds`) ため、
+  GNU と同じく実際に読み書きしたときに `Bad file descriptor` の
+  エラーになり、終了コードも GNU と同じ。ただし標準入力を閉じた場合、GNU は
+  `tail: cannot fstat 'standard input': Bad file descriptor` と `tail: -: Bad file descriptor` を表示するが、
+  本実装は `tail: error reading 'standard input': Bad file descriptor` だけを表示する (終了コードはどちらも 1)。
 - **出力中の入力ファイルの書き換え**: Linux で通常ファイルから出力先のパイプへ `splice` で
   コピーすると、パイプにはページキャッシュへの参照が入る。読み手が読む前に入力ファイルが
   その場で書き換えられると、書き換え後のデータが出力される (GNU は読んだ時点の内容を出力する)。

@@ -3,7 +3,7 @@
 mod args;
 mod fmt;
 
-use std::io::{self, Write};
+use std::io::{self};
 use std::process::ExitCode;
 
 use args::{ArgError, Command};
@@ -97,8 +97,7 @@ fn main() -> ExitCode {
 }
 
 fn write_stdout(data: &[u8]) -> ExitCode {
-    let mut out = io::stdout().lock();
-    match out.write_all(data).and_then(|()| out.flush()) {
+    match fsh_common::write_stdout(data) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => write_failure(&e),
     }

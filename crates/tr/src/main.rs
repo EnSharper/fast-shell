@@ -122,9 +122,7 @@ fn main() -> ExitCode {
 }
 
 fn write_stdout(data: &[u8]) -> Result<(), Fatal> {
-    let mut out = io::stdout().lock();
-    out.write_all(data)?;
-    out.flush()?;
+    fsh_common::write_stdout(data)?;
     Ok(())
 }
 

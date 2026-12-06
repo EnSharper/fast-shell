@@ -61,7 +61,8 @@ pub fn main(mode: Mode) -> ExitCode {
     };
     if out.failed() {
         // GNU (close_stdout) と同じく、行ごとの書き込みで失敗していれば原因は表示しない
-        fsh_common::report_error(prog, "write error");
+        // (起動時に標準出力が閉じていた場合は、fclose の失敗の EBADF を付ける)
+        fsh_common::report_close_stdout_write_error(prog);
         return ExitCode::FAILURE;
     }
     if ok {
