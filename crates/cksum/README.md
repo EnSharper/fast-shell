@@ -26,6 +26,11 @@ GNU の処理をそのまま移植しており、BSD 逆順形式の判定や、
 
 ## 実装
 
+- **構成**: 処理はライブラリ (`src/lib.rs`) にあり、`cksum` と単独のコマンド (`md5sum`・`sha1sum`・`sha224sum`・
+  `sha256sum`・`sha384sum`・`sha512sum`・`b2sum`。それぞれ `crates/<command>/`) のバイナリが共有する。
+  GNU が `digest.c` を `-DHASH_ALGO_*` を変えてビルドし分けている部分 (オプションの集合、既定の出力形式、
+  `--tag` と `-t`・`-c` の組み合わせの検査、`--check` の行の解釈、`b2sum` の `-l`、エラーメッセージのプログラム名)
+  は `Mode` (`src/mode.rs`) で切り替える。
 - **CRC** (`src/crc.rs`): 16 バイトずつ処理するテーブル (slice-by-16。GNU は slice-by-8) を基本にし、
   x86 / x86-64 で PCLMULQDQ・SSSE3 が使えれば GNU と同じ 128 ビットの畳み込み
   (4 本並列) を使う。aarch64 で PMULL が使えれば、同じ畳み込みを `vmull_p64` で行う。
@@ -33,14 +38,19 @@ GNU の処理をそのまま移植しており、BSD 逆順形式の判定や、
   テーブル版と一致することをテストしている。
 - **bsd・sysv** (`fsh_common::sum`。sum と共通): `bsd` は 1 バイトごとの回転と加算 (16 ビットで計算して依存の連鎖を短くする)。
   `sysv` は 16 ビットの 32 レーンに加算してベクトル化する。
-- **md5・sha 系・blake2b・sm3**: RustCrypto のクレート (`md-5`・`sha1`・`sha2`・`blake2`・`sm3`、
+- **md5** (`src/md5.rs`): 自前の実装。RustCrypto の `md-5` (0.10) は LLVM が和を並べ替えて定数の加算を
+  依存の連鎖に入れてしまい、GNU (OpenSSL のアセンブリ実装) より約 25% 遅かった。定数・メッセージの語・古い語の和を
+  先に計算して空の `asm!` で固定し、第 2 ラウンドの `G` を重ならない 2 項の和で表して連鎖を短くし、OpenSSL と
+  同じ速さにした。結果は RFC 1321 のテストと `md-5` (dev-dependency) との比較で確かめている。
+- **sha 系・blake2b・sm3**: RustCrypto のクレート (`sha1`・`sha2`・`blake2`・`sm3`、
   いずれも 0.10 系 / sm3 は 0.4 系) を使う。`sha1`・`sha2` は実行時に SHA-NI を判定して使う
   (`asm` 機能は使わない)。
   - 自前の実装と比べて、正しさ (広く使われている実装) と SHA-NI 対応の手間を優先した。
   - 実行ファイルの大きさは、これらのクレートを使わない `sum` (同じ構成で 332 KB) に対して
     `cksum` が 448 KB (+116 KB)。起動時間の差は計測の誤差の範囲 (下表の `small`)。
   - GNU 9.4 (Ubuntu のパッケージ) は md5・sha 系に OpenSSL (`libcrypto`) を使う。SHA-NI を使う
-    sha1・sha224・sha256 はほぼ同じ速さだが、md5・sha384・sha512 は OpenSSL のアセンブリ実装の方が速い。
+    sha1・sha224・sha256 はほぼ同じ速さだが、sha384・sha512 は OpenSSL のアセンブリ実装の方が速い
+    (`sha2` の AVX2 版はメッセージのスケジュールだけをベクトル化している)。
 - **入力**: 256 KiB のバッファで `read` する。ページキャッシュに載った大きいファイルでは
   カーネルからのコピーが律速になるため、CRC・`sysv` の差は小さい。
   `mmap` も試したが、この環境 (VM) ではページの写像の費用で遅くなったため使っていない。
@@ -62,7 +72,7 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 | `cksum -a crc big` | 253 ms | 246 ms | 1.03 倍 |
 | `cksum -a bsd big` | 1.92 s | 829 ms | 2.32 倍 |
 | `cksum -a sysv big` | 258 ms | 224 ms | 1.15 倍 |
-| `cksum -a md5 big` | 1.70 s | 2.20 s | 0.78 倍 |
+| `cksum -a md5 big` | 1.82 s | 1.72 s | 1.06 倍 |
 | `cksum -a sha1 big` | 792 ms | 793 ms | 1.00 倍 |
 | `cksum -a sha224 big` | 865 ms | 827 ms | 1.05 倍 |
 | `cksum -a sha256 big` | 859 ms | 861 ms | 1.00 倍 |
@@ -75,7 +85,7 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 
 比が 1 より大きいほど fast-shell が速い。CRC・`sysv`・パイプからの入力はカーネルからのコピー
 (システム時間 約 190 ms / GiB) が律速で、計算時間 (ユーザー時間) は CRC が GNU とほぼ同じ (約 48 ms)、
-`sysv` が GNU の約半分。md5・sha384・sha512・sm3 は GNU が使う OpenSSL のアセンブリ実装より遅い
+`sysv` が GNU の約半分。sha384・sha512・sm3 は GNU が使う OpenSSL のアセンブリ実装より遅い
 (「実装」を参照)。小さい入力では GNU が `libcrypto` を読み込む分、fast-shell の起動が速い。
 計測は他の作業と並行した VM 上のため、数 % の差は誤差の範囲。
 
