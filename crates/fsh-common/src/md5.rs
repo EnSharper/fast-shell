@@ -1,5 +1,16 @@
 //! MD5 (RFC 1321)。
 //!
+//! `cksum`・`md5sum` (`-a md5`) と `sort -R` (GNU の `compare_random`) で使う。
+//!
+//! ```
+//! use fsh_common::md5::Md5;
+//!
+//! let mut h = Md5::new();
+//! h.update(b"a");
+//! h.update(b"bc");
+//! assert_eq!(h.finalize(), fsh_common::md5::digest(b"abc"));
+//! ```
+//!
 //! RustCrypto の `md-5` (0.10) より速くするため自前で実装する。1 ラウンドの依存の連鎖
 //! (直前に更新した語 `b` から次の `b` まで) を短くするのが要点で、
 //!
@@ -81,7 +92,10 @@ const K: [u32; 64] = [
 ];
 
 /// 計算途中の状態。
-#[derive(Clone)]
+///
+/// 複製 (`Clone`) すると、それまでの入力を処理した状態から続けて別々の入力を処理できる
+/// (`sort -R` は鍵を処理した状態を複製して各行のキーを足す)。
+#[derive(Clone, Debug)]
 pub struct Md5 {
     state: [u32; 4],
     buf: [u8; BLOCK],
@@ -97,6 +111,8 @@ impl Default for Md5 {
 }
 
 impl Md5 {
+    /// 空の入力の状態を作る。
+    #[must_use]
     pub fn new() -> Md5 {
         Md5 {
             state: [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476],
@@ -106,6 +122,7 @@ impl Md5 {
         }
     }
 
+    /// `data` を続けて処理する。分割の仕方によらず、つなげて 1 回で渡した場合と同じ結果になる。
     pub fn update(&mut self, mut data: &[u8]) {
         self.total = self.total.wrapping_add(data.len() as u64);
         if self.buf_len > 0 {
@@ -127,6 +144,8 @@ impl Md5 {
         self.buf_len = rest.len();
     }
 
+    /// パディングを足して、ダイジェスト (16 バイト) を返す。
+    #[must_use]
     pub fn finalize(mut self) -> [u8; 16] {
         let bits = self.total.wrapping_mul(8);
         let mut pad = [0u8; 2 * BLOCK];
@@ -146,6 +165,14 @@ impl Md5 {
         }
         out
     }
+}
+
+/// `data` のダイジェストを返す。
+#[must_use]
+pub fn digest(data: &[u8]) -> [u8; 16] {
+    let mut h = Md5::new();
+    h.update(data);
+    h.finalize()
 }
 
 /// 最適化の壁。LLVM は整数の和を並べ替えて定数を最後に足すため (依存の連鎖が 1 命令長くなる)、
@@ -290,9 +317,7 @@ mod tests {
     use super::*;
 
     fn hex(data: &[u8]) -> String {
-        let mut h = Md5::new();
-        h.update(data);
-        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+        digest(data).iter().map(|b| format!("{b:02x}")).collect()
     }
 
     #[test]
@@ -335,6 +360,22 @@ mod tests {
                 h.update(&input[split..]);
                 assert_eq!(h.finalize()[..], want[..], "len {len} split {split}");
             }
+            assert_eq!(digest(input)[..], want[..], "len {len}");
         }
+    }
+
+    /// 複製した状態から別々の入力を続けても、互いに影響しない (`sort -R` の使い方)。
+    #[test]
+    fn clone_continues_independently() {
+        let mut base = Md5::new();
+        base.update(b"0123456789abcdef");
+        for tail in [&b""[..], b"x", b"line\n", &[0u8; 100]] {
+            let mut h = base.clone();
+            h.update(tail);
+            let mut whole = b"0123456789abcdef".to_vec();
+            whole.extend_from_slice(tail);
+            assert_eq!(h.finalize(), digest(&whole));
+        }
+        assert_eq!(base.finalize(), digest(b"0123456789abcdef"));
     }
 }
