@@ -285,6 +285,8 @@ impl Regex {
     /// 構文解析とコンパイルは構文木を再帰でたどるため、グループや後置演算子の多いパターン
     /// (深い入れ子がありうる) は、その数に応じた大きさのスタックを持つスレッドで行う (GNU と
     /// 同じく 1 万段を超えるグループの入れ子も受け付けるため。普通のパターンでは費用はかからない)。
+    /// 字句の少ないパターンは呼び出したスレッドで処理するので、呼び出したスレッドには 1 MiB 程度の
+    /// スタックの空きが要る。
     pub fn new(pattern: &[u8], syntax: Syntax, utf8: bool) -> Result<Regex, Error> {
         let tokens = depth_tokens(pattern);
         if tokens <= INLINE_DEPTH_TOKENS {
