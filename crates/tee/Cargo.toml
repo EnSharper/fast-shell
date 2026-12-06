@@ -17,6 +17,3 @@ fsh-common = { path = "../fsh-common" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_System_Console"] }

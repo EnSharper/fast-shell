@@ -91,91 +91,9 @@ pub fn epipe() -> io::Error {
     io::Error::from(io::ErrorKind::BrokenPipe)
 }
 
-/// gnulib の `sig2str` (シグナル番号から `SIG` を除いた名前)。不明なら番号の文字列。
-#[cfg(unix)]
-pub fn signal_name(sig: i32) -> String {
-    let table: &[(i32, &str)] = &[
-        (libc::SIGHUP, "HUP"),
-        (libc::SIGINT, "INT"),
-        (libc::SIGQUIT, "QUIT"),
-        (libc::SIGILL, "ILL"),
-        (libc::SIGTRAP, "TRAP"),
-        (libc::SIGABRT, "ABRT"),
-        (libc::SIGFPE, "FPE"),
-        (libc::SIGKILL, "KILL"),
-        (libc::SIGSEGV, "SEGV"),
-        (libc::SIGBUS, "BUS"),
-        (libc::SIGPIPE, "PIPE"),
-        (libc::SIGALRM, "ALRM"),
-        (libc::SIGTERM, "TERM"),
-        (libc::SIGUSR1, "USR1"),
-        (libc::SIGUSR2, "USR2"),
-        (libc::SIGCHLD, "CHLD"),
-        (libc::SIGURG, "URG"),
-        (libc::SIGSTOP, "STOP"),
-        (libc::SIGTSTP, "TSTP"),
-        (libc::SIGCONT, "CONT"),
-        (libc::SIGTTIN, "TTIN"),
-        (libc::SIGTTOU, "TTOU"),
-        (libc::SIGSYS, "SYS"),
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        (libc::SIGPOLL, "POLL"),
-        (libc::SIGVTALRM, "VTALRM"),
-        (libc::SIGPROF, "PROF"),
-        (libc::SIGXCPU, "XCPU"),
-        (libc::SIGXFSZ, "XFSZ"),
-        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
-        (libc::SIGEMT, "EMT"),
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        (libc::SIGPWR, "PWR"),
-        (libc::SIGWINCH, "WINCH"),
-        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
-        (libc::SIGINFO, "INFO"),
-        (libc::SIGIO, "IO"),
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        (libc::SIGSTKFLT, "STKFLT"),
-    ];
-    if let Some((_, name)) = table.iter().find(|(n, _)| *n == sig) {
-        return (*name).to_owned();
-    }
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        let rtmin = libc::SIGRTMIN();
-        let rtmax = libc::SIGRTMAX();
-        if rtmin <= sig && sig <= rtmax {
-            let (name, base) = if sig <= rtmin + (rtmax - rtmin) / 2 {
-                ("RTMIN", rtmin)
-            } else {
-                ("RTMAX", rtmax)
-            };
-            let delta = sig - base;
-            return if delta == 0 {
-                name.to_owned()
-            } else {
-                format!("{name}{delta:+}")
-            };
-        }
-    }
-    sig.to_string()
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn signal_names() {
-        assert_eq!(signal_name(libc::SIGTERM), "TERM");
-        assert_eq!(signal_name(libc::SIGKILL), "KILL");
-        assert_eq!(signal_name(libc::SIGABRT), "ABRT");
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        {
-            assert_eq!(signal_name(libc::SIGRTMIN()), "RTMIN");
-            assert_eq!(signal_name(libc::SIGRTMIN() + 1), "RTMIN+1");
-            assert_eq!(signal_name(libc::SIGRTMAX() - 1), "RTMAX-1");
-        }
-        assert_eq!(signal_name(200), "200");
-    }
 
     #[test]
     fn name_max() {

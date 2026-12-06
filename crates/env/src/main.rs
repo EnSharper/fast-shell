@@ -259,7 +259,7 @@ fn print_environment(env: &platform::Environment, null: bool) -> i32 {
         out.push(end);
     });
     // コマンドを実行しないので、他のコマンドと同じく SIGPIPE を無視して EPIPE で静かに終了する
-    platform::ignore_sigpipe();
+    fsh_common::signal::ignore_sigpipe();
     write_stdout(&out)
 }
 
@@ -285,11 +285,13 @@ fn valid_name(name: &OsStr) -> bool {
 mod platform {
     //! Unix: libc の環境 (`environ`) を直接変更し、`execvp` でコマンドに置き換わる。
 
-    use std::ffi::{c_char, CStr, CString, OsStr, OsString};
+    use std::ffi::{c_char, CString, OsStr, OsString};
     use std::io;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
-    use crate::signals::{sig2str, Mode, Signals, SIGNUM_BOUND};
+    use fsh_common::signal::{sig2str, Disposition, DispositionError, SigMask};
+
+    use crate::signals::{Mode, Signals, SIGNUM_BOUND};
     use crate::{devmsg, Failure};
 
     pub struct Environment;
@@ -301,10 +303,8 @@ mod platform {
 
         /// 環境を空にする (GNU と同じく `environ` を空の配列に向ける)。
         pub fn clear(&mut self) {
-            let empty: &'static mut [*mut c_char; 1] = Box::leak(Box::new([std::ptr::null_mut()]));
             // SAFETY: このプロセスは単一スレッドで、環境を読む他の処理と同時には動かない。
-            // 指す配列はヌルポインタで終わり、解放されない (leak)。
-            unsafe { set_environ(empty.as_mut_ptr()) };
+            unsafe { fsh_common::environ::clear() };
         }
 
         /// `-u NAME` (`unsetenv`)。
@@ -335,19 +335,10 @@ mod platform {
         }
 
         /// 環境の各要素を、`=` の無いものも含めてそのまま順に `f` に渡す。
-        pub fn for_each_entry(&self, mut f: impl FnMut(&[u8])) {
-            let mut p = current_environ();
-            if p.is_null() {
-                return;
-            }
-            // SAFETY: `environ` は NUL 終端の文字列へのポインタの、ヌルポインタで終わる配列。
-            // 読む間 (`f` は出力用のバッファに書くだけ) は環境を変更しない。
-            unsafe {
-                while !(*p).is_null() {
-                    f(CStr::from_ptr(*p).to_bytes());
-                    p = p.add(1);
-                }
-            }
+        pub fn for_each_entry(&self, f: impl FnMut(&[u8])) {
+            // SAFETY: このプロセスは単一スレッドで、読む間 (`f` は出力用のバッファに書くだけ) は
+            // 環境を変更しない。
+            unsafe { fsh_common::environ::for_each_entry(f) };
         }
 
         /// `execvp` でコマンドに置き換わる。戻るのは失敗したときだけ。
@@ -372,53 +363,8 @@ mod platform {
         }
     }
 
-    // libc の `environ`。`putenv` などが書き換えるため `static mut` として宣言し、
-    // 参照を作らずに生ポインタ経由で読み書きする
-    #[cfg(not(target_vendor = "apple"))]
-    extern "C" {
-        static mut environ: *mut *mut c_char;
-    }
-
-    #[cfg(not(target_vendor = "apple"))]
-    fn current_environ() -> *const *const c_char {
-        // SAFETY: libc が定義する `environ` の値を (参照を作らずに) 読むだけ。
-        // このプロセスは単一スレッドなので、同時に書き換えられることはない。
-        unsafe { (&raw const environ).read() }.cast_const().cast()
-    }
-
-    /// # Safety
-    ///
-    /// `env` はヌルポインタで終わる配列で、解放されないこと。他のスレッドが環境を使っていないこと。
-    #[cfg(not(target_vendor = "apple"))]
-    unsafe fn set_environ(env: *mut *mut c_char) {
-        // SAFETY: 呼び出し側の約束による。参照を作らずに書き込む。
-        unsafe { (&raw mut environ).write(env) };
-    }
-
-    #[cfg(target_vendor = "apple")]
-    fn current_environ() -> *const *const c_char {
-        // SAFETY: `_NSGetEnviron` は `environ` へのポインタを返す (ヌルにならない)。
-        unsafe { (*libc::_NSGetEnviron()).cast_const().cast() }
-    }
-
-    /// # Safety
-    ///
-    /// `env` はヌルポインタで終わる配列で、解放されないこと。他のスレッドが環境を使っていないこと。
-    #[cfg(target_vendor = "apple")]
-    unsafe fn set_environ(env: *mut *mut c_char) {
-        // SAFETY: `_NSGetEnviron` は `environ` へのポインタを返す。書き込みの条件は呼び出し側の約束による。
-        unsafe { *libc::_NSGetEnviron() = env };
-    }
-
-    pub fn ignore_sigpipe() {
-        // SAFETY: SIGPIPE の処理を SIG_IGN (無視) にするだけで、ハンドラは登録しない。
-        unsafe {
-            libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-        }
-    }
-
     fn signal_name(signum: usize) -> String {
-        sig2str(signum).unwrap_or_default()
+        sig2str(signum as libc::c_int).unwrap_or_default()
     }
 
     /// シグナルの処理 (GNU の `reset_signal_handlers`) とマスク (`set_signal_proc_mask`) を変更する。
@@ -429,34 +375,24 @@ mod platform {
             }
             let ignore_errors = matches!(mode, Mode::DefaultNoErr | Mode::IgnoreNoErr);
             let set_default = matches!(mode, Mode::Default | Mode::DefaultNoErr);
-            let sig = signum as libc::c_int;
-            // SAFETY: sigaction は全ビットが 0 でも有効な値。
-            let mut act: libc::sigaction = unsafe { std::mem::zeroed() };
-            // SAFETY: 現在の処理を `act` に読むだけ。
-            let mut failed = unsafe { libc::sigaction(sig, std::ptr::null(), &mut act) } != 0;
-            if failed && !ignore_errors {
-                let msg = format!("failed to get signal action for signal {signum}");
-                return Err(Failure::with_os_error(
-                    msg.into_bytes(),
-                    &io::Error::last_os_error(),
-                ));
-            }
-            if !failed {
-                act.sa_sigaction = if set_default {
-                    libc::SIG_DFL
-                } else {
-                    libc::SIG_IGN
+            let disposition = if set_default {
+                Disposition::Default
+            } else {
+                Disposition::Ignore
+            };
+            let failed =
+                match fsh_common::signal::set_disposition(signum as libc::c_int, disposition) {
+                    Ok(()) => false,
+                    Err(_) if ignore_errors => true,
+                    Err(DispositionError::Get(e)) => {
+                        let msg = format!("failed to get signal action for signal {signum}");
+                        return Err(Failure::with_os_error(msg.into_bytes(), &e));
+                    }
+                    Err(DispositionError::Set(e)) => {
+                        let msg = format!("failed to set signal action for signal {signum}");
+                        return Err(Failure::with_os_error(msg.into_bytes(), &e));
+                    }
                 };
-                // SAFETY: SIG_DFL か SIG_IGN にするだけで、ハンドラは登録しない。
-                failed = unsafe { libc::sigaction(sig, &act, std::ptr::null_mut()) } != 0;
-                if failed && !ignore_errors {
-                    let msg = format!("failed to set signal action for signal {signum}");
-                    return Err(Failure::with_os_error(
-                        msg.into_bytes(),
-                        &io::Error::last_os_error(),
-                    ));
-                }
-            }
             if debug {
                 let msg = format!(
                     "Reset signal {} ({signum}) to {}{}\n",
@@ -474,12 +410,10 @@ mod platform {
         for signum in 1..=SIGNUM_BOUND {
             let sig = signum as libc::c_int;
             let act = if signals.block.contains(signum) {
-                // SAFETY: `set` は初期化済みの sigset_t。
-                unsafe { libc::sigaddset(&mut set, sig) };
+                set.add(sig);
                 "BLOCK"
             } else if signals.unblock.contains(signum) {
-                // SAFETY: 同上。
-                unsafe { libc::sigdelset(&mut set, sig) };
+                set.remove(sig);
                 "UNBLOCK"
             } else {
                 continue;
@@ -492,33 +426,13 @@ mod platform {
                 devmsg(true, msg.as_bytes());
             }
         }
-        // SAFETY: 初期化済みの sigset_t をマスクに設定する。
-        if unsafe { libc::sigprocmask(libc::SIG_SETMASK, &set, std::ptr::null_mut()) } != 0 {
-            let e = io::Error::last_os_error();
-            return Err(Failure::with_os_error(
-                b"failed to set signal process mask".to_vec(),
-                &e,
-            ));
-        }
-        Ok(())
+        set.set_current()
+            .map_err(|e| Failure::with_os_error(b"failed to set signal process mask".to_vec(), &e))
     }
 
-    fn current_mask() -> Result<libc::sigset_t, Failure> {
-        // SAFETY: sigset_t は全ビットが 0 でも有効な値 (sigemptyset で初期化する)。
-        let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
-        // SAFETY: 初期化してから現在のマスクを読むだけ。
-        let failed = unsafe {
-            libc::sigemptyset(&mut set);
-            libc::sigprocmask(0, std::ptr::null(), &mut set)
-        } != 0;
-        if failed {
-            let e = io::Error::last_os_error();
-            return Err(Failure::with_os_error(
-                b"failed to get signal process mask".to_vec(),
-                &e,
-            ));
-        }
-        Ok(set)
+    fn current_mask() -> Result<SigMask, Failure> {
+        SigMask::current()
+            .map_err(|e| Failure::with_os_error(b"failed to get signal process mask".to_vec(), &e))
     }
 
     /// 無視またはブロックされているシグナルを標準エラーに表示する (GNU の `list_signal_handling`)。
@@ -527,23 +441,11 @@ mod platform {
         let mut out = String::new();
         for signum in 1..=SIGNUM_BOUND {
             let sig = signum as libc::c_int;
-            // SAFETY: sigaction は全ビットが 0 でも有効な値。
-            let mut act: libc::sigaction = unsafe { std::mem::zeroed() };
-            // SAFETY: 現在の処理を読むだけ。
-            if unsafe { libc::sigaction(sig, std::ptr::null(), &mut act) } != 0 {
+            let Ok(ignored) = fsh_common::signal::is_ignored(sig) else {
                 continue;
-            }
-            let ignored = if act.sa_sigaction == libc::SIG_IGN {
-                "IGNORE"
-            } else {
-                ""
             };
-            // SAFETY: `set` は初期化済みの sigset_t。
-            let blocked = if unsafe { libc::sigismember(&set, sig) } == 1 {
-                "BLOCK"
-            } else {
-                ""
-            };
+            let ignored = if ignored { "IGNORE" } else { "" };
+            let blocked = if set.contains(sig) { "BLOCK" } else { "" };
             if ignored.is_empty() && blocked.is_empty() {
                 continue;
             }
@@ -640,16 +542,11 @@ mod platform {
                 .spawn()?;
             // Ctrl+C はコマンドに任せ、env 自身は無視して終了を待つ (Unix で exec したときと同じく、
             // 終了コードはコマンドのものになる)。無視する設定は子プロセスに引き継がれるため、起動の後で行う
-            // SAFETY: ハンドラに NULL を渡すと、呼び出したプロセスが Ctrl+C を無視するようになる。
-            unsafe {
-                windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1);
-            }
+            fsh_common::signal::ignore_interrupts();
             let status = child.wait()?;
             Ok(status.code().unwrap_or(1))
         }
     }
-
-    pub fn ignore_sigpipe() {}
 
     pub fn apply_signals(_signals: &Signals, _debug: bool) -> Result<(), Failure> {
         Ok(())

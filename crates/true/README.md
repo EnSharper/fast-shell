@@ -26,7 +26,8 @@
   引数は `std::env::args_os()` で取れる (glibc では `.init_array`、macOS は `_NSGetArgv`、
   Windows は `GetCommandLineW` から得るため、標準の起動処理を経なくてよい)。それ以外の Unix
   (musl の Linux 等) では引数を受け取れないため、`compile_error!` でビルドを止める。
-  SIGPIPE は他のコマンドと同じく自分で無視する (`true`・`false` は `--help` / `--version` を書くときだけ)。
+  SIGPIPE は他のコマンドと同じく自分で無視する (`fsh_common::signal::ignore_sigpipe`。`true`・`false` は
+  `--help` / `--version` を書くときだけ)。
 - 引数が 1 つでなければ引数の文字列を取り出さずに (メモリを確保せずに) 終了する。
 
 ### 計測結果
