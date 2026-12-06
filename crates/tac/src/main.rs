@@ -4,7 +4,6 @@ mod args;
 mod engine;
 mod input;
 mod output;
-mod regex;
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -14,6 +13,7 @@ use std::process::ExitCode;
 use args::{Command, Options};
 use engine::{Separator, Tac};
 use fsh_common::quote::{shell_quote, Style};
+use fsh_common::regex::{Regex, Syntax};
 use fsh_common::{io_error_message, locale, osstr};
 use input::{CopyError, Spilled};
 use output::{Fatal, Output};
@@ -96,7 +96,7 @@ fn separator(opts: &Options, utf8: bool) -> Result<Separator, String> {
         if opts.separator.is_empty() {
             return Err("separator cannot be empty".into());
         }
-        let re = regex::Regex::new(&opts.separator, utf8).map_err(|e| e.to_string())?;
+        let re = Regex::new(&opts.separator, Syntax::EMACS, utf8).map_err(|e| e.to_string())?;
         Ok(Separator::Regex(Box::new(re)))
     } else if opts.separator.is_empty() {
         // GNU は空の文字列を長さ 1 (NUL) の区切りとして扱う

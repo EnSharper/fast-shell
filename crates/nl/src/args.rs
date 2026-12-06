@@ -15,7 +15,7 @@ use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
 use fsh_common::xstrtol::{error_message_with_errno, EOVERFLOW_MESSAGE, ERANGE_MESSAGE};
 
-use crate::regex::Regex;
+use fsh_common::regex::{Regex, Syntax};
 
 /// 行の番号付けの方式 (`-b` `-h` `-f` の STYLE)。
 #[derive(Debug)]
@@ -253,7 +253,7 @@ fn build_style(value: &[u8], utf8: bool) -> Result<Option<Style>, Vec<u8>> {
         Some(b'a') => Style::All,
         Some(b't') => Style::NonEmpty,
         Some(b'n') => Style::None,
-        Some(b'p') => match Regex::new(&value[1..], utf8) {
+        Some(b'p') => match Regex::new(&value[1..], Syntax::POSIX_BASIC_LENIENT, utf8) {
             Ok(re) => Style::Regex(Box::new(re)),
             Err(e) => return Err(e.to_string().into_bytes()),
         },

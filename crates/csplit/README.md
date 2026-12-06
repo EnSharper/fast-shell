@@ -42,9 +42,10 @@ GNU coreutils 9.4 の `csplit` と互換。
   (`invalid conversion specifier in suffix: s`、`invalid flags in conversion specification: %#d` 等)。
 - `-n` は `xdectoimax (optarg, 0, INT_MAX, "", ...)` と同じ判定 (`-1` は
   `Numerical result out of range`、大きすぎる値は `Value too large for defined data type`)。
-- 正規表現は `src/regex.rs` に glibc の `re_compile_pattern` / `re_search` と同じ解釈で実装している
-  (依存クレートは使わない)。tac (`crates/tac/src/regex.rs`) の実装を写し、GNU csplit の構文
-  (`RE_SYNTAX_POSIX_BASIC & ~RE_CONTEXT_INVALID_DUP & ~RE_NO_EMPTY_RANGES`) に合わせて変えたもの。
+- 正規表現は glibc の `re_compile_pattern` / `re_search` と同じ解釈の共通の実装
+  `fsh_common::regex` (`crates/fsh-common/src/regex/`。tac・nl と共有。依存クレートは使わない) を、
+  GNU csplit の構文 (`RE_SYNTAX_POSIX_BASIC & ~RE_CONTEXT_INVALID_DUP & ~RE_NO_EMPTY_RANGES`。
+  `fsh_common::regex::Syntax::POSIX_BASIC_LENIENT`) で使う。
   - `*` と GNU 拡張の `\+` `\?`、区間指定 `\{m,n\}` (`\{n\}` `\{m,\}` `\{,n\}`) が後置演算子。
     式の先頭 (パターンの先頭・`\(` `\|` やアンカーの直後) ではリテラル (`\{` は `{`)。
     後置演算子は重ねられる (`a**`、`a*\{2\}`)。`+` `?` `{` `}` `(` `)` `|` はリテラル。
@@ -70,7 +71,9 @@ GNU coreutils 9.4 の `csplit` と互換。
   遷移ごとに開始状態を加える) で 1 回の走査で照合する。進行中の一致が無い間は、一致の先頭に
   なりうるバイト (fastmap 相当) を `memchr` 等で探して読み飛ばす。後方参照を含むパターンは、
   後方参照を任意のバイト列とみなした DFA で一致しない行を弾いてから、状態を記録する
-  バックトラックで照合する。UTF-8 の文字単位の照合が必要なパターン (文字クラス等) は Pike VM。
+  バックトラックで照合する (一致が 1 つ見つかった時点で終える。状態は 1 本の配列に詰めた
+  開番地法のハッシュ表に記録し、短いグループは位置でなく中身で区別して、開始位置をまたいで
+  状態を共有する)。UTF-8 の文字単位の照合が必要なパターン (文字クラス等) は Pike VM。
 
 ### 計測結果
 
@@ -92,7 +95,10 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 
 ファイルを多く作る場合は、ファイルの作成と削除 (ファイルシステム) の時間が大きく、差は縮まる。
 後方参照を含むパターンは、DFA で弾けなかった行 (ここでは `fox` を含む約 2 割の行) を、状態を
-記録するバックトラックで照合するため GNU より遅い (改善の余地がある)。
+記録するバックトラックで照合するため GNU より遅い (上の表は正規表現を共通化する前の計測。
+共通化で後方参照の照合を nl の実装にそろえ、一致が 1 つ見つかった時点で終えるようにしたことで
+約 2 倍速くなり、別の入力 (37 MB・100 万行) では `%\(foo\).*\1.*\1.*\1%` が GNU 797 ms に対して
+837 ms、`%\(\<[a-z]*\>\) \1%` が GNU 3.68 s に対して 3.96 s とほぼ同等になった)。
 
 ## GNU との差異
 
@@ -124,7 +130,11 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
   より大きいため、両方を同じファイルに出すと、バイト数の表示とエラーメッセージの並ぶ順序が
   GNU と異なることがある (それぞれの内容は同じ)。
 - **後方参照の照合の上限**: 後方参照を含むパターンの照合では、調べた状態を記録して同じ状態を
-  繰り返し調べないようにしている。1 つの開始位置で記録した状態が上限 (300 万。およそ 250 MB) を
-  超えると、glibc の `re_search` がメモリ不足で失敗した場合と同じく
-  `error in regular expression search` で終わる。GNU はこの上限が無く、同じ入力で長い時間や
-  多くのメモリを使い続けることがある。
+  繰り返し調べないようにしている。記録した状態の数が上限 (行の長さの 8 倍、最小 2^20 個) を
+  超えるか、作業領域が 256 MiB を超えると、1 つの開始位置だけで超えた場合は glibc の
+  `re_search` がメモリ不足で失敗した場合と同じく `error in regular expression search` で終わる
+  (前の開始位置の記録で超えた場合は、記録を捨てて続ける)。GNU はこの上限が無く、同じ入力で
+  長い時間や多くのメモリを使い続けることがある。
+- **正規表現の大きさ**: グループの入れ子は 500 段まで、繰り返しを重ねた構文木の深さは 1500 まで、
+  区間指定を展開した命令数は 400 万までとし、超えると `Regular expression too big` になる
+  (スタックのあふれを防ぐため。GNU は入れ子を 1 万段程度まで受け付け、それより深いと異常終了する)。
