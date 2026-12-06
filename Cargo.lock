@@ -104,6 +104,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "csplit"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "memchr",
+]
+
+[[package]]
 name = "cut"
 version = "0.1.0-alpha.1"
 dependencies = [
