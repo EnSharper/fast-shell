@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "b2sum"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "cksum",
+]
+
+[[package]]
 name = "base32"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -241,6 +248,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "md5sum"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "cksum",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -328,6 +342,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1sum"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "cksum",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -336,6 +357,34 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+]
+
+[[package]]
+name = "sha224sum"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "cksum",
+]
+
+[[package]]
+name = "sha256sum"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "cksum",
+]
+
+[[package]]
+name = "sha384sum"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "cksum",
+]
+
+[[package]]
+name = "sha512sum"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "cksum",
 ]
 
 [[package]]
