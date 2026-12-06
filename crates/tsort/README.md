@@ -79,9 +79,9 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 - `--help` の末尾の案内と `--version` の文面は fast-shell のものにしている。
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する
   (ループを報告した後でも 0)。
-- **閉じられた標準入出力**: `tsort <&-` や `tsort >&-` のように標準入出力を閉じて起動すると、
-  Rust の起動処理が `/dev/null` を開き直すため、エラーにならない (GNU は
-  `-: read error: Bad file descriptor`・`write error: Bad file descriptor` で終了コード 1)。
+- **閉じられた標準入出力**: `>&-`・`<&-` のように標準入出力を閉じて起動すると、起動時に
+  逆向きの `/dev/null` で埋める (`fsh_common::stdfds`) ため、GNU と同じく実際に読み書きしたときに
+  `Bad file descriptor` のエラーになり、終了コードも GNU と同じ。
 - 入力全体をメモリに読んでから処理する (GNU も全トークンを木に持つため、使うメモリの規模は
   同程度)。
 - 要素の数が 2^32 - 1 以上、または関係の数が 2^32 - 1 以上の入力は扱えない

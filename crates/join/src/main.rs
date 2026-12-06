@@ -5,7 +5,7 @@ mod join;
 
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter};
 use std::process::ExitCode;
 
 use args::{ArgError, Command, Options};
@@ -86,9 +86,7 @@ fn main() -> ExitCode {
 }
 
 fn write_stdout(data: &[u8]) -> io::Result<()> {
-    let mut out = io::stdout().lock();
-    out.write_all(data)?;
-    out.flush()
+    fsh_common::write_stdout(data)
 }
 
 /// 書き込みエラーの終了処理 (GNU の `write_error` / `close_stdout`)。

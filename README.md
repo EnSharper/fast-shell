@@ -75,6 +75,18 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 
 詳細と GNU との差異はモジュールの doc コメントを参照。
 
+### 閉じた標準入出力 (`fsh_common::stdfds`)
+
+Rust の起動処理は閉じている fd 0〜2 に `/dev/null` を開くため、そのままでは `cmd >&-` が黙って成功する。
+fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init_array`、macOS の `__mod_init_func`) で
+閉じている fd を記録し、逆向きの `/dev/null` (fd 0 は書き込み専用、fd 1・2 は読み込み専用) で埋める。
+これで GNU と同じく、実際に読み書きしたときに `Bad file descriptor` のエラーになる。
+
+- 標準入出力の読み書きには `std::io::stdout()`・`stdin()` を使わない (`EBADF` を握りつぶして成功扱いにする)。
+  `fsh_common::stdout_file`・`stdin_file`・`write_stdout` を使う。`clippy.toml` の `disallowed-methods` で禁止している。
+- 起動時に閉じていたかは `fsh_common::stdfds::was_closed(fd)`・`closed_error(fd)` で参照できる
+  (GNU の `fstat` や `close` の失敗を再現する場合に使う)。
+
 ## 実装済みのコマンド
 
 | コマンド | 内容 | 詳細 |

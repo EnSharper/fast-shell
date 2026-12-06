@@ -146,8 +146,11 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
   起動に失敗したときの `errno` の値や表示の順序は異なる場合がある。圧縮プログラムを
   一時ファイルごとに起動する点は同じ。
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
-- **閉じられた標準入出力**: `sort >&-` のように標準入出力を閉じて起動すると、Rust の起動処理が
-  `/dev/null` を開き直すため、エラーにならない (GNU はエラー)。
+- **閉じられた標準入出力**: `>&-`・`<&-` のように標準入出力を閉じて起動すると、起動時に
+  逆向きの `/dev/null` で埋める (`fsh_common::stdfds`) ため、GNU と同じく実際に読み書きしたときに
+  `Bad file descriptor` のエラーになり、終了コードも GNU と同じ。ただし標準入力を閉じた場合、GNU は
+  `sort: stat failed: -: Bad file descriptor` だが、本実装は `sort: read failed: -: Bad file descriptor`
+  になる (終了コードはどちらも 2)。
 - **ヘルプ・バージョン**: 文面は独自 (`sort (fast-shell) <版>`)。メッセージの翻訳には対応しない。
 - **Windows**: メモリの量は `GlobalMemoryStatusEx` で求め、資源の上限 (`getrlimit`) は無いものとする。
   `-m -o F` で入力に F が含まれるかは、Unix と同じくファイルの識別子 (ボリュームのシリアル番号と

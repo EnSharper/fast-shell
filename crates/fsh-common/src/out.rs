@@ -276,8 +276,8 @@ impl StickyOut {
 /// [`LineOut::write`] ごとに 1 回の書き込みで出力する (並行して動くプロセスの出力と
 /// 行の途中で混ざらないようにする)。EPIPE ならその場で終了コード 0 で終了する。それ以外の
 /// 書き込みエラーは覚えておき、以降は書き込まない。呼び出し側は残りの処理を続け、終了時に
-/// [`LineOut::failed`] を見て `write error` を表示する (GNU の `close_stdout` と同じく、
-/// 原因は表示しない)。
+/// [`LineOut::failed`] を見て [`crate::report_close_stdout_write_error`] で `write error` を
+/// 表示する (GNU の `close_stdout` と同じく、原因は起動時に標準出力が閉じていた場合だけ付ける)。
 #[derive(Debug)]
 pub struct LineOut {
     file: File,

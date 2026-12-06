@@ -10,7 +10,7 @@ mod encode;
 mod simd;
 
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::process::ExitCode;
 
 use args::{ArgError, Command, Encoding, Options};
@@ -338,8 +338,7 @@ fn do_decode(opts: &Options, input: &mut Input, out: &mut Out) -> Result<(), Sto
 }
 
 fn write_stdout(prog: &str, data: &[u8]) -> ExitCode {
-    let mut out = io::stdout().lock();
-    match out.write_all(data).and_then(|()| out.flush()) {
+    match fsh_common::write_stdout(data) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => write_failure(prog, &e),
     }

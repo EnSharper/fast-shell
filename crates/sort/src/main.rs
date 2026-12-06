@@ -148,13 +148,12 @@ fn main() -> ExitCode {
 }
 
 fn write_stdout(data: &[u8]) -> ExitCode {
-    let mut out = io::stdout().lock();
-    match out.write_all(data).and_then(|()| out.flush()) {
+    match fsh_common::write_stdout(data) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if fsh_common::is_broken_pipe(&e) => ExitCode::SUCCESS,
         Err(e) => {
             fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            ExitCode::FAILURE
+            ExitCode::from(SORT_FAILURE)
         }
     }
 }

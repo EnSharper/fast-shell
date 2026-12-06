@@ -21,6 +21,8 @@
   標準の起動処理は、標準入出力が開いているかの確認 (`poll`、閉じていれば `/dev/null` を開く)、
   SIGPIPE の無視、スタックあふれの検出の準備 (`sigaltstack`・`mmap`・`mprotect`・`sigaction`) などを行い、
   システムコールが約 20 回増える (Linux x86-64 で 64 回 → 43 回。GNU は 31 回)。
+  ただし fsh-common の起動前の初期化 (`fsh_common::stdfds`。閉じていた標準入出力を記録して
+  逆向きの `/dev/null` で埋める) は `#![no_main]` でも走るため、`poll` が 1 回増える。
   引数は `std::env::args_os()` で取れる (glibc では `.init_array`、macOS は `_NSGetArgv`、
   Windows は `GetCommandLineW` から得るため、標準の起動処理を経なくてよい)。それ以外の Unix
   (musl の Linux 等) では引数を受け取れないため、`compile_error!` でビルドを止める。

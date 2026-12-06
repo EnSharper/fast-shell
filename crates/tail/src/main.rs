@@ -8,7 +8,7 @@ mod output;
 mod sys;
 mod tail;
 
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 
 use args::{Command, FollowMode, HeaderMode, Options, ParseError};
@@ -138,8 +138,7 @@ fn main() -> ExitCode {
 }
 
 fn write_stdout(data: &[u8]) -> ExitCode {
-    let mut out = io::stdout().lock();
-    match out.write_all(data).and_then(|()| out.flush()) {
+    match fsh_common::write_stdout(data) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if fsh_common::is_broken_pipe(&e) => ExitCode::SUCCESS,
         Err(e) => {
@@ -171,7 +170,12 @@ fn run(out: &mut Out, opts: Options) -> Result<u8, Fatal> {
             && fsh_common::stdin_file()
                 .and_then(|f| sys::fstat(&f))
                 .is_ok_and(|st| !st.is_regular());
-        if !blocking_stdin && io::stdin().is_terminal() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "端末かどうかを調べるだけで読み書きしない (GNU の isatty (STDIN_FILENO))"
+        )]
+        let stdin_is_tty = io::stdin().is_terminal();
+        if !blocking_stdin && stdin_is_tty {
             out.error("warning: following standard input indefinitely is ineffective")?;
         }
     }

@@ -101,8 +101,10 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 - **書き込みエラー** (`/dev/full` 等): その時点で処理をやめ、`od: write error: <理由>` を表示して
   終了コード 1 で終了する。GNU も通常は同じ文面になるが、stdio のバッファの状態によって
   `od: write error` (理由なし) を先に表示する場合がある。
-- **閉じられた標準入力**: `od <&-` のように標準入力を閉じて起動すると、Rust の起動処理が `/dev/null` を
-  開き直すため空の入力として扱う (GNU は `'standard input': Bad file descriptor` 等のエラー)。
+- **閉じられた標準入出力**: `>&-`・`<&-` のように標準入出力を閉じて起動すると、起動時に
+  逆向きの `/dev/null` で埋める (`fsh_common::stdfds`) ため、GNU と同じく実際に読み書きしたときに
+  `Bad file descriptor` のエラーになり、終了コードも GNU と同じ。ただし標準入力を閉じた場合、GNU が
+  終了時に標準入力を閉じたときの 2 行目のエラー (`od: standard input: Bad file descriptor`) は表示しない。
 - **メモリ不足**: 巨大な `-w`・`-S` の値で GNU は `memory exhausted` になる。本実装も確保に失敗すれば
   同じメッセージで終了するが、確保する量は GNU と少し異なるため、境目の値では結果が異なりうる。
   また GNU が `int` であふれる大きさ (要素が 2^31 個以上の行) の動作は再現しない。

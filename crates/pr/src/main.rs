@@ -7,7 +7,7 @@ mod strftime;
 mod time;
 mod width;
 
-use std::io::{self, Write};
+use std::io;
 use std::process::ExitCode;
 
 use args::{ArgError, Command, Env};
@@ -161,8 +161,7 @@ fn hard_time_locale() -> bool {
 }
 
 fn write_stdout(data: &[u8]) -> ExitCode {
-    let mut out = io::stdout().lock();
-    match out.write_all(data).and_then(|()| out.flush()) {
+    match fsh_common::write_stdout(data) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => write_failure(&e),
     }

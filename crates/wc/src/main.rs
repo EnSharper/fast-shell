@@ -66,18 +66,16 @@ fn main() -> ExitCode {
         Ok(false) => ExitCode::FAILURE,
         // `wc ... | head` のように読み手が先に終了した場合は静かに終了する
         Err(e) if is_broken_pipe(&e) => ExitCode::SUCCESS,
-        // GNU (close_stream) と同じく原因は表示しない
+        // GNU (close_stream) と同じく原因は表示しない (起動時に標準出力が閉じていた場合を除く)
         Err(_) => {
-            fsh_common::report_error(PROG, "write error");
+            fsh_common::report_close_stdout_write_error(PROG);
             ExitCode::FAILURE
         }
     }
 }
 
 fn write_stdout(data: &[u8]) -> io::Result<()> {
-    let mut out = io::stdout().lock();
-    out.write_all(data)?;
-    out.flush()
+    fsh_common::write_stdout(data)
 }
 
 /// 処理対象の 1 入力。
@@ -220,15 +218,16 @@ fn run(opts: Options, utf8: bool, posixly_correct: bool) -> io::Result<bool> {
         Inputs::List(list) => number_width(list.as_slice()),
     };
 
-    let stdout = io::stdout();
-    let mut out = BufWriter::with_capacity(OUT_BUF_SIZE, stdout.lock());
+    // `io::stdout()` は書き込みの EBADF を握りつぶすため、複製した記述子に書く
+    let stdout = fsh_common::stdout_file()?;
+    // 端末への出力 (GNU の行バッファリングに相当) と、一覧を逐次読む場合は
+    // 1 行ごとに書き出す。後者は一覧を待つ間に結果が溜まったままにならないように。
+    let flush_each = stdout.is_terminal() || matches!(inputs, Inputs::Stream(_));
+    let mut out = BufWriter::with_capacity(OUT_BUF_SIZE, stdout);
     let mut buf = vec![0u8; IN_BUF_SIZE];
     let mut total = Counts::default();
     let mut num_inputs = 0usize;
     let print_each = opts.total != TotalMode::Only;
-    // 端末への出力 (GNU の行バッファリングに相当) と、一覧を逐次読む場合は
-    // 1 行ごとに書き出す。後者は一覧を待つ間に結果が溜まったままにならないように。
-    let flush_each = io::stdout().is_terminal() || matches!(inputs, Inputs::Stream(_));
 
     // エラーを出す前に標準出力を書き出し、出力の順序を保つ
     let report = |out: &mut BufWriter<_>, msg: String| -> io::Result<()> {
@@ -433,6 +432,11 @@ fn number_width(inputs: &[Input]) -> usize {
 
 /// 標準入力が通常ファイルならそのサイズを返す。
 fn stdin_regular_len() -> io::Result<Option<u64>> {
+    // 起動時に閉じていた標準入力は、GNU と同じく fstat の失敗として扱う
+    // (埋めた `/dev/null` を文字デバイスとして数えない)
+    if let Some(e) = fsh_common::stdfds::closed_error(0) {
+        return Err(e);
+    }
     let file = fsh_common::stdin_file()?;
     Ok(fsh_common::regular_file_metadata(&file)?.map(|m| m.len()))
 }
