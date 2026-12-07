@@ -29,9 +29,40 @@ pub fn process_files(dirs: &[OsString], settings: &Settings, report: &mut Report
     status
 }
 
-/// ドライブ名 (`C:`) の長さ (gnulib の `FILE_SYSTEM_PREFIX_LEN`)。
+/// `-p` で作らない名前の先頭の長さ。ドライブ名 (`C:`。gnulib の `FILE_SYSTEM_PREFIX_LEN`) と、
+/// UNC パス (`\\server\share`)・デバイスパス (`\\?\C:`・`\\.\C:`・`\\?\UNC\server\share`) の
+/// 共有名・ドライブ名まで。
 fn prefix_len(name: &[u8]) -> usize {
     match name {
+        [a, b, ..] if is_sep(*a) && is_sep(*b) => {
+            // 先頭の区切り 2 つの後ろの要素を数えて飛ばす
+            let mut end = 2;
+            let mut skip = 2;
+            let mut index = 0;
+            while skip > 0 && end < name.len() {
+                let start = end;
+                while end < name.len() && !is_sep(name[end]) {
+                    end += 1;
+                }
+                let comp = &name[start..end];
+                if index == 0 && (comp == b"?" || comp == b".") {
+                    // `\\?\UNC\server\share` なら UNC・server・share も飛ばす
+                    let rest = &name[(end + 1).min(name.len())..];
+                    if rest.len() >= 3
+                        && rest[..3].eq_ignore_ascii_case(b"UNC")
+                        && rest.get(3).is_none_or(|&b| is_sep(b))
+                    {
+                        skip = 4;
+                    }
+                }
+                index += 1;
+                skip -= 1;
+                if skip > 0 && end < name.len() {
+                    end += 1;
+                }
+            }
+            end
+        }
         [d, b':', ..] if d.is_ascii_alphabetic() => 2,
         _ => 0,
     }
@@ -97,5 +128,9 @@ mod tests {
     fn drive_prefix() {
         assert_eq!(prefix_len(b"C:\\a"), 2);
         assert_eq!(prefix_len(b"a\\b"), 0);
+        assert_eq!(prefix_len(b"\\\\server\\share\\a\\b"), 14);
+        assert_eq!(prefix_len(b"//server/share"), 14);
+        assert_eq!(prefix_len(b"\\\\?\\C:\\a"), 6);
+        assert_eq!(prefix_len(b"\\\\?\\UNC\\srv\\sh\\a"), 14);
     }
 }

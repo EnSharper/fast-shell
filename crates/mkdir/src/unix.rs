@@ -16,20 +16,29 @@ use std::io;
 
 use libc::{c_int, pid_t};
 
-use fsh_common::modechange::{CHMOD_MODE_BITS, S_IRWXUGO, S_ISGID, S_ISUID, S_ISVTX};
+use fsh_common::filemode::{self, S_IRWXUGO, S_ISGID, S_ISUID, S_ISVTX, S_IWGRP, S_IWOTH};
+use fsh_common::modechange::CHMOD_MODE_BITS;
 use fsh_common::{osstr, perm};
 
 use crate::{Report, Settings};
 
-/// グループの書き込み (`S_IWGRP`)。
-const S_IWGRP: u32 = 0o020;
-/// その他の書き込み (`S_IWOTH`)。
-const S_IWOTH: u32 = 0o002;
+// 32bit の glibc では、libc クレートの `stat`・`fstat`・`open` は LFS でない版 (`stat@GLIBC_2.33`・
+// `open@GLIBC_2.0` など) に結び付き、inode 番号などが 32bit に収まらないファイルシステムで
+// `EOVERFLOW` になる。GNU と同じく 64bit 版 (`stat64`・`fstat64`・`open64`) を使う
+// (i686 版の `nm -D` で確かめている)
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+use libc::{fstat as fstat64, open as open64, stat as stat64, stat as Stat64};
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+use libc::{fstat64, open64, stat64, stat64 as Stat64};
 
 /// `savewd_chdir` の選択肢: シンボリックリンクを辿らない (`O_NOFOLLOW` で開いて `fchdir`)。
 const CHDIR_NOFOLLOW: u32 = 1;
 /// `savewd_chdir` の選択肢: 開けたら `chdir` しない (記述子だけ使う)。
 const CHDIR_SKIP_READABLE: u32 = 2;
+
+/// 子プロセスが標準出力の書き込みに失敗したことを親に伝える終了コードのビット
+/// (作成の失敗は 1)。
+const CHILD_WRITE_FAILED: i32 = 2;
 
 /// gnulib の `savewd_chdir` の結果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,10 +99,10 @@ struct Stat {
 }
 
 impl Stat {
-    fn from(st: &libc::stat) -> Stat {
+    fn from(st: &Stat64) -> Stat {
         let mode = mode_u32(st.st_mode);
         Stat {
-            is_dir: mode & mode_u32(libc::S_IFMT) == mode_u32(libc::S_IFDIR),
+            is_dir: filemode::s_isdir(mode),
             mode,
         }
     }
@@ -110,9 +119,9 @@ fn mode_u32(mode: libc::mode_t) -> u32 {
 
 fn stat(name: &[u8]) -> Result<Stat, i32> {
     let path = cpath(name)?;
-    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let mut st = std::mem::MaybeUninit::<Stat64>::uninit();
     // SAFETY: path は NUL で終わる有効な文字列で、st は stat 構造体の大きさの書き込み先。
-    if unsafe { libc::stat(path.as_ptr(), st.as_mut_ptr()) } == 0 {
+    if unsafe { stat64(path.as_ptr(), st.as_mut_ptr()) } == 0 {
         // SAFETY: stat が成功したので st は初期化済み。
         Ok(Stat::from(unsafe { &st.assume_init() }))
     } else {
@@ -121,9 +130,9 @@ fn stat(name: &[u8]) -> Result<Stat, i32> {
 }
 
 fn fstat(fd: c_int) -> Result<Stat, i32> {
-    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let mut st = std::mem::MaybeUninit::<Stat64>::uninit();
     // SAFETY: st は stat 構造体の大きさの書き込み先。fd が無効なら EBADF で失敗するだけ。
-    if unsafe { libc::fstat(fd, st.as_mut_ptr()) } == 0 {
+    if unsafe { fstat64(fd, st.as_mut_ptr()) } == 0 {
         // SAFETY: fstat が成功したので st は初期化済み。
         Ok(Stat::from(unsafe { &st.assume_init() }))
     } else {
@@ -210,7 +219,7 @@ impl Mkdir<'_> {
     fn save(&mut self) -> bool {
         if self.wd == SaveWd::Initial {
             // SAFETY: 引数は NUL で終わる有効な文字列。
-            let fd = unsafe { libc::open(c".".as_ptr(), libc::O_RDONLY) };
+            let fd = unsafe { open64(c".".as_ptr(), libc::O_RDONLY) };
             if fd >= 0 {
                 self.wd = SaveWd::Fd(fd);
                 return false;
@@ -260,7 +269,7 @@ impl Mkdir<'_> {
                     0
                 };
             // SAFETY: path は NUL で終わる有効な文字列。
-            fd = unsafe { libc::open(path.as_ptr(), flags) };
+            fd = unsafe { open64(path.as_ptr(), flags) };
             if fd < 0 {
                 let e = errno();
                 if e != libc::EACCES {
@@ -317,9 +326,13 @@ impl Mkdir<'_> {
             }
             SaveWd::Error(_) => None,
             SaveWd::Forking(0) => {
-                // 子は処理を終えたので、溜めた出力を書き出して終了する
-                let written = self.report.finish();
-                let status = if written { status } else { 1 };
+                // 子は処理を終えたので、溜めた出力を書き出して終了する。書き込みの失敗は
+                // 終了コードのビット (CHILD_WRITE_FAILED) で親に伝え、表示は親に任せる
+                let status = if self.report.finish_child() {
+                    status | CHILD_WRITE_FAILED
+                } else {
+                    status
+                };
                 // SAFETY: _exit は常に安全に呼べる (後始末をせずにプロセスを終了する)。
                 unsafe { libc::_exit(status) }
             }
@@ -336,7 +349,11 @@ impl Mkdir<'_> {
                     // SAFETY: 子を終了させたシグナルを自分にも送る (GNU と同じ)。
                     unsafe { libc::raise(libc::WTERMSIG(wstatus)) };
                 }
-                Some(libc::WEXITSTATUS(wstatus))
+                let status = libc::WEXITSTATUS(wstatus);
+                if status & CHILD_WRITE_FAILED != 0 {
+                    self.report.record_child_write_failure();
+                }
+                Some(status & !CHILD_WRITE_FAILED)
             }
             SaveWd::Forking(_) => Some(0),
         }
@@ -439,36 +456,43 @@ impl Mkdir<'_> {
             if !keep_special_mode_bits {
                 mkdir_mode &= !(S_IWGRP | S_IWOTH);
             }
+            // umask で落ちたビットを気にしないなら作成後に設定し直さなくてよい
+            let umask_must_be_ok = (s.mode & s.mode_bits & S_IRWXUGO) == 0;
             let mut prefix_len = Some(0);
-            // 最後のディレクトリの mkdir の結果 (高速化のため先に試した場合)
-            let mut made = None;
             if s.parents {
                 // 高速化: 途中のディレクトリがすべてあれば、GNU の手順 (途中のディレクトリごとの
                 // mkdir と chdir) と結果が同じなので、名前全体で一度に作る。作れたか、既に
                 // ディレクトリがある場合だけで、それ以外 (途中が無い・ファイル・権限が無い等) は
-                // GNU と同じ手順でやり直し、同じエラーメッセージにする
-                match mkdir(dir, mkdir_mode) {
-                    Ok(()) => made = Some(Ok(())),
-                    Err(libc::EEXIST) if stat(dir).is_ok_and(|st| st.is_dir) => return true,
-                    Err(_) => match self.mkancesdirs(dir) {
-                        Ancestors::Done(n) => prefix_len = Some(n),
-                        Ancestors::Delegated => return true,
-                        Ancestors::Failed { errno, len } => {
-                            mkdir_errno = errno;
-                            shown = &dir[..len];
-                            prefix_len = None;
+                // GNU と同じ手順でやり直し、同じエラーメッセージにする。
+                // 作成後に chmod が要る場合は使わない (名前全体で開き直すと、mkdir との間に途中の
+                // 要素をシンボリックリンクに差し替えられて別のディレクトリを chmod しうる。GNU と
+                // 同じく途中へ chdir してから、作ったディレクトリだけを相対の名前で開く)
+                if keep_special_mode_bits && umask_must_be_ok {
+                    match mkdir(dir, mkdir_mode) {
+                        Ok(()) => {
+                            self.report.announce(dir);
+                            return true;
                         }
-                    },
+                        Err(libc::EEXIST) if stat(dir).is_ok_and(|st| st.is_dir) => return true,
+                        Err(_) => {}
+                    }
+                }
+                match self.mkancesdirs(dir) {
+                    Ancestors::Done(n) => prefix_len = Some(n),
+                    Ancestors::Delegated => return true,
+                    Ancestors::Failed { errno, len } => {
+                        mkdir_errno = errno;
+                        shown = &dir[..len];
+                        prefix_len = None;
+                    }
                 }
             }
             if let Some(prefix_len) = prefix_len {
                 let name = &dir[prefix_len..];
                 let mut chdir_options = CHDIR_SKIP_READABLE;
                 let mut preserve_existing = true;
-                match made.unwrap_or_else(|| mkdir(name, mkdir_mode)) {
+                match mkdir(name, mkdir_mode) {
                     Ok(()) => {
-                        // umask で落ちたビットを気にしないなら作り直さなくてよい
-                        let umask_must_be_ok = (s.mode & s.mode_bits & S_IRWXUGO) == 0;
                         self.report.announce(dir);
                         preserve_existing = keep_special_mode_bits && umask_must_be_ok;
                         chdir_options |= CHDIR_NOFOLLOW;

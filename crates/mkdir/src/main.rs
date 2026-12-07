@@ -24,7 +24,8 @@ mod windows;
 use std::io;
 
 use args::{Command, Options};
-use fsh_common::modechange::{ModeChange, S_IRWXUGO};
+use fsh_common::filemode::{S_IRWXUGO, S_IWUSR, S_IXUSR};
+use fsh_common::modechange::ModeChange;
 use fsh_common::out::Out;
 use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr, perm};
@@ -49,11 +50,6 @@ Mandatory arguments to long options are mandatory for short options too.
 
 fast-shell: <https://github.com/EnSharper/fast-shell>
 ";
-
-/// 所有者の書き込み (`S_IWUSR`)。
-const S_IWUSR: u32 = 0o200;
-/// 所有者の実行 (`S_IXUSR`)。
-const S_IXUSR: u32 = 0o100;
 
 /// C の `main`。標準の起動処理を経ずに呼ばれる。
 #[cfg(not(test))]
@@ -105,6 +101,7 @@ fn run() -> i32 {
         out,
         write_error,
         utf8,
+        child_write_failed: false,
     };
     #[cfg(unix)]
     let status = unix::process_files(&opts.dirs, &settings, &mut report);
@@ -177,6 +174,8 @@ pub struct Report {
     write_error: Option<io::Error>,
     /// 引用で UTF-8 の文字をそのまま出すか。
     utf8: bool,
+    /// 子プロセス (作業ディレクトリを保存できない場合) が書き込みに失敗したか。
+    child_write_failed: bool,
 }
 
 impl Report {
@@ -218,6 +217,26 @@ impl Report {
         }
     }
 
+    /// 子プロセスの終了前に、溜めている `-v` の出力を書き出す。書き込みに失敗したか
+    /// (EPIPE を除く) を返す。メッセージは表示しない (親が最後に一度だけ表示する)。
+    #[cfg(unix)]
+    pub fn finish_child(&mut self) -> bool {
+        let last = match &mut self.out {
+            Some(out) => out.flush(),
+            None => Ok(()),
+        };
+        match (last, self.write_error.take()) {
+            (Ok(()), None) => false,
+            (Err(e), _) | (Ok(()), Some(e)) => !is_broken_pipe(&e),
+        }
+    }
+
+    /// 子プロセスが書き込みに失敗したことを記録する (終了時に `write error` を表示する)。
+    #[cfg(unix)]
+    pub fn record_child_write_failure(&mut self) {
+        self.child_write_failed = true;
+    }
+
     /// 溜めている `-v` の出力を書き出す。書き込みに失敗していれば GNU の `close_stdout` と同じく
     /// `write error` を表示して偽を返す (EPIPE なら静かに真を返す)。
     ///
@@ -229,7 +248,11 @@ impl Report {
             None => Ok(()),
         };
         match (last, self.write_error.take()) {
-            (Ok(()), None) => true,
+            (Ok(()), None) if !self.child_write_failed => true,
+            (Ok(()), None) => {
+                fsh_common::report_close_stdout_write_error(PROG);
+                false
+            }
             (Err(e), _) => write_failure(&e) == 0,
             (Ok(()), Some(e)) if is_broken_pipe(&e) => true,
             // 標準出力を複製できなかった (fast-shell だけで起きる。原因を付ける)

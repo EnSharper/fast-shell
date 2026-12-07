@@ -271,7 +271,7 @@ type ModeCase = (&'static str, &'static str, &'static [(&'static str, u32)]);
 #[test]
 fn modes() {
     let dir = temp_dir("modes");
-    let cases: [ModeCase; 10] = [
+    let cases: [ModeCase; 12] = [
         ("022", "a1", &[("a1", 0o755)]),
         ("077", "a2", &[("a2", 0o700)]),
         // -m は umask に関係なく指定どおり (作成後に設定し直す)
@@ -289,6 +289,9 @@ fn modes() {
             &[("b", 0o700), ("b/c", 0o700), ("b/c/d", 0o700)],
         ),
         ("022", "-p -m 0 e/f", &[("e", 0o755), ("e/f", 0)]),
+        // 既存の親の下に特殊なビット付きで作る
+        ("022", "-p -m 1777 a1/x", &[("a1/x", 0o1777)]),
+        ("077", "-pm 2750 a1/y", &[("a1/y", 0o2750)]),
     ];
     for (umask, args, expect) in cases {
         let out = run_umask(&dir, umask, args);
@@ -336,6 +339,49 @@ fn write_errors() {
             .arg("exec \"$0\" -v d >/dev/full")
             .arg(BIN)
             .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(
+            result(out),
+            fail(
+                "",
+                &format!("mkdir: write error: {}\n", os_error(libc::ENOSPC))
+            )
+        );
+    }
+    remove_tree(&dir);
+}
+
+/// 作業ディレクトリが読めない (保存できない) 場合は、GNU と同じく子プロセスで処理する。
+/// root は読めてしまうため、root でない場合だけ確かめる。
+#[cfg(unix)]
+#[test]
+fn unreadable_cwd() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: geteuid は常に成功する。
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let dir = temp_dir("cwd");
+    let cw = dir.join("cw");
+    std::fs::create_dir(&cw).unwrap();
+    std::fs::set_permissions(&cw, std::fs::Permissions::from_mode(0o333)).unwrap();
+    assert_eq!(
+        result(run_in(&cw, &["-pv", "a/b", "c/d"])),
+        ok("mkdir: created directory 'a'\n\
+            mkdir: created directory 'a/b'\n\
+            mkdir: created directory 'c'\n\
+            mkdir: created directory 'c/d'\n")
+    );
+    assert!(is_dir(&cw.join("a/b")) && is_dir(&cw.join("c/d")));
+    // 子の書き込みの失敗は、親が最後に一度だけ表示する
+    if Path::new("/dev/full").exists() {
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg("exec \"$0\" -pv x/y z/w >/dev/full")
+            .arg(BIN)
+            .current_dir(&cw)
+            .env("LC_ALL", "C")
             .output()
             .unwrap();
         assert_eq!(
