@@ -186,6 +186,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `nohup` | ハングアップを無視してコマンドを実行する (端末の標準入出力を `nohup.out` 等に付け替える) | [crates/nohup](crates/nohup/README.md) |
 | `stat` | ファイルやファイルシステムの状態を表示する (書式の指定にも対応) | [crates/stat](crates/stat/README.md) |
 | `df` | ファイルシステムの容量・使用量・空き (ブロック・i ノード) を表示する | [crates/df](crates/df/README.md) |
+| `date` | 日時を表示・設定する (書式、`-d` の日時の文字列の解釈、`-f` の一括変換に対応) | [crates/date](crates/date/README.md) |
 
 ## ビルド・テスト
 
