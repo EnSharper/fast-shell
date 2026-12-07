@@ -174,6 +174,23 @@ fn nodev() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// macOS の `makedev` は `(major << 24) | minor` を 32 ビットで計算するため、
+/// `255 0xffffff` は `0xffffffff` (`(dev_t) -1` = `NODEV`) になる。
+#[cfg(target_vendor = "apple")]
+#[test]
+fn nodev_apple() {
+    let dir = temp_dir("nodev");
+    assert_eq!(
+        result(run_in(&dir, &["n", "c", "255", "0xffffff"], false)),
+        (
+            String::new(),
+            "mknod: invalid device 255 0xffffff\n".to_owned(),
+            1
+        )
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn help_and_version() {
     let dir = temp_dir("help");
@@ -324,6 +341,7 @@ fn device_files() {
                     1
                 )
             );
+            eprintln!("root でないためデバイスファイルの確認を省いた: {args:?}");
             continue;
         }
         assert_eq!(r, (String::new(), String::new(), 0), "{args:?}");
