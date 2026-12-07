@@ -140,18 +140,64 @@ else
     echo "skip: fish not found"
 fi
 
-# stdbuf が同梱の libstdbuf を見つけて COMMAND に読み込ませること (Linux のみ。macOS は SIP で
-# システムのプログラムには効かないため確かめない)
-if [ "$(uname -s)" = Linux ]; then
+# stdbuf が同梱の libstdbuf を見つけて COMMAND に読み込ませ、その初期化関数が動くこと (Unix のみ)。
+# macOS のシステムのプログラム (/bin/sh 等) は SIP で DYLD_* が取り除かれるので、同梱の bin/true で確かめる。
+case $(uname -s) in
+    Linux) lib=libstdbuf.so preload=LD_PRELOAD seps=' :' ;;
+    Darwin) lib=libstdbuf.dylib preload=DYLD_INSERT_LIBRARIES seps=':' ;;
+    *) lib= ;;
+esac
+if [ -n "$lib" ]; then
     echo "--- stdbuf"
-    # LD_PRELOAD は bin/../libexec/... の形になるので、同じファイルかで確かめる
-    if out=$("$root/bin/stdbuf" -oL sh -c 'printf "%s\n%s" "$LD_PRELOAD" "$_STDBUF_O"') &&
-        [ "$(printf '%s\n' "$out" | sed -n 2p)" = L ] &&
-        [ "$(printf '%s\n' "$out" | sed -n 1p)" -ef "$root/libexec/fast-shell/libstdbuf.so" ]; then
-        echo "ok: stdbuf"
-    else
-        echo "FAILED: stdbuf: ${out:-}" >&2
+    stdbuf_ok=1
+    stdbuf_fail() {
+        echo "FAILED: stdbuf: $*" >&2
+        stdbuf_ok=0
         fail=1
+    }
+    # 展開先のパスに区切り文字 (ld.so は空白と `:`、dyld は `:`) があれば、読み込ませずに 125 で終わる
+    case $root in
+        *["$seps"]*)
+            code=0
+            err=$(env -u "$preload" LC_ALL=C "$root/bin/stdbuf" -oL "$root/bin/true" 2>&1) || code=$?
+            case $code:$err in
+                "125:stdbuf: cannot preload "*) ;;
+                *) stdbuf_fail "expected 'cannot preload' (125) for '$root': $code: $err" ;;
+            esac
+            ;;
+    esac
+    # 区切り文字の無いディレクトリに複製して、実際に読み込まれることを確かめる
+    plain=$(mktemp -d)
+    trap 'rm -rf "$tmp" "$plain"' EXIT
+    mkdir -p "$plain/bin" "$plain/libexec"
+    cp "$root/bin/stdbuf" "$root/bin/true" "$plain/bin/"
+    cp -R "$root/libexec/fast-shell" "$plain/libexec/"
+    plain_lib=$plain/libexec/fast-shell/$lib
+    # 初期化関数が _STDBUF_O を読んで、不正な値を報告する (同梱の true に直接読み込ませる)
+    if ! err=$(env -u "$preload" _STDBUF_O=bad "$preload=$plain_lib" "$plain/bin/true" 2>&1) ||
+        [ "$err" != "invalid buffering mode bad for stdout" ]; then
+        stdbuf_fail "direct preload: ${err:-}"
+    fi
+    # stdbuf 経由でも読み込まれる (stdbuf は指定されていない _STDBUF_E をそのまま渡す)
+    if ! err=$(env -u "$preload" _STDBUF_E=bad "$plain/bin/stdbuf" -oL "$plain/bin/true" 2>&1) ||
+        [ "$err" != "invalid buffering mode bad for stderr" ]; then
+        stdbuf_fail "via stdbuf: ${err:-}"
+    fi
+    if [ "$(uname -s)" = Linux ]; then
+        # 値が設定され、読み込みでエラーが出ないこと
+        # (LD_PRELOAD は bin/../libexec/... の形になるので、同じファイルかで確かめる)
+        errfile=$plain/err
+        if out=$(env -u LD_PRELOAD "$plain/bin/stdbuf" -oL sh -c 'printf "%s\n%s" "$LD_PRELOAD" "$_STDBUF_O"' 2>"$errfile") &&
+            [ ! -s "$errfile" ] &&
+            [ "$(printf '%s\n' "$out" | sed -n 2p)" = L ] &&
+            [ "$(printf '%s\n' "$out" | sed -n 1p)" -ef "$plain_lib" ]; then
+            :
+        else
+            stdbuf_fail "environment: ${out:-} $(cat "$errfile")"
+        fi
+    fi
+    if [ "$stdbuf_ok" -eq 1 ]; then
+        echo "ok: stdbuf"
     fi
 fi
 

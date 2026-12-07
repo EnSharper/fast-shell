@@ -8,6 +8,7 @@
 #
 #   fast-shell-<version>-<target>/             展開後と同じ構成のディレクトリ
 #     bin/                                     各コマンド (cat, head, ...。Windows は .exe)
+#     libexec/fast-shell/                      stdbuf が読み込ませる libstdbuf.so (macOS は .dylib。Windows には無い)
 #     activate, activate.fish                  bash / zsh / fish 用 (Windows は activate のみ。Git Bash 用)
 #     fast-shell.cmd, fast-shell.ps1           Windows のみ
 #     README.txt, LICENSE
