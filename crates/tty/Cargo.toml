@@ -24,6 +24,3 @@ windows-sys = { version = "0.101", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
 ] }
-
-[target.'cfg(unix)'.dev-dependencies]
-libc = "0.2"

@@ -92,10 +92,21 @@ fn write_error() {
 }
 
 /// `id -un` と同じ名前を出力する。
+///
+/// passwd に無い UID で実行している環境 (`docker run --user 1234` 等) では、
+/// `cannot find name for user ID N` で終了コード 1 になることを確かめる。
 #[cfg(unix)]
 #[test]
 fn user_name() {
     let (out, err, code) = result(run(&[]));
+    if code == 1 {
+        assert!(out.is_empty(), "{out:?}");
+        assert!(
+            err.starts_with("whoami: cannot find name for user ID "),
+            "{err:?}"
+        );
+        return;
+    }
     assert_eq!((err.as_str(), code), ("", 0));
     if let Ok(id) = Command::new("id").arg("-un").output() {
         if id.status.success() {

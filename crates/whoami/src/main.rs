@@ -120,7 +120,7 @@ mod sys {
                     &mut result,
                 )
             };
-            if rc == libc::ERANGE && buf.len() < (1 << 20) {
+            if rc == libc::ERANGE {
                 buf.resize(buf.len() * 2, 0);
                 continue;
             }

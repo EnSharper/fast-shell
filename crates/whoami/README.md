@@ -36,6 +36,9 @@ hyperfine (`-N`、3000 回) による GNU coreutils 9.4 との比較 (Linux x86-
 - **`getpwuid_r`**: GNU は `getpwuid` を使う。結果は同じ (エラー番号は戻り値で受け取る)。
 - **Windows**: ユーザー ID が無いため、`GetUserNameW` の名前 (UTF-8) を出力する。取得できなければ
   `whoami: cannot find name for the current user: <OS のメッセージ>` で終了コード 1。
+- **Windows 標準の whoami.exe**: fast-shell を有効にしている間は `C:\Windows\System32\whoami.exe` より
+  優先される。`whoami /user` などは `extra operand '/user'` になり、引数なしの出力も `DOMAIN\user` ではなく
+  `user` になる。Windows 版の機能が要るときは `C:\Windows\System32\whoami.exe` をフルパスで実行する。
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
 - **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示する (GNU は生のバイト)。
 - **プログラム名**: エラーメッセージの先頭は常に `whoami:` (GNU は起動時のパス `argv[0]`)。
