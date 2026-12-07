@@ -4,21 +4,18 @@
 //! `Try 'du --help'` を表示して終了する。`--help`・`--version` はそれまでの誤りに関わらず
 //! その場で処理する。`-B`・`-t` の値の誤りと `--time` の値の誤りはその場で終了する。
 
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::Read;
-use std::rc::Rc;
 
 use fsh_common::argmatch::xargmatch;
 use fsh_common::fts::Follow;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, OptionName, Parser, ShortOpt};
+use fsh_common::human;
 use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
 use fsh_common::xstrtol::{self, xstrtoimax_base, Status};
 use fsh_common::{io_error_message, osstr};
 
 use crate::exclude::Exclude;
-use crate::human;
 
 /// 表示する時刻の種類 (`--time=WORD`)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,48 +244,18 @@ where
     let mut time_type = None;
     let mut time_style: Option<Vec<u8>> = None;
 
-    let queue = ArgQueue::new(args);
-    let mut parser = Parser::new(queue.clone(), &SHORT_OPTS, &LONG_OPTS, env.posixly_correct);
-    // 解析中の要素 (取り出した数で見分ける) の中で、これまでに認識した短いオプションの数
-    let mut last_pulled = 0;
-    let mut consumed = 0;
+    let mut parser = Parser::new(args, &SHORT_OPTS, &LONG_OPTS, env.posixly_correct);
     while let Some(arg) = parser.next() {
-        if queue.pulled() != last_pulled {
-            last_pulled = queue.pulled();
-            consumed = 0;
-        }
         let (opt, value) = match arg {
             Ok(Arg::Operand(f)) => {
                 o.files.push(f);
                 continue;
             }
-            Ok(Arg::Opt(opt, value)) => {
-                consumed += 1;
-                (opt, value.map(|v| osstr::to_bytes(&v).into_owned()))
-            }
+            Ok(Arg::Opt(opt, value)) => (opt, value.map(|v| osstr::to_bytes(&v).into_owned())),
             Err(e) => {
-                // GNU の getopt は、連結した短いオプションの途中の不正な文字の後も続きを解析する
-                // (fsh_common::getopt は連結の残りを捨てるので、残りを次の要素として戻す)
-                let invalid_short = e.0.starts_with("invalid option -- ");
+                // GNU と同じく、エラーの後も解析を続けてすべて報告する (連結した短いオプションの
+                // 不正な文字の後の残りも fsh_common::getopt が続けて解析する)
                 msgs.push(e.0.into_bytes());
-                if invalid_short {
-                    if let Some(cur) = parser.current_arg() {
-                        let cur = osstr::to_bytes(cur).into_owned();
-                        let mut rest = cur.get(2 + consumed..).unwrap_or_default();
-                        // 残りを `-` を付けて戻すと、`-` で始まる残りが長いオプションや `--` に
-                        // なってしまう。du の短いオプションに `-` は無いので、先頭の `-` は
-                        // ここで不正な文字として報告する
-                        while let Some(r) = rest.strip_prefix(b"-") {
-                            msgs.push(b"invalid option -- '-'".to_vec());
-                            rest = r;
-                        }
-                        if !rest.is_empty() {
-                            let mut arg = b"-".to_vec();
-                            arg.extend_from_slice(rest);
-                            queue.push_front(osstr::from_bytes(&arg));
-                        }
-                    }
-                }
                 ok = false;
                 continue;
             }
@@ -486,41 +453,6 @@ where
         }
     }
     Command::Run(Box::new(o))
-}
-
-/// 引数の列 (解析の途中で要素を先頭に戻せる)。
-#[derive(Clone)]
-struct ArgQueue {
-    items: Rc<RefCell<VecDeque<OsString>>>,
-    /// 取り出した要素の数。
-    pulled: Rc<Cell<usize>>,
-}
-
-impl ArgQueue {
-    fn new(args: impl IntoIterator<Item = OsString>) -> Self {
-        ArgQueue {
-            items: Rc::new(RefCell::new(args.into_iter().collect())),
-            pulled: Rc::new(Cell::new(0)),
-        }
-    }
-
-    fn pulled(&self) -> usize {
-        self.pulled.get()
-    }
-
-    fn push_front(&self, arg: OsString) {
-        self.items.borrow_mut().push_front(arg);
-    }
-}
-
-impl Iterator for ArgQueue {
-    type Item = OsString;
-
-    fn next(&mut self) -> Option<OsString> {
-        let item = self.items.borrow_mut().pop_front()?;
-        self.pulled.set(self.pulled.get() + 1);
-        Some(item)
-    }
 }
 
 /// `-X FILE` の内容を読む (`-` は標準入力)。
