@@ -676,11 +676,16 @@ mod tests {
         assert!(max_latency < Duration::from_secs(2), "{max_latency:?}");
     }
 
+    /// 転送中 (ブロックしていないとき) に処理されたシグナルを見落とさないことを確かめる。
+    /// 転送後の `pending()` の確認が無い不具合は、主にこのテストで見つかる。
     #[test]
     fn interruptible_notices_signal_with_fast_reader() {
         check_signal_noticed_during_transfer("fast-in", Duration::ZERO);
     }
 
+    /// ブロックと転送が入れ替わる場合も、シグナルに気づくまでの遅れが小さいことを確かめる。
+    /// 転送のほとんどはブロック中のシグナルで EINTR になるため、転送後の確認の不具合は
+    /// このテストでは見つけにくい (そちらは速い読み手のテストで確かめる)。
     #[test]
     fn interruptible_notices_signal_with_slow_reader() {
         check_signal_noticed_during_transfer("slow-in", Duration::from_millis(1));
