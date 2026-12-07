@@ -367,6 +367,9 @@ pub struct Config {
     pub align_variable_outer_quotes: bool,
     /// 古い (6 か月より前・未来の) 時刻と最近の時刻の書式。
     pub long_time_format: [Vec<u8>; 2],
+    /// 月の名前を揃えた書式を使うか (`abformat_init` を呼ぶか。`posix-` の接頭辞を C ロケールで
+    /// 無視した場合は呼ばない)。
+    pub abformat: bool,
     pub files: Vec<OsString>,
 }
 
@@ -487,6 +490,7 @@ fn parse_inner(
         eolbyte: b'\n',
         align_variable_outer_quotes: false,
         long_time_format: [b"%b %e  %Y".to_vec(), b"%b %e %H:%M".to_vec()],
+        abformat: false,
         files: Vec::new(),
     };
 
@@ -840,6 +844,7 @@ fn parse_inner(
             style = rest;
         }
         if !keep_default {
+            c.abformat = true;
             if let Some(fmt) = style.strip_prefix(b"+") {
                 match fmt.iter().position(|&b| b == b'\n') {
                     None => c.long_time_format = [fmt.to_vec(), fmt.to_vec()],

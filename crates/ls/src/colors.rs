@@ -247,7 +247,17 @@ pub fn parse(
                 match INDICATOR_NAME.iter().position(|n| **n == label) {
                     Some(i) => match funky_string(spec, &mut p, false) {
                         Some(s) => colors.ind[i] = Some(s),
-                        None => break false,
+                        None => {
+                            // GNU は値の解釈に失敗しても `unrecognized prefix` を表示する
+                            messages.push(
+                                format!(
+                                    "unrecognized prefix: {}",
+                                    fsh_common::quote::locale_quote_bytes(&label, utf8)
+                                )
+                                .into_bytes(),
+                            );
+                            break false;
+                        }
                     },
                     None => {
                         messages.push(

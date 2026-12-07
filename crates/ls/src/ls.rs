@@ -180,6 +180,8 @@ struct Ls<'a> {
     max_idx: usize,
     tabsize: u64,
     scratch: Vec<u8>,
+    /// SELinux が有効か (`is_selinux_enabled`)。
+    selinux_enabled: bool,
     line: Vec<u8>,
     tmp: Vec<u8>,
     tm: fsh_common::datetime::tm::Tm,
@@ -423,7 +425,17 @@ pub fn run(
             || c.indicator_style != IndicatorStyle::None
             || c.directories_first);
     let tz_name = getenv("TZ");
-    let tf = TimeFormat::new(c.long_time_format.clone(), Tz::new(tz_name.as_deref()));
+    let abmon = if c.format == Format::Long && c.abformat {
+        sys::abmon()
+    } else {
+        None
+    };
+    let tf = TimeFormat::new(
+        c.long_time_format.clone(),
+        abmon.as_ref(),
+        utf8,
+        Tz::new(tz_name.as_deref()),
+    );
     let line_length = c.line_length as usize;
     let mut max_idx = line_length / MIN_COLUMN_WIDTH;
     max_idx += usize::from(line_length % MIN_COLUMN_WIDTH != 0);
@@ -488,6 +500,7 @@ pub fn run(
         max_idx,
         tabsize,
         scratch: Vec::new(),
+        selinux_enabled: (c.format == Format::Long || c.print_scontext) && sys::selinux_enabled(),
         line: Vec::new(),
         tmp: Vec::new(),
         tm: fsh_common::datetime::tm::Tm::default(),
@@ -989,7 +1002,13 @@ impl Ls<'_> {
                     sys::list_xattr(&full_name, do_deref).ok()
                 };
                 let con = match &list {
-                    Some(l) if !sys::xattr_listed(l, b"security.selinux") => Err(sys::enodata()),
+                    // SELinux が有効なら、一覧に無くても LSM がラベルを返しうる (FUSE・NFS 等) ので
+                    // 一覧から判断しない
+                    Some(l)
+                        if !self.selinux_enabled && !sys::xattr_listed(l, b"security.selinux") =>
+                    {
+                        Err(sys::enodata())
+                    }
                     _ if self.scontext_unsupported_dev == Some(st.dev) => {
                         Err(io::Error::from(io::ErrorKind::Unsupported))
                     }
@@ -1018,19 +1037,18 @@ impl Ls<'_> {
                     && !s_islnk(st.mode)
                     && self.acl_unsupported_dev != Some(st.dev)
                 {
-                    let r = match &list {
+                    let a = match &list {
                         Some(l) => sys::acl_from_list(l, &full_name, s_isdir(st.mode)),
                         None => sys::file_has_acl(&full_name, s_isdir(st.mode)),
                     };
-                    match r {
-                        Ok(b) => have_acl = b,
-                        Err(e) => {
-                            if sys::errno_unsupported(&e) {
-                                self.acl_unsupported_dev = Some(st.dev);
-                            } else {
-                                err = Some(e);
-                            }
-                        }
+                    // file_has_acl_cache: 対応しないことを表すエラーならデバイスを覚える
+                    if a.n <= 0 && a.errno.as_ref().is_some_and(sys::errno_unsupported) {
+                        self.acl_unsupported_dev = Some(st.dev);
+                    }
+                    if a.n < 0 {
+                        err = a.errno;
+                    } else {
+                        have_acl = a.n > 0;
                     }
                 }
                 f.acl_type = match (have_scontext, have_acl) {

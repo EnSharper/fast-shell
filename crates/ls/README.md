@@ -74,9 +74,12 @@ GNU の `ls.c` の構造 (ファイルの表 `cwd_file`、並べた順 `sorted_f
 
 - 出力は 64 KiB のバッファに溜めて書き出す (GNU は stdio)。
 - 項目の情報はディレクトリの記述子からの相対で取る (`statx (dirfd, name)`。GNU は `dir/name` のパス)。
-- `-l` の拡張属性の確認を 1 回の `llistxattr` にまとめる (GNU は `lgetxattr ("security.selinux")` と
-  `listxattr` の 2 回)。一覧に `security.selinux` があるときだけ値を読む。失敗したら GNU と同じ順で個別に調べ直す
-  (エラーの扱いを変えないため)。これで `-l` のシステムコールが 1 項目あたり 3 回から 2 回になる。
+- SELinux が無効なとき (起動時に `/sys/fs/selinux` が selinuxfs かを 1 回調べる。libselinux の
+  `is_selinux_enabled` と同じ判断)、`-l` の拡張属性の確認を 1 回の `llistxattr` にまとめる (GNU は
+  `lgetxattr ("security.selinux")` と `listxattr` の 2 回)。一覧に `security.selinux` があるときだけ値を読む。
+  一覧を取れなければ GNU と同じ順で個別に調べ直す (エラーの扱いを変えないため)。これで `-l` のシステムコールが
+  1 項目あたり 3 回から 2 回になる。SELinux が有効なときは、FUSE・ラベルの無い NFS・CIFS・9p などで LSM が
+  一覧に無いラベルを返すため、GNU と同じく常に `getfilecon` に当たる読み込みをする (ACL の確認だけ一覧を使う)。
 - 名前のバイト順の並べ替えは比較を直接書く (関数ポインタを通さない)。
 - 大きさ・ブロック数は、単位の変換だけで済む場合は `human_readable` を通さずに書く。
 - 所有者・グループの名前は ID ごとに覚え (GNU と同じ)、時刻の変換はタイムゾーンの略称を確保し直さない。
@@ -114,7 +117,8 @@ hyperfine (`-N`、ウォームアップ 3 回・20 回) による GNU coreutils 
     `-R` の輪の検出には `GetFileInformationByHandle` のボリュームのシリアル番号とファイルインデックスを使う。
   - 状態の変更時刻 (`-c`) は更新時刻、生成時刻は作成日時。ブロック数は大きさを 512 バイト単位に切り上げた値。
   - ACL・セキュリティコンテキストは扱わない。名前はバイト順で並べる (`strcoll` を使わない)。
-  - `--ignore`・`--hide` の照合は自前の `fnmatch` (バイト単位。`*`・`?`・`[...]`・`[:class:]`・`\`・`FNM_PERIOD`)。
+  - `--ignore`・`--hide` の照合は自前の `fnmatch` (バイト単位。`*`・`?`・`[...]`・`[:class:]`・`\`・`FNM_PERIOD`。
+    `*` の後戻りは最後の `*` だけで行うので、時間はパターンの長さ × 名前の長さ程度)。
   - 色はエスケープシーケンスをそのまま出力する (Windows 10 以降のコンソール・Windows Terminal で表示できる)。
     端末の幅は `GetConsoleScreenBufferInfo` で取る。ハイパーリンクのホスト名は `COMPUTERNAME`。
   - タイムゾーンは `TZ` ではなく OS の設定に従う (`fsh_common::datetime` の Windows の実装)。
@@ -126,13 +130,19 @@ hyperfine (`-N`、ウォームアップ 3 回・20 回) による GNU coreutils 
 - **SIGPIPE**: 出力先のパイプが閉じられたら、シグナルで終了せず、それまでの終了コードで静かに終了する。
 - **書き込みのエラー**: `write error` には常に原因 (`No space left on device` など) を付ける (GNU は stdio の
   バッファの書き出しの時機によって付かないことがある)。
-- **ロケール**: 月の名前などは C ロケールのもの (`fsh_common::strftime`)。`--time-style=locale` は翻訳の無い
+- **ロケール**: 書式の最初の `%b` (既定の書式の月) は、GNU の `abmon_init`・`abformat_init` と同じく
+  ロケールの月の略称 (`nl_langinfo (ABMON_1 + i)`) を幅を揃えて使う (ja_JP・de_DE・ar_SA・en_US の UTF-8 で
+  GNU と一致を確認した)。それ以外の名前 (2 つ目以降の `%b`・`%B`・`%a`・`%A`・`%p`) は C ロケールのもの
+  (`fsh_common::strftime`。`%c`・`%x` などは libc に任せるのでロケールのもの)。`--time-style=locale` は翻訳の無い
   既定の書式 (C・C.UTF-8 の GNU と同じ)。`wcwidth`・`iswprint` は `unicode-width` と Rust の `char` の分類で
   近似する (`-q` の `?` の置き換えと列の幅の計算)。
 - **ケーパビリティ** (`LS_COLORS` の `ca`): 調べない (libcap を使わずにビルドした GNU と同じ。この環境の GNU も同じ)。
 - **SELinux**: コンテキストは拡張属性の値をそのまま表示する (mcstrans の変換をしない。SMACK は扱わない)。
 - **`--hyperlink` の絶対パス**: gnulib の `canonicalize_filename_mode (CAN_MISSING)` と同じくシンボリックリンクを
   たどるが、20 個を超えるリンクの輪の判定は (親のパス, 残りの名前) で行う (GNU は親の (デバイス, i ノード番号))。
+- **i686 (32 ビットの `time_t`)**: 2038-01-19 03:14:07 (UTC) より後や 1901 年より前の時刻は地方時に変換
+  できないため、秒数をそのまま表示する (`localtime_rz` が失敗した場合の GNU の表示と同じ。64 ビットの `time_t`
+  でビルドした GNU は日時を表示する)。項目の情報は `statx` で 64 ビットの時刻として取るので、並べ替えは正しい。
 - **長いパス**: 項目の情報をディレクトリの記述子からの相対で取るため、GNU が `dir/name` のパスで
   `File name too long` になる深さでも情報を取れる (拡張属性とハイパーリンクはパスで扱うので GNU と同じ)。
 - **不正なオプション**: `-` に続く非 ASCII のバイトはエスケープして表示する (`fsh_common::getopt`)。
@@ -149,4 +159,6 @@ hyperfine (`-N`、ウォームアップ 3 回・20 回) による GNU coreutils 
 オプションの組み合わせ・`LC_ALL=C`・`C.UTF-8`・`TZ`・`COLUMNS`・`TABSIZE`・`QUOTING_STYLE`・`TIME_STYLE`・
 `LS_BLOCK_SIZE`・`BLOCK_SIZE`・`LS_COLORS`・`TERM`・`POSIXLY_CORRECT` を変えた 1,347 通り (パイプ)、擬似端末
 (幅 1・40・80・150、`COLUMNS` との組み合わせ) での 228 通り、`nobody` で実行した権限の無いディレクトリの 52 通りが
-一致した (`/proc` のリンク数など、実行のたびに変わる値を除く)。
+一致した (`/proc` のリンク数など、実行のたびに変わる値を除く)。`localedef` で作った ja_JP・en_US・de_DE・ar_SA の
+UTF-8 ロケール (`LOCPATH`) でも `-l`・`-lu`・`-lt`・`-C`・`-x`・`--time-style` の各種と `TZ` の組み合わせ 88 通りを比べ、
+上記の 2 つ目以降の `%b` の 6 通りを除いて一致した。

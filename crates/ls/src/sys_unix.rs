@@ -396,32 +396,67 @@ pub fn enodata() -> io::Error {
     return io::Error::from_raw_os_error(libc::ENOATTR);
 }
 
+/// gnulib の `file_has_acl` の結果 (`n` は 1・0・-1、`errno` は呼び出し後の `errno`)。
+pub struct Acl {
+    pub n: i8,
+    pub errno: Option<io::Error>,
+}
+
+impl Acl {
+    fn yes(b: bool) -> Acl {
+        Acl {
+            n: i8::from(b),
+            errno: None,
+        }
+    }
+
+    /// `- acl_errno_valid (errno)`: 対応しないことを表すエラーなら 0、それ以外は -1。
+    #[cfg(target_os = "linux")]
+    fn from_err(e: io::Error) -> Acl {
+        let valid = !matches!(
+            e.raw_os_error(),
+            Some(libc::EBUSY | libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)
+        ) && e.raw_os_error() != Some(libc::EOPNOTSUPP);
+        Acl {
+            n: if valid { -1 } else { 0 },
+            errno: Some(e),
+        }
+    }
+}
+
 /// 拡張属性の一覧から自明でない ACL があるか (gnulib の `file_has_acl` の後半)。
 #[cfg(target_os = "linux")]
-pub fn acl_from_list(list: &[u8], name: &[u8], is_dir: bool) -> io::Result<bool> {
+pub fn acl_from_list(list: &[u8], name: &[u8], is_dir: bool) -> Acl {
     if xattr_listed(list, b"system.nfs4_acl") {
-        return nfs4_acl_nontrivial(&c_path(name)?);
+        return match c_path(name) {
+            Ok(p) => nfs4_acl_nontrivial(&p),
+            Err(e) => Acl::from_err(e),
+        };
     }
-    Ok(xattr_listed(list, b"system.posix_acl_access")
-        || (is_dir && xattr_listed(list, b"system.posix_acl_default")))
+    Acl::yes(
+        xattr_listed(list, b"system.posix_acl_access")
+            || (is_dir && xattr_listed(list, b"system.posix_acl_default")),
+    )
 }
 
 /// ACL を調べない (Linux 以外)。
 #[cfg(not(target_os = "linux"))]
-pub fn acl_from_list(_list: &[u8], _name: &[u8], _is_dir: bool) -> io::Result<bool> {
-    Ok(false)
+pub fn acl_from_list(_list: &[u8], _name: &[u8], _is_dir: bool) -> Acl {
+    Acl::yes(false)
 }
 
 /// 自明でない ACL があるか (gnulib の `file_has_acl` の Linux の `listxattr` による判定)。
 #[cfg(target_os = "linux")]
-pub fn file_has_acl(name: &[u8], is_dir: bool) -> io::Result<bool> {
-    let list = list_xattr(name, true)?;
-    acl_from_list(&list, name, is_dir)
+pub fn file_has_acl(name: &[u8], is_dir: bool) -> Acl {
+    match list_xattr(name, true) {
+        Ok(list) => acl_from_list(&list, name, is_dir),
+        Err(e) => Acl::from_err(e),
+    }
 }
 
-/// NFSv4 の ACL が自明でないか (gnulib の `acl_nfs4_nontrivial`)。
+/// NFSv4 の ACL が自明でないか (gnulib の `acl_nfs4_nontrivial`)。壊れていれば -1 (`EINVAL`)。
 #[cfg(target_os = "linux")]
-fn nfs4_acl_nontrivial(path: &CStr) -> io::Result<bool> {
+fn nfs4_acl_nontrivial(path: &CStr) -> Acl {
     let mut buf = [0u8; 4 * 2 * (6 + 6 + 7)];
     // SAFETY: path・名前は NUL で終わる有効な文字列、buf は buf.len() バイト書き込める。
     let r = unsafe {
@@ -435,61 +470,90 @@ fn nfs4_acl_nontrivial(path: &CStr) -> io::Result<bool> {
     if r < 0 {
         let e = io::Error::last_os_error();
         return match e.raw_os_error() {
-            Some(libc::ENODATA) => Ok(false),
-            Some(libc::ERANGE) => Ok(true),
-            _ => Err(e),
+            Some(libc::ENODATA) => Acl::yes(false),
+            Some(libc::ERANGE) => Acl::yes(true),
+            _ => Acl::from_err(e),
         };
     }
-    let data = &buf[..r as usize];
-    let word = |i: usize| -> Option<u32> {
-        data.get(i * 4..i * 4 + 4)
-            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-    };
-    let invalid = || io::Error::from_raw_os_error(libc::EINVAL);
-    let Some(num_aces) = word(0) else {
-        return Err(invalid());
-    };
-    if num_aces > 6 {
-        return Ok(true);
+    match nfs4_parse(&buf[..r as usize]) {
+        Some(b) => Acl::yes(b),
+        None => Acl {
+            n: -1,
+            errno: Some(io::Error::from_raw_os_error(libc::EINVAL)),
+        },
     }
-    let mut pos = 1;
+}
+
+/// NFSv4 の ACL (XDR) が自明でないか。壊れていれば `None`。
+#[cfg(target_os = "linux")]
+fn nfs4_parse(data: &[u8]) -> Option<bool> {
+    let word = |i: usize| -> Option<u32> {
+        let b = data.get(i.checked_mul(4)?..i.checked_mul(4)?.checked_add(4)?)?;
+        Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let num_aces = word(0)?;
+    if num_aces > 6 {
+        return Some(true);
+    }
+    let mut pos: usize = 1;
     let mut found = 0u32;
     for _ in 0..num_aces {
-        let (Some(ty), Some(flag), Some(wholen)) = (word(pos), word(pos + 1), word(pos + 3)) else {
-            return Err(invalid());
-        };
+        let (ty, flag, wholen) = (word(pos)?, word(pos + 1)?, word(pos + 3)?);
         pos += 4;
         if ty > 1 || flag & !0x40 != 0 {
-            return Ok(true);
+            return Some(true);
         }
-        let start = pos * 4;
-        let words = (wholen as usize).div_ceil(4);
-        let Some(who) = data.get(start..start + wholen as usize) else {
-            return Err(invalid());
-        };
-        if data.len() < start + words * 4 {
-            return Err(invalid());
+        let start = pos.checked_mul(4)?;
+        let wholen = wholen as usize;
+        let words = wholen.div_ceil(4);
+        let who = data.get(start..start.checked_add(wholen)?)?;
+        if data.len() < start.checked_add(words.checked_mul(4)?)? {
+            return None;
         }
         let who2 = match who {
             b"OWNER@" => 0,
             b"GROUP@" => 2,
             b"EVERYONE@" => 4,
-            _ => return Ok(true),
+            _ => return Some(true),
         };
         let bit = 1u32 << (who2 | ty);
         if found & bit != 0 {
-            return Ok(true);
+            return Some(true);
         }
         found |= bit;
         pos += words;
     }
-    Ok(false)
+    Some(false)
+}
+
+/// SELinux が有効か (libselinux の `is_selinux_enabled` と同じく、selinuxfs が
+/// `/sys/fs/selinux` にマウントされているかで判断する)。
+#[cfg(target_os = "linux")]
+pub fn selinux_enabled() -> bool {
+    const SELINUX_MAGIC: u32 = 0xf97c_ff8c;
+    // SAFETY: statfs64 は全フィールドが整数の構造体なので、0 で埋めた値は有効。
+    let mut sb: libc::statfs64 = unsafe { std::mem::zeroed() };
+    // SAFETY: パスは NUL で終わる有効な文字列、sb は書き込める statfs64。
+    let r = unsafe { libc::statfs64(c"/sys/fs/selinux".as_ptr(), &mut sb) };
+    // i686 では f_type が int のため、下位 32 ビットで比べる
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "f_type の幅がターゲットによって異なる"
+    )]
+    let ty = sb.f_type as u32;
+    r == 0 && ty == SELINUX_MAGIC
+}
+
+/// SELinux に対応しない。
+#[cfg(not(target_os = "linux"))]
+pub fn selinux_enabled() -> bool {
+    false
 }
 
 /// ACL を調べない (macOS 等。GNU も ACL の支援が無ければ 0)。
 #[cfg(not(target_os = "linux"))]
-pub fn file_has_acl(_name: &[u8], _is_dir: bool) -> io::Result<bool> {
-    Ok(false)
+pub fn file_has_acl(_name: &[u8], _is_dir: bool) -> Acl {
+    Acl::yes(false)
 }
 
 /// `uid` のユーザー名 (`getpwuid`)。
@@ -737,4 +801,28 @@ pub fn localtime_into(t: i64, tm: &mut fsh_common::datetime::tm::Tm) -> bool {
         tm.zone.extend_from_slice(zone);
     }
     true
+}
+
+/// ロケールの月の略称 (`nl_langinfo (ABMON_1 + i)`)。
+pub fn abmon() -> Option<[Vec<u8>; 12]> {
+    const ITEMS: [libc::nl_item; 12] = [
+        libc::ABMON_1,
+        libc::ABMON_2,
+        libc::ABMON_3,
+        libc::ABMON_4,
+        libc::ABMON_5,
+        libc::ABMON_6,
+        libc::ABMON_7,
+        libc::ABMON_8,
+        libc::ABMON_9,
+        libc::ABMON_10,
+        libc::ABMON_11,
+        libc::ABMON_12,
+    ];
+    Some(ITEMS.map(|item| {
+        // SAFETY: nl_langinfo は NUL で終わる文字列を返す (次の呼び出しまでに複製する)。
+        unsafe { CStr::from_ptr(libc::nl_langinfo(item)) }
+            .to_bytes()
+            .to_vec()
+    }))
 }

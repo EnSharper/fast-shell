@@ -203,13 +203,24 @@ pub fn enodata() -> io::Error {
     io::Error::from(io::ErrorKind::Unsupported)
 }
 
-pub fn acl_from_list(_list: &[u8], _name: &[u8], _is_dir: bool) -> io::Result<bool> {
-    Ok(false)
+/// gnulib の `file_has_acl` の結果。
+pub struct Acl {
+    pub n: i8,
+    pub errno: Option<io::Error>,
+}
+
+pub fn acl_from_list(_list: &[u8], _name: &[u8], _is_dir: bool) -> Acl {
+    Acl { n: 0, errno: None }
+}
+
+/// SELinux に対応しない。
+pub fn selinux_enabled() -> bool {
+    false
 }
 
 /// ACL は扱わない。
-pub fn file_has_acl(_name: &[u8], _is_dir: bool) -> io::Result<bool> {
-    Ok(false)
+pub fn file_has_acl(_name: &[u8], _is_dir: bool) -> Acl {
+    Acl { n: 0, errno: None }
 }
 
 pub fn user_name(_uid: u32) -> Option<Vec<u8>> {
@@ -313,18 +324,51 @@ pub fn fnmatch(pattern: &[u8], name: &[u8], period: bool) -> bool {
     glob(pattern, name)
 }
 
+/// パターン全体と名前全体を照合する。`*` の後戻りは最後の `*` だけで行う (時間は
+/// パターンの長さ × 名前の長さ程度)。
 fn glob(p: &[u8], s: &[u8]) -> bool {
-    match p.first() {
-        None => s.is_empty(),
-        Some(b'*') => (0..=s.len()).any(|i| glob(&p[1..], &s[i..])),
-        Some(b'?') => !s.is_empty() && glob(&p[1..], &s[1..]),
-        Some(b'[') => match (bracket(&p[1..], s.first().copied()), s.is_empty()) {
-            (Some((true, n)), false) => glob(&p[1 + n..], &s[1..]),
-            (Some(_), _) => false,
-            (None, _) => s.first() == Some(&b'[') && glob(&p[1..], &s[1..]),
+    let (mut pi, mut si) = (0, 0);
+    // 最後の `*` の次の位置と、その `*` が一致させた名前の終わり
+    let mut star: Option<(usize, usize)> = None;
+    loop {
+        if pi < p.len() {
+            if p[pi] == b'*' {
+                pi += 1;
+                star = Some((pi, si));
+                continue;
+            }
+            if si < s.len() {
+                if let Some(next) = match_one(p, pi, s[si]) {
+                    pi = next;
+                    si += 1;
+                    continue;
+                }
+            }
+        } else if si == s.len() {
+            return true;
+        }
+        match star {
+            Some((sp, ss)) if ss < s.len() => {
+                pi = sp;
+                si = ss + 1;
+                star = Some((sp, ss + 1));
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// `p[pi..]` の先頭の 1 要素 (`?`・括弧式・`\x`・文字) が `c` に一致すれば、次の要素の位置。
+fn match_one(p: &[u8], pi: usize, c: u8) -> Option<usize> {
+    match p[pi] {
+        b'?' => Some(pi + 1),
+        b'[' => match bracket(&p[pi + 1..], Some(c)) {
+            Some((true, n)) => Some(pi + 1 + n),
+            Some((false, _)) => None,
+            None => (c == b'[').then_some(pi + 1),
         },
-        Some(b'\\') if p.len() > 1 => s.first() == Some(&p[1]) && glob(&p[2..], &s[1..]),
-        Some(&c) => s.first() == Some(&c) && glob(&p[1..], &s[1..]),
+        b'\\' if pi + 1 < p.len() => (p[pi + 1] == c).then_some(pi + 2),
+        x => (x == c).then_some(pi + 1),
     }
 }
 
@@ -399,6 +443,11 @@ pub fn localtime_into(t: i64, tm: &mut fsh_common::datetime::tm::Tm) -> bool {
     }
 }
 
+/// ロケールの月の略称は取らない (`%b` は C ロケールの名前)。
+pub fn abmon() -> Option<[Vec<u8>; 12]> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,5 +461,12 @@ mod tests {
         assert!(!fnmatch(b"[!a-c]?", b"bx", false));
         assert!(fnmatch(b"con[0-9]*x[0-9]*", b"con80x25", false));
         assert!(fnmatch(b"\\*", b"*", false));
+        assert!(fnmatch(b"a*b*c", b"axxbyyc", false));
+        assert!(!fnmatch(b"a*b*c", b"axxbyy", false));
+        assert!(fnmatch(b"*", b"", false));
+        let long = vec![b'a'; 200];
+        let mut pat = b"*a".repeat(30);
+        pat.push(b'b');
+        assert!(!fnmatch(&pat, &long, false));
     }
 }

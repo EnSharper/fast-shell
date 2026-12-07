@@ -7,6 +7,14 @@ fn columns_and_escape() {
     let dir = std::env::temp_dir().join(format!("fsh-dir-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    // 終わったら消す
+    struct Cleanup<'a>(&'a std::path::Path);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+    let _cleanup = Cleanup(&dir);
     for f in ["a", "sp ace", "c"] {
         std::fs::write(dir.join(f), "").unwrap();
     }

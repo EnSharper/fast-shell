@@ -6,6 +6,7 @@
 
 use fsh_common::datetime::tm::{Tm, Tz};
 use fsh_common::strftime::{nstrftime, Time};
+use fsh_common::width::{ambsalign, Align};
 
 /// GNU の `TIME_STAMP_LEN_MAXIMUM`。
 const TIME_STAMP_LEN_MAXIMUM: usize = 1000;
@@ -61,24 +62,123 @@ fn compile(fmt: &[u8]) -> Option<Vec<Piece>> {
     Some(v)
 }
 
-/// 時刻の書式 (古い時刻と最近の時刻)。
+/// 時刻の書式 (古い時刻と最近の時刻の、月ごとの書式)。
 pub struct TimeFormat {
-    formats: [Vec<u8>; 2],
-    fast: [Option<Vec<Piece>>; 2],
+    formats: [Vec<Vec<u8>>; 2],
+    fast: [Vec<Option<Vec<Piece>>>; 2],
     tz: Tz,
 }
 
+/// `first_percent_b`: 最初の (幅などの指定の無い) `%b` の位置。
+fn first_percent_b(fmt: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while i + 1 < fmt.len() {
+        if fmt[i] == b'%' {
+            match fmt[i + 1] {
+                b'b' => return Some(i),
+                b'%' => i += 1,
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// GNU の `ABFORMAT_SIZE`。
+const ABFORMAT_SIZE: usize = 128;
+
+/// 月の名前の表示幅の上限 (`MAX_MON_WIDTH`)。
+const MAX_MON_WIDTH: usize = 12;
+
+/// `abmon_init`: 月の名前を同じ幅に揃える (数字で始まれば右、それ以外は左に寄せる)。
+/// 揃えられなければ `None`。
+fn abmon_init(names: &[Vec<u8>; 12], utf8: bool) -> Option<Vec<Vec<u8>>> {
+    let mut required = MAX_MON_WIDTH;
+    let mut out;
+    loop {
+        let curr = required;
+        required = 0;
+        out = Vec::with_capacity(12);
+        for abbr in names {
+            if abbr.contains(&b'%') {
+                return None;
+            }
+            let align = if abbr.first().is_some_and(u8::is_ascii_digit) {
+                Align::Right
+            } else {
+                Align::Left
+            };
+            let mut buf = Vec::new();
+            let width = ambsalign(&mut buf, abbr, curr, align, 0, utf8)?;
+            if buf.len() >= ABFORMAT_SIZE {
+                return None;
+            }
+            required = required.max(width);
+            out.push(buf);
+        }
+        if curr <= required {
+            return Some(out);
+        }
+    }
+}
+
 impl TimeFormat {
-    pub fn new(formats: [Vec<u8>; 2], tz: Tz) -> TimeFormat {
-        let fast = [compile(&formats[0]), compile(&formats[1])];
-        TimeFormat { formats, fast, tz }
+    /// `abmon` はロケールの月の略称 (`nl_langinfo (ABMON_1 + i)`)。`Some` なら GNU の
+    /// `abformat_init` と同じく、最初の `%b` を揃えた月の名前に置き換えた書式を月ごとに作る。
+    pub fn new(
+        formats: [Vec<u8>; 2],
+        abmon: Option<&[Vec<u8>; 12]>,
+        utf8: bool,
+        tz: Tz,
+    ) -> TimeFormat {
+        let per_month = |f: &Vec<u8>| vec![f.clone(); 12];
+        let mut fm = [per_month(&formats[0]), per_month(&formats[1])];
+        let pb = [first_percent_b(&formats[0]), first_percent_b(&formats[1])];
+        if let (Some(names), true) = (abmon, pb[0].is_some() || pb[1].is_some()) {
+            if let Some(ab) = abmon_init(names, utf8) {
+                let mut built = [Vec::new(), Vec::new()];
+                let mut ok = true;
+                for r in 0..2 {
+                    for name in &ab {
+                        let f = &formats[r];
+                        let nf = match pb[r] {
+                            None => f.clone(),
+                            Some(i) => {
+                                let mut v = f[..i].to_vec();
+                                v.extend_from_slice(name);
+                                v.extend_from_slice(&f[i + 2..]);
+                                v
+                            }
+                        };
+                        if nf.len() >= ABFORMAT_SIZE {
+                            ok = false;
+                        }
+                        built[r].push(nf);
+                    }
+                }
+                if ok {
+                    fm = built;
+                }
+            }
+        }
+        let fast = [
+            fm[0].iter().map(|f| compile(f)).collect(),
+            fm[1].iter().map(|f| compile(f)).collect(),
+        ];
+        TimeFormat {
+            formats: fm,
+            fast,
+            tz,
+        }
     }
 
     /// `tm` (ナノ秒 `ns`) を書式化して `out` に加える (`align_nstrftime`)。書式化に失敗 (長すぎる)
     /// すれば `None` (GNU の戻り値 0 と、書いたものが空でない場合に当たる)。
     pub fn format(&self, out: &mut Vec<u8>, tm: &Tm, ns: i32, recent: bool) -> Option<usize> {
         let r = usize::from(recent);
-        if let Some(pieces) = &self.fast[r] {
+        let m = tm.mon.clamp(0, 11) as usize;
+        if let Some(pieces) = &self.fast[r][m] {
             if fast_ok(tm) {
                 let start = out.len();
                 for &p in pieces {
@@ -97,7 +197,7 @@ impl TimeFormat {
             ns,
             tz: Some(&self.tz),
         };
-        let s = nstrftime(TIME_STAMP_LEN_MAXIMUM + 1, &self.formats[r], &time)?;
+        let s = nstrftime(TIME_STAMP_LEN_MAXIMUM + 1, &self.formats[r][m], &time)?;
         out.extend_from_slice(&s);
         Some(s.len())
     }
@@ -165,6 +265,22 @@ fn write_piece(out: &mut Vec<u8>, p: Piece, tm: &Tm, ns: i32) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn abmon_alignment() {
+        let names: [Vec<u8>; 12] = std::array::from_fn(|i| format!("{}月", i + 1).into_bytes());
+        let ab = abmon_init(&names, true).unwrap();
+        assert_eq!(ab[0], " 1月".as_bytes());
+        assert_eq!(ab[11], "12月".as_bytes());
+        let tz = Tz::new(Some(b"UTC0"));
+        let fmt = TimeFormat::new(
+            [b"%b %e  %Y".to_vec(), b"%b %e %H:%M".to_vec()],
+            Some(&names),
+            true,
+            tz,
+        );
+        assert_eq!(fmt.formats[0][0], " 1月 %e  %Y".as_bytes());
+    }
+
     fn tm() -> Tm {
         Tm {
             sec: 5,
@@ -190,8 +306,8 @@ mod tests {
             b"%m-%d %H:%M",
             b"%%x",
         ] {
-            let fmt = TimeFormat::new([f.to_vec(), f.to_vec()], tz.clone());
-            assert!(fmt.fast[0].is_some());
+            let fmt = TimeFormat::new([f.to_vec(), f.to_vec()], None, false, tz.clone());
+            assert!(fmt.fast[0][0].is_some());
             let mut a = Vec::new();
             fmt.format(&mut a, &tm(), 123, false);
             let time = Time {

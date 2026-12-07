@@ -9,11 +9,26 @@ use std::time::{Duration, UNIX_EPOCH};
 
 const BIN: &str = env!("CARGO_BIN_EXE_ls");
 
-/// テスト用の一時ディレクトリ (テストごとに別の名前)。
+/// テスト用の一時ディレクトリ (テストごとに別の名前。落とすと消す)。
 ///
 /// `a10`・`a2`・`b`・`sp ace`・`d.tar.gz` (空)・`c.txt` (`hello`)・`.h`・ディレクトリ `dir` を作り、
 /// 更新時刻を 2020-01-02 03:04:05.5 (UTC) にする。
-fn temp_dir(name: &str) -> PathBuf {
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+fn temp_dir(name: &str) -> TempDir {
     let dir = std::env::temp_dir().join(format!("fsh-ls-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("dir")).unwrap();
@@ -28,7 +43,7 @@ fn temp_dir(name: &str) -> PathBuf {
             .set_times(FileTimes::new().set_accessed(t).set_modified(t))
             .unwrap();
     }
-    dir
+    TempDir(dir)
 }
 
 fn command(dir: &Path, args: &[&str]) -> Command {
@@ -47,6 +62,7 @@ fn command(dir: &Path, args: &[&str]) -> Command {
         "BLOCK_SIZE",
         "BLOCKSIZE",
         "TIME_STYLE",
+        "COLORTERM",
     ] {
         cmd.env_remove(v);
     }
@@ -159,8 +175,11 @@ fn columns_and_quoting() {
         run(&dir, &["-m", "--color=always", "b", "dir"]),
         ok("b\n\ndir:\n")
     );
+    // Windows のディレクトリのモードは 777 (他人が書ける) になるため、ow・tw を無効にする
+    let mut e = command(&dir, &["-d", "--color=always", "b", "dir"]);
+    e.env("LS_COLORS", "ow=:tw=:di=01;34");
     assert_eq!(
-        run(&dir, &["-d", "--color=always", "b", "dir"]),
+        result(e.output().unwrap()),
         ok("b\n\x1b[0m\x1b[01;34mdir\x1b[0m\n")
     );
 }

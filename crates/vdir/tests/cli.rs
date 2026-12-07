@@ -7,6 +7,14 @@ fn long_and_escape() {
     let dir = std::env::temp_dir().join(format!("fsh-vdir-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    // 終わったら消す
+    struct Cleanup<'a>(&'a std::path::Path);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+    let _cleanup = Cleanup(&dir);
     std::fs::write(dir.join("sp ace"), "abc").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_vdir"))
         .args(["-gG", "--time-style=+T", "sp ace"])
