@@ -163,6 +163,16 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `readlink` | シンボリックリンクの値か、正規化したファイル名を出力する | [crates/readlink](crates/readlink/README.md) |
 | `dd` | ファイルを変換しながらコピーする (ブロック単位の読み書き・文字コード変換・読み飛ばし) | [crates/dd](crates/dd/README.md) |
 | `truncate` | ファイルの大きさを縮める・伸ばす | [crates/truncate](crates/truncate/README.md) |
+| `factor` | 整数を素因数分解する (2^128 以上の任意の大きさの数にも対応) | [crates/factor](crates/factor/README.md) |
+| `mktemp` | 一時ファイル・ディレクトリを安全に作り、その名前を出力する | [crates/mktemp](crates/mktemp/README.md) |
+| `uname`, `arch` | システムの情報 (カーネル名・ホスト名・リリース・マシン名など) を出力する | [crates/uname](crates/uname/README.md) |
+| `nproc` | 使える処理装置 (CPU) の数を出力する | [crates/nproc](crates/nproc/README.md) |
+| `tty` | 標準入力につながった端末のファイル名を出力する | [crates/tty](crates/tty/README.md) |
+| `whoami` | 実効ユーザー ID に対応するユーザー名を出力する | [crates/whoami](crates/whoami/README.md) |
+| `logname` | 利用者のログイン名を出力する | [crates/logname](crates/logname/README.md) |
+| `hostid` | ホストの数値の識別子を 16 進数で出力する | [crates/hostid](crates/hostid/README.md) |
+| `pathchk` | ファイル名が有効か・移植可能かを検査する | [crates/pathchk](crates/pathchk/README.md) |
+| `sync` | キャッシュされた書き込みを永続的な記憶装置に反映する (ファイル・ファイルシステム単位も可) | [crates/sync](crates/sync/README.md) |
 
 ## ビルド・テスト
 
