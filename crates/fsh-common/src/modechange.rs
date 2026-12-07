@@ -31,16 +31,40 @@ pub const S_ISUID: u32 = 0o4000;
 pub const S_ISGID: u32 = 0o2000;
 /// sticky ビット。
 pub const S_ISVTX: u32 = 0o1000;
-const S_IRWXU: u32 = 0o700;
-const S_IRWXG: u32 = 0o070;
-const S_IRWXO: u32 = 0o007;
+/// 所有者の読み書き実行。
+pub const S_IRWXU: u32 = 0o700;
+/// 所有者の読み込み。
+pub const S_IRUSR: u32 = 0o400;
+/// 所有者の書き込み。
+pub const S_IWUSR: u32 = 0o200;
+/// 所有者の実行 (検索)。
+pub const S_IXUSR: u32 = 0o100;
+/// グループの読み書き実行。
+pub const S_IRWXG: u32 = 0o070;
+/// グループの読み込み。
+pub const S_IRGRP: u32 = 0o040;
+/// グループの書き込み。
+pub const S_IWGRP: u32 = 0o020;
+/// グループの実行 (検索)。
+pub const S_IXGRP: u32 = 0o010;
+/// その他のユーザーの読み書き実行。
+pub const S_IRWXO: u32 = 0o007;
+/// その他のユーザーの読み込み。
+pub const S_IROTH: u32 = 0o004;
+/// その他のユーザーの書き込み。
+pub const S_IWOTH: u32 = 0o002;
+/// その他のユーザーの実行 (検索)。
+pub const S_IXOTH: u32 = 0o001;
+/// 全員の読み込み (gnulib の `S_IRUGO`。`S_IRUSR | S_IRGRP | S_IROTH`)。
+pub const S_IRUGO: u32 = 0o444;
+/// 全員の書き込み (gnulib の `S_IWUGO`。`S_IWUSR | S_IWGRP | S_IWOTH`)。
+pub const S_IWUGO: u32 = 0o222;
+/// 全員の実行 (gnulib の `S_IXUGO`。`S_IXUSR | S_IXGRP | S_IXOTH`)。
+pub const S_IXUGO: u32 = 0o111;
 /// 全員の読み書き実行 (`S_IRWXUGO`)。mkfifo・mknod の「権限のビットだけか」の検査等に使う。
 pub const S_IRWXUGO: u32 = 0o777;
 /// chmod で変えられるすべてのビット (`CHMOD_MODE_BITS`)。
 pub const CHMOD_MODE_BITS: u32 = 0o7777;
-const ALL_R: u32 = 0o444;
-const ALL_W: u32 = 0o222;
-const ALL_X: u32 = 0o111;
 
 /// 変更の演算子。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,9 +224,9 @@ impl ModeChange {
                         flag = Flag::Ordinary;
                         loop {
                             match s.get(p) {
-                                Some(b'r') => v |= ALL_R,
-                                Some(b'w') => v |= ALL_W,
-                                Some(b'x') => v |= ALL_X,
+                                Some(b'r') => v |= S_IRUGO,
+                                Some(b'w') => v |= S_IWUGO,
+                                Some(b'x') => v |= S_IXUGO,
                                 Some(b'X') => flag = Flag::XIfAnyX,
                                 Some(b's') => v |= S_ISUID | S_ISGID,
                                 Some(b't') => v |= S_ISVTX,
@@ -292,13 +316,13 @@ impl ModeChange {
                 Flag::Ordinary => {}
                 Flag::CopyExisting => {
                     value &= new_mode;
-                    value |= (if value & ALL_R != 0 { ALL_R } else { 0 })
-                        | (if value & ALL_W != 0 { ALL_W } else { 0 })
-                        | (if value & ALL_X != 0 { ALL_X } else { 0 });
+                    value |= (if value & S_IRUGO != 0 { S_IRUGO } else { 0 })
+                        | (if value & S_IWUGO != 0 { S_IWUGO } else { 0 })
+                        | (if value & S_IXUGO != 0 { S_IXUGO } else { 0 });
                 }
                 Flag::XIfAnyX => {
-                    if new_mode & ALL_X != 0 || dir {
-                        value |= ALL_X;
+                    if new_mode & S_IXUGO != 0 || dir {
+                        value |= S_IXUGO;
                     }
                 }
             }
