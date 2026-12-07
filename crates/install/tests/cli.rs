@@ -113,14 +113,27 @@ fn into_directory() {
         run_in(&d, &["t", "x"]),
         fail("install: omitting directory 't'\n")
     );
-    assert_eq!(
-        run_in(&d, &["a", "b", "c"]),
-        fail("install: target 'c': No such file or directory\n")
-    );
-    assert_eq!(
-        run_in(&d, &["-t", "c", "a"]),
-        fail("install: failed to access 'c': No such file or directory\n")
-    );
+    // エラーの理由の文面は OS による (Windows では `The system cannot find ...`)
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            run_in(&d, &["a", "b", "c"]),
+            fail("install: target 'c': No such file or directory\n")
+        );
+        assert_eq!(
+            run_in(&d, &["-t", "c", "a"]),
+            fail("install: failed to access 'c': No such file or directory\n")
+        );
+    }
+    #[cfg(windows)]
+    {
+        let (out, err, code) = run_in(&d, &["a", "b", "c"]);
+        assert_eq!((out.as_str(), code), ("", 1));
+        assert!(err.starts_with("install: target 'c': "), "{err}");
+        let (out, err, code) = run_in(&d, &["-t", "c", "a"]);
+        assert_eq!((out.as_str(), code), ("", 1));
+        assert!(err.starts_with("install: failed to access 'c': "), "{err}");
+    }
 }
 
 #[test]
@@ -244,12 +257,22 @@ fn make_directories() {
     // 既にあれば何も表示しない
     assert_eq!(run_in(&d, &["-dv", "x/y"]), ok(""));
     fs::write(d.join("f"), "").unwrap();
-    assert_eq!(
-        run_in(&d, &["-d", "f"]),
-        fail("install: cannot create directory 'f': File exists\n")
-    );
+    #[cfg(windows)]
+    {
+        let (out, err, code) = run_in(&d, &["-d", "f"]);
+        assert_eq!((out.as_str(), code), ("", 1));
+        assert!(
+            err.starts_with("install: cannot create directory 'f': "),
+            "{err}"
+        );
+    }
     #[cfg(unix)]
     {
+        // エラーの理由の文面は OS による
+        assert_eq!(
+            run_in(&d, &["-d", "f"]),
+            fail("install: cannot create directory 'f': File exists\n")
+        );
         assert_eq!(
             run_in(&d, &["-d", "f/g/h"]),
             fail("install: cannot create directory 'f': Not a directory\n")
