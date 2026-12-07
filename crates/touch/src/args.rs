@@ -12,7 +12,7 @@ use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
 
 use fsh_common::datetime::gettime;
-use fsh_common::datetime::posixtm::{posixtime, PDS_CENTURY, PDS_SECONDS};
+use fsh_common::datetime::posixtm::{posixtime, PDS_CENTURY, PDS_LEADING_YEAR, PDS_SECONDS};
 
 /// アクセス時刻を変える (`CH_ATIME`)。
 pub const CH_ATIME: u8 = 1;
@@ -202,8 +202,12 @@ where
             Opt::Stamp => {
                 let value = value.unwrap_or_default();
                 let s = osstr::to_bytes(&value);
-                let t = posixtime(&s, PDS_CENTURY | PDS_SECONDS, gettime().sec)
-                    .ok_or_else(|| ArgError::Fatal(invalid_date(&s, utf8)))?;
+                let t = posixtime(
+                    &s,
+                    PDS_LEADING_YEAR | PDS_CENTURY | PDS_SECONDS,
+                    gettime().sec,
+                )
+                .ok_or_else(|| ArgError::Fatal(invalid_date(&s, utf8)))?;
                 opts.stamp = Some(t);
             }
             Opt::Time => {
