@@ -11,6 +11,8 @@ pub mod bytes;
 pub mod ctype;
 pub mod datetime;
 pub mod environ;
+#[cfg(unix)]
+pub mod errno;
 pub mod f80;
 pub mod fastcopy;
 pub mod filemode;

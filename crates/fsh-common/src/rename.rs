@@ -12,13 +12,17 @@
 //! - Windows: 置き換えない場合は `MoveFileExW` を `MOVEFILE_REPLACE_EXISTING` 無しで呼ぶ (変更先が
 //!   あれば `ERROR_ALREADY_EXISTS` で失敗する。`io::ErrorKind::AlreadyExists`)。置き換える場合は
 //!   `std::fs::rename`。gnulib (`rename_noreplace`) は `lstat` で確かめてから `rename` するが、
-//!   結果は同じで競合が無い。
+//!   結果は同じで競合が無い。`MoveFileExW` には絶対パスにした verbatim の名前 (`\\?\`・
+//!   `\\?\UNC\`) を渡し、`MAX_PATH` (260) を超える名前も扱う。
+//!
+//! どのプラットフォームでも使える入口は [`rename`] (現在のディレクトリからの名前)。Unix では
+//! 記述子からの相対名の [`renameatu`] も使える。
 //!
 //! 変更元・変更先の末尾の `/` は gnulib と同じく、ディレクトリとしての意味で扱う
 //! (`renameat2` が使えない場合に `fstatat` で調べる)。
 
 #[cfg(unix)]
-pub use unix::renameatu;
+pub use unix::{rename, renameatu};
 #[cfg(windows)]
 pub use windows::rename;
 
@@ -112,6 +116,16 @@ mod unix {
             }
         }
         fallback(fd1, src, fd2, dst, noreplace)
+    }
+
+    /// `src` の名前を `dst` に変える (現在のディレクトリからの名前。`noreplace` なら `dst` が既に
+    /// あれば `EEXIST` (`io::ErrorKind::AlreadyExists`) で失敗する)。名前に NUL があれば `EINVAL`。
+    pub fn rename(src: &std::path::Path, dst: &std::path::Path, noreplace: bool) -> io::Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+        let c = |p: &std::path::Path| {
+            std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| err(libc::EINVAL))
+        };
+        renameatu(None, &c(src)?, None, &c(dst)?, noreplace)
     }
 
     /// `renameat2` が使えない場合 (gnulib の `renameatu` の `HAVE_RENAMEAT` の部分)。
@@ -225,8 +239,41 @@ mod windows {
 
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
-    fn wide(p: &Path) -> Vec<u16> {
-        p.as_os_str().encode_wide().chain(Some(0)).collect()
+    const BS: u16 = b'\\' as u16;
+    const Q: u16 = b'?' as u16;
+    const DOT: u16 = b'.' as u16;
+
+    /// 絶対パス `abs` (UTF-16) を verbatim の名前にする。`\\?\`・`\\.\` で始まればそのまま、
+    /// `\\server\share` は `\\?\UNC\server\share`、それ以外 (`C:\...`) は `\\?\C:\...`。
+    pub(super) fn verbatim(abs: &[u16]) -> Vec<u16> {
+        let mut out: Vec<u16> = Vec::with_capacity(abs.len() + 9);
+        match abs {
+            [BS, BS, Q | DOT, BS, ..] => out.extend_from_slice(abs),
+            [BS, BS, rest @ ..] => {
+                out.extend("\\\\?\\UNC\\".encode_utf16());
+                out.extend_from_slice(rest);
+            }
+            _ => {
+                out.extend("\\\\?\\".encode_utf16());
+                out.extend_from_slice(abs);
+            }
+        }
+        out
+    }
+
+    /// `MoveFileExW` に渡す名前 (絶対パスにした verbatim の名前。NUL で終わる)。
+    fn wide(p: &Path) -> io::Result<Vec<u16>> {
+        let abs = std::path::absolute(p)?;
+        let w: Vec<u16> = abs.as_os_str().encode_wide().collect();
+        if w.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "file name contains a NUL character",
+            ));
+        }
+        let mut v = verbatim(&w);
+        v.push(0);
+        Ok(v)
     }
 
     /// `src` の名前を `dst` に変える。`noreplace` なら、`dst` が既にあれば
@@ -236,12 +283,49 @@ mod windows {
         if !noreplace {
             return std::fs::rename(src, dst);
         }
-        let (s, d) = (wide(src), wide(dst));
+        let (s, d) = (wide(src)?, wide(dst)?);
         // SAFETY: s・d は NUL で終わる有効な UTF-16 の文字列。
         if unsafe { MoveFileExW(s.as_ptr(), d.as_ptr(), 0) } == 0 {
             Err(io::Error::last_os_error())
         } else {
             Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn v(s: &str) -> String {
+            let w: Vec<u16> = s.encode_utf16().collect();
+            String::from_utf16(&verbatim(&w)).unwrap()
+        }
+
+        #[test]
+        fn verbatim_names() {
+            assert_eq!(v(r"C:\a\b"), r"\\?\C:\a\b");
+            assert_eq!(v(r"\\srv\share\a"), r"\\?\UNC\srv\share\a");
+            assert_eq!(v(r"\\?\C:\a"), r"\\?\C:\a");
+            assert_eq!(v(r"\\.\pipe\x"), r"\\.\pipe\x");
+        }
+
+        #[test]
+        fn long_noreplace() {
+            let dir = std::env::temp_dir().join(format!("fsh-rename-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir(&dir).unwrap();
+            let a = dir.join("a".repeat(200));
+            let b = dir.join("b".repeat(200));
+            std::fs::write(&a, "a").unwrap();
+            std::fs::write(&b, "b").unwrap();
+            let e = rename(&a, &b, true).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+            let c = dir.join("c".repeat(250));
+            rename(&a, &c, true).unwrap();
+            assert_eq!(std::fs::read(&c).unwrap(), b"a");
+            let e = rename(&dir.join("x\0y"), &c, true).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+            std::fs::remove_dir_all(&dir).unwrap();
         }
     }
 }

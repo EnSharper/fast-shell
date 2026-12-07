@@ -9,13 +9,35 @@
 //!   その名前が先に作られていれば (`EEXIST`) ディレクトリを読み直して次の番号で試し直す。
 //!
 //! ファイルシステムの操作は [`BackupFs`] で受け取る。実際のディレクトリには [`DirFs`] を使う
-//! (Unix では記述子からの相対名、Windows ではディレクトリの名前からの相対名)。
+//! (現在のディレクトリからの名前なら [`DirFs::cwd`]。Unix では記述子からの相対名
+//! (`DirFs::new(Some(fd))`)、Windows ではディレクトリの名前からの相対名 (`DirFs::new(Some(path))`)
+//! も使える)。1 つの [`DirFs`] を、親ディレクトリの異なる複数のファイルに使い回してよい
+//! (開いた親ディレクトリは 1 回の処理の終わりに閉じる)。
+//!
+//! 使い方 (cp・mv・install):
+//!
+//! ```no_run
+//! use fsh_common::backup::{backup_file_rename, simple_backup_suffix, BackupType, DirFs};
+//!
+//! let suffix = simple_backup_suffix(None, None);
+//! let mut fs = DirFs::cwd();
+//! match backup_file_rename(&mut fs, b"dir/file", BackupType::Numbered, &suffix) {
+//!     Ok(backup) => { /* `backup` は `dir/file.~N~` (-v の表示に使う) */ }
+//!     // 元のファイルが無い (GNU の cp・mv は無視して続ける)
+//!     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+//!     Err(e) => { /* `cannot backup 'dir/file'` 等を表示する */ }
+//! }
+//! ```
 //!
 //! gnulib との違い:
 //!
 //! - 単純なバックアップ (`simple`。`existing` で番号付きのものが無い場合を含む) の名前の変更が
 //!   `EEXIST` で失敗した場合 (置き換える先が空でないディレクトリ) は試し直さずに失敗とする。
 //!   gnulib は同じ名前で試し直し続ける (終わらない)。
+//! - 番号付きの名前の変更が `EEXIST` で失敗して読み直したときに、番号付きのバックアップが
+//!   1 つも見つからなければ (競合した名前が一覧に現れない: 親ディレクトリを読めない、大文字と
+//!   小文字を区別しないファイルシステムで `F.~1~` がある等)、そのエラーで失敗とする。gnulib は
+//!   同じ名前で試し直し続け (終わらない)、`existing` では単純なバックアップに切り替えてしまう。
 //! - Windows では gnulib の 8.3 形式の名前の制限 (`HAVE_DOS_FILE_NAMES`) を扱わない。
 
 use std::io;
@@ -116,6 +138,13 @@ pub trait BackupFs {
         base_offset: usize,
         noreplace: bool,
     ) -> io::Result<()>;
+
+    /// 1 回の処理 ([`find_backup_file_name`]・[`backup_file_rename`]) の終わりに必ず呼ばれる。
+    /// [`read_names`] で開いたディレクトリを閉じる (gnulib の `closedir`)。次の処理では
+    /// 親ディレクトリを開き直す。
+    ///
+    /// [`read_names`]: BackupFs::read_names
+    fn finish(&mut self) {}
 }
 
 /// `pathconf (_PC_NAME_MAX)` の結果。
@@ -166,7 +195,8 @@ pub fn find_backup_file_name(
 /// あれば (他のプロセスとの競合) ディレクトリを読み直して次の番号で試し直す。単純な
 /// バックアップでは既存のバックアップを置き換える。
 ///
-/// 失敗すればそのエラー (`file` が無ければ `ENOENT`。cp・mv はそれを無視する)。`backup_type` は
+/// 失敗すればそのエラー (`file` が無ければ `ENOENT` (`io::ErrorKind::NotFound`)。GNU の cp・mv は
+/// それを無視して続ける)。`backup_type` は
 /// `None` 以外。`suffix` は [`simple_backup_suffix`] の結果。
 pub fn backup_file_rename(
     fs: &mut dyn BackupFs,
@@ -177,8 +207,20 @@ pub fn backup_file_rename(
     backupfile_internal(fs, file, backup_type, suffix, true)
 }
 
-/// gnulib の `backupfile_internal`。
+/// gnulib の `backupfile_internal`。終わりに必ず [`BackupFs::finish`] を呼ぶ。
 fn backupfile_internal(
+    fs: &mut dyn BackupFs,
+    file: &[u8],
+    backup_type: BackupType,
+    suffix: &[u8],
+    rename: bool,
+) -> io::Result<Vec<u8>> {
+    let r = backupfile_inner(fs, file, backup_type, suffix, rename);
+    fs.finish();
+    r
+}
+
+fn backupfile_inner(
     fs: &mut dyn BackupFs,
     file: &[u8],
     mut backup_type: BackupType,
@@ -196,6 +238,8 @@ fn backupfile_internal(
     let mut opened = false;
     // gnulib の `base_max` (0 は未取得)
     let mut base_max = None;
+    // 前回の名前の変更の EEXIST (試し直している間)
+    let mut retry: Option<io::Error> = None;
     loop {
         // 前回の候補が残っている (gnulib と同じく、番号付きの名前は前回の候補から数え直す)。
         // 試し直すのは名前を切り詰めなかった場合だけなので、`s[..filelen]` は `file` のまま
@@ -206,6 +250,11 @@ fn backupfile_internal(
         } else {
             match numbered_backup(fs, &parent, &mut s, filelen, base_offset, &mut opened) {
                 Numbered::SameLength => {}
+                // 読み直しても競合した名前が見つからない: 同じ名前で試し続けないよう、前回の
+                // エラーで終える
+                Numbered::New if retry.is_some() => {
+                    return Err(retry.take().expect("is_some を確かめた"));
+                }
                 result => {
                     if result == Numbered::New && backup_type == BackupType::NumberedExisting {
                         backup_type = BackupType::Simple;
@@ -223,7 +272,9 @@ fn backupfile_internal(
         match fs.rename(file, &s, base_offset, noreplace) {
             Ok(()) => break,
             // 決めた番号の名前が先に作られた: 読み直して次の番号で試す
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && extended && noreplace => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && extended && noreplace => {
+                retry = Some(e);
+            }
             Err(e) => return Err(e),
         }
     }
@@ -318,7 +369,8 @@ fn check_extension(
     if baselen <= baselen_max {
         return true;
     }
-    let mut baselen = filelen - base;
+    // 接尾辞に `/` があると (`-S x/`) 最後の要素が `filelen` より後ろから始まりうる
+    let mut baselen = filelen.saturating_sub(base);
     if baselen_max <= baselen {
         baselen = baselen_max.saturating_sub(1);
     }
@@ -340,6 +392,7 @@ mod unix {
     use std::os::fd::{AsRawFd, BorrowedFd};
 
     use super::{BackupFs, NameMax};
+    use crate::errno::{errno, set_errno};
 
     // 32bit の glibc では、libc クレートの `readdir` は LFS でない版に結び付き、32bit に収まらない
     // i ノード番号の項目で `EOVERFLOW` になって読み込みが止まる (番号を小さく見積もる)。GNU と同じく
@@ -356,7 +409,7 @@ mod unix {
     /// 実際のディレクトリでの [`BackupFs`]。名前は起点のディレクトリの記述子 (`None` は現在の
     /// ディレクトリ `AT_FDCWD`) からの相対名。
     ///
-    /// バックアップするファイルごとに作る (開いた親ディレクトリを持つため)。
+    /// 使い回してよい (処理の間だけ開いた親ディレクトリを持ち、処理の終わりに閉じる)。
     #[derive(Debug)]
     pub struct DirFs<'a> {
         dir_fd: c_int,
@@ -367,14 +420,27 @@ mod unix {
 
     impl Drop for DirFs<'_> {
         fn drop(&mut self) {
-            if !self.dirp.is_null() {
-                // SAFETY: dirp は fdopendir が返し、まだ閉じていないストリーム。
-                unsafe { libc::closedir(self.dirp) };
-            }
+            self.close();
+        }
+    }
+
+    impl DirFs<'static> {
+        /// 現在のディレクトリからの名前で操作する (`AT_FDCWD`)。
+        pub fn cwd() -> DirFs<'static> {
+            DirFs::new(None)
         }
     }
 
     impl<'a> DirFs<'a> {
+        /// 開いた親ディレクトリを閉じる。
+        fn close(&mut self) {
+            if !self.dirp.is_null() {
+                // SAFETY: dirp は fdopendir が返し、まだ閉じていないストリーム。
+                unsafe { libc::closedir(self.dirp) };
+                self.dirp = std::ptr::null_mut();
+            }
+        }
+
         /// 記述子 `dir` (`None` は現在のディレクトリ) からの相対名で操作する。
         pub fn new(dir: Option<BorrowedFd<'a>>) -> DirFs<'a> {
             DirFs {
@@ -441,25 +507,23 @@ mod unix {
         }
 
         fn name_max(&mut self, parent: &[u8]) -> NameMax {
-            let (n, err) = match self.sdir() {
-                // SAFETY: errno の位置への書き込みと fpathconf の呼び出し。fd は開いた記述子。
-                Some(fd) => unsafe {
+            // 上限が無い (`-1` で errno がそのまま) と失敗を区別するため、errno を 0 にしてから呼ぶ
+            let n = match self.sdir() {
+                Some(fd) => {
                     set_errno(0);
-                    let n = libc::fpathconf(fd, libc::_PC_NAME_MAX);
-                    (n, get_errno())
-                },
+                    // SAFETY: fd は開いた記述子。
+                    unsafe { libc::fpathconf(fd, libc::_PC_NAME_MAX) }
+                }
                 None => {
                     let Ok(p) = c_path(parent) else {
                         return NameMax::Error;
                     };
-                    // SAFETY: errno の位置への書き込みと pathconf の呼び出し。p は NUL で終わる。
-                    unsafe {
-                        set_errno(0);
-                        let n = libc::pathconf(p.as_ptr(), libc::_PC_NAME_MAX);
-                        (n, get_errno())
-                    }
+                    set_errno(0);
+                    // SAFETY: p は NUL で終わる有効な文字列。
+                    unsafe { libc::pathconf(p.as_ptr(), libc::_PC_NAME_MAX) }
                 }
             };
+            let err = errno();
             match u64::try_from(n) {
                 Ok(n) => NameMax::Limit(n),
                 Err(_) if err == 0 => NameMax::Unlimited,
@@ -484,34 +548,10 @@ mod unix {
             let fd = (fd != libc::AT_FDCWD).then(|| unsafe { BorrowedFd::borrow_raw(fd) });
             crate::rename::renameatu(fd, &from, fd, &to, noreplace)
         }
-    }
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    unsafe fn errno_location() -> *mut c_int {
-        // SAFETY: 常に有効なスレッドごとの errno の位置を返す。
-        unsafe { libc::__errno_location() }
-    }
-
-    #[cfg(target_vendor = "apple")]
-    unsafe fn errno_location() -> *mut c_int {
-        // SAFETY: 常に有効なスレッドごとの errno の位置を返す。
-        unsafe { libc::__error() }
-    }
-
-    /// # Safety
-    ///
-    /// errno の位置に書き込むだけ (常に安全だが、他の処理の errno を壊さないよう呼ぶ場所に注意する)。
-    unsafe fn set_errno(e: c_int) {
-        // SAFETY: errno_location は有効な位置を返す。
-        unsafe { *errno_location() = e };
-    }
-
-    /// # Safety
-    ///
-    /// errno の位置を読むだけ。
-    unsafe fn get_errno() -> c_int {
-        // SAFETY: errno_location は有効な位置を返す。
-        unsafe { *errno_location() }
+        fn finish(&mut self) {
+            self.close();
+        }
     }
 }
 
@@ -523,10 +563,17 @@ mod windows {
     use super::{BackupFs, NameMax};
 
     /// 実際のディレクトリでの [`BackupFs`]。名前は起点のディレクトリ (`None` は現在の
-    /// ディレクトリ) からの相対名。
+    /// ディレクトリ) からの相対名。使い回してよい (状態を持たない)。
     #[derive(Debug)]
     pub struct DirFs<'a> {
         dir: Option<&'a Path>,
+    }
+
+    impl DirFs<'static> {
+        /// 現在のディレクトリからの名前で操作する。
+        pub fn cwd() -> DirFs<'static> {
+            DirFs::new(None)
+        }
     }
 
     impl<'a> DirFs<'a> {
@@ -588,6 +635,10 @@ mod tests {
         /// 名前を変えるときに、先に作られている名前 (競合を模す)。名前の変更が `EEXIST` で失敗し、
         /// その名前を `names` に加える。
         racers: Vec<String>,
+        /// 競合した名前を一覧に加えない (読めない親ディレクトリ・大文字と小文字を区別しない
+        /// ファイルシステムを模す)。
+        hidden_racers: bool,
+        finished: usize,
         renames: Vec<(String, String, bool)>,
         name_max_calls: usize,
     }
@@ -621,7 +672,9 @@ mod tests {
             self.renames.push((from, to.clone(), noreplace));
             if let Some(i) = self.racers.iter().position(|r| *r == to) {
                 let r = self.racers.remove(i);
-                self.names.push(r);
+                if !self.hidden_racers {
+                    self.names.push(r);
+                }
                 if noreplace {
                     return Err(io::Error::from(io::ErrorKind::AlreadyExists));
                 }
@@ -630,6 +683,10 @@ mod tests {
                 return Err(io::Error::from(io::ErrorKind::AlreadyExists));
             }
             Ok(())
+        }
+        fn finish(&mut self) {
+            self.opened = false;
+            self.finished += 1;
         }
     }
 
@@ -640,6 +697,8 @@ mod tests {
             dirs: Vec::new(),
             opened: false,
             racers: Vec::new(),
+            hidden_racers: false,
+            finished: 0,
             renames: Vec::new(),
             name_max_calls: 0,
         }
@@ -827,6 +886,30 @@ mod tests {
         assert_eq!(e.0.renames.len(), 2);
     }
 
+    /// 競合した名前が読み直しても一覧に現れない: 同じ名前で試し続けず、EEXIST で終える。
+    #[test]
+    fn rename_racer_not_listed() {
+        use BackupType::{Numbered, NumberedExisting};
+        for t in [Numbered, NumberedExisting] {
+            // 番号付きのものが無い: 1 回目は f.~1~ (existing なら単純な f~ で、競合しない)
+            let mut fs = fake(&["f.~1~"]);
+            fs.hidden_racers = true;
+            fs.racers = vec!["f.~2~".into()];
+            let e = rename(&mut fs, "f", t, "~").unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+            // 読み直しでは f.~1~ が見つかり、候補 f.~2~ 以上の番号は無いので New: 試し直さない
+            assert_eq!(fs.renames.len(), 1, "{t:?}");
+            assert_eq!(fs.finished, 1);
+        }
+        let mut fs = fake(&[]);
+        fs.hidden_racers = true;
+        fs.racers = vec!["f.~1~".into()];
+        let e = rename(&mut fs, "f", Numbered, "~").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        let tried: Vec<_> = fs.renames.iter().map(|r| r.1.as_str()).collect();
+        assert_eq!(tried, ["f.~1~"]);
+    }
+
     #[test]
     fn rename_long_names() {
         use BackupType::{Numbered, Simple};
@@ -939,6 +1022,28 @@ mod tests {
             let b = find_backup_file_name(&mut DirFs::new(Some(d.as_fd())), b"g", Numbered, b"~");
             assert_eq!(b, b"g.~2~");
         }
+        // 1 つの DirFs を親の異なるファイルに使い回す (開いた親ディレクトリは処理ごとに閉じる)
+        std::fs::create_dir(p("a")).unwrap();
+        std::fs::create_dir(p("b")).unwrap();
+        w("a/f", "af");
+        w("a/g", "ag");
+        w("a/g~", "ag-old");
+        w("a/f.~1~", "af1");
+        w("b/g", "bg");
+        let af = crate::osstr::to_bytes(p("a/f").as_os_str()).into_owned();
+        let bg = crate::osstr::to_bytes(p("b/g").as_os_str()).into_owned();
+        let mut fs = DirFs::cwd();
+        let b = backup_file_rename(&mut fs, &af, NumberedExisting, b"~").unwrap();
+        assert!(b.ends_with(b"f.~2~"));
+        let b = backup_file_rename(&mut fs, &bg, NumberedExisting, b"~").unwrap();
+        assert_eq!(b, crate::osstr::to_bytes(p("b/g~").as_os_str()).as_ref());
+        assert_eq!(r("b/g~"), "bg");
+        assert!(!p("b/g").exists());
+        assert_eq!(r("a/g"), "ag");
+        assert_eq!(r("a/g~"), "ag-old");
+        assert_eq!(r("a/f.~2~"), "af");
+        let b = find_backup_file_name(&mut fs, &af, NumberedExisting, b"~");
+        assert!(b.ends_with(b"a/f.~3~") || b.ends_with(b"a\\f.~3~"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
