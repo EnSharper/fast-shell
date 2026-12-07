@@ -528,7 +528,9 @@ fn logical_reopens_with_dotdot_except_through_links() {
     unix::TEST_REOPEN.with(|c| c.set(unix::ReopenCounts::default()));
     assert_eq!(walk_deep(&root, Follow::Logical), (101, 101));
     let counts = unix::TEST_REOPEN.with(std::cell::Cell::get);
-    // リンクを辿らずに入った段は `..` で開き直し、`..` が親でないことは無い
+    // リンクを辿らずに入った段は `..` で開き直し、`..` が親でないことは無い。開いておく数の
+    // 上限が 2 なので、潜る間に浅い段から閉じ、戻るときは浅い数段を除くほぼすべての段 (100 段の
+    // うち 90 以上) で親を開き直す
     assert!(counts.dotdot >= 90, "{counts:?}");
     assert_eq!(counts.fallback, 0, "{counts:?}");
     // リンク経由の段 (root/l) の親 (root) だけを名前で開き直す
@@ -541,5 +543,99 @@ fn logical_reopens_with_dotdot_except_through_links() {
     assert_eq!(walk_deep(&deep, Follow::Logical), (101, 101));
     let counts = unix::TEST_REOPEN.with(std::cell::Cell::get);
     assert_eq!((counts.by_name, counts.fallback), (0, 0), "{counts:?}");
+    // 上と同じく、浅い数段を除くほぼすべての段で `..` から開き直す
     assert!(counts.dotdot >= 90, "{counts:?}");
+}
+
+/// `base/store/{0..=depth}` を作り、`store/i/l` を `../(i+1)` へのリンクにする (全段がリンクを
+/// 辿る鎖)。根は `store/0`。
+#[cfg(unix)]
+fn make_link_chain(base: &Path, depth: usize) -> PathBuf {
+    let store = base.join("store");
+    for i in 0..=depth {
+        std::fs::create_dir_all(store.join(i.to_string())).unwrap();
+        if i < depth {
+            std::os::unix::fs::symlink(format!("../{}", i + 1), store.join(format!("{i}/l")))
+                .unwrap();
+        }
+    }
+    store.join("0")
+}
+
+#[cfg(unix)]
+#[test]
+fn logical_link_chain_reopens_near_linearly() {
+    let tmp = TempDir::new("linkchain");
+    let depth = 200;
+    let root = make_link_chain(tmp.path(), depth);
+    let _guard = MaxOpen::set(4);
+    unix::TEST_REOPEN.with(|c| c.set(unix::ReopenCounts::default()));
+    let opts = Options {
+        follow: Follow::Logical,
+        postorder: true,
+        ..Options::default()
+    };
+    let (mut dirs, mut posts) = (0, 0);
+    walk([&root], &opts, |ent| {
+        match ent.info() {
+            Info::Dir => dirs += 1,
+            Info::DirPost => posts += 1,
+            other => panic!("{other:?}"),
+        }
+        Action::Continue
+    })
+    .unwrap();
+    assert_eq!((dirs, posts), (depth + 1, depth + 1));
+    let counts = unix::TEST_REOPEN.with(std::cell::Cell::get);
+    // 全段がリンク経由なので `..` は使わない
+    assert_eq!((counts.dotdot, counts.fallback), (0, 0), "{counts:?}");
+    // 開き直した途中の段を等間隔に残すので、名前で開く回数は深さの数倍に収まる (上限 4 で
+    // 200 段なら 1500 程度。親に近い側だけを残すと 5000 程度、根元に近い側だけだと 20000 程度)
+    assert!(counts.by_name <= 10 * depth, "{counts:?}");
+}
+
+/// 深い段の祖先のディレクトリを走査の途中で別の親へ移し、閉じた親へ `..` で戻れなくする。
+/// 走査の結果と、開き直しの回数を返す。
+#[cfg(unix)]
+fn walk_with_rename(follow: Follow) -> (Result<(), WalkError>, unix::ReopenCounts) {
+    let tmp = TempDir::new(&format!("rename-{follow:?}"));
+    let t = tmp.path().join("t");
+    let mut deep = t.join("a/b/x");
+    for i in 0..20 {
+        deep.push(format!("d{i}"));
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("trigger"), "").unwrap();
+    std::fs::create_dir(tmp.path().join("elsewhere")).unwrap();
+    let (from, to) = (t.join("a/b/x"), tmp.path().join("elsewhere/x"));
+    let _guard = MaxOpen::set(2);
+    unix::TEST_REOPEN.with(|c| c.set(unix::ReopenCounts::default()));
+    let opts = Options {
+        follow,
+        postorder: true,
+        ..Options::default()
+    };
+    let mut moved = false;
+    let r = walk([&t], &opts, |ent| {
+        if !moved && ent.path().ends_with(b"/trigger") {
+            // x の親 (b) は閉じているので、x から戻るときに開き直す
+            std::fs::rename(&from, &to).unwrap();
+            moved = true;
+        }
+        Action::Continue
+    });
+    assert!(moved);
+    (r, unix::TEST_REOPEN.with(std::cell::Cell::get))
+}
+
+#[cfg(unix)]
+#[test]
+fn reopen_after_rename() {
+    // Logical: `..` が親でなくなったら名前で開き直して最後まで走査する
+    let (r, counts) = walk_with_rename(Follow::Logical);
+    assert!(r.is_ok(), "{r:?}");
+    assert!(counts.fallback >= 1, "{counts:?}");
+    // Physical: GNU と同じく fts_read failed で止まる
+    let (r, _) = walk_with_rename(Follow::Physical);
+    assert_eq!(r.unwrap_err().error.raw_os_error(), Some(libc::ENOENT));
 }

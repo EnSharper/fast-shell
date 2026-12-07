@@ -959,8 +959,12 @@ impl<F: FnMut(&mut Entry<'_>) -> Action> Walker<F> {
 
     /// 閉じていたフレーム `target` を、開いている最も近い祖先 (無ければ作業ディレクトリ) から
     /// 閉じた各段の名前 (親からの相対名) で 1 段ずつ開き直し、各段のデバイスと i-node 番号を
-    /// 確かめる (表示用の完全な名前は `PATH_MAX` を超えうるので使わない)。途中の段は、開いておく
-    /// 数の上限の範囲で開いたまま残す (次に開き直すときの段数を減らす)。
+    /// 確かめる (表示用の完全な名前は `PATH_MAX` を超えうるので使わない)。
+    ///
+    /// 途中の段は、開いておく数の上限の範囲 (`budget` 個) で、`target` の側から等間隔に開いたまま
+    /// 残す。全段がシンボリックリンクを辿る鎖では親へ戻るたびにここへ来るため、次に開き直すときは
+    /// 近くに残した段から始められる (親に近い側だけ、または根元に近い側だけを残すと、次の開き直しが
+    /// また遠くから始まり、回数が深さの 2 乗に近くなる)。
     fn reopen_by_name(&mut self, target: usize) -> io::Result<OwnedFd> {
         let base = self.frames[..target]
             .iter()
@@ -968,6 +972,13 @@ impl<F: FnMut(&mut Entry<'_>) -> Action> Walker<F> {
         let (first, mut dirfd) = match base {
             Some(i) => (i + 1, self.frames[i].handle.fd().expect("開いている")),
             None => (0, libc::AT_FDCWD),
+        };
+        // 残す段: target - 1 から step 段おきに budget 個 (開き直す親の分を空けておく)
+        let budget = self.max_open().saturating_sub(self.open_count + 1);
+        let step = ((target - first) / (budget + 1)).max(1);
+        let keep = |i: usize| {
+            let d = target - 1 - i;
+            d % step == 0 && d / step < budget
         };
         // 途中の段で開いたまま残さなかった記述子 (dirfd が指す)
         let mut owned: Option<OwnedFd> = None;
@@ -979,8 +990,7 @@ impl<F: FnMut(&mut Entry<'_>) -> Action> Walker<F> {
                 &self.frames[i].stat,
             )?;
             dirfd = fd.as_raw_fd();
-            // 開き直す親の分を空けておく
-            if self.open_count + 1 < self.max_open() {
+            if keep(i) {
                 self.frames[i].handle = Handle::Fd(fd);
                 self.open_count += 1;
                 self.closed_below = self.closed_below.min(i);
