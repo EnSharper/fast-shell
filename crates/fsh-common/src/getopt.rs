@@ -233,6 +233,11 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
         let rest = pos + 1;
         let shorts = self.shorts;
         let Some(opt) = shorts.iter().find(|o| o.ch == c) else {
+            // glibc と同じく、連結の残りは続けて解析する (`-qaZ` の `Z` も報告する)。
+            // 残りの `-` も短いオプションの文字として扱う (`-q-help` は `-`・`h`・… の順)
+            if rest < bytes.len() {
+                self.cluster = Some((bytes, rest));
+            }
             return Some(Err(UsageError(format!(
                 "invalid option -- '{}'",
                 show_short(c)
@@ -460,6 +465,58 @@ mod tests {
 
     fn err(args: &[&str]) -> String {
         parse(args, false).unwrap_err().0
+    }
+
+    /// エラーも含めて最後まで解析する (du のようにエラーの後も続ける呼び出し方)。
+    fn parse_all(args: &[&str]) -> Vec<Result<Arg<Id>, String>> {
+        Parser::new(args.iter().map(OsString::from), SHORTS, LONGS, false)
+            .map(|r| r.map_err(|e| e.0))
+            .collect()
+    }
+
+    #[test]
+    fn invalid_short_in_cluster_continues() {
+        // glibc と同じく、不正な文字の後も連結の残りを解析する
+        let inv = |c: char| Err(format!("invalid option -- '{c}'"));
+        assert_eq!(
+            parse_all(&["-aZb", "-ZY", "x"]),
+            [
+                Ok(opt(Id::A, None)),
+                inv('Z'),
+                Ok(opt(Id::B, None)),
+                inv('Z'),
+                inv('Y'),
+                Ok(operand("x")),
+            ]
+        );
+        // 不正な文字の後の引数付きのオプションは、残りを値にする
+        assert_eq!(
+            parse_all(&["-Zn5", "-Zn", "7"]),
+            [
+                inv('Z'),
+                Ok(opt(Id::N, Some("5"))),
+                inv('Z'),
+                Ok(opt(Id::N, Some("7"))),
+            ]
+        );
+        // 連結の中の `-` は短いオプションの文字 (長いオプションや `--` にはならない)
+        assert_eq!(
+            parse_all(&["-a-help", "-Z--", "b"]),
+            [
+                Ok(opt(Id::A, None)),
+                inv('-'),
+                inv('h'),
+                inv('e'),
+                inv('l'),
+                inv('p'),
+                inv('Z'),
+                inv('-'),
+                inv('-'),
+                Ok(operand("b")),
+            ]
+        );
+        // 最初のエラーで止める呼び出し方では、これまでと同じく最初のエラーだけ
+        assert_eq!(err(&["-aZY"]), "invalid option -- 'Z'");
     }
 
     #[test]

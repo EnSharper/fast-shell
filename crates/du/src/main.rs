@@ -3,7 +3,6 @@
 mod args;
 mod du;
 mod exclude;
-mod human;
 mod mounts;
 mod strftime;
 mod time;

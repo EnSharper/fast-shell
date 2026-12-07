@@ -8,7 +8,6 @@ mod input;
 mod key;
 mod sys;
 mod tempfile;
-mod width;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};

@@ -21,7 +21,7 @@ use crate::args::Options;
 use crate::reader::{Reader, EOF};
 use crate::strftime::{self, Time};
 use crate::time::{self, Timespec};
-use crate::width::mbswidth;
+use fsh_common::width::mbswidth;
 
 /// 処理を止める理由。
 #[derive(Debug)]

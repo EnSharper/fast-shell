@@ -51,8 +51,8 @@ GNU の `process_file` をそのまま移している。
   ローカルのマウントポイント (`/proc/self/mountinfo` から読む。バインドマウント) が無ければ
   `WARNING: Circular directory structure.` を表示する (`cycle_warning_required`・
   `mount_point_in_fts_cycle`)。
-- ブロックサイズの解析と人が読む形式の表示 (`src/human.rs`) は df の移植 (gnulib の `human.c`) と同じ
-  もの。`-h`・`--si`・`-B` の書式が無い既定の表示は、`human_readable` の整数の経路と同じ切り上げの
+- ブロックサイズの解析と人が読む形式の表示は df と共通の `fsh_common::human` (gnulib の `human.c`) を
+  使う。`-h`・`--si`・`-B` の書式が無い既定の表示は、`human_readable` の整数の経路と同じ切り上げの
   割り算を直接行う。
 - 時刻の書式 (`src/strftime.rs`・`src/time.rs`) は pr の移植 (gnulib の `nstrftime` を C ロケールで
   動かした場合) と同じもの。
