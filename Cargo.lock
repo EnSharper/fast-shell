@@ -105,6 +105,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "chroot"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
 name = "cksum"
 version = "0.1.0-alpha.1"
 dependencies = [
