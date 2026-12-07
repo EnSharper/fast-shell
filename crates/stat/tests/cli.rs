@@ -1,0 +1,292 @@
+//! `stat` バイナリを実際に起動して確認する結合テスト。
+//!
+//! 期待値は GNU coreutils 9.4 の `stat` の出力 (`LC_ALL=C`・`TZ=UTC`) に合わせている。
+
+use std::fs::{File, FileTimes};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, UNIX_EPOCH};
+
+const BIN: &str = env!("CARGO_BIN_EXE_stat");
+
+/// statx を使う Linux と、stat を使うそれ以外でエラーメッセージの関数名が異なる。
+const STAT_NAME: &str = if cfg!(target_os = "linux") {
+    "statx"
+} else {
+    "stat"
+};
+
+/// テスト用の一時ディレクトリ (テストごとに別の名前)。`f` に `hello` を書き、
+/// 更新時刻・アクセス時刻を 1700000000.123456789 にする。
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fsh-stat-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("f");
+    std::fs::write(&f, "hello").unwrap();
+    let t = UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789);
+    File::options()
+        .write(true)
+        .open(&f)
+        .unwrap()
+        .set_times(FileTimes::new().set_accessed(t).set_modified(t))
+        .unwrap();
+    dir
+}
+
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(BIN);
+    cmd.args(args)
+        .current_dir(dir)
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        .env_remove("QUOTING_STYLE")
+        .env_remove("POSIXLY_CORRECT");
+    cmd
+}
+
+/// (標準出力, 標準エラー, 終了コード)
+fn result(out: Output) -> (String, String, i32) {
+    (
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+        out.status.code().unwrap(),
+    )
+}
+
+fn run(dir: &Path, args: &[&str]) -> (String, String, i32) {
+    result(command(dir, args).output().unwrap())
+}
+
+fn ok(stdout: &str) -> (String, String, i32) {
+    (stdout.to_owned(), String::new(), 0)
+}
+
+#[test]
+fn usage_errors() {
+    let dir = temp_dir("usage");
+    let try_help = "Try 'stat --help' for more information.\n";
+    let cases: [(&[&str], &str); 4] = [
+        (&[], "stat: missing operand\n"),
+        (&["-c", "%n"], "stat: missing operand\n"),
+        (&["-x", "f"], "stat: invalid option -- 'x'\n"),
+        (
+            &["--cached=x", "f"],
+            "stat: invalid argument 'x' for '--cached'\nValid arguments are:\n  - 'default'\n  - 'never'\n  - 'always'\n",
+        ),
+    ];
+    for (args, msg) in cases {
+        assert_eq!(
+            run(&dir, args),
+            (String::new(), format!("{msg}{try_help}"), 1),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn help_and_version() {
+    let dir = temp_dir("help");
+    let (out, err, code) = run(&dir, &["--help", "-x"]);
+    assert!(out.starts_with("Usage: stat [OPTION]... FILE...\n"));
+    assert!(out.contains("  %W   time of file birth, seconds since Epoch; 0 if unknown\n"));
+    assert_eq!((err.as_str(), code), ("", 0));
+    let (out, _, code) = run(&dir, &["--version"]);
+    assert!(out.starts_with("stat (fast-shell) "));
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn format_directives() {
+    let dir = temp_dir("format");
+    let fmt =
+        "%s|%Y|%.3Y|%y|%X|%10.3Y|%-10.3Y|%010.3Y|%.Y|%.12Y|%a|%04a|%#a|%A|%F|%n|%N|%5n|%-5n|%.1n";
+    assert_eq!(
+        run(&dir, &["-c", fmt, "f"]),
+        ok(
+            "5|1700000000|1700000000.123|2023-11-14 22:13:20.123456789 +0000|1700000000|\
+            1700000000.123|1700000000.123|1700000000.123|1700000000.123456789|\
+            1700000000.123456789000|644|0644|0644|-rw-r--r--|regular file|f|'f'|    f|f    |f\n"
+        )
+    );
+    // 指定子でない文字・修飾子の後ろに d/r が無い場合は `?`
+    assert_eq!(
+        run(&dir, &["-c", "%H|%L|%Hx|%q|%%", "f"]),
+        ok("?|?|?x|?|%\n")
+    );
+    // -c は改行を付け、--printf は付けない
+    assert_eq!(run(&dir, &["-c", "%s", "f", "f"]), ok("5\n5\n"));
+    assert_eq!(run(&dir, &["--printf", "%s", "f", "f"]), ok("55"));
+}
+
+#[test]
+fn time_zones() {
+    let dir = temp_dir("tz");
+    let mut cmd = command(&dir, &["-c", "%y", "f"]);
+    cmd.env("TZ", "Asia/Tokyo");
+    // タイムゾーンのデータが無い環境では UTC として扱われるため、Unix で確認する
+    if cfg!(unix) && Path::new("/usr/share/zoneinfo/Asia/Tokyo").exists() {
+        assert_eq!(
+            result(cmd.output().unwrap()),
+            ok("2023-11-15 07:13:20.123456789 +0900\n")
+        );
+        let mut cmd = command(&dir, &["-c", "%y", "f"]);
+        cmd.env("TZ", "America/New_York");
+        assert_eq!(
+            result(cmd.output().unwrap()),
+            ok("2023-11-14 17:13:20.123456789 -0500\n")
+        );
+    }
+}
+
+#[test]
+fn printf_escapes() {
+    let dir = temp_dir("escape");
+    assert_eq!(
+        run(&dir, &["--printf", "a\\tb\\\\n\\x41\\101\\q|%%|%s\\n", "f"]),
+        (
+            "a\tb\\nAAq|%|5\n".to_owned(),
+            "stat: warning: unrecognized escape '\\q'\n".to_owned(),
+            0
+        )
+    );
+    assert_eq!(
+        run(&dir, &["--printf", "x\\", "f"]),
+        (
+            "x\\".to_owned(),
+            "stat: warning: backslash at end of format\n".to_owned(),
+            0
+        )
+    );
+    // -c ではエスケープを解釈しない
+    assert_eq!(run(&dir, &["-c", "a\\tb", "f"]), ok("a\\tb\n"));
+}
+
+#[test]
+fn invalid_directive() {
+    let dir = temp_dir("directive");
+    for (fmt, out, msg) in [
+        ("x%5%", "x", "'%5%'"),
+        ("%-", "", "'%-'"),
+        ("%s%.%", "5", "'%.%'"),
+    ] {
+        assert_eq!(
+            run(&dir, &["-c", fmt, "f"]),
+            (
+                out.to_owned(),
+                format!("stat: {msg}: invalid directive\n"),
+                1
+            ),
+            "{fmt}"
+        );
+    }
+    // 末尾の `%` 1 文字はそのまま出力する
+    assert_eq!(run(&dir, &["-c", "abc%", "f"]), ok("abc%\n"));
+}
+
+#[test]
+fn errors() {
+    let dir = temp_dir("errors");
+    assert_eq!(
+        run(&dir, &["-c", "%n", "nonexist", "f"]),
+        (
+            "f\n".to_owned(),
+            format!("stat: cannot {STAT_NAME} 'nonexist': No such file or directory\n"),
+            1
+        )
+    );
+    assert_eq!(
+        run(&dir, &["-f", "-"]),
+        (
+            String::new(),
+            "stat: using '-' to denote standard input does not work in file system mode\n"
+                .to_owned(),
+            1
+        )
+    );
+    assert_eq!(run(&dir, &["-f", "-c", "%n", "."]), ok(".\n"));
+}
+
+#[test]
+fn quoting_styles() {
+    let dir = temp_dir("quoting");
+    std::fs::write(dir.join("a b"), "").unwrap();
+    for (style, expected) in [
+        (None, "'a b'"),
+        (Some("literal"), "a b"),
+        (Some("shell"), "'a b'"),
+        (Some("shell-always"), "'a b'"),
+        (Some("c"), "\"a b\""),
+        (Some("c-maybe"), "a b"),
+        (Some("escape"), "a b"),
+        (Some("locale"), "'a b'"),
+        (Some("clocale"), "\"a b\""),
+        (Some("lit"), "a b"),
+    ] {
+        let mut cmd = command(&dir, &["-c", "%N", "a b"]);
+        if let Some(s) = style {
+            cmd.env("QUOTING_STYLE", s);
+        }
+        assert_eq!(
+            result(cmd.output().unwrap()),
+            ok(&format!("{expected}\n")),
+            "{style:?}"
+        );
+    }
+    let mut cmd = command(&dir, &["-c", "%N", "a b"]);
+    cmd.env("QUOTING_STYLE", "bogus");
+    assert_eq!(
+        result(cmd.output().unwrap()),
+        (
+            "'a b'\n".to_owned(),
+            "stat: ignoring invalid value of environment variable QUOTING_STYLE: 'bogus'\n"
+                .to_owned(),
+            0
+        )
+    );
+    // 既定の書式の %N は引用しない
+    let (out, _, code) = run(&dir, &["a b"]);
+    assert!(out.starts_with("  File: a b\n"), "{out}");
+    assert_eq!(code, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks() {
+    let dir = temp_dir("symlinks");
+    std::os::unix::fs::symlink("f", dir.join("l")).unwrap();
+    assert_eq!(
+        run(&dir, &["-c", "%N|%F|%s", "l"]),
+        ok("'l' -> 'f'|symbolic link|1\n")
+    );
+    assert_eq!(
+        run(&dir, &["-L", "-c", "%N|%F", "l"]),
+        ok("'l'|regular file\n")
+    );
+    // GNU は 1 つ目の出力で書き換えた接頭辞を使い回すため、取り除くフラグが 1 つなら `s` が残る。
+    // また、書式に `%N` という並びが無ければ QUOTING_STYLE を読まず、引用しない
+    assert_eq!(run(&dir, &["-c", "%0N|%#-0N", "l"]), ok("l -> fs|l -> f\n"));
+}
+
+#[test]
+fn standard_input() {
+    let dir = temp_dir("stdin");
+    let out = command(&dir, &["-c", "%n %s", "-"])
+        .stdin(File::open(dir.join("f")).unwrap())
+        .stdout(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(result(out), ok("- 5\n"));
+}
+
+#[test]
+fn file_system_terse() {
+    let dir = temp_dir("fs");
+    let (out, err, code) = run(&dir, &["-f", "-t", "."]);
+    assert!(out.starts_with(". "), "{out}");
+    assert_eq!(out.split(' ').count(), 11, "{out}");
+    assert_eq!((err.as_str(), code), ("", 0));
+    let (out, _, _) = run(&dir, &["-t", "f"]);
+    assert!(out.starts_with("f 5 "), "{out}");
+    assert!(out.contains(" 1700000000 1700000000 "), "{out}");
+}

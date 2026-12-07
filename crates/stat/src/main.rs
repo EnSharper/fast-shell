@@ -26,7 +26,6 @@ mod sys;
 #[path = "sys_windows.rs"]
 mod sys;
 
-use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Write};
@@ -271,7 +270,6 @@ fn run_stat(opts: Options, utf8: bool) -> i32 {
             default_format(opts.file_system, opts.terse, true),
         ),
     };
-    sys::init_time();
     let mut ok = true;
     let result = (|| -> Result<(), Fatal> {
         for name in &opts.files {
@@ -483,33 +481,77 @@ fn push_year(out: &mut Vec<u8>, year: i64) {
     }
 }
 
-/// 人が読む形式の時刻 (stat.c の `human_time`。`%Y-%m-%d %H:%M:%S.%N %z`)。
-fn human_time(t: Ts) -> Vec<u8> {
-    let mut s = Vec::with_capacity(40);
-    match sys::localtime(t.sec) {
-        Some(tm) => {
-            push_year(&mut s, tm.year);
-            let off = tm.gmtoff;
-            let sign = if off < 0 { '-' } else { '+' };
-            let mins = off.unsigned_abs() / 60;
-            s.extend_from_slice(
-                format!(
-                    "-{:02}-{:02} {:02}:{:02}:{:02}.{:09} {sign}{:02}{:02}",
-                    tm.mon,
-                    tm.mday,
-                    tm.hour,
-                    tm.min,
-                    tm.sec,
-                    t.nsec,
-                    mins / 60,
-                    mins % 60
-                )
-                .as_bytes(),
-            );
+/// 地方時の `%Y-%m-%d %H:%M:%S` と ` %z` (変換できなければ `None`)。
+type LocalParts = Option<(Vec<u8>, [u8; 6])>;
+
+/// 人が読む形式の時刻 (stat.c の `human_time`。`%Y-%m-%d %H:%M:%S.%N %z`) を作る。
+///
+/// 同じ秒の時刻は地方時への変換をやり直さない (多くのファイルで時刻が重なるため)。
+#[derive(Default)]
+struct HumanTime {
+    /// 直前に変換した秒と、その地方時。
+    last: Option<(i64, LocalParts)>,
+    buf: Vec<u8>,
+}
+
+impl HumanTime {
+    fn format(&mut self, t: Ts) -> &[u8] {
+        if self.last.as_ref().is_none_or(|(sec, _)| *sec != t.sec) {
+            let parts = sys::localtime(t.sec).map(|tm| {
+                let mut date = Vec::with_capacity(24);
+                push_year(&mut date, tm.year);
+                date.extend_from_slice(
+                    format!(
+                        "-{:02}-{:02} {:02}:{:02}:{:02}",
+                        tm.mon, tm.mday, tm.hour, tm.min, tm.sec
+                    )
+                    .as_bytes(),
+                );
+                let mins = tm.gmtoff.unsigned_abs() / 60;
+                let (h, m) = ((mins / 60).min(99) as u8, (mins % 60) as u8);
+                let zone = [
+                    b' ',
+                    if tm.gmtoff < 0 { b'-' } else { b'+' },
+                    b'0' + h / 10,
+                    b'0' + h % 10,
+                    b'0' + m / 10,
+                    b'0' + m % 10,
+                ];
+                (date, zone)
+            });
+            self.last = Some((t.sec, parts));
         }
-        None => s.extend_from_slice(format!("{}.{:09}", t.sec, t.nsec).as_bytes()),
+        self.buf.clear();
+        match self.last.as_ref().and_then(|(_, p)| p.as_ref()) {
+            Some((date, zone)) => {
+                self.buf.extend_from_slice(date);
+                self.buf.push(b'.');
+                push_nanos(&mut self.buf, t.nsec);
+                self.buf.extend_from_slice(zone);
+            }
+            None => {
+                self.buf.extend_from_slice(t.sec.to_string().as_bytes());
+                self.buf.push(b'.');
+                push_nanos(&mut self.buf, t.nsec);
+            }
+        }
+        &self.buf
     }
-    s
+}
+
+/// ナノ秒を 9 桁で書く。
+fn push_nanos(out: &mut Vec<u8>, nsec: i64) {
+    if (0..1_000_000_000).contains(&nsec) {
+        let mut d = [b'0'; 9];
+        let mut n = nsec as u32;
+        for c in d.iter_mut().rev() {
+            *c = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+        out.extend_from_slice(&d);
+    } else {
+        out.extend_from_slice(format!("{nsec:09}").as_bytes());
+    }
 }
 
 /// gnulib の `last_component` (先頭の `/` と末尾の `/` を除いた最後の要素の位置)。
@@ -543,6 +585,25 @@ fn dir_name(f: &[u8]) -> Vec<u8> {
     }
 }
 
+/// ID から名前への検索結果 (見つからなければ `UNKNOWN`)。
+///
+/// 多くのファイルは同じ所有者なので、少数の項目を線形に探す (`HashMap` の乱数の初期化を避ける)。
+#[derive(Default)]
+struct NameCache(Vec<(u32, Option<Vec<u8>>)>);
+
+impl NameCache {
+    fn get(&mut self, id: u32, lookup: fn(u32) -> Option<Vec<u8>>) -> &[u8] {
+        let i = match self.0.iter().position(|(k, _)| *k == id) {
+            Some(i) => i,
+            None => {
+                self.0.push((id, lookup(id)));
+                self.0.len() - 1
+            }
+        };
+        self.0[i].1.as_deref().unwrap_or(b"UNKNOWN")
+    }
+}
+
 struct App {
     out: Output,
     utf8: bool,
@@ -554,8 +615,11 @@ struct App {
     trailing_newline: bool,
     /// `%N` の引用の方式。
     quoting: QuotingStyle,
-    users: HashMap<u32, Option<Vec<u8>>>,
-    groups: HashMap<u32, Option<Vec<u8>>>,
+    /// ユーザー名の検索結果 (同じ ID を何度も引かないようにする)。
+    users: NameCache,
+    /// グループ名の検索結果。
+    groups: NameCache,
+    time: HumanTime,
     /// マウントの一覧 (`%m` で初めて読む)。
     #[cfg(unix)]
     mounts: Option<Vec<sys::MountEntry>>,
@@ -576,8 +640,9 @@ impl App {
             printf: opts.format.as_ref().is_some_and(|f| f.printf),
             trailing_newline: opts.format.as_ref().is_some_and(|f| !f.printf),
             quoting: QuotingStyle::Literal,
-            users: HashMap::new(),
-            groups: HashMap::new(),
+            users: NameCache::default(),
+            groups: NameCache::default(),
+            time: HumanTime::default(),
             #[cfg(unix)]
             mounts: None,
         }
@@ -930,22 +995,14 @@ impl App {
                 out_uint(&mut self.out.buf, prefix, u64::from(st.uid));
             }
             b'U' => {
-                let name = self
-                    .users
-                    .entry(st.uid)
-                    .or_insert_with(|| sys::user_name(st.uid));
-                let s: &[u8] = name.as_deref().unwrap_or(b"UNKNOWN");
+                let s = self.users.get(st.uid, sys::user_name);
                 out_string(&mut self.out.buf, prefix, s);
             }
             b'g' => {
                 out_uint(&mut self.out.buf, prefix, u64::from(st.gid));
             }
             b'G' => {
-                let name = self
-                    .groups
-                    .entry(st.gid)
-                    .or_insert_with(|| sys::group_name(st.gid));
-                let s: &[u8] = name.as_deref().unwrap_or(b"UNKNOWN");
+                let s = self.groups.get(st.gid, sys::group_name);
                 out_string(&mut self.out.buf, prefix, s);
             }
             b'm' => return self.out_mount_point(prefix, name, st),
@@ -973,7 +1030,7 @@ impl App {
                 out_uint(&mut self.out.buf, prefix, v);
             }
             b'w' => match st.btime.filter(|t| t.nsec >= 0) {
-                Some(t) => out_string(&mut self.out.buf, prefix, &human_time(t)),
+                Some(t) => out_string(&mut self.out.buf, prefix, self.time.format(t)),
                 None => out_string(&mut self.out.buf, prefix, b"-"),
             },
             b'W' => {
@@ -986,7 +1043,7 @@ impl App {
                     b'y' => st.mtime,
                     _ => st.ctime,
                 };
-                out_string(&mut self.out.buf, prefix, &human_time(t));
+                out_string(&mut self.out.buf, prefix, self.time.format(t));
             }
             b'X' | b'Y' | b'Z' => {
                 let t = match m {

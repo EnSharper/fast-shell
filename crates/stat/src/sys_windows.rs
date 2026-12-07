@@ -210,9 +210,6 @@ pub fn group_name(_gid: u32) -> Option<Vec<u8>> {
     None
 }
 
-/// 何もしない (Windows のタイムゾーンの設定を使う)。
-pub fn init_time() {}
-
 /// `sec` を地方時に変換する (Windows のタイムゾーンの設定。夏時間はその日付の規則による)。
 pub fn localtime(sec: i64) -> Option<Tm> {
     let ticks = sec.checked_mul(10_000_000)?.checked_add(EPOCH_DIFF)?;

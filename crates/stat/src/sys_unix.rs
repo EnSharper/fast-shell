@@ -270,15 +270,6 @@ pub fn group_name(gid: u32) -> Option<Vec<u8>> {
     }
 }
 
-/// 時刻の変換の準備 (`TZ` を読む)。
-pub fn init_time() {
-    extern "C" {
-        fn tzset();
-    }
-    // SAFETY: tzset は引数を取らず、環境変数 TZ を読むだけ。
-    unsafe { tzset() };
-}
-
 /// `sec` を地方時に変換する (`localtime_r`)。変換できなければ `None`。
 ///
 /// 32 ビットの `time_t` のターゲット (i686) では、範囲外の時刻は変換できない。
@@ -288,6 +279,14 @@ pub fn init_time() {
     reason = "time_t・tm_gmtoff の幅がターゲットによって異なる"
 )]
 pub fn localtime(sec: i64) -> Option<Tm> {
+    extern "C" {
+        fn tzset();
+    }
+    // localtime_r は tzset を呼ぶとは限らないため、最初の変換の前に一度だけ呼ぶ
+    // (起動時ではなく時刻を表示するときに TZ を読む。GNU の human_time と同じ)
+    static TZSET: std::sync::Once = std::sync::Once::new();
+    // SAFETY: tzset は引数を取らず、環境変数 TZ を読むだけ。
+    TZSET.call_once(|| unsafe { tzset() });
     let t = libc::time_t::try_from(sec).ok()?;
     // SAFETY: tm は整数とポインタだけの構造体なので、0 で埋めた値は有効。
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };

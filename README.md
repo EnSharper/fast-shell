@@ -182,6 +182,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `chmod` | ファイルのモード (権限) を変える (`-R` で再帰的に) | [crates/chmod](crates/chmod/README.md) |
 | `mkdir` | ディレクトリを作る (`-p` で途中のディレクトリも作る、`-m` でモードを指定) | [crates/mkdir](crates/mkdir/README.md) |
 | `mknod` | ブロック・キャラクタ特殊ファイルや FIFO を作る | [crates/mknod](crates/mknod/README.md) |
+| `stat` | ファイルやファイルシステムの状態を表示する (書式の指定にも対応) | [crates/stat](crates/stat/README.md) |
 
 ## ビルド・テスト
 
