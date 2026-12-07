@@ -3,14 +3,13 @@
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
-use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
 
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileType, MoveFileExW, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE,
+    GetFileType, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE,
 };
 
 use crate::{FileInfo, FileKind};
@@ -23,9 +22,18 @@ pub fn open_write(name: &OsStr) -> io::Result<File> {
     OpenOptions::new().write(true).open(name)
 }
 
-/// `-f`: 読み込み専用の属性を外す。
-pub fn make_writable(name: &OsStr) -> io::Result<()> {
-    let mut perm = std::fs::metadata(name)?.permissions();
+/// `-f`: 通常のファイルが読み込み専用の属性のために開けなかったなら、属性を外す。
+/// それ以外 (ディレクトリ・ACL による拒否等) は、開けなかったときのエラー `denied` を返す。
+pub fn make_writable(name: &OsStr, denied: &io::Error) -> io::Result<()> {
+    let denied = || match denied.raw_os_error() {
+        Some(code) => io::Error::from_raw_os_error(code),
+        None => io::Error::from(denied.kind()),
+    };
+    let meta = std::fs::metadata(name).map_err(|_| denied())?;
+    if !meta.is_file() || !meta.permissions().readonly() {
+        return Err(denied());
+    }
+    let mut perm = meta.permissions();
     #[expect(
         clippy::permissions_set_readonly_false,
         reason = "-f は書き込めるようにするためのオプション"
@@ -124,21 +132,6 @@ pub fn sync(file: &File) -> Result<(), (&'static str, io::Error)> {
 pub fn close(file: File) -> io::Result<()> {
     drop(file);
     Ok(())
-}
-
-fn wide(s: &OsStr) -> Vec<u16> {
-    s.encode_wide().chain(std::iter::once(0)).collect()
-}
-
-/// 名前を変える。`new` が既にあれば失敗する (`MoveFileExW` を置き換えの指定なしで呼ぶ)。
-pub fn rename_noreplace(old: &OsStr, new: &OsStr) -> io::Result<()> {
-    let (old, new) = (wide(old), wide(new));
-    // SAFETY: 2 つの NUL 終端のワイド文字列を渡すだけ。
-    if unsafe { MoveFileExW(old.as_ptr(), new.as_ptr(), 0) } != 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
 
 /// ディレクトリの同期には対応しない。

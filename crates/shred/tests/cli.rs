@@ -207,9 +207,10 @@ fn random_source_errors() {
         fails(&dir, &["--random-source=rs", "--random-source=rs2", "x"]),
         "shred: multiple random sources specified\n"
     );
+    let enoent = fsh_common::io_error_message(&std::fs::File::open(dir.join("nope")).unwrap_err());
     assert_eq!(
         fails(&dir, &["-n1", "--random-source=nope", "x"]),
-        "shred: nope: No such file or directory\n"
+        format!("shred: nope: {enoent}\n")
     );
     // 乱数源が尽きたら直ちに終了する (書き込む前なので内容は変わらない)
     assert_eq!(
@@ -275,6 +276,46 @@ fn usage_errors() {
         fails(&dir, &["-k", "f"]),
         "shred: invalid option -- 'k'\nTry 'shred --help' for more information.\n"
     );
+}
+
+/// 大きなファイル (書き込みの単位を大きくする経路と、乱数を別のスレッドで作る経路)。
+#[test]
+fn big_file() {
+    let dir = workdir("big");
+    let len = 3 * 1024 * 1024 + 12345;
+    let src: Vec<u8> = (0..3 * len)
+        .map(|i: usize| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    std::fs::write(dir.join("src"), &src).unwrap();
+    let orig: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+
+    // --random-source の乱数のパスは FILE の先頭から順に使う
+    std::fs::write(dir.join("f"), &orig).unwrap();
+    succeeds(&dir, &["-x", "-n", "1", "--random-source=src", "f"]);
+    assert_eq!(read(&dir, "f"), &src[..len]);
+
+    // 模様を含むパスの後に 0 で上書きしても、大きさは保たれ全体が 0 になる
+    std::fs::write(dir.join("f"), &orig).unwrap();
+    succeeds(&dir, &["-x", "-n", "6", "-z", "--random-source=src", "f"]);
+    let got = read(&dir, "f");
+    assert_eq!(got.len(), len);
+    assert!(got.iter().all(|&b| b == 0));
+
+    // OS の乱数 (別のスレッドで作る)
+    std::fs::write(dir.join("g"), &orig).unwrap();
+    succeeds(&dir, &["-x", "-n", "2", "-z", "g"]);
+    let got = read(&dir, "g");
+    assert_eq!(got.len(), len);
+    assert!(got.iter().all(|&b| b == 0));
+    std::fs::write(dir.join("g"), &orig).unwrap();
+    succeeds(&dir, &["-x", "-n", "1", "g"]);
+    let got = read(&dir, "g");
+    assert_eq!(got.len(), len);
+    // 1 MiB ごとに見ても元の内容とは違う
+    for (a, b) in got.chunks(1 << 20).zip(orig.chunks(1 << 20)) {
+        assert_ne!(a, b);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

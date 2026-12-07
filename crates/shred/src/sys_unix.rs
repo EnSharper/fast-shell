@@ -1,10 +1,9 @@
 //! Unix のファイル操作。GNU と同じシステムコールを使う。
 
-use std::ffi::{CString, OsStr};
+use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, IntoRawFd};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 
 use crate::{FileInfo, FileKind};
@@ -21,7 +20,7 @@ pub fn open_write(name: &OsStr) -> io::Result<File> {
 }
 
 /// `-f`: 所有者だけが書けるモード (`chmod (name, S_IWUSR)`) にする。
-pub fn make_writable(name: &OsStr) -> io::Result<()> {
+pub fn make_writable(name: &OsStr, _denied: &io::Error) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(name, std::fs::Permissions::from_mode(0o200))
 }
@@ -101,7 +100,15 @@ pub fn direct_mode(_file: &File, _enable: bool) {}
 
 /// GNU の `dorewind`: 先頭へ戻す。Linux の文字デバイスは先にテープの巻き戻し (`MTREW`) を試す。
 pub fn rewind(file: &File, kind: FileKind) -> io::Result<()> {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "arm",
+            target_arch = "aarch64"
+        )
+    ))]
     if kind == FileKind::Char {
         /// `struct mtop`。
         #[repr(C)]
@@ -122,7 +129,6 @@ pub fn rewind(file: &File, kind: FileKind) -> io::Result<()> {
             return Ok(());
         }
     }
-    #[cfg(not(target_os = "linux"))]
     let _ = kind;
     let mut f = file;
     match f.seek(SeekFrom::Start(0))? {
@@ -229,53 +235,6 @@ pub fn close(file: File) -> io::Result<()> {
     let fd = file.into_raw_fd();
     // SAFETY: `into_raw_fd` で所有権を受け取った記述子を一度だけ閉じる。
     check(unsafe { libc::close(fd) })
-}
-
-/// 名前を変える。`new` が既にあれば `AlreadyExists` で失敗する (gnulib の
-/// `renameatu (..., RENAME_NOREPLACE)`)。
-pub fn rename_noreplace(old: &OsStr, new: &OsStr) -> io::Result<()> {
-    let c_old = cstring(old)?;
-    let c_new = cstring(new)?;
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        // SAFETY: 2 つの NUL 終端の文字列を渡すだけ。
-        let r = unsafe {
-            libc::renameat2(
-                libc::AT_FDCWD,
-                c_old.as_ptr(),
-                libc::AT_FDCWD,
-                c_new.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        };
-        match check(r) {
-            Ok(()) => return Ok(()),
-            Err(e)
-                if !matches!(
-                    e.raw_os_error(),
-                    Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)
-                ) =>
-            {
-                return Err(e)
-            }
-            Err(_) => {}
-        }
-    }
-    // renameat2 が使えなければ、gnulib と同じく先に lstat で確かめてから rename する
-    match std::fs::symlink_metadata(new) {
-        Ok(_) => return Err(io::Error::from_raw_os_error(libc::EEXIST)),
-        Err(e) if e.raw_os_error() == Some(libc::EOVERFLOW) => {
-            return Err(io::Error::from_raw_os_error(libc::EEXIST))
-        }
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        Err(_) => {}
-    }
-    // SAFETY: 2 つの NUL 終端の文字列を渡すだけ。
-    check(unsafe { libc::rename(c_old.as_ptr(), c_new.as_ptr()) })
-}
-
-fn cstring(s: &OsStr) -> io::Result<CString> {
-    CString::new(s.as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
 }
 
 /// `--remove=wipesync` で同期するためにディレクトリを開く

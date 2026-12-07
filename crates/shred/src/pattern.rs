@@ -30,11 +30,13 @@ const PATTERNS: [i32; 55] = [
 
 /// GNU の `genpattern`: `num` 回のパスの模様を選んで並べる。
 ///
-/// 乱数の使い方 (`randint_choose` を呼ぶ順序と引数) は GNU と同じ。
-pub fn genpattern(num: usize, rng: &mut Rng) -> Result<Vec<i32>, RandError> {
-    let mut dest = vec![0i32; num];
+/// 乱数の使い方 (`randint_choose` を呼ぶ順序と引数) は GNU と同じ。`dest` は空で、`num` 要素を
+/// 確保済みのもの (確保の失敗は呼び出し側で `memory exhausted` にする)。
+pub fn genpattern(dest: &mut Vec<i32>, num: usize, rng: &mut Rng) -> Result<(), RandError> {
+    dest.clear();
+    dest.resize(num, 0);
     if num == 0 {
-        return Ok(dest);
+        return Ok(());
     }
 
     // Stage 1: choose the passes to use
@@ -100,7 +102,7 @@ pub fn genpattern(num: usize, rng: &mut Rng) -> Result<Vec<i32>, RandError> {
         }
         accum -= randpasses;
     }
-    Ok(dest)
+    Ok(())
 }
 
 /// GNU の `periodic_pattern`: 模様が 1 バイトの繰り返しでないか。
@@ -150,6 +152,32 @@ pub fn name(first: Option<&[u8]>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 大きな単位で書いても、模様の 3 バイト周期と 512 バイトごとの反転がファイル全体で続く
+    /// (`PassWriter` と同じく、`fill` したバッファの先頭から `lim` バイトずつ書く)。
+    #[test]
+    fn big_chunks_keep_pattern() {
+        let total = 3 * 1024 * 1024 + 12345;
+        for &kind in PATTERNS.iter().filter(|&&k| k > 0x10) {
+            let chunk: usize = if periodic(kind) { 60 * 1024 } else { 64 * 1024 } * 16;
+            let fill_size = chunk.div_ceil(3) * 3;
+            let mut buf = vec![0u8; fill_size];
+            fill(kind, &mut buf, fill_size);
+            let mut out = Vec::with_capacity(total);
+            while out.len() < total {
+                let lim = chunk.min(total - out.len());
+                out.extend_from_slice(&buf[..lim]);
+            }
+            let t = triple(kind);
+            for (i, &b) in out.iter().enumerate() {
+                let mut e = t[i % 3];
+                if kind & 0x1000 != 0 && i % SECTOR_SIZE == 0 {
+                    e ^= 0x80;
+                }
+                assert_eq!(b, e, "kind {kind:#x} offset {i}");
+            }
+        }
+    }
 
     #[test]
     fn fill_patterns() {

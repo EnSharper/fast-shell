@@ -41,7 +41,10 @@
 - **進捗** (`-v`): 各パスの開始時に `FILE: pass K/N (random)...`・`(000000)` 等。5 秒以上かかるパスでは、5 秒ごとと
   終わったときに `...2.6GiB/6.0GiB 44%` の形 (gnulib の `human_readable`) で表示する。
 - **消し方** (`-u`): 上書きの後に `ftruncate (fd, 0)` し、`wipe`・`wipesync` では名前を同じ長さの `0`・`00…` に変え、
-  1 文字ずつ短くしながら変えていき (既にある名前は `0-9a-zA-Z_.` の順に次を試す。`RENAME_NOREPLACE`)、最後に `unlink` する。
+  1 文字ずつ短くしながら変えていき (既にある名前は `0-9a-zA-Z_.` の順に次を試す)、最後に `unlink` する。
+  名前の変更は `fsh_common::rename` (gnulib の `renameatu (..., RENAME_NOREPLACE)` と同じ。Linux は `renameat2`、
+  macOS は `renameatx_np (RENAME_EXCL)`、Windows は `MoveFileExW` で、既にある名前を置き換えない) で行う。
+  名前の分解 (`last_component`・`base_len`・`dir_name`) は `fsh_common::filename` (Windows のドライブの接頭辞も扱う)。
   `wipesync` は名前を変えるたびにディレクトリを `fdatasync` する。表示 (`removing`・`renamed to`・`removed`) も GNU と同じ
   (2 回目以降の `renamed to` の元の名前は引用しない)。
 - `-` は標準出力を上書きする (追記モードなら `cannot shred append-only file descriptor`)。`-u` でも消さずに大きさを 0 にするだけ。
@@ -58,7 +61,8 @@
   ただし大きさが分からないとき (末尾で読んだ乱数の一部が捨てられる) と `--random-source` の乱数のパス
   (FILE が尽きたときにそれまでに書いた量が変わる) は、GNU と同じ内容になるよう GNU と同じ単位で書く。
 - 乱数のパスでは、大きなファイル (単位の 2 倍を超える) なら別のスレッドで ISAAC64 の乱数を作り、2 つのバッファを
-  交互に使って、乱数を作る間も書き込めるようにする (`--random-source` のときは使わない)。
+  交互に使って、乱数を作る間も書き込めるようにする (`--random-source` のときは使わない。バッファはパスごとに
+  使い回す)。スレッドを作れなければ、このスレッドで乱数を作って書く。
 - 起動処理を減らす (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
 
 ### 計測結果
@@ -84,14 +88,14 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
   - 書き込みのエラー (`error writing at offset N`) の後の動作は同じ (`EIO` ならセクタを飛ばして続け、それ以外は
     そのファイルを打ち切る)。
 - **テープ装置**: Linux の文字デバイスでは GNU と同じく先に `MTIOCTOP` (`MTREW`) で巻き戻しを試す
-  (要求の番号は x86・ARM の値)。
+  (要求の番号の値が分かっている x86・x86-64・ARM・AArch64 だけ。それ以外は `lseek` だけ)。
 - **macOS**: `O_DIRECT` は無く (GNU も使わない)、`fdatasync` の代わりに `fcntl (F_FULLFSYNC)` で装置のキャッシュまで
-  送り、失敗したら `fsync` する (GNU は `fsync` だけ)。名前の変更は `lstat` で無いことを確かめてから `rename` する
-  (gnulib の `renameatu` の代替の手順と同じ)。
+  送り、失敗したら `fsync` する (GNU は `fsync` だけ)。
 - **Windows** (Unix の動作を近似する):
   - 同期は `FlushFileBuffers` (`File::sync_all`)。ディスク上のファイル以外では何もしない。直接 I/O は使わない。
   - IO ブロックの大きさは `st_blksize` が無いので gnulib の `DEV_BSIZE` の既定値 (4096)。
-  - `-f` は読み込み専用の属性を外す。名前の変更は `MoveFileExW` (置き換えなし)。`wipesync` のディレクトリの同期はしない。
+  - `-f` は、通常のファイルが読み込み専用の属性のためにアクセス拒否で開けなかった場合だけ属性を外して開き直す
+    (ディレクトリや ACL による拒否はそのままのエラー)。`wipesync` のディレクトリの同期はしない。
   - 標準出力 (`-`) の種類は `GetFileType` で判断し、コンソール・`NUL` (`FILE_TYPE_CHAR`) とパイプは `invalid file type`。
     追記モードの検査は無い。
   - 空き容量が無いことは `ERROR_DISK_FULL`・`ERROR_HANDLE_DISK_FULL` で判断する。ハンドルを閉じるときのエラーは報告しない。

@@ -28,11 +28,12 @@ mod sys;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
+use std::path::Path;
 
 use args::{ArgError, Command, Options, Remove};
 use fsh_common::human::{human_readable, AUTOSCALE, B, BASE_1024, FLOOR, SI};
 use fsh_common::quote::{shell_quote_os, Style};
-use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
+use fsh_common::{filename, io_error_message, is_broken_pipe, locale, osstr};
 use rng::{RandError, Rng};
 
 const PROG: &str = "shred";
@@ -171,6 +172,8 @@ struct Shredder<'a> {
     opts: &'a Options,
     rng: Rng,
     buf: AlignedBuf,
+    /// 乱数を別のスレッドで作るときのバッファ (パスごとに使い回す)。
+    spare: Vec<AlignedBuf>,
 }
 
 /// すべてのファイルを上書きする。終了コードを返す。
@@ -191,6 +194,7 @@ fn shred_all(opts: Options, utf8: bool) -> i32 {
         opts: &opts,
         rng,
         buf: AlignedBuf::new(),
+        spare: Vec::new(),
     };
     let mut ok = true;
     for name in &opts.files {
@@ -308,7 +312,7 @@ impl Shredder<'_> {
         if let Err(e) = &opened {
             if self.opts.force && sys::is_access_denied(e) {
                 // chmod に失敗したら、そのエラーを表示する (GNU と同じ)
-                opened = sys::make_writable(name).and_then(|()| sys::open_write(name));
+                opened = sys::make_writable(name, e).and_then(|()| sys::open_write(name));
             }
         }
         let file = match opened {
@@ -392,7 +396,7 @@ impl Shredder<'_> {
             }
         };
 
-        passes.extend(pattern::genpattern(iterations, &mut self.rng)?);
+        pattern::genpattern(&mut passes, iterations, &mut self.rng)?;
 
         let mut ok = true;
         loop {
@@ -502,39 +506,71 @@ impl Shredder<'_> {
         // 大きなファイルでは、乱数を作る間も書けるよう、別のスレッドで乱数を作る。乱数の
         // 消費の量が書き込みの失敗で変わらないよう、FILE から読むときは使わない
         if known && size as u64 > 2 * output_size as u64 && !self.rng.is_file() {
-            let rng = &mut self.rng;
-            return std::thread::scope(|sc| {
-                let (full_tx, full_rx) = std::sync::mpsc::sync_channel(1);
-                let (free_tx, free_rx) = std::sync::mpsc::channel::<AlignedBuf>();
-                for _ in 0..2 {
-                    let _ = free_tx.send(AlignedBuf::new());
-                }
-                sc.spawn(move || {
-                    let mut offset = 0u64;
-                    while offset < size as u64 {
-                        let lim = (size as u64 - offset).min(output_size as u64) as usize;
-                        let Ok(mut b) = free_rx.recv() else { return };
-                        let r = rng.fill(&mut b.get()[..lim]);
-                        let failed = r.is_err();
-                        if full_tx.send(r.map(|()| b)).is_err() || failed {
-                            return;
-                        }
-                        offset += lim as u64;
-                    }
-                });
-                let mut chunks = PipedChunks {
-                    full: full_rx,
-                    free: free_tx,
-                    cur: None,
-                };
-                w.run(sizep, &mut chunks)
-            });
+            if let Some(r) = self.piped_pass(&w, sizep, size as u64, output_size) {
+                return r;
+            }
+            // スレッドを作れなければ (乱数はまだ使っていない)、このスレッドで作る
         }
         let mut chunks = RandomChunks {
             rng: &mut self.rng,
             buf: self.buf.get(),
         };
         w.run(sizep, &mut chunks)
+    }
+}
+
+impl Shredder<'_> {
+    /// 乱数を別のスレッドで作りながら書く。スレッドを作れなければ `None`。
+    fn piped_pass(
+        &mut self,
+        w: &PassWriter<'_>,
+        sizep: &mut i64,
+        size: u64,
+        output_size: usize,
+    ) -> Option<Result<PassResult, Fatal>> {
+        let rng = &mut self.rng;
+        let spare = &mut self.spare;
+        std::thread::scope(|sc| {
+            let (full_tx, full_rx) = std::sync::mpsc::sync_channel(1);
+            let (free_tx, free_rx) = std::sync::mpsc::channel::<AlignedBuf>();
+            while spare.len() < 2 {
+                spare.push(AlignedBuf::new());
+            }
+            for b in spare.drain(..) {
+                let _ = free_tx.send(b);
+            }
+            let handle = std::thread::Builder::new().spawn_scoped(sc, move || {
+                let mut offset = 0u64;
+                while offset < size {
+                    let lim = (size - offset).min(output_size as u64) as usize;
+                    let Ok(mut b) = free_rx.recv() else { break };
+                    let r = rng.fill(&mut b.get()[..lim]);
+                    let failed = r.is_err();
+                    if full_tx.send(r.map(|()| b)).is_err() || failed {
+                        break;
+                    }
+                    offset += lim as u64;
+                }
+                // 使い終わったバッファを返せるよう、受け口を返す
+                free_rx
+            });
+            let Ok(handle) = handle else {
+                // 送ったバッファは受け口と一緒に捨てられた (次に作り直す)
+                return None;
+            };
+            let mut chunks = PipedChunks {
+                full: full_rx,
+                free: free_tx,
+                cur: None,
+            };
+            let r = w.clone().run(sizep, &mut chunks);
+            spare.extend(chunks.cur.take());
+            drop(chunks);
+            if let Ok(free_rx) = handle.join() {
+                spare.extend(free_rx.try_iter());
+            }
+            Some(r)
+        })
     }
 }
 
@@ -588,6 +624,7 @@ impl Chunks for PipedChunks {
 }
 
 /// 1 回のパスの書き込み (GNU の `dopass` の後半)。
+#[derive(Clone)]
 struct PassWriter<'a> {
     file: &'a File,
     qname: &'a str,
@@ -749,50 +786,12 @@ fn incname(name: &mut [u8]) -> bool {
     false
 }
 
-fn is_slash(b: u8) -> bool {
-    b == b'/' || (cfg!(windows) && b == b'\\')
-}
-
-/// gnulib の `last_component` の位置と `base_len` (末尾の区切りを除いた長さ)。
-fn base_range(name: &[u8]) -> (usize, usize) {
-    let mut base = 0;
-    let mut saw_slash = false;
-    let start = name.iter().take_while(|&&b| is_slash(b)).count();
-    for (i, &b) in name.iter().enumerate().skip(start) {
-        if is_slash(b) {
-            saw_slash = true;
-        } else if saw_slash {
-            base = i;
-            saw_slash = false;
-        }
-    }
-    let base = base.max(start);
-    let mut len = name.len() - base;
-    while len > 1 && is_slash(name[base + len - 1]) {
-        len -= 1;
-    }
-    (base, len)
-}
-
-/// gnulib の `dir_name`: `base` の位置から親ディレクトリの名前を作る。
-fn dir_name(name: &[u8], base: usize) -> Vec<u8> {
-    let prefix = usize::from(name.first().is_some_and(|&b| is_slash(b)));
-    let mut len = base;
-    while prefix < len && is_slash(name[len - 1]) {
-        len -= 1;
-    }
-    if len == 0 {
-        b".".to_vec()
-    } else {
-        name[..len].to_vec()
-    }
-}
-
 /// GNU の `wipename`: 名前を短くしながら変えていき (`--remove=wipe`・`wipesync`)、最後に消す。
 fn wipe_name(name: &OsStr, qname: &str, opts: &Options) -> bool {
     let mut oldname = osstr::to_bytes(name).into_owned();
-    let (base, base_len) = base_range(&oldname);
-    let dir = osstr::from_bytes(&dir_name(&oldname, base));
+    let base = filename::last_component_offset(&oldname);
+    let base_len = filename::base_len(&oldname[base..]);
+    let dir = osstr::from_bytes(&filename::dir_name(&oldname));
     let qdir = quotef(&dir, locale::ctype_is_utf8());
     let mut ok = true;
     let dir_file = if opts.remove == Remove::WipeSync {
@@ -818,9 +817,10 @@ fn wipe_name(name: &OsStr, qname: &str, opts: &Options) -> bool {
             let mut newname = oldname[..base].to_vec();
             newname.resize(base + len, NAMESET[0]);
             let renamed = loop {
-                match sys::rename_noreplace(
-                    &osstr::from_bytes(&oldname),
-                    &osstr::from_bytes(&newname),
+                match fsh_common::rename::rename(
+                    Path::new(&osstr::from_bytes(&oldname)),
+                    Path::new(&osstr::from_bytes(&newname)),
+                    true,
                 ) {
                     Ok(()) => break true,
                     Err(e)
@@ -881,22 +881,5 @@ mod tests {
         let mut n = b"..".to_vec();
         assert!(!incname(&mut n));
         assert_eq!(n, b"00");
-    }
-
-    #[test]
-    fn name_parts() {
-        let parts = |s: &str| {
-            let (b, l) = base_range(s.as_bytes());
-            (
-                String::from_utf8(dir_name(s.as_bytes(), b)).unwrap(),
-                s[b..b + l].to_owned(),
-            )
-        };
-        assert_eq!(parts("foo"), (".".into(), "foo".into()));
-        assert_eq!(parts("a/foo"), ("a".into(), "foo".into()));
-        assert_eq!(parts("a//foo"), ("a".into(), "foo".into()));
-        assert_eq!(parts("/foo"), ("/".into(), "foo".into()));
-        assert_eq!(parts("//foo"), ("/".into(), "foo".into()));
-        assert_eq!(parts("a/b/c"), ("a/b".into(), "c".into()));
     }
 }
