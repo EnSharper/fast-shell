@@ -130,10 +130,16 @@ pub fn stat(
             sec: st.st_ctime as i64,
             nsec: st.st_ctime_nsec as i64,
         },
-        btime: Some(Ts {
-            sec: st.st_birthtime as i64,
-            nsec: st.st_birthtime_nsec as i64,
+        btime: None,
+    };
+    // gnulib の get_stat_birthtime と同じく、0 秒や範囲外のナノ秒は不明として扱う
+    let (bsec, bnsec) = (st.st_birthtime as i64, st.st_birthtime_nsec as i64);
+    let fs = FileStat {
+        btime: (bsec != 0 && (0..1_000_000_000).contains(&bnsec)).then_some(Ts {
+            sec: bsec,
+            nsec: bnsec,
         }),
+        ..fs
     };
     Ok(fs)
 }
@@ -302,6 +308,8 @@ pub fn localtime(sec: i64) -> Option<Tm> {
         min: tm.tm_min as u32,
         sec: tm.tm_sec as u32,
         gmtoff: tm.tm_gmtoff as i64,
+        // SAFETY: tm_zone は NULL か、localtime_r が設定した NUL で終わる文字列。
+        zone_minus: !tm.tm_zone.is_null() && unsafe { *tm.tm_zone } == b'-' as libc::c_char,
     })
 }
 
@@ -472,21 +480,45 @@ pub fn mount_list() -> io::Result<Vec<MountEntry>> {
 }
 
 /// 作業ディレクトリを保存する (gnulib の `save_cwd`)。
-pub struct SavedCwd(std::fs::File);
+///
+/// gnulib と同じく、まず `.` を検索用に開き (Linux は `O_PATH`。読めないディレクトリでも開ける)、
+/// 開けなければ `getcwd` の名前を覚える。
+pub enum SavedCwd {
+    Fd(std::os::fd::OwnedFd),
+    Name(std::path::PathBuf),
+}
 
 impl SavedCwd {
     pub fn save() -> io::Result<SavedCwd> {
-        std::fs::File::open(".").map(SavedCwd)
+        use std::os::fd::FromRawFd;
+        #[cfg(target_os = "linux")]
+        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
+        #[cfg(not(target_os = "linux"))]
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+        // SAFETY: パスは NUL で終わる有効な文字列。
+        let fd = unsafe { libc::open(c".".as_ptr(), flags) };
+        if fd >= 0 {
+            // SAFETY: fd は今開いた、ほかに所有者のいない記述子。
+            return Ok(SavedCwd::Fd(unsafe {
+                std::os::fd::OwnedFd::from_raw_fd(fd)
+            }));
+        }
+        std::env::current_dir().map(SavedCwd::Name)
     }
 
     /// 保存した作業ディレクトリに戻る (`restore_cwd`)。
     pub fn restore(&self) -> io::Result<()> {
         use std::os::fd::AsRawFd;
-        // SAFETY: fd は開いているディレクトリ。
-        if unsafe { libc::fchdir(self.0.as_raw_fd()) } == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
+        match self {
+            SavedCwd::Fd(fd) => {
+                // SAFETY: fd は開いているディレクトリ。
+                if unsafe { libc::fchdir(fd.as_raw_fd()) } == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::last_os_error())
+                }
+            }
+            SavedCwd::Name(name) => std::env::set_current_dir(name),
         }
     }
 }

@@ -17,9 +17,10 @@ use std::os::windows::io::AsRawHandle;
 
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceW, GetFileInformationByHandle, GetVolumeInformationW, GetVolumePathNameW,
-    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    GetDiskFreeSpaceExW, GetDiskFreeSpaceW, GetFileInformationByHandle, GetFullPathNameW,
+    GetVolumeInformationW, GetVolumePathNameW, BY_HANDLE_FILE_INFORMATION,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
 };
 use windows_sys::Win32::System::Time::{
     FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
@@ -144,8 +145,15 @@ pub fn minor(dev: u64) -> u64 {
 /// `name` を含むボリュームのルート (`C:\` 等)。
 pub fn volume_root(name: &OsStr) -> io::Result<Vec<u16>> {
     let w = wide(name);
-    let mut buf = vec![0u16; 1024];
-    // SAFETY: w は NUL で終わる文字列、buf は 1024 文字書き込める。
+    // ボリュームのルートは完全なパスより長くならないため、その長さで確保する
+    // SAFETY: w は NUL で終わる文字列。バッファを渡さずに必要な長さだけを求める。
+    let full =
+        unsafe { GetFullPathNameW(w.as_ptr(), 0, std::ptr::null_mut(), std::ptr::null_mut()) };
+    if full == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buf = vec![0u16; full as usize + 1];
+    // SAFETY: w は NUL で終わる文字列、buf は buf.len() 文字書き込める。
     if unsafe { GetVolumePathNameW(w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -158,9 +166,33 @@ pub fn volume_root(name: &OsStr) -> io::Result<Vec<u16>> {
 pub fn statfs(name: &OsStr) -> io::Result<FsStat> {
     std::fs::metadata(name)?;
     let root = volume_root(name)?;
-    let (mut spc, mut bps, mut free, mut total) = (0u32, 0u32, 0u32, 0u32);
+    let (mut spc, mut bps, mut free_clusters, mut total_clusters) = (0u32, 0u32, 0u32, 0u32);
     // SAFETY: root は NUL で終わる文字列、各引数は書き込める u32。
-    if unsafe { GetDiskFreeSpaceW(root.as_ptr(), &mut spc, &mut bps, &mut free, &mut total) } == 0 {
+    if unsafe {
+        GetDiskFreeSpaceW(
+            root.as_ptr(),
+            &mut spc,
+            &mut bps,
+            &mut free_clusters,
+            &mut total_clusters,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // GetDiskFreeSpaceW のクラスタ数は 32 ビットで頭打ちになるため、容量はバイト数で取って
+    // クラスタのサイズで割る (呼び出し元が使える量はクォータを反映する)
+    let (mut avail_bytes, mut total_bytes, mut free_bytes) = (0u64, 0u64, 0u64);
+    // SAFETY: root は NUL で終わる文字列、各引数は書き込める u64。
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            root.as_ptr(),
+            &mut avail_bytes,
+            &mut total_bytes,
+            &mut free_bytes,
+        )
+    } == 0
+    {
         return Err(io::Error::last_os_error());
     }
     let (mut serial, mut maxlen, mut flags) = (0u32, 0u32, 0u32);
@@ -184,15 +216,16 @@ pub fn statfs(name: &OsStr) -> io::Result<FsStat> {
     } else {
         b"?".to_vec()
     };
-    let cluster = u64::from(spc) * u64::from(bps);
+    let cluster = (u64::from(spc) * u64::from(bps)).max(1);
+    let blocks = |bytes: u64| (bytes / cluster) as i64;
     Ok(FsStat {
         fsid: u64::from(serial),
         namelen: Some(u64::from(maxlen)),
         ftype: None,
         type_name,
-        blocks: i64::from(total),
-        bfree: i64::from(free),
-        bavail: i64::from(free),
+        blocks: blocks(total_bytes),
+        bfree: blocks(free_bytes),
+        bavail: blocks(avail_bytes),
         bsize: cluster,
         frsize: cluster,
         files: 0,
@@ -244,6 +277,7 @@ pub fn localtime(sec: i64) -> Option<Tm> {
         min: u32::from(local.wMinute),
         sec: u32::from(local.wSecond),
         gmtoff,
+        zone_minus: false,
     })
 }
 
