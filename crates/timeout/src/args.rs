@@ -236,7 +236,7 @@ mod tests {
         let o = options(&[
             "-v",
             "-k1m",
-            "--signal=kill",
+            "--signal=int",
             "--fore",
             "--pres",
             "2",
@@ -248,7 +248,7 @@ mod tests {
             Options {
                 duration: 2.0,
                 kill_after: 60.0,
-                signal: 9,
+                signal: 2,
                 foreground: true,
                 preserve_status: true,
                 verbose: true,
@@ -260,7 +260,18 @@ mod tests {
         assert_eq!(o.command, ["--", "--help"]);
         assert_eq!(o.signal, SIGTERM);
         assert_eq!(options(&["-s", "0", "1", "x"]).signal, 0);
-        assert_eq!(options(&["-s", "SIGHUP", "1", "x"]).signal, 1);
+        // INT・TERM は Windows (MSVC の表) にもある
+        assert_eq!(options(&["-s", "SigTerm", "1", "x"]).signal, 15);
+        #[cfg(unix)]
+        {
+            assert_eq!(options(&["-s", "kill", "1", "x"]).signal, 9);
+            assert_eq!(options(&["-s", "SIGHUP", "1", "x"]).signal, 1);
+        }
+        #[cfg(windows)]
+        assert_eq!(
+            error(&["-s", "KILL", "1", "x"]).unwrap(),
+            "'KILL': invalid signal"
+        );
         assert_eq!(options(&["-s", "130", "1", "x"]).signal, 2);
     }
 

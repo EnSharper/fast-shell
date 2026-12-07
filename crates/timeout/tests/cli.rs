@@ -225,7 +225,13 @@ mod unix {
         let script = format!("'{BIN}' -v 0.2 sleep 5 2>&-");
         let out = Command::new("sh").args(["-c", &script]).output().unwrap();
         assert_eq!(out.status.code(), Some(125));
-        let script = format!("'{BIN}' 1 /nonexistent-fsh-dir/x 2>/dev/full");
+        // コマンドを起動できなかった子の表示の失敗も同じ (/dev/full は Linux にしか無い)
+        if cfg!(target_os = "linux") {
+            let script = format!("'{BIN}' 1 /nonexistent-fsh-dir/x 2>/dev/full");
+            let out = Command::new("sh").args(["-c", &script]).output().unwrap();
+            assert_eq!(out.status.code(), Some(125));
+        }
+        let script = format!("'{BIN}' 1 /nonexistent-fsh-dir/x 2>&-");
         let out = Command::new("sh").args(["-c", &script]).output().unwrap();
         assert_eq!(out.status.code(), Some(125));
         // 何も書かなければ影響しない
