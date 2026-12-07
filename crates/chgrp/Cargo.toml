@@ -1,0 +1,29 @@
+[package]
+name = "chgrp"
+description = "chgrp: ファイルのグループを変える (GNU coreutils 互換。本体は chown のライブラリと共有する)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "chgrp"
+path = "src/main.rs"
+# `#![no_main]` の C の main を定義するため、テストのハーネスでは作らない
+test = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# 処理はすべて chown のライブラリと共有する (GNU の chown-core.c に当たる)
+chown = { path = "../chown" }
+
+[dev-dependencies]
+fsh-common = { path = "../fsh-common" }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
