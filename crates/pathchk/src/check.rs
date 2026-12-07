@@ -82,6 +82,8 @@ pub fn validate(
                 b"."
             };
             match pathconf(dir, Limit::PathMax) {
+                // 上限が無い (-1 で errno が 0) 場合、GNU は maxsize が -1 になり常に誤りとするが、
+                // Linux・macOS の "/" と "." では起きないため、上限なしとして扱う
                 Ok(size) => size.unwrap_or(u64::MAX),
                 Err(e) => {
                     return Err(format!(
@@ -95,7 +97,7 @@ pub fn validate(
         if maxsize <= filelen {
             return Err(format!(
                 "limit {} exceeded by length {} of file name {}",
-                maxsize - 1,
+                maxsize.saturating_sub(1),
                 filelen,
                 shell_quote(file, Style::Always, utf8)
             ));
@@ -159,14 +161,36 @@ fn is_portable(c: u8) -> bool {
 }
 
 /// 先頭の文字のバイト数 (`mbrlen`。不正・不完全な列なら 1)。`s` は空でない。
+///
+/// UTF-8 では glibc の UTF-8 の変換と同じく、U+10FFFF を超える 4〜6 バイトの列
+/// (U+7FFFFFFF まで) も 1 文字とする。オーバーロングとサロゲートは不正。
 fn char_len(s: &[u8], utf8: bool) -> usize {
-    if utf8 {
-        (1..=s.len().min(4))
-            .find(|&n| std::str::from_utf8(&s[..n]).is_ok())
-            .unwrap_or(1)
-    } else {
-        1
+    if !utf8 {
+        return 1;
     }
+    let (len, min_second) = match s[0] {
+        0xc2..=0xdf => (2, 0x80),
+        0xe0 => (3, 0xa0),
+        0xe1..=0xef => (3, 0x80),
+        0xf0 => (4, 0x90),
+        0xf1..=0xf7 => (4, 0x80),
+        0xf8 => (5, 0x88),
+        0xf9..=0xfb => (5, 0x80),
+        0xfc => (6, 0x84),
+        0xfd => (6, 0x80),
+        _ => return 1,
+    };
+    let Some(tail) = s.get(1..len) else {
+        return 1;
+    };
+    // サロゲート (U+D800..U+DFFF) は ED A0..BF
+    let max_second = if s[0] == 0xed { 0x9f } else { 0xbf };
+    if !(min_second..=max_second).contains(&tail[0])
+        || !tail[1..].iter().all(|&b| (0x80..=0xbf).contains(&b))
+    {
+        return 1;
+    }
+    len
 }
 
 /// 空でない各要素の (開始位置, バイト数)。
@@ -212,6 +236,27 @@ mod tests {
         assert_eq!(char_len(b"\xe2\x82", true), 1);
         assert_eq!(char_len(b"\xff\x82", true), 1);
         assert_eq!(char_len("é".as_bytes(), false), 1);
+        // glibc の mbrlen と同じ (U+10FFFF を超える列も 1 文字)
+        let cases: &[(&[u8], usize)] = &[
+            (b"\xf4\x8f\xbf\xbf", 4),
+            (b"\xf4\x90\x80\x80", 4),
+            (b"\xf7\xbf\xbf\xbf", 4),
+            (b"\xf8\x88\x80\x80\x80", 5),
+            (b"\xfc\x84\x80\x80\x80\x80", 6),
+            (b"\xfd\xbf\xbf\xbf\xbf\xbf", 6),
+            (b"\xee\x80\x80", 3),
+            (b"\xc2\x80", 2),
+            (b"\xed\xa0\x80", 1),
+            (b"\xe0\x9f\xbf", 1),
+            (b"\xf0\x8f\xbf\xbf", 1),
+            (b"\xf8\x87\xbf\xbf\xbf", 1),
+            (b"\xfc\x83\xbf\xbf\xbf\xbf", 1),
+            (b"\xfe\x80", 1),
+            (b"\xc1\xbf", 1),
+        ];
+        for &(s, want) in cases {
+            assert_eq!(char_len(s, true), want, "{s:?}");
+        }
     }
 
     #[test]

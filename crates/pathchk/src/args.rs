@@ -11,7 +11,6 @@ pub struct Options {
     pub basic: bool,
     /// `-P`: 空の名前と先頭の `-` を検査する。
     pub extra: bool,
-    pub names: Vec<OsString>,
 }
 
 /// 引数解析の結果。
@@ -87,14 +86,15 @@ pub fn option_count<B: AsRef<[u8]>>(args: impl IntoIterator<Item = B>) -> usize 
 /// オプションの部分 (`args`) を解析する。`more_names` は `args` の後に NAME が続くかどうか。
 ///
 /// エラーは `Try 'pathchk --help' ...` を続けて表示するもの。
-pub fn parse<I>(args: I, more_names: bool) -> Result<Command, UsageError>
+pub fn parse<I>(args: I, mut more_names: bool) -> Result<Command, UsageError>
 where
     I: IntoIterator<Item = OsString>,
 {
     let mut opts = Options::default();
     for arg in Parser::new(args, &SHORT_OPTS, &LONG_OPTS, true) {
         match arg? {
-            Arg::Operand(name) => opts.names.push(name),
+            // オプションの部分 (option_count) には `--` の後の NAME が無いので来ない
+            Arg::Operand(_) => more_names = true,
             Arg::Opt(Opt::Basic, _) => opts.basic = true,
             Arg::Opt(Opt::Extra, _) => opts.extra = true,
             Arg::Opt(Opt::Portability, _) => {
@@ -105,7 +105,7 @@ where
             Arg::Opt(Opt::Version, _) => return Ok(Command::Version),
         }
     }
-    if opts.names.is_empty() && !more_names {
+    if !more_names {
         return Err(UsageError("missing operand".to_owned()));
     }
     Ok(Command::Run(opts))
@@ -115,36 +115,29 @@ where
 mod tests {
     use super::*;
 
-    /// main と同じく、オプションの部分だけを解析して残りを NAME に加える。
-    fn run(args: &[&str]) -> Result<Command, UsageError> {
+    /// main と同じく、オプションの部分だけを解析する。NAME の数も返す。
+    fn run(args: &[&str]) -> Result<(Command, usize), UsageError> {
         let n = option_count(args.iter().map(|a| a.as_bytes()));
-        let mut cmd = parse(args[..n].iter().map(OsString::from), n < args.len());
-        if let Ok(Command::Run(opts)) = &mut cmd {
-            opts.names.extend(args[n..].iter().map(OsString::from));
-        }
-        cmd
+        let cmd = parse(args[..n].iter().map(OsString::from), n < args.len())?;
+        Ok((cmd, args.len() - n))
     }
 
-    fn opts(basic: bool, extra: bool, names: &[&str]) -> Command {
-        Command::Run(Options {
-            basic,
-            extra,
-            names: names.iter().map(OsString::from).collect(),
-        })
+    fn opts(basic: bool, extra: bool, names: usize) -> Result<(Command, usize), UsageError> {
+        Ok((Command::Run(Options { basic, extra }), names))
     }
 
     #[test]
     fn options_and_operands() {
-        assert_eq!(run(&["-p", "a"]), Ok(opts(true, false, &["a"])));
-        assert_eq!(run(&["-P", "a"]), Ok(opts(false, true, &["a"])));
-        assert_eq!(run(&["-pP", "a", "b"]), Ok(opts(true, true, &["a", "b"])));
-        assert_eq!(run(&["--port", "a"]), Ok(opts(true, true, &["a"])));
+        assert_eq!(run(&["-p", "a"]), opts(true, false, 1));
+        assert_eq!(run(&["-P", "a"]), opts(false, true, 1));
+        assert_eq!(run(&["-pP", "a", "b"]), opts(true, true, 2));
+        assert_eq!(run(&["--port", "a"]), opts(true, true, 1));
         // 最初の NAME 以降はすべて NAME (`+pP`)
-        assert_eq!(run(&["a", "-p"]), Ok(opts(false, false, &["a", "-p"])));
-        assert_eq!(run(&["--", "-p"]), Ok(opts(false, false, &["-p"])));
-        assert_eq!(run(&["--he", "-x"]), Ok(Command::Help));
-        assert_eq!(run(&["--v"]), Ok(Command::Version));
-        assert_eq!(run(&["-", "-p"]), Ok(opts(false, false, &["-", "-p"])));
+        assert_eq!(run(&["a", "-p"]), opts(false, false, 2));
+        assert_eq!(run(&["--", "-p"]), opts(false, false, 1));
+        assert_eq!(run(&["--he", "-x"]), Ok((Command::Help, 0)));
+        assert_eq!(run(&["--v"]), Ok((Command::Version, 0)));
+        assert_eq!(run(&["-", "-p"]), opts(false, false, 2));
     }
 
     #[test]
