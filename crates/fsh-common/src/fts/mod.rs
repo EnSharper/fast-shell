@@ -82,8 +82,9 @@
 //! # chown・chgrp・rm・du からの使い方
 //!
 //! - chown・chgrp (`chown_files`): `-H` は [`Follow::CommandLine`]、`-L` は [`Follow::Logical`]、
-//!   `-P` (既定) は [`Follow::Physical`]。GNU は `FTS_DP` で所有者を変えない (`-R` のときは
-//!   `FTS_D` で変える) ので `postorder` は偽。`-R` でなければ [`Action::Skip`]。`FTS_NS` の
+//!   `-P` (既定) は [`Follow::Physical`]。GNU は `-R` のとき `FTS_D` では `--preserve-root` の確認
+//!   だけを行い、所有者は `FTS_DP` で変える (`-R` でなければ `FTS_D` で変える) ので、`postorder` は
+//!   `-R` のときだけ真。`-R` でなければ [`Action::Skip`]。`FTS_NS` の
 //!   コマンドラインのファイルを 1 度だけ `FTS_AGAIN` で `stat` し直す処理は [`Entry::restat`] で
 //!   書く。stat が要らないとき (`FTS_NOSTAT`) は [`Options::nostat`]。
 //! - rm: [`Follow::Physical`]・`nostat`・`postorder` を真、`--one-file-system` で `xdev`。
@@ -181,7 +182,7 @@ pub struct Options {
     /// そのディレクトリ自体は訪れる (pre-order の後、すぐ post-order)。
     pub xdev: bool,
     /// ディレクトリを post-order でも訪れる ([`Info::DirPost`]。`FTS_DP`)。偽なら省く
-    /// (chmod・chown のように `FTS_DP` を読み捨てるコマンド用)。エラーの訪問
+    /// (chmod のように `FTS_DP` を読み捨てるコマンド用。chown・chgrp は `-R` のとき真)。エラーの訪問
     /// ([`Info::DirNotRead`]・[`Info::Error`]) はこれに関わらず行う。
     pub postorder: bool,
     /// ディレクトリの中の項目で、`d_type` からディレクトリでないとわかるものは `stat` しない
