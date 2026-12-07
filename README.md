@@ -173,6 +173,9 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `hostid` | ホストの数値の識別子を 16 進数で出力する | [crates/hostid](crates/hostid/README.md) |
 | `pathchk` | ファイル名が有効か・移植可能かを検査する | [crates/pathchk](crates/pathchk/README.md) |
 | `sync` | キャッシュされた書き込みを永続的な記憶装置に反映する (ファイル・ファイルシステム単位も可) | [crates/sync](crates/sync/README.md) |
+| `link` | 既存のファイルへのハードリンクを作る (`link(2)` を呼ぶだけ) | [crates/link](crates/link/README.md) |
+| `unlink` | 1 つのファイルを削除する (`unlink(2)` を呼ぶだけ) | [crates/unlink](crates/unlink/README.md) |
+| `mkfifo` | 名前付きパイプ (FIFO) を作る | [crates/mkfifo](crates/mkfifo/README.md) |
 
 ## ビルド・テスト
 
