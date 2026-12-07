@@ -281,6 +281,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "groups"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "id",
+]
+
+[[package]]
 name = "head"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -289,6 +296,15 @@ dependencies = [
 
 [[package]]
 name = "hostid"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
+name = "id"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
