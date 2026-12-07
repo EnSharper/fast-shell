@@ -84,3 +84,7 @@ tmpfs。他の作業と並行しているためばらつきが大きい)。各�
 - **Windows**: 名前の変更は `MoveFileExW` (`std::fs::rename`。置き換えない試行は `fsh_common::rename`)
   で行い、エラーコードを近い `errno` に対応させる (`ERROR_NOT_SAME_DEVICE` を `EXDEV` とみなして
   コピーと削除にする)。削除は rm の Windows の実装 (名前での走査) を使う。
+  - 置き換えない名前の変更の試行は、元と作る先がともにあれば `EEXIST` (自分の下への移動なら `EINVAL`)
+    にする。ただし大文字小文字だけが違う同じファイルの名前への変更 (`mv readme README`) は
+    `MoveFileExW` に任せて名前を変える (大文字小文字を区別しないファイルシステムの GNU (macOS 等) は
+    `'readme' and 'README' are the same file` のエラーになる)。

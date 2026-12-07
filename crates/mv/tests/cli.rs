@@ -66,7 +66,8 @@ fn run_with_input(dir: &Path, args: &[&str], input: &[u8]) -> (String, String, i
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input).unwrap();
+    // mv は標準入力を読まずに終わることがある (`-if` など) ので、書き込みの失敗 (EPIPE) は無視する
+    let _ = child.stdin.take().unwrap().write_all(input);
     result(child.wait_with_output().unwrap())
 }
 

@@ -403,9 +403,16 @@ pub fn renameat(sdir: &Dir, sname: &[u8], ddir: &Dir, dname: &[u8]) -> io::Resul
 pub fn renameat_noreplace(sdir: &Dir, sname: &[u8], ddir: &Dir, dname: &[u8]) -> io::Result<()> {
     let (src, dst) = (sdir.join(sname), ddir.join(dname));
     // Linux の `RENAME_NOREPLACE` と同じく、元があって作る先も既にあれば (同じファイルでも)
-    // `EEXIST` にする (`MoveFileExW` は同じ名前への変更などで別の結果になりうるため)
-    if std::fs::symlink_metadata(&src).is_ok() && std::fs::symlink_metadata(&dst).is_ok() {
-        return Err(from_errno(EEXIST));
+    // `EEXIST` にする (`MoveFileExW` は同じ名前への変更などで別の結果になりうるため)。ただし、
+    // 自分の下への移動は Linux と同じく `EINVAL` を優先し、大文字小文字だけが違う同じファイルの
+    // 名前への変更 (`mv readme README`) は Windows の普通の操作なので `MoveFileExW` に任せる
+    if let (Ok(s), Ok(d)) = (stat_path(&src, false), stat_path(&dst, false)) {
+        if moves_into_itself(&src, &dst) {
+            return Err(from_errno(EINVAL));
+        }
+        if !(s.dev != UNKNOWN_DEV && s.same_inode(&d) && differs_only_in_case(&src, &dst)) {
+            return Err(from_errno(EEXIST));
+        }
     }
     fsh_common::rename::rename(&src, &dst, true).map_err(|e| rename_error(&src, &dst, e))
 }
@@ -418,6 +425,16 @@ fn rename_error(src: &Path, dst: &Path, e: io::Error) -> io::Error {
         from_errno(EINVAL)
     } else {
         e
+    }
+}
+
+/// 最後の要素が大文字小文字だけ違うか。
+fn differs_only_in_case(src: &Path, dst: &Path) -> bool {
+    match (src.file_name(), dst.file_name()) {
+        (Some(a), Some(b)) if a != b => {
+            a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        }
+        _ => false,
     }
 }
 
