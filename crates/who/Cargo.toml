@@ -1,6 +1,6 @@
 [package]
 name = "who"
-description = "who: ログインしているユーザーを表示する (GNU coreutils 互換。utmp の読み込みを users・pinky と共有する)"
+description = "who: ログインしているユーザーを表示する (GNU coreutils 互換。utmp の読み込みを users・pinky・uptime と共有する)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,6 +26,10 @@ fsh-common = { path = "../fsh-common" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# uptime の現在時刻 (GetLocalTime) と起動時刻 (GetTickCount64)
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_SystemInformation"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # 結合テストで glibc の utmp 形式のファイルを作る

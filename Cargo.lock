@@ -352,6 +352,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hostname"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "id"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -365,6 +374,15 @@ name = "join"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+]
+
+[[package]]
+name = "kill"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "windows-sys",
 ]
 
 [[package]]
@@ -916,6 +934,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "uptime"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "libc",
+ "who",
+]
+
+[[package]]
 name = "users"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -951,6 +977,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
  "libc",
+ "windows-sys",
 ]
 
 [[package]]

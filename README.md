@@ -171,6 +171,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `whoami` | 実効ユーザー ID に対応するユーザー名を出力する | [crates/whoami](crates/whoami/README.md) |
 | `logname` | 利用者のログイン名を出力する | [crates/logname](crates/logname/README.md) |
 | `hostid` | ホストの数値の識別子を 16 進数で出力する | [crates/hostid](crates/hostid/README.md) |
+| `hostname` | ホスト名を表示・設定する | [crates/hostname](crates/hostname/README.md) |
 | `pathchk` | ファイル名が有効か・移植可能かを検査する | [crates/pathchk](crates/pathchk/README.md) |
 | `sync` | キャッシュされた書き込みを永続的な記憶装置に反映する (ファイル・ファイルシステム単位も可) | [crates/sync](crates/sync/README.md) |
 | `link` | 既存のファイルへのハードリンクを作る (`link(2)` を呼ぶだけ) | [crates/link](crates/link/README.md) |
@@ -200,6 +201,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `who` | ログインしているユーザーなど utmp の記録 (起動時刻・ランレベル・終了したプロセス等) を表示する | [crates/who](crates/who/README.md) |
 | `users` | ログインしているユーザーの名前を並べて表示する (本体は who と共有) | [crates/users](crates/users/README.md) |
 | `pinky` | 軽量な finger。ユーザーの情報を表示する (本体は who と共有) | [crates/pinky](crates/pinky/README.md) |
+| `uptime` | 現在時刻・起動してからの時間・ユーザー数・ロードアベレージを表示する (本体は who と共有) | [crates/uptime](crates/uptime/README.md) |
 | `touch` | ファイルのアクセス時刻・更新時刻を変える (無ければ作る。`-d` の日時の文字列・`-t`・`-r` に対応) | [crates/touch](crates/touch/README.md) |
 | `ls` | ディレクトリの内容を一覧表示する (詳細表示・列・色・引用・並べ替え・再帰に対応) | [crates/ls](crates/ls/README.md) |
 | `dir`, `vdir` | `ls -C -b`・`ls -l -b` を既定にした ls (本体は ls と共有) | [crates/dir](crates/dir/README.md)・[crates/vdir](crates/vdir/README.md) |
@@ -208,6 +210,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `shred` | ファイルを繰り返し上書きして中身の復元を難しくする (上書き後の削除にも対応) | [crates/shred](crates/shred/README.md) |
 | `cp` | ファイルとディレクトリをコピーする (`-r`・`-a`・属性・拡張属性・ACL の保存、疎なファイル、`copy_file_range`・クローン。本体は mv・install と共有するライブラリ) | [crates/cp](crates/cp/README.md) |
 | `mv` | ファイルを移動する・名前を変える (別のファイルシステムへの移動はコピーしてから元を削除。cp・rm のライブラリを使う) | [crates/mv](crates/mv/README.md) |
+| `kill` | プロセスにシグナルを送る・シグナルの一覧を表示する (名前と番号の相互変換、`-t` で説明付きの表) | [crates/kill](crates/kill/README.md) |
 | `stdbuf` | 標準入出力のバッファリングを変えてコマンドを実行する (`LD_PRELOAD` で読み込ませる共有ライブラリ libstdbuf を含む。Windows は非対応) | [crates/stdbuf](crates/stdbuf/README.md)・[crates/libstdbuf](crates/libstdbuf/README.md) |
 
 ## ビルド・テスト
