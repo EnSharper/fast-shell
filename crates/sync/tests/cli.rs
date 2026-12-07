@@ -148,7 +148,13 @@ fn missing_files() {
         enoent("'x'") + &enoent("'y'")
     );
     assert_eq!(fails(&dir, &["-d", "x", "f"]), enoent("'x'"));
-    assert_eq!(fails(&dir, &["-f", "f", "x"]), enoent("'x'"));
+    // syncfs のある Linux では -f でもファイルを開く。無い環境 (macOS) では GNU と同じく
+    // システム全体の同期 (sync ()) になり、ファイルを開かないため失敗しない
+    if cfg!(target_os = "linux") {
+        assert_eq!(fails(&dir, &["-f", "f", "x"]), enoent("'x'"));
+    } else {
+        ok(&dir, &["-f", "f", "x"]);
+    }
     assert_eq!(
         fails(&dir, &["f/"]),
         "sync: error opening 'f/': Not a directory\n"
