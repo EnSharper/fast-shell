@@ -18,7 +18,6 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 mod args;
 mod fstype;
 mod printf;
-mod quotearg;
 #[cfg(unix)]
 #[path = "sys_unix.rs"]
 mod sys;
@@ -33,9 +32,9 @@ use std::io::{self, Write};
 use args::{Command, Options};
 use fsh_common::filemode::{self, S_IFMT};
 use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
+use fsh_common::quotearg::{quotearg, QuotingStyle, QUOTING_STYLE_ARGS};
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
 use printf::{out_epoch_sec, out_int, out_string, out_uint, out_uint_o, out_uint_x, Sink};
-use quotearg::{quotearg, QuotingStyle, QUOTING_STYLE_ARGS};
 
 const PROG: &str = "stat";
 

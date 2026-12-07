@@ -30,6 +30,7 @@ pub mod out;
 pub mod perm;
 pub mod posixver;
 pub mod quote;
+pub mod quotearg;
 pub mod regex;
 pub mod rename;
 pub mod scan;

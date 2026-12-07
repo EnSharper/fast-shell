@@ -1,7 +1,8 @@
 //! エラーメッセージ等でファイル名を表示するときのクォート処理。
 //!
 //! GNU coreutils (gnulib の quotearg) の `shell-escape` 形式に合わせ、
-//! シェルにそのまま貼り付けられる形でファイル名を表示する。
+//! シェルにそのまま貼り付けられる形でファイル名を表示する。処理は [`crate::quotearg`] で行い、
+//! gnulib の癖 (`'` を含みエスケープで終わる名前の先頭の余分な `''` 等) も同じになる。
 //!
 //! - `a b` → `'a b'`
 //! - `it's` → `"it's"`
@@ -10,6 +11,7 @@
 use std::ffi::OsStr;
 
 use crate::osstr;
+use crate::quotearg::{quotearg, quotearg_buffer, QuotingStyle};
 
 /// クォートの方式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,74 +22,21 @@ pub enum Style {
     Always,
 }
 
-/// `name` をシェル形式でクォートする。
+/// `name` をシェル形式でクォートする。`IfNeeded` は gnulib の `quotef` (`shell-escape` で `:` も
+/// 引用の対象)、`Always` は `quoteaf` (`shell-escape-always`)。
 ///
 /// `utf8` が真なら UTF-8 として印字可能な非 ASCII 文字はそのまま残す。
 /// 偽 (C ロケール) なら 0x80 以上のバイトはすべて `$'\ooo'` でエスケープする。
 /// 戻り値は常に有効な UTF-8 になる。
 pub fn shell_quote(name: &[u8], style: Style, utf8: bool) -> String {
-    let units = split_units(name, utf8);
-    let needs_quote = name.is_empty()
-        || units.iter().enumerate().any(|(i, u)| match *u {
-            Unit::Escape(_) => true,
-            Unit::Text(t) => match t {
-                [b'#' | b'~'] => i == 0,
-                [b':'] => style == Style::IfNeeded,
-                [c] => is_shell_special(*c),
-                _ => false,
-            },
-        });
-    if !needs_quote && style == Style::IfNeeded {
-        return units_to_string(&units);
-    }
-
-    let has_single_quote = name.contains(&b'\'');
-    let double_quote_ok = units.iter().all(|u| match *u {
-        Unit::Escape(_) => false,
-        Unit::Text(t) => !matches!(t, [b'!' | b'$' | b'"' | b'\\' | b'`']),
-    });
-    if has_single_quote && double_quote_ok {
-        let mut out = String::with_capacity(name.len() + 2);
-        out.push('"');
-        out.push_str(&units_to_string(&units));
-        out.push('"');
-        return out;
-    }
-
-    // シングルクォートで囲み、制御文字等は '$'\n'' 形式 (一度閉じてエスケープ) で埋め込む
-    #[derive(PartialEq)]
-    enum State {
-        InQuote,
-        InEscape,
-    }
-    let mut out = String::with_capacity(name.len() + 2);
-    out.push('\'');
-    let mut state = State::InQuote;
-    for u in &units {
-        match *u {
-            Unit::Escape(b) => {
-                if state == State::InQuote {
-                    out.push_str("'$'");
-                }
-                push_escape(&mut out, b);
-                state = State::InEscape;
-            }
-            Unit::Text(t) => {
-                if state == State::InEscape {
-                    out.push_str("''");
-                }
-                if t == b"'" {
-                    out.push_str("'\\''");
-                } else {
-                    // Text は検証済みの UTF-8 (または ASCII)
-                    out.push_str(std::str::from_utf8(t).unwrap_or(""));
-                }
-                state = State::InQuote;
-            }
+    let mut out = Vec::with_capacity(name.len() + 2);
+    match style {
+        Style::IfNeeded => quotearg_buffer(&mut out, name, QuotingStyle::ShellEscape, b":", utf8),
+        Style::Always => {
+            quotearg_buffer(&mut out, name, QuotingStyle::ShellEscapeAlways, b"", utf8)
         }
     }
-    out.push('\'');
-    out
+    into_string(out)
 }
 
 /// [`shell_quote`] の `OsStr` 版。
@@ -100,136 +49,15 @@ pub fn locale_quote(s: &str, utf8: bool) -> String {
     locale_quote_bytes(s.as_bytes(), utf8)
 }
 
-/// [`locale_quote`] のバイト列版。制御文字等は C 言語形式 (`\n`, `\377`) で、
-/// `\` と (C ロケールでは) `'` はバックスラッシュでエスケープする (gnulib と同じ)。
+/// [`locale_quote`] のバイト列版 (`locale` 方式)。制御文字等は C 言語形式 (`\n`, `\377`) で、
+/// `\` と閉じ引用符と同じ文字 (C ロケールでは `'`) はバックスラッシュでエスケープする。
 pub fn locale_quote_bytes(s: &[u8], utf8: bool) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push_str(if utf8 { "\u{2018}" } else { "'" });
-    for unit in split_units(s, utf8) {
-        match unit {
-            Unit::Text(b"\\") => out.push_str("\\\\"),
-            // 閉じ引用符と同じ文字はエスケープする
-            Unit::Text(b"'") if !utf8 => out.push_str("\\'"),
-            Unit::Text(t) if utf8 && t == "\u{2019}".as_bytes() => out.push_str("\\\u{2019}"),
-            Unit::Text(t) => out.push_str(std::str::from_utf8(t).unwrap_or("")),
-            Unit::Escape(b) => push_escape(&mut out, b),
-        }
-    }
-    out.push_str(if utf8 { "\u{2019}" } else { "'" });
-    out
+    into_string(quotearg(s, QuotingStyle::Locale, utf8))
 }
 
-/// クォート処理の単位。そのまま出力できる文字か、エスケープが必要な 1 バイトか。
-enum Unit<'a> {
-    Text(&'a [u8]),
-    Escape(u8),
-}
-
-fn split_units(name: &[u8], utf8: bool) -> Vec<Unit<'_>> {
-    let mut units = Vec::with_capacity(name.len());
-    let mut i = 0;
-    while i < name.len() {
-        let b = name[i];
-        if b < 0x80 {
-            if (0x20..0x7f).contains(&b) {
-                units.push(Unit::Text(&name[i..i + 1]));
-            } else {
-                units.push(Unit::Escape(b));
-            }
-            i += 1;
-            continue;
-        }
-        if utf8 {
-            if let Some((len, c)) = decode_utf8(&name[i..]) {
-                if is_printable_non_ascii(c) {
-                    units.push(Unit::Text(&name[i..i + len]));
-                } else {
-                    units.extend(name[i..i + len].iter().map(|&b| Unit::Escape(b)));
-                }
-                i += len;
-                continue;
-            }
-        }
-        units.push(Unit::Escape(b));
-        i += 1;
-    }
-    units
-}
-
-fn units_to_string(units: &[Unit<'_>]) -> String {
-    let mut s = String::new();
-    for u in units {
-        if let Unit::Text(t) = u {
-            s.push_str(std::str::from_utf8(t).unwrap_or(""));
-        }
-    }
-    s
-}
-
-/// シェルで特別な意味を持つため、クォートが必要な ASCII 文字。
-fn is_shell_special(c: u8) -> bool {
-    matches!(
-        c,
-        b' ' | b'!'
-            | b'"'
-            | b'$'
-            | b'&'
-            | b'\''
-            | b'('
-            | b')'
-            | b'*'
-            | b';'
-            | b'<'
-            | b'='
-            | b'>'
-            | b'?'
-            | b'['
-            | b'\\'
-            | b'^'
-            | b'`'
-            | b'{'
-            | b'|'
-            | b'}'
-    )
-}
-
-fn push_escape(out: &mut String, b: u8) {
-    match b {
-        0x07 => out.push_str("\\a"),
-        0x08 => out.push_str("\\b"),
-        b'\t' => out.push_str("\\t"),
-        b'\n' => out.push_str("\\n"),
-        0x0b => out.push_str("\\v"),
-        0x0c => out.push_str("\\f"),
-        b'\r' => out.push_str("\\r"),
-        _ => {
-            out.push('\\');
-            out.push(char::from(b'0' + (b >> 6)));
-            out.push(char::from(b'0' + ((b >> 3) & 7)));
-            out.push(char::from(b'0' + (b & 7)));
-        }
-    }
-}
-
-/// 先頭の UTF-8 文字 1 文字を取り出す (不正なら `None`)。
-fn decode_utf8(s: &[u8]) -> Option<(usize, char)> {
-    let len = match s[0] {
-        0xc2..=0xdf => 2,
-        0xe0..=0xef => 3,
-        0xf0..=0xf4 => 4,
-        _ => return None,
-    };
-    let c = std::str::from_utf8(s.get(..len)?).ok()?.chars().next()?;
-    Some((len, c))
-}
-
-/// 非 ASCII 文字のうち、そのまま表示してよいもの。
-///
-/// C1 制御文字・行/段落区切り・非文字 (noncharacter) を除く。未割り当ての
-/// コードポイントは (割り当て表を持たないため) 表示してよいものとして扱う。
-fn is_printable_non_ascii(c: char) -> bool {
-    let cp = u32::from(c);
-    !(matches!(cp, 0x80..=0x9f | 0x2028 | 0x2029 | 0xfdd0..=0xfdef) || cp & 0xfffe == 0xfffe)
+/// 引用した結果 (表示できない文字はエスケープしているので UTF-8 として正しい) を `String` にする。
+fn into_string(v: Vec<u8>) -> String {
+    String::from_utf8(v).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 #[cfg(test)]

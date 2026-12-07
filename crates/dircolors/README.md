@@ -68,9 +68,6 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
 - **閉じた標準入力** (`dircolors -b - <&-`): GNU と同じく `-: read error: Bad file descriptor` と
   `-: Bad file descriptor` (GNU の `fclose (stdin)` の失敗) を表示する。
 - **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示する (GNU は生のバイト)。
-- **ファイル名のクォート**: `'` と、`$'\n'` の形で表す表示できない文字の両方を含む名前 (`x'y⏎`) では、
-  gnulib の quotearg がバッファを作り直すときに先頭に余分な `''` が付く (`'''x'\''y'$'\n'`) が、
-  本実装 (`fsh_common::quote`) は付けない (`'x'\''y'$'\n'`)。他のコマンドと共通の差異。
 - **ヘルプ・バージョン**: 文面は独自 (`dircolors (fast-shell) <バージョン>`)。メッセージの翻訳には対応しない。
 - **macOS**: 動作は Linux と同じ。`fnmatch` は glibc 2.39 の動作を再現するため、macOS の libc の `fnmatch`
   とは細部 (角括弧の式の扱い等) が異なりうるが、GNU coreutils を glibc で動かした場合と同じ結果になる。

@@ -36,7 +36,7 @@ stat [OPTION]... FILE...
   `shell-escape-always`・`c`・`c-maybe`・`escape`・`locale`・`clocale`。一意な省略形も可) の方式で引用し、
   無ければ `shell-escape-always`、不正なら `stat: ignoring invalid value of environment variable
   QUOTING_STYLE: 'x'` を表示して `shell-escape-always`。既定の書式 (と `%0N` のように `%N` の並びが無い書式)
-  では引用しない。gnulib の `quotearg` を移植している (`src/quotearg.rs`)。
+  では引用しない。gnulib の `quotearg` の移植 (`fsh_common::quotearg`) を使う。
 - `--printf` のエスケープは `\a \b \e \f \n \r \t \v \" \\`、`\NNN` (8 進数 1〜3 桁)、`\xHH` (16 進数 1〜2 桁)。
   それ以外は `stat: warning: unrecognized escape '\q'` を表示してその文字を出力し、末尾の `\` は
   `stat: warning: backslash at end of format` を表示して `\` を出力する。

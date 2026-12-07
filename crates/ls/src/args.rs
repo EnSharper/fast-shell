@@ -13,8 +13,8 @@ use fsh_common::quote::locale_quote_bytes;
 use fsh_common::xstrtol::{self, xstrtoumax_base, Status};
 
 use crate::glob::Glob;
-use crate::quotearg::{QuotingStyle, QUOTING_STYLE_ARGS};
 use crate::{Mode, TimeType};
+use fsh_common::quotearg::{QuotingStyle, QUOTING_STYLE_ARGS};
 
 /// 表示の形式 (`enum format`)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

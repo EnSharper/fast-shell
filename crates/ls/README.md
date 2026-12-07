@@ -57,8 +57,8 @@ GNU の `ls.c` の構造 (ファイルの表 `cwd_file`、並べた順 `sorted_f
 スタック `pending_dirs`、`gobble_file`・`print_dir`・`extract_dirs_from_files` など) をそのまま移している。
 
 - 引数の解釈 (`src/args.rs`) は `decode_switches`。オプションを前から順に処理し、誤りはその場で終了する。
-- ファイル名の引用 (`src/quotearg.rs`) は gnulib の `quotearg_buffer_restyled` (stat の `quotearg.rs` に
-  `set_char_quoting` で加える文字 (`quote_these_too`) を足したもの)。`-q` の `?` への置き換え、
+- ファイル名の引用は gnulib の `quotearg_buffer_restyled` の移植 (`fsh_common::quotearg`。`set_char_quoting` で
+  加える文字 (`quote_these_too`) も扱う)。`-q` の `?` への置き換え、
   `shell` 系の外側の引用符の分だけ字下げを揃える処理 (`align_variable_outer_quotes`) も GNU と同じ。
 - 色 (`src/colors.rs`) は `parse_ls_color`・`get_funky_string` と既定の色 (dircolors.hin)。拡張子の大文字・
   小文字の扱い (`exact_match`) も同じ。

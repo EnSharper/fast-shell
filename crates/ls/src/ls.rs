@@ -25,10 +25,10 @@ use fsh_common::{io_error_message, is_broken_pipe, report_error_bytes};
 use crate::args::{Config, Deref, Format, IgnoreMode, IndicatorStyle, SortType};
 use crate::colors::{self, Colors, Ind};
 use crate::glob::Glob;
-use crate::quotearg::{quotearg_buffer, QuotingStyle, QUOTING_STYLE_ARGS};
 use crate::sys::{self, Dir, Locale};
 use crate::timefmt::TimeFormat;
 use crate::{FileKind, Stat, TimeType, Ts};
+use fsh_common::quotearg::{quotearg_buffer, QuotingStyle, QUOTING_STYLE_ARGS};
 
 /// `LS_MINOR_PROBLEM`・`LS_FAILURE`。
 const LS_MINOR_PROBLEM: u8 = 1;
