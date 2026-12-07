@@ -211,6 +211,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `cp` | ファイルとディレクトリをコピーする (`-r`・`-a`・属性・拡張属性・ACL の保存、疎なファイル、`copy_file_range`・クローン。本体は mv・install と共有するライブラリ) | [crates/cp](crates/cp/README.md) |
 | `mv` | ファイルを移動する・名前を変える (別のファイルシステムへの移動はコピーしてから元を削除。cp・rm のライブラリを使う) | [crates/mv](crates/mv/README.md) |
 | `kill` | プロセスにシグナルを送る・シグナルの一覧を表示する (名前と番号の相互変換、`-t` で説明付きの表) | [crates/kill](crates/kill/README.md) |
+| `install` | ファイルをコピーしてモード・所有者を設定する (`-d`・`-D` でディレクトリの作成、`-C` の比較、`-s` の strip、バックアップ。コピーは cp のライブラリ) | [crates/install](crates/install/README.md) |
 
 ## ビルド・テスト
 
