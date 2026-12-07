@@ -56,6 +56,11 @@ fn stderr_of(out: &Output) -> String {
     String::from_utf8(out.stderr.clone()).unwrap()
 }
 
+/// 存在しないファイルのエラーの文言 (OS による。Unix の ENOENT・Windows の ERROR_FILE_NOT_FOUND)。
+fn enoent() -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2))
+}
+
 /// 失敗を確認し、標準エラーを返す。
 fn ptx_err(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
     let out = run_env(dir, args, b"", env);
@@ -250,11 +255,11 @@ fn missing_file() {
     let dir = workdir("missing-file");
     assert_eq!(
         ptx_err(&dir, &["nonexist"], &[]),
-        "ptx: nonexist: No such file or directory\n"
+        format!("ptx: nonexist: {}\n", enoent())
     );
     assert_eq!(
         ptx_err(&dir, &["-i", "nonexist"], &[]),
-        "ptx: nonexist: No such file or directory\n"
+        format!("ptx: nonexist: {}\n", enoent())
     );
 }
 
@@ -334,6 +339,6 @@ fn posixly_correct_stops_at_operand() {
     let dir = workdir("posixly-correct");
     assert_eq!(
         ptx_err(&dir, &["x", "-G"], &[("POSIXLY_CORRECT", "1")]),
-        "ptx: x: No such file or directory\n"
+        format!("ptx: x: {}\n", enoent())
     );
 }
