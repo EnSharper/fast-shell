@@ -4,10 +4,11 @@
 //! - [`parse_datetime`]: `date -d`・`touch -d` の日時の文字列の解釈。
 //! - [`posixtm`]: `date MMDDhhmm[[CC]YY][.ss]`・`touch -t [[CC]YY]MMDDhhmm[.ss]` の解釈。
 //! - [`tm`]: 分解した時刻 ([`tm::Tm`]) と、タイムゾーンを指定した変換 (`localtime_rz`・`mktime_z`)。
-//! - [`localtime`]・[`gmtime`]・[`mktime`]・[`timegm`]: libc (Windows は UCRT) の `localtime_r`・
-//!   `gmtime_r`・`mktime`・`timegm` (今の TZ 環境変数で変換する)。内部の `sys` には、ほかに `tzset`・
-//!   TZ 環境変数の設定 (TZ を変えるのは [`tm::setenv_tz`] だけにする)・libc の `strftime`
-//!   ([`crate::strftime`] が `%c` などに使う) がある。
+//! - [`localtime`]・[`gmtime`]・[`mktime`]・[`timegm`]・[`tzset`]: libc (Windows は UCRT) の
+//!   `localtime_r`・`gmtime_r`・`mktime`・`timegm`・`tzset` (今の TZ 環境変数で変換する)。
+//! - [`localtime_os`]: pr・du・stat の地方時への変換 (Windows では TZ を見ず OS の設定で変換する)。
+//! - 内部の `sys` には、ほかに TZ 環境変数の設定 (TZ を変えるのは [`tm::setenv_tz`] だけにする) と
+//!   libc の `strftime` ([`crate::strftime`] が `%c` などに使う) がある。
 //! - 書式化 (`nstrftime`・`fprintftime`) は [`crate::strftime`]。
 //!
 //! **同時に複数のスレッドから使ってはならない。** 地方時の変換は TZ 環境変数を書き換えて
@@ -27,7 +28,7 @@ pub(crate) mod sys;
 pub(crate) mod sys;
 pub mod tm;
 
-pub use sys::{gmtime, localtime, mktime, timegm, TIME_T_MAX, TIME_T_MIN};
+pub use sys::{gmtime, localtime, mktime, timegm, tzset, TIME_T_MAX, TIME_T_MIN};
 
 /// 秒とナノ秒 (`struct timespec`。`nsec` は 0〜999999999)。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

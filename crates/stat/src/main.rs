@@ -541,7 +541,7 @@ fn localtime(sec: i64) -> Option<Tm> {
     #[cfg(unix)]
     {
         static TZSET: std::sync::Once = std::sync::Once::new();
-        TZSET.call_once(fsh_common::datetime::sys::tzset);
+        TZSET.call_once(fsh_common::datetime::tzset);
     }
     let tm = fsh_common::datetime::localtime_os(sec)?;
     Some(Tm {

@@ -166,7 +166,7 @@ impl Pr {
         let col_sep_length = o.col_sep_string.len().min(i32::MAX as usize) as i32;
         // 地方時を初期化する (TZ を読み込む)
         #[cfg(unix)]
-        datetime::sys::tzset();
+        datetime::tzset();
         Pr {
             o,
             out,

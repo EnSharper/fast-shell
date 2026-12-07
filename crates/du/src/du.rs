@@ -141,7 +141,7 @@ impl Du {
         #[cfg(unix)]
         if o.time.is_some() {
             // 地方時を初期化する (TZ を読み込む)
-            datetime::sys::tzset();
+            datetime::tzset();
         }
         Du {
             o,
