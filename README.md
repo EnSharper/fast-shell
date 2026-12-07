@@ -207,6 +207,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `stty` | 端末の設定を表示・変更する (制御文字・速度・各フラグ・組み合わせの設定・`-g` の形式の読み戻しに対応) | [crates/stty](crates/stty/README.md) |
 | `shred` | ファイルを繰り返し上書きして中身の復元を難しくする (上書き後の削除にも対応) | [crates/shred](crates/shred/README.md) |
 | `cp` | ファイルとディレクトリをコピーする (`-r`・`-a`・属性・拡張属性・ACL の保存、疎なファイル、`copy_file_range`・クローン。本体は mv・install と共有するライブラリ) | [crates/cp](crates/cp/README.md) |
+| `stdbuf` | 標準入出力のバッファリングを変えてコマンドを実行する (`LD_PRELOAD` で読み込ませる共有ライブラリ libstdbuf を含む。Windows は非対応) | [crates/stdbuf](crates/stdbuf/README.md)・[crates/libstdbuf](crates/libstdbuf/README.md) |
 
 ## ビルド・テスト
 
