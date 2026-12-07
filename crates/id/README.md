@@ -48,7 +48,8 @@ GNU と同じく、グループの一覧の表示 (GNU の `group-list.c`) を [
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
 - GNU は SELinux の判定のため `libselinux` (と `libpcre2-8`) を読み込む。fast-shell は selinuxfs の
   `statfs` だけで判定し (libselinux の `is_selinux_enabled` と同じ)、コンテキストは
-  `/proc/thread-self/attr/current` から読むので、動的リンクの分だけ起動が速い。
+  `/proc/thread-self/attr/current` から読む (代わりに Rust の `libgcc_s` を読み込むので、読み込む
+  共有ライブラリは 1 つ少ないだけ)。
 
 ### 計測結果
 
@@ -56,10 +57,13 @@ hyperfine (`-N`、3000 回) による GNU coreutils 9.4 との比較 (Linux x86-
 
 | コマンド | GNU | fast-shell |
 |---|---|---|
-| `id` | MEASURE | MEASURE |
-| `id -Gn` | MEASURE | MEASURE |
-| `id -Gn ubuntu` | MEASURE | MEASURE |
-| `id -u` | MEASURE | MEASURE |
+| `id` | 2.87 ms ± 2.11 (最小 0.99) | 2.93 ms ± 2.14 (最小 0.98) |
+| `id -Gn` | 2.13 ms ± 1.87 (最小 0.89) | 1.64 ms ± 1.23 (最小 0.94) |
+| `id -Gn ubuntu` (補助グループ 9 個) | 1.96 ms ± 2.02 (最小 0.94) | 1.76 ms ± 1.41 (最小 1.00) |
+| `id -u` | 1.16 ms ± 0.19 (最小 0.93) | 1.21 ms ± 0.27 (最小 0.91) |
+
+差はばらつきの範囲内 (他の作業と並行して計測したため、ばらつきが大きい)。時間の大半は動的リンクと
+NSS の読み込みで、処理そのものは GNU と同じ回数の検索になる。
 
 ## GNU との差異
 

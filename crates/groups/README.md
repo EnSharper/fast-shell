@@ -29,8 +29,10 @@ hyperfine (`-N`、3000 回) による GNU coreutils 9.4 との比較 (Linux x86-
 
 | コマンド | GNU | fast-shell |
 |---|---|---|
-| `groups` | MEASURE | MEASURE |
-| `groups ubuntu root` | MEASURE | MEASURE |
+| `groups` | 1.05 ms ± 0.26 (最小 0.83) | 1.40 ms ± 1.05 (最小 0.94) |
+| `groups ubuntu root` | 1.13 ms ± 0.35 (最小 0.89) | 1.26 ms ± 0.35 (最小 1.04) |
+
+差はばらつきの範囲内か、それに近い (時間の大半は動的リンクと NSS の読み込み)。
 
 ## GNU との差異
 
