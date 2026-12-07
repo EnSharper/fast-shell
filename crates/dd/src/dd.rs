@@ -1627,10 +1627,11 @@ impl Dd {
     }
 }
 
-/// `conv=swab`: 隣り合う 2 バイトを入れ替える (GNU の `swab_buffer`)。
+/// `conv=swab`: 隣り合う 2 バイトを入れ替える (GNU の `swab_buffer` と同じ結果)。
 ///
 /// `buf` は `*nread` の後ろに 1 バイトの余裕があること。奇数バイトの最後の 1 バイトは
-/// `saved_byte` に保存して次に回す。戻り値は結果の先頭の位置 (0 か 1)。
+/// `saved_byte` に保存して次に回す。戻り値は結果の先頭の位置 (常に 0。GNU は 1 バイト
+/// ずらした位置を返すが、結果のバイト列は同じ)。
 fn swab_buffer(buf: &mut [u8], nread: &mut usize, saved_byte: &mut Option<u8>) -> usize {
     if *nread == 0 {
         return 0;
@@ -1642,19 +1643,33 @@ fn swab_buffer(buf: &mut [u8], nread: &mut usize, saved_byte: &mut Option<u8>) -
     } else {
         *saved_byte = None;
     }
-    // 1 つおきのバイトを後ろへ 2 つずらす (データの半分だけを動かす)
-    let mut i = *nread;
-    while 1 < i {
-        buf[i] = buf[i - 2];
-        i -= 2;
-    }
     match prev_saved {
-        None => 1,
+        None => swap_pairs(&mut buf[..*nread]),
         Some(c) => {
+            // 前回の 1 バイト c を先頭に置いた列 (c, b0, b1, ...) の組を入れ替えると
+            // (b0, c, b2, b1, ...) になる
+            let n = *nread;
+            buf.copy_within(1..n, 2);
             buf[1] = c;
+            swap_pairs(&mut buf[2..n + 1]);
             *nread += 1;
-            0
         }
+    }
+    0
+}
+
+/// 偶数長の `buf` の 2 バイトずつを入れ替える。
+fn swap_pairs(buf: &mut [u8]) {
+    const MASK: u64 = 0x00FF_00FF_00FF_00FF;
+    let mut chunks = buf.chunks_exact_mut(8);
+    for c in &mut chunks {
+        let x = u64::from_ne_bytes((&*c).try_into().expect("8 bytes"));
+        // メモリ上のバイトの並びで隣同士を入れ替える (エンディアンによらない)
+        let y = ((x >> 8) & MASK) | ((x & MASK) << 8);
+        c.copy_from_slice(&y.to_ne_bytes());
+    }
+    for pair in chunks.into_remainder().chunks_exact_mut(2) {
+        pair.swap(0, 1);
     }
 }
 
@@ -1684,5 +1699,13 @@ mod tests {
         assert_eq!(swab_all(&[b"abcde"]), b"badce");
         assert_eq!(swab_all(&[b"abc", b"def"]), b"badcfe");
         assert_eq!(swab_all(&[b"a", b"b", b"c"]), b"bac");
+        assert_eq!(
+            swab_all(&[b"abc", b"defghijklmnopqrstuvwxyz"]),
+            b"badcfehgjilknmporqtsvuxwzy"
+        );
+        assert_eq!(
+            swab_all(&[b"abcdefghijklmnopq", b"rs"]),
+            b"badcfehgjilknmporqs"
+        );
     }
 }
