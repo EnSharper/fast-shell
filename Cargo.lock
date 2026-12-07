@@ -72,6 +72,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "chcon"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
 name = "chgrp"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -583,6 +591,15 @@ dependencies = [
 name = "rmdir"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
+name = "runcon"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "chcon",
  "fsh-common",
  "libc",
 ]
