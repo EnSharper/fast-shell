@@ -38,8 +38,10 @@ hyperfine (`-N`、2000 回。毎回 `--prepare 'touch x'`) による GNU coreuti
 
 ## GNU との差異
 
-- **Windows**: `DeleteFileW` (`std::fs::remove_file`) でファイルを削除する。エラーの理由は Windows の
-  メッセージになる (読み取り専用のファイルなどは削除できない)。
+- **Windows**: `std::fs::remove_file` (`DeleteFileW`) でファイルを削除する。エラーの理由は Windows の
+  メッセージになる。読み取り専用のファイルの扱いはビルドに使った Rust の版で変わる: Rust 1.86 以降の
+  std は `DeleteFileW` がアクセス拒否で失敗すると読み取り専用の属性を無視して削除し直す (POSIX の
+  削除) ため削除できるが、MSRV の 1.85 でビルドすると `Access is denied.` で失敗する。
 - **末尾の `/`**: GNU は一部のプラットフォームで gnulib の `unlink` の置き換え (`sym/` のような
   シンボリックリンクへの末尾の `/` の扱いの修正) を使う。fast-shell は OS の `unlink(2)` をそのまま呼ぶ
   (Linux では GNU と同じ結果)。
