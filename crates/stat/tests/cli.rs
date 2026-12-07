@@ -306,6 +306,7 @@ fn file_system_terse() {
 /// 巨大な精度でも異常終了せず、GNU と同じバイト数 (2147483661) を出力する
 /// (埋め草をメモリに溜めないため、32 ビットのターゲットでも動く)。
 #[test]
+#[ignore = "2 GiB をパイプで読むため重い。cargo test -- --ignored で実行"]
 fn huge_precision_is_streamed() {
     use std::io::Read;
     let dir = temp_dir("huge");
@@ -336,4 +337,28 @@ fn huge_precision_is_streamed() {
         b"[1700000000.123456789000"
     };
     assert!(head.starts_with(expected), "{head:?}");
+}
+
+/// エラーメッセージの前の書き出しで失敗し、その後に 0 バイトの出力 (`%.0N`) しか無ければ、
+/// GNU と同じく `write error` に原因を付けない。
+#[cfg(target_os = "linux")]
+#[test]
+fn write_error_after_empty_output() {
+    let dir = temp_dir("devfull");
+    std::os::unix::fs::symlink("f", dir.join("l")).unwrap();
+    let out = command(&dir, &["--printf=%.0N", "l", "nonexist", "f"])
+        .stdout(File::create("/dev/full").unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(
+        result(out),
+        (
+            String::new(),
+            format!(
+                "stat: cannot statx 'nonexist': {}\nstat: write error\n",
+                os_error(2)
+            ),
+            1
+        )
+    );
 }

@@ -101,7 +101,8 @@ impl Sink for Vec<u8> {
     }
 
     fn fill(&mut self, b: u8, n: u64) {
-        self.resize(self.len() + n as usize, b);
+        let n = usize::try_from(n).expect("メモリに溜める埋め草が大きすぎる");
+        self.resize(self.len() + n, b);
     }
 }
 

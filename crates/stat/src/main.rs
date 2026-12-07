@@ -350,7 +350,8 @@ struct Output {
 
 impl printf::Sink for Output {
     fn put(&mut self, s: &[u8]) {
-        if self.broken {
+        // 0 バイトの出力は「エラーメッセージの後の出力」に数えない (`%.0N` 等)
+        if self.broken || s.is_empty() {
             return;
         }
         self.clean = false;
@@ -361,6 +362,9 @@ impl printf::Sink for Output {
     }
 
     fn fill(&mut self, b: u8, mut n: u64) {
+        if n == 0 {
+            return;
+        }
         self.clean = false;
         // 巨大な幅でもメモリに溜めず、バッファの大きさずつ書き出す
         while n > 0 && !self.broken {
@@ -1332,6 +1336,33 @@ mod tests {
         assert_eq!(dir_name(b"a/b/"), b"a");
         assert_eq!(dir_name(b"a//b"), b"a");
         assert_eq!(dir_name(b"/"), b"/");
+    }
+
+    /// バッファの大きさを超える埋め草も、バッファを広げずに分けて書き出す。
+    #[test]
+    fn output_fill_is_chunked() {
+        let path = std::env::temp_dir().join(format!("fsh-stat-fill-{}", std::process::id()));
+        let file = File::create(&path).unwrap();
+        let mut out = Output {
+            file,
+            buf: Vec::with_capacity(fsh_common::OUT_BUF_SIZE),
+            error: None,
+            clean: true,
+            broken: false,
+        };
+        out.fill(b'x', 0);
+        out.put(b"");
+        assert!(out.clean, "0 バイトの出力は clean を変えない");
+        let n = 3 * fsh_common::OUT_BUF_SIZE as u64 + 5;
+        out.put(b"ab");
+        out.fill(b'x', n);
+        assert!(out.buf.len() <= fsh_common::OUT_BUF_SIZE);
+        assert!(!out.clean);
+        assert!(out.finish().is_ok());
+        let data = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(data.len() as u64, n + 2);
+        assert!(data.starts_with(b"abx") && data.iter().skip(2).all(|&c| c == b'x'));
     }
 
     #[test]
