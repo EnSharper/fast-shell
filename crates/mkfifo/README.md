@@ -12,12 +12,12 @@
 | `--help`, `--version` | ヘルプ・バージョンの表示 |
 
 - `MODE` は chmod と同じ形式 (8 進数 `644`、記号 `u=rw,go-w`・`a+X`・`o=u`・`=644` など)。
-  gnulib の `mode_compile`・`mode_adjust` と同じ処理で、`a=rw` (0666) に適用する。`ugoa` を省いた
+  gnulib の `mode_compile`・`mode_adjust` と同じ処理 (`fsh_common::modechange`) で、`a=rw` (0666) に適用する。`ugoa` を省いた
   変更 (`+x`・`=rw` 等) には umask が掛かる。解釈できなければ `mkfifo: invalid mode`、
   結果に権限以外のビット (set-user-ID・set-group-ID・sticky) が含まれれば
   `mkfifo: mode must specify only file permission bits` で、FIFO を作らずに終了コード 1。
 - `-m` を指定した場合は、作成後に `MODE` へ設定し直す (作成時に掛かる umask を打ち消す。
-  GNU の `lchmod`)。gnulib の `lchmod` と同じ順に、`fchmodat(..., AT_SYMLINK_NOFOLLOW)`、
+  GNU の `lchmod`。`fsh_common::perm::lchmod`)。gnulib の `lchmod` と同じ順に、`fchmodat(..., AT_SYMLINK_NOFOLLOW)`、
   (Linux では) `O_PATH` の記述子の stat (std の `metadata`。statx・fstat64) で確かめてからの
   `/proc/self/fd/N` の `chmod`、`readlink` で確かめてからの `chmod` を試す。シンボリックリンクにすり替えられていれば
   `Operation not supported` で失敗する。設定できなければ `cannot set permissions of 'NAME': 理由`。
