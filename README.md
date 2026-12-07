@@ -189,6 +189,8 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `timeout` | 時間を制限してコマンドを実行する (時間切れでシグナルを送る。`-k` で SIGKILL まで) | [crates/timeout](crates/timeout/README.md) |
 | `chown` | ファイルの所有者とグループを変える (`-R` で再帰的に、`--from` で現在の所有者を条件に) | [crates/chown](crates/chown/README.md) |
 | `chgrp` | ファイルのグループを変える (本体は chown と共有) | [crates/chgrp](crates/chgrp/README.md) |
+| `chcon` | ファイルの SELinux のセキュリティコンテキストを変える (`-u`・`-r`・`-t`・`-l` で一部だけ、`-R` で再帰的に) | [crates/chcon](crates/chcon/README.md) |
+| `runcon` | 別の SELinux のセキュリティコンテキストでコマンドを実行する (引数が無ければ現在のコンテキストを表示) | [crates/runcon](crates/runcon/README.md) |
 | `du` | ファイルとディレクトリの使用量を集計する (ハードリンクの重複の除外・人が読む形式・時刻の表示にも対応) | [crates/du](crates/du/README.md) |
 | `rm` | ファイルやディレクトリを削除する (`-r` で再帰的に、`-i`・`-I` で問い合わせ) | [crates/rm](crates/rm/README.md) |
 | `date` | 日時を表示・設定する (書式、`-d` の日時の文字列の解釈、`-f` の一括変換に対応) | [crates/date](crates/date/README.md) |
