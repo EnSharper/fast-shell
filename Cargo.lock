@@ -490,6 +490,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinky"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "who",
+]
+
+[[package]]
 name = "pr"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -812,6 +819,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "users"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "libc",
+ "who",
+]
+
+[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -824,6 +839,14 @@ dependencies = [
  "fsh-common",
  "libc",
  "unicode-width",
+]
+
+[[package]]
+name = "who"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
 ]
 
 [[package]]
