@@ -1895,9 +1895,10 @@ impl Ls<'_> {
             return w;
         }
         let mut w = 0;
-        if let Some(tm) = fsh_common::datetime::localtime(0) {
+        let mut tm = fsh_common::datetime::tm::Tm::default();
+        if sys::localtime_into(0, &mut tm) {
             let mut buf = Vec::new();
-            if let Some(n) = self.tf.format(&mut buf, &tm, 0, false) {
+            if let Some(n) = self.tf.format(&mut buf, &tm, 0, 0, false) {
                 if n != 0 {
                     w = mbswidth(&buf, self.utf8).max(0) as usize;
                 }
@@ -2075,7 +2076,10 @@ impl Ls<'_> {
             };
             let recent = six_months_ago < when && when < self.current_time;
             let start = p.len();
-            match self.tf.format(&mut p, &self.tm, when.nsec, recent) {
+            match self
+                .tf
+                .format(&mut p, &self.tm, when.sec, when.nsec, recent)
+            {
                 Some(_) => {
                     p.push(b' ');
                     done = true;

@@ -132,7 +132,7 @@ hyperfine (`-N`、ウォームアップ 3 回・20 回) による GNU coreutils 
   バッファの書き出しの時機によって付かないことがある)。
 - **ロケール**: 書式の最初の `%b` (既定の書式の月) は、GNU の `abmon_init`・`abformat_init` と同じく
   ロケールの月の略称 (`nl_langinfo (ABMON_1 + i)`) を幅を揃えて使う (ja_JP・de_DE・ar_SA・en_US の UTF-8 で
-  GNU と一致を確認した)。それ以外の名前 (2 つ目以降の `%b`・`%B`・`%a`・`%A`・`%p`) は C ロケールのもの
+  GNU と一致を確認した)。それ以外の名前 (2 つ目以降の `%b`、幅や修飾の付いた `%5b`・`%-b`・`%^b`、`%B`・`%a`・`%A`・`%p`) は C ロケールのもの
   (`fsh_common::strftime`。`%c`・`%x` などは libc に任せるのでロケールのもの)。`--time-style=locale` は翻訳の無い
   既定の書式 (C・C.UTF-8 の GNU と同じ)。`wcwidth`・`iswprint` は `unicode-width` と Rust の `char` の分類で
   近似する (`-q` の `?` の置き換えと列の幅の計算)。

@@ -434,7 +434,7 @@ fn bracket(p: &[u8], c: Option<u8>) -> Option<(bool, usize)> {
 
 /// `t` を地方時に変換して `tm` に書く。変換できなければ偽。
 pub fn localtime_into(t: i64, tm: &mut fsh_common::datetime::tm::Tm) -> bool {
-    match fsh_common::datetime::localtime(t) {
+    match fsh_common::datetime::localtime_os(t) {
         Some(x) => {
             *tm = x;
             true

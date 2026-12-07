@@ -175,7 +175,14 @@ impl TimeFormat {
 
     /// `tm` (ナノ秒 `ns`) を書式化して `out` に加える (`align_nstrftime`)。書式化に失敗 (長すぎる)
     /// すれば `None` (GNU の戻り値 0 と、書いたものが空でない場合に当たる)。
-    pub fn format(&self, out: &mut Vec<u8>, tm: &Tm, ns: i32, recent: bool) -> Option<usize> {
+    pub fn format(
+        &self,
+        out: &mut Vec<u8>,
+        tm: &Tm,
+        secs: i64,
+        ns: i32,
+        recent: bool,
+    ) -> Option<usize> {
         let r = usize::from(recent);
         let m = tm.mon.clamp(0, 11) as usize;
         if let Some(pieces) = &self.fast[r][m] {
@@ -196,6 +203,10 @@ impl TimeFormat {
             tm,
             ns,
             tz: Some(&self.tz),
+            // GNU の ls は `%s` を `mktime_z (localtz, tm)` で求め直すので、Unix では同じくそうする。
+            // Windows の地方時は OS の設定で変換しており、UCRT の mktime とは規則が異なるため、
+            // 変換前の秒を使う (pr・du と同じ)
+            secs: cfg!(windows).then_some(secs),
         };
         let s = nstrftime(TIME_STAMP_LEN_MAXIMUM + 1, &self.formats[r][m], &time)?;
         out.extend_from_slice(&s);
@@ -309,11 +320,12 @@ mod tests {
             let fmt = TimeFormat::new([f.to_vec(), f.to_vec()], None, false, tz.clone());
             assert!(fmt.fast[0][0].is_some());
             let mut a = Vec::new();
-            fmt.format(&mut a, &tm(), 123, false);
+            fmt.format(&mut a, &tm(), 0, 123, false);
             let time = Time {
                 tm: &tm(),
                 ns: 123,
                 tz: Some(&tz),
+                secs: None,
             };
             let b = nstrftime(1001, f, &time).unwrap();
             assert_eq!(a, b, "{}", String::from_utf8_lossy(f));
