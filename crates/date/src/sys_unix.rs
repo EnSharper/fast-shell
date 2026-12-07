@@ -6,12 +6,26 @@ use std::io;
 
 use crate::tm::Tm;
 
+/// `time_t` の範囲。
+#[allow(
+    clippy::unnecessary_cast,
+    reason = "time_t の幅がターゲットによって異なる"
+)]
+pub const TIME_T_MIN: i64 = libc::time_t::MIN as i64;
+/// `time_t` の範囲。
+#[allow(
+    clippy::unnecessary_cast,
+    reason = "time_t の幅がターゲットによって異なる"
+)]
+pub const TIME_T_MAX: i64 = libc::time_t::MAX as i64;
+
 /// libc の `struct tm` を [`Tm`] にする。
 fn from_c(tm: &libc::tm) -> Tm {
     let zone = if tm.tm_zone.is_null() {
         Vec::new()
     } else {
-        // SAFETY: tm_zone は libc が返した NUL で終わる文字列 (静的な領域) を指す。
+        // SAFETY: tm_zone は libc が返した NUL で終わる文字列 (libc の静的な領域) を指し、次の tzset
+        // より前のここでコピーする。
         unsafe { CStr::from_ptr(tm.tm_zone) }.to_bytes().to_vec()
     };
     Tm {

@@ -171,18 +171,20 @@ pub fn gettime() -> Timespec {
             sec: d.as_secs() as i64,
             nsec: d.subsec_nanos() as i32,
         },
-        Err(e) => {
-            // エポックより前
-            let d = e.duration();
-            let mut sec = -(d.as_secs() as i64);
-            let mut nsec = d.subsec_nanos() as i32;
-            if nsec != 0 {
-                sec -= 1;
-                nsec = 1_000_000_000 - nsec;
-            }
-            Timespec { sec, nsec }
-        }
+        // エポックより前
+        Err(e) => negative(e.duration()),
     }
+}
+
+/// エポックより `d` だけ前の時刻。
+fn negative(d: std::time::Duration) -> Timespec {
+    let mut sec = -(d.as_secs() as i64);
+    let mut nsec = d.subsec_nanos() as i32;
+    if nsec != 0 {
+        sec -= 1;
+        nsec = 1_000_000_000 - nsec;
+    }
+    Timespec { sec, nsec }
 }
 
 /// 時刻の分解能 (ナノ秒。gnulib の `gettime_res`)。
@@ -294,6 +296,13 @@ struct App {
     out: StickyOut,
     utf8: bool,
     debug: bool,
+    /// 最初の書き込みエラー。GNU と同じく、その後も解釈とエラーメッセージの表示は続ける
+    /// (書式化は省く)。
+    write_err: Option<std::io::Error>,
+    /// 最後にエラーメッセージの前で書き出した後に、書くはずの出力があったか。GNU では書き込みに
+    /// 失敗した後もその出力はバッファに残り、終了時の `fclose` で再び失敗するため、
+    /// `write error` に理由が付く (無ければ `close_stream` が errno を 0 にして理由を付けない)。
+    dirty: bool,
 }
 
 impl strftime::Sink for StickyOut {
@@ -318,7 +327,24 @@ impl strftime::Sink for StickyOut {
 impl App {
     /// `error (0, 0, ...)`: 溜めた出力を書き出してからエラーメッセージを表示する。
     fn error(&mut self, msg: impl std::fmt::Display) {
-        self.out.report_error(msg);
+        if self.write_err.is_none() {
+            self.out.flush();
+            self.take_write_error();
+        }
+        self.dirty = false;
+        fsh_common::report_error(PROG, msg);
+    }
+
+    /// 書き込みに失敗していれば、そのエラーを覚える。
+    fn take_write_error(&mut self) {
+        if self.write_err.is_none() && self.out.failed() {
+            self.write_err = self.out.finish().err();
+        }
+    }
+
+    /// 読み手が終了した (EPIPE) か。それ以上の処理をやめる。
+    fn broken_pipe(&self) -> bool {
+        self.write_err.as_ref().is_some_and(is_broken_pipe)
     }
 
     /// `quote`。
@@ -338,8 +364,12 @@ impl App {
                     ns: when.nsec,
                     tz: Some(tz),
                 };
-                strftime::fprintftime(&mut self.out, format, &time);
-                self.out.push(b'\n');
+                self.dirty = true;
+                if self.write_err.is_none() {
+                    strftime::fprintftime(&mut self.out, format, &time);
+                    self.out.push(b'\n');
+                    self.take_write_error();
+                }
                 true
             }
             None => {
@@ -407,7 +437,7 @@ impl App {
                     ok = false;
                 }
             }
-            if self.out.failed() {
+            if self.broken_pipe() {
                 break;
             }
         }
@@ -495,6 +525,8 @@ fn run_date(opts: Options, utf8: bool) -> i32 {
         out: StickyOut::new(PROG, file),
         utf8,
         debug: opts.debug,
+        write_err: None,
+        dirty: false,
     };
 
     let result = match &opts.batch_file {
@@ -512,16 +544,23 @@ fn run_date(opts: Options, utf8: bool) -> i32 {
     let ok = match result {
         Ok(ok) => ok,
         Err(Fatal(msg)) => {
-            app.out.flush();
-            fsh_common::report_error(PROG, msg);
+            app.error(msg);
             false
         }
     };
-    match app.out.finish() {
-        Ok(()) => i32::from(!ok),
-        Err(e) if is_broken_pipe(&e) => i32::from(!ok),
-        Err(e) => {
+    let err = match app.write_err.take() {
+        Some(e) => Some((e, app.dirty)),
+        None => app.out.finish().err().map(|e| (e, true)),
+    };
+    match err {
+        None => i32::from(!ok),
+        Some((e, _)) if is_broken_pipe(&e) => i32::from(!ok),
+        Some((e, true)) => {
             fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            1
+        }
+        Some((_, false)) => {
+            fsh_common::report_close_stdout_write_error(PROG);
             1
         }
     }
@@ -615,7 +654,9 @@ fn mtime(meta: &std::fs::Metadata) -> Timespec {
                 sec: d.as_secs() as i64,
                 nsec: d.subsec_nanos() as i32,
             },
-            _ => Timespec::default(),
+            // 1970 年より前は負の時刻にする
+            Ok(Err(e)) => negative(e.duration()),
+            Err(_) => Timespec::default(),
         }
     }
 }

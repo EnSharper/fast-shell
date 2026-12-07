@@ -6,6 +6,9 @@
 //! `parse-datetime.c`。31 個の shift/reduce 衝突の解決を含む) と同じ表で駆動する。`--debug` の
 //! 出力 (`date: parsed date part: ...` 等) も GNU と同じ文面で標準エラーに書く。
 //!
+//! シングルスレッド専用 (TZ 環境変数を書き換え、`--debug` の出力は `date: ` を付けて標準エラーに
+//! 直接書く。touch などで共通化するときは接頭辞を引数にする)。
+//!
 //! 地方時の変換は [`crate::tm`] (gnulib の `time_rz.c`) を使い、`TZ="..."` で始まる文字列では
 //! そのタイムゾーンで解釈する。
 
@@ -77,6 +80,11 @@ const MER_PM: i32 = 1;
 const MER24: i32 = 2;
 
 const BILLION: i64 = 1_000_000_000;
+
+/// `time_t` に収まるか (`time_overflow` の否定。i686 の Linux は 32 ビット)。
+fn time_fits(v: i64) -> bool {
+    (crate::sys::TIME_T_MIN..=crate::sys::TIME_T_MAX).contains(&v)
+}
 
 const fn hour(x: i32) -> i32 {
     60 * 60 * x
@@ -772,7 +780,8 @@ impl Pc<'_> {
                             v.checked_add(d)
                         }
                     });
-                    match next {
+                    // GNU は time_t で数えるので、time_t に収まらない数は字句の誤り
+                    match next.filter(|&v| time_fits(v)) {
                         Some(v) => value = v,
                         None => return b'?' as i32,
                     }
@@ -809,7 +818,7 @@ impl Pc<'_> {
                         p += 1;
                     }
                     if sign < 0 && ns != 0 {
-                        match s.checked_sub(1) {
+                        match s.checked_sub(1).filter(|&v| time_fits(v)) {
                             Some(v) => s = v,
                             None => return b'?' as i32,
                         }
@@ -1249,7 +1258,9 @@ impl Pc<'_> {
             81 => val.rel = rel(&|r| r.seconds = v[0].textint.value),
             82 => val.rel = rel(&|r| r.day = v[0].intval),
             86 | 88 => {
-                // time_t は 64 ビットなので桁あふれしない
+                if !time_fits(v[0].textint.value) {
+                    return None;
+                }
                 val.timespec = Timespec {
                     sec: v[0].textint.value,
                     nsec: 0,
@@ -1557,7 +1568,11 @@ pub fn parse_datetime2(
     });
     // 次の 3 つの四半期の略称を調べ、夏時間かどうかの異なるものを探す
     for quarter in 1..=3i64 {
-        let Some(probe) = now.sec.checked_add(quarter * 90 * 24 * 60 * 60) else {
+        let Some(probe) = now
+            .sec
+            .checked_add(quarter * 90 * 24 * 60 * 60)
+            .filter(|&v| time_fits(v))
+        else {
             break;
         };
         if let Some(ptm) = localtime_rz(Some(tz), probe) {
@@ -1915,7 +1930,8 @@ fn resolve(pc: &mut Pc, tm: &mut Tm, tz: &Tz) -> Option<Timespec> {
         let utcoff = tm.gmtoff;
         let t1 = i64::from(pc.time_zone)
             .checked_sub(utcoff)
-            .and_then(|delta| start.checked_sub(delta));
+            .and_then(|delta| start.checked_sub(delta))
+            .filter(|&v| time_fits(v));
         match t1 {
             Some(t) => start = t,
             None => {
@@ -1956,7 +1972,8 @@ fn resolve(pc: &mut Pc, tm: &mut Tm, tz: &Tz) -> Option<Timespec> {
                 .and_then(|d2| t1.checked_add(d2))
         })
         .and_then(|t2| t2.checked_add(pc.rel.seconds))
-        .and_then(|t3| t3.checked_add(d4));
+        .and_then(|t3| t3.checked_add(d4))
+        .filter(|&v| time_fits(v));
     let Some(t4) = t4 else {
         if debug {
             dbg(b"error: adding relative time caused an overflow\n");

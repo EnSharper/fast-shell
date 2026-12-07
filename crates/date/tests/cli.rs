@@ -25,8 +25,22 @@ fn date(args: &[&str], tz: &str, stdin: &[u8]) -> Output {
     child.wait_with_output().unwrap()
 }
 
+/// IANA のタイムゾーンのデータが無いか (あればそのテストを飛ばす)。
+fn zoneinfo_missing(tz: &str) -> bool {
+    cfg!(unix)
+        && tz.contains('/')
+        && !tz.contains(',')
+        && !Path::new("/usr/share/zoneinfo")
+            .join(tz.trim_start_matches(':'))
+            .exists()
+}
+
 /// 標準出力・標準エラー・終了コードを確かめる。
 fn check(args: &[&str], tz: &str, stdout: &[u8], stderr: &[u8], code: i32) {
+    if zoneinfo_missing(tz) {
+        eprintln!("skip: no zoneinfo for {tz}");
+        return;
+    }
     let out = date(args, tz, b"");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
@@ -223,15 +237,22 @@ fn format_bad() {
     );
 }
 
-/// 32 ビットの time_t (i686) では 1901 年より前は地方時に変換できない。
+/// 32 ビットの time_t (i686) では、time_t に収まらない数や結果は解釈できない (GNU と同じ)。
 #[cfg(all(target_os = "linux", target_pointer_width = "32"))]
 #[test]
-fn before_1901_on_32bit() {
+fn time_t_overflow_on_32bit() {
     check(
-        &["-d", "@-62167219201", "+%Y"],
+        &["-d", "@3000000000"],
         "UTC0",
         b"",
-        b"date: time '-62167219201' is out of range\n",
+        b"date: invalid date '@3000000000'\n",
+        1,
+    );
+    check(
+        &["-d", "2038-01-19 03:14:07 UTC +10 seconds"],
+        "UTC0",
+        b"",
+        b"date: invalid date '2038-01-19 03:14:07 UTC +10 seconds'\n",
         1,
     );
 }
@@ -350,7 +371,7 @@ fn invalid_date() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))]
 #[test]
 fn out_of_range() {
     check(
@@ -593,4 +614,37 @@ fn help_and_version() {
     assert_eq!(out.status.code(), Some(0));
     let out = date(&["--version"], "UTC0", b"");
     assert!(out.stdout.starts_with(b"date (fast-shell) "));
+}
+
+/// 書き込みに失敗しても `-f` の解釈は最後まで続け、最後のエラーメッセージの後に出力が無ければ
+/// `write error` に理由を付けない (GNU と同じ)。
+#[cfg(target_os = "linux")]
+#[test]
+fn batch_write_error() {
+    use std::io::Write;
+    let run = |input: &[u8]| {
+        let mut child = Command::new(BIN)
+            .args(["-f", "-"])
+            .env("LC_ALL", "C")
+            .env("TZ", "UTC0")
+            .stdin(Stdio::piped())
+            .stdout(std::fs::File::create("/dev/full").unwrap())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let out = run(b"@0\nbad\nbad2\n@5\nbad3\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "date: invalid date 'bad'\ndate: invalid date 'bad2'\ndate: invalid date 'bad3'\ndate: write error\n"
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let out = run(b"@0\nbad\n@5\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "date: invalid date 'bad'\ndate: write error: No space left on device\n"
+    );
+    assert_eq!(out.status.code(), Some(1));
 }

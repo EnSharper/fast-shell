@@ -61,14 +61,17 @@ date [-u|--utc|--universal] [MMDDhhmm[[CC]YY][.ss]]
   `-f` の解釈できない行は C の文字列と同じく最初の NUL までを表示する (解釈も NUL まで)。
 - オプションの解析は GNU の `getopt_long` と同じ (オペランドの後ろのオプション、`--`、`POSIXLY_CORRECT`、
   長いオプションの省略形と曖昧さ (`--rfc`))。
-- 書き込みに失敗したら `date: write error: 理由` で終了コード 1。読み手が終了した場合 (EPIPE) は静かに
+- 書き込みに失敗したら `date: write error: 理由` で終了コード 1。`-f` では GNU と同じく失敗した後も最後の
+  行まで解釈を続けて `invalid date` を表示し、最後のエラーメッセージの後に書く出力が無ければ理由を付けない
+  (GNU の `close_stream` が errno を 0 にするため)。読み手が終了した場合 (EPIPE) は静かに
   終了する (GNU は SIGPIPE で終了する)。
 
 ## プラットフォームごとの扱い
 
-- **Linux (glibc)**: 上記のとおり。i686 は `time_t` が 32 ビットなので、1901-12-13〜2038-01-19 の範囲外の
-  時刻は地方時に変換できず (`time '...' is out of range`)、範囲外になる日時の文字列は `invalid date` になる
-  (GNU を 32 ビットの `time_t` でビルドした場合と同じ。64 ビットの `time_t` の GNU とは異なる)。
+- **Linux (glibc)**: 上記のとおり。i686 は `time_t` が 32 ビットなので、GNU を 32 ビットの `time_t` で
+  ビルドした場合と同じく、日時の文字列の数や結果が `time_t` に収まらなければ `invalid date`
+  (`-d @3000000000`・`-d '2038-01-19 03:14:07 UTC +10 seconds'`)、`-r` 等の時刻を地方時に変換できなければ
+  `time '...' is out of range` になる (64 ビットの `time_t` の GNU とは異なる)。
 - **macOS**: libc の `localtime_r`・`mktime`・`timegm`・`tzset`・`strftime` を使う (GNU を macOS でビルド
   した場合と同じく、libc に任せる指定は macOS の strftime の結果になる)。時計の設定は `settimeofday`。
 - **Windows** (合理的な近似):
@@ -110,9 +113,10 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
 
 ## GNU との差異
 
-- **ロケール**: C・POSIX・C.UTF-8 だけを対象にし、メッセージは翻訳しない。`LC_TIME` が他のロケールでも
-  曜日・月の名前は C ロケールのものを使う (それ以外の `%c`・`%x` 等は libc に任せるので、そのロケールの
-  結果になる)。UTF-8 ロケールではエラーメッセージの引用符が `‘…’` になる (GNU と同じ)。
+- **ロケール**: C・POSIX・C.UTF-8 だけを対象にし、メッセージは翻訳しない。`setlocale` を呼ばないため、
+  `LC_TIME` によらず、曜日・月の名前も `%c`・`%x`・`%X`・`%r`・`%p` も既定の書式も C ロケールの結果になる
+  (GNU は既定の書式に `nl_langinfo (_DATE_FMT)` を使う)。UTF-8 ロケールではエラーメッセージの引用符が
+  `‘…’` になる (GNU と同じ)。
 - **`--help`・`--version`**: 文面は fast-shell のもの。
 - **EPIPE**: GNU は SIGPIPE で終了するが、他のコマンドと同じく静かに終了コード 0 (またはそれまでの結果) で
   終了する。

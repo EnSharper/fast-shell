@@ -3,6 +3,8 @@
 //! gnulib の `timezone_t` は TZ 環境変数の値 (または未設定) を表す。地方時への変換
 //! (`localtime_rz`) と逆変換 (`mktime_z`) は、gnulib と同じく TZ 環境変数を一時的に書き換えて
 //! `tzset` してから libc の `localtime_r`・`mktime` を呼び、元に戻す。値が同じなら書き換えない。
+//!
+//! 環境変数を書き換えるため、シングルスレッド専用 (状態はスレッドローカルに持つ)。
 
 use std::cell::RefCell;
 

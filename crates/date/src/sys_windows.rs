@@ -12,6 +12,11 @@ use std::io;
 
 use crate::tm::Tm;
 
+/// `time_t` の範囲 (UCRT の `__time64_t`)。
+pub const TIME_T_MIN: i64 = i64::MIN;
+/// `time_t` の範囲。
+pub const TIME_T_MAX: i64 = i64::MAX;
+
 /// UCRT の `struct tm`。
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -167,8 +172,13 @@ pub fn set_tz_env(value: Option<&[u8]>) {
         Some(v) => std::env::set_var("TZ", String::from_utf8_lossy(v).as_ref()),
         None => std::env::remove_var("TZ"),
     }
-    // UCRT の環境は空の値で削除する
-    let v = CString::new(value.unwrap_or_default()).unwrap_or_default();
+    // UCRT の環境は空の値で削除されてしまうため、glibc と同じく空の TZ は UTC (`UTC0`) にする
+    // (None は削除)
+    let v = match value {
+        Some([]) => CString::from(c"UTC0"),
+        Some(v) => CString::new(v).unwrap_or_default(),
+        None => CString::default(),
+    };
     // SAFETY: どちらも NUL で終わる有効な文字列。
     unsafe { _putenv_s(c"TZ".as_ptr(), v.as_ptr()) };
 }
