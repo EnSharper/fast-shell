@@ -4,15 +4,13 @@
 use std::ffi::{c_int, CStr, CString};
 use std::io;
 
-use crate::backup::{BackupFs, NameMax};
-
-// 32bit の glibc では、libc クレートの `fstatat`・`readdir` は LFS でない版に結び付き、大きな
-// ファイル (2 GiB 以上) や 32bit に収まらない i ノード番号で `EOVERFLOW` になる。GNU と同じく
-// 64bit 版を使う (64bit の glibc では同じ関数)
+// 32bit の glibc では、libc クレートの `fstatat` は LFS でない版に結び付き、大きなファイル
+// (2 GiB 以上) や 32bit に収まらない i ノード番号で `EOVERFLOW` になる。GNU と同じく 64bit 版を
+// 使う (64bit の glibc では同じ関数)
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-use libc::{fstatat as c_fstatat, readdir, stat as stat_t};
+use libc::{fstatat as c_fstatat, stat as stat_t};
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-use libc::{fstatat64 as c_fstatat, readdir64 as readdir, stat64 as stat_t};
+use libc::{fstatat64 as c_fstatat, stat64 as stat_t};
 
 /// 作る先のディレクトリ (`AT_FDCWD` か、開いた記述子)。
 #[derive(Debug)]
@@ -89,6 +87,15 @@ fn open_dir_fd(dirfd: c_int, path: &CStr, flags: c_int) -> c_int {
 }
 
 impl Dir {
+    /// バックアップの名前を決めるための、このディレクトリからの相対名での操作。
+    pub fn backup_fs(&self) -> fsh_common::backup::DirFs<'_> {
+        let fd = (self.fd != libc::AT_FDCWD).then(|| {
+            // SAFETY: self.fd はこの構造体が所有する開いた記述子で、借用の間は閉じない。
+            unsafe { std::os::fd::BorrowedFd::borrow_raw(self.fd) }
+        });
+        fsh_common::backup::DirFs::new(fd)
+    }
+
     /// 現在のディレクトリ (`AT_FDCWD`)。
     pub fn cwd() -> Dir {
         Dir { fd: libc::AT_FDCWD }
@@ -237,72 +244,3 @@ pub fn exist_error() -> io::Error {
 
 /// 相対パスの長さの上限 (`PATH_MAX`。GNU の `relpath` のバッファの大きさ)。
 pub const PATH_MAX: Option<usize> = Some(libc::PATH_MAX as usize);
-
-/// バックアップの名前を決めるための、`dir` からの相対名での操作。
-pub struct DirFs<'a>(pub &'a Dir);
-
-impl DirFs<'_> {
-    fn open(&self, dir: &[u8], flags: c_int) -> Option<c_int> {
-        let p = c_path(dir).ok()?;
-        let fd = open_dir_fd(self.0.fd, &p, flags | libc::O_CLOEXEC);
-        (fd >= 0).then_some(fd)
-    }
-}
-
-impl BackupFs for DirFs<'_> {
-    fn for_each_name(&mut self, dir: &[u8], f: &mut dyn FnMut(&[u8])) {
-        let Some(fd) = self.open(dir, libc::O_RDONLY | libc::O_DIRECTORY) else {
-            return;
-        };
-        // SAFETY: fd は開いたディレクトリの記述子。成功すれば DIR が記述子を所有する。
-        let dirp = unsafe { libc::fdopendir(fd) };
-        if dirp.is_null() {
-            // SAFETY: fd は開いた記述子。
-            unsafe { libc::close(fd) };
-            return;
-        }
-        loop {
-            // SAFETY: dirp は fdopendir が返した有効なストリーム。
-            let ent = unsafe { readdir(dirp) };
-            if ent.is_null() {
-                break;
-            }
-            // SAFETY: readdir が返した項目の d_name は NUL で終わる。次の readdir まで有効。
-            let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
-            f(name.to_bytes());
-        }
-        // SAFETY: dirp は有効なストリーム (記述子も閉じる)。
-        unsafe { libc::closedir(dirp) };
-    }
-
-    fn name_max(&mut self, dir: &[u8]) -> NameMax {
-        let Some(fd) = self.open(dir, O_PATHSEARCH | libc::O_DIRECTORY) else {
-            return NameMax::Error;
-        };
-        // SAFETY: errno の位置への書き込みと fpathconf の呼び出し。fd は開いた記述子。
-        let (n, err) = unsafe {
-            *errno_location() = 0;
-            let n = libc::fpathconf(fd, libc::_PC_NAME_MAX);
-            let err = *errno_location();
-            libc::close(fd);
-            (n, err)
-        };
-        match u64::try_from(n) {
-            Ok(n) => NameMax::Limit(n),
-            Err(_) if err == 0 => NameMax::Unlimited,
-            Err(_) => NameMax::Error,
-        }
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-unsafe fn errno_location() -> *mut c_int {
-    // SAFETY: 常に有効なスレッドごとの errno の位置を返す。
-    unsafe { libc::__errno_location() }
-}
-
-#[cfg(target_vendor = "apple")]
-unsafe fn errno_location() -> *mut c_int {
-    // SAFETY: 常に有効なスレッドごとの errno の位置を返す。
-    unsafe { libc::__error() }
-}

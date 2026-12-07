@@ -5,14 +5,18 @@ use std::fs::{File, Metadata};
 use std::io::{self, Write};
 
 pub mod argmatch;
+pub mod backup;
 pub(crate) mod bignum;
 pub mod bytes;
 pub mod ctype;
 pub mod datetime;
 pub mod environ;
+#[cfg(unix)]
+pub mod errno;
 pub mod f80;
 pub mod fastcopy;
 pub mod filemode;
+pub mod filename;
 pub mod filter;
 pub mod fts;
 pub mod getopt;
@@ -26,6 +30,7 @@ pub mod perm;
 pub mod posixver;
 pub mod quote;
 pub mod regex;
+pub mod rename;
 pub mod scan;
 pub mod signal;
 pub mod stdfds;
@@ -35,6 +40,7 @@ pub mod tabstops;
 pub mod width;
 pub mod xstrtod;
 pub mod xstrtol;
+pub mod yesno;
 
 /// 標準出力用のバッファサイズ (64 KiB)。
 ///
