@@ -574,10 +574,26 @@ fn signals_while_output_pipe_is_blocked() {
     // SAFETY: NUL 終端されたパスを渡す。
     assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
 
-    let mut child = command(&dir, &["if=in", "of=fifo", "bs=4M"])
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut cmd = command(&dir, &["if=in", "of=fifo", "bs=4M"]);
+    cmd.stdin(Stdio::null());
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: fork 後の子では async-signal-safe な signal・sigprocmask だけを呼ぶ。
+        // テストを起動した環境 (nohup 等) で SIGINT が無視・ブロックされていても捕まえられるようにする
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                libc::signal(libc::SIGUSR1, libc::SIG_DFL);
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, libc::SIGINT);
+                libc::sigaddset(&mut set, libc::SIGUSR1);
+                libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+                Ok(())
+            });
+        }
+    }
+    let mut child = cmd.spawn().unwrap();
     // 読み手を開いて少しだけ読み、その後は読まない
     let mut reader = std::fs::File::open(&fifo).unwrap();
     let mut buf = [0u8; 1000];
@@ -619,9 +635,22 @@ fn signals_while_output_pipe_is_blocked() {
 
     // SAFETY: 同上。
     unsafe { libc::kill(pid, libc::SIGINT) };
-    let status = child.wait().unwrap();
-    wait_for(&rx, &mut acc, 6);
+    // 読み手を閉じる。SIGINT が splice に入る直前に届いてブロックが続く場合 (避けられない窓) も、
+    // EPIPE の後で保留中の SIGINT を処理するので、どちらでも同じ結果になる
     drop(reader);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("dd did not exit after SIGINT");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    wait_for(&rx, &mut acc, 6);
     assert_eq!(status.signal(), Some(libc::SIGINT));
     let all = String::from_utf8(acc).unwrap();
     let second = &all[first.len()..];

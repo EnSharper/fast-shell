@@ -1121,7 +1121,8 @@ impl Dd {
         // コピーの単位。twobufs では入力と出力のブロックの両方の倍数にして、引き継いだときに
         // 出力のバッファが空 (GNU と同じ状態) になるようにする
         let unit = if two_bufs { lcm(ibs, obs) } else { Some(ibs) };
-        let Some(unit) = unit.filter(|&u| u <= KERNEL_COPY_CHUNK as u64) else {
+        // 単位が大きい場合は 1 回の転送を単位そのものにする (fastcopy が内部で分割する)
+        let Some(unit) = unit else {
             return Ok(false);
         };
         // st_size が 0 のファイル (procfs 等) は読み込みが短くなりうるので使わない。st_size が
@@ -1164,28 +1165,36 @@ impl Dd {
             self.r_full = base_r + (aligned / ibs) as i64;
             self.w_full = base_w + (aligned / obs) as i64;
             self.w_bytes = base_bytes + aligned as i64;
+            // 途中で止まった場合に GNU と同じ数を表示するため、書き込み中のブロックは読み終えて
+            // いるものとして数える (転送がブロックの境界で止まっていれば、次のブロックを書き
+            // 始めたところと同じ)。twobufs では、書き込み中の出力のブロックを埋めるまで入力を
+            // 読んでいる。書いた数は完全なものだけ
+            let left = copied % unit;
+            let writing = if two_bufs { obs } else { ibs };
+            let read_upto = ((left / writing + 1) * writing).min(cap - aligned);
+            let in_progress = (
+                read_upto.div_ceil(ibs) as i64,
+                if two_bufs { (left / obs) as i64 } else { 0 },
+            );
             let outcome = match result {
                 fsh_common::fastcopy::Interruptible::Interrupted => {
-                    // GNU は書き込みの途中のブロックを読み終えているので、途中まで転送した
-                    // 入力のレコードは読んだものとして数える (書いた数は完全なものだけ)
-                    let left = copied % unit;
-                    self.r_full += left.div_ceil(ibs) as i64;
-                    if two_bufs {
-                        self.w_full += (left / obs) as i64;
-                        self.w_bytes += ((left / obs) * obs) as i64;
-                    }
+                    self.r_full += in_progress.0;
+                    self.w_full += in_progress.1;
+                    self.w_bytes += in_progress.1 * obs as i64;
                     self.process_signals();
                     // 残りは改めて数える
-                    self.r_full -= left.div_ceil(ibs) as i64;
-                    if two_bufs {
-                        self.w_full -= (left / obs) as i64;
-                        self.w_bytes -= ((left / obs) * obs) as i64;
-                    }
+                    self.r_full -= in_progress.0;
+                    self.w_full -= in_progress.1;
+                    self.w_bytes -= in_progress.1 * obs as i64;
                     continue;
                 }
                 fsh_common::fastcopy::Interruptible::Finished(o) => o,
             };
             if outcome == fsh_common::fastcopy::Outcome::BrokenPipe {
+                // 保留中の SIGINT があれば、書き込みに失敗したブロックまでを読んだ数で表示する
+                self.r_full += in_progress.0;
+                self.w_full += in_progress.1;
+                self.w_bytes += in_progress.1 * obs as i64;
                 self.process_signals();
                 return Err(Exit::BrokenPipe);
             }
