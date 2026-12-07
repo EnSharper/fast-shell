@@ -92,6 +92,9 @@ GNU の `copy_internal`・`copy_reg`・`copy_dir`・`same_file_ok`・`do_copy`�
   `failed to preserve ownership for`・`preserving permissions for`・`preserving times for`・
   `clearing permissions for` 等) も GNU と同じ。
 - **--parents**: 途中のディレクトリを作り (`-v` では `a -> dst/a` の形)、コピーの後で属性を直す。
+- **32 ビットの glibc (i686 等)**: GNU (`_TIME_BITS 64`) と同じく 2038 年より後の時刻を扱う。`stat` は
+  `statx` で取り (カーネルが対応していない `ENOSYS` か、seccomp 等で拒まれた `EPERM` なら
+  `fstatat64`)、時刻の設定は `__utimensat64`・`__futimens64` を使う (glibc 2.34 以降が要る)。
 - **エラーメッセージ・終了コード**: GNU と同じ文面 (ファイル名の引用は `quoteaf`・`quotef`・`quote` の
   別まで合わせる)。`-v` の書き込みエラーは `write error`、`-i` で読んだ標準入力の後始末は ln と同じ。
 
@@ -172,9 +175,6 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 - **SIGPIPE**: `-v` の出力先のパイプが閉じられた場合、シグナルで終了せず静かに続ける。
 - **同じ名前の判定の失敗**: 親ディレクトリを `stat` できない場合 (GNU は起こらないはずとして終了する)、
   同じ名前ではないものとして続ける。
-- **32 ビットの glibc (i686 等)**: GNU (`_TIME_BITS 64`) と同じく 2038 年より後の時刻を扱う。`stat` は
-  `statx` で取り (カーネルが対応していなければ `fstatat64`)、時刻の設定は `__utimensat64`・
-  `__futimens64` を使う (glibc 2.34 以降が要る)。
 - **macOS**: クローン (`fclonefileat`)・`fcopyfile` は使わず、`read`・`write` (疎なファイルは
   `SEEK_DATA`・`SEEK_HOLE`) でコピーする (`--debug` は `reflink: unsupported`)。拡張属性・ACL は
   コピーせず (GNU を libattr 無しでビルドした場合と同じ。`--preserve=xattr` は

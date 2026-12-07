@@ -849,7 +849,28 @@ mod time64 {
         check(unsafe { __futimens64(fd, ts.as_ptr()) })
     }
 
-    /// `statx` で `stat` を取る。カーネルが対応していなければ (`ENOSYS`) `None`。
+    /// `statx (0, NULL, 0, STATX_ALL, NULL)` が `EFAULT` になるか (seccomp 等で拒まれていないか)。
+    /// 結果は覚えておく。
+    fn statx_available() -> bool {
+        use std::sync::OnceLock;
+        static AVAILABLE: OnceLock<bool> = OnceLock::new();
+        *AVAILABLE.get_or_init(|| {
+            // SAFETY: 不正な引数で呼び、カーネルが EFAULT を返すかを見るだけ (何も書き込まれない)。
+            let r = unsafe {
+                libc::statx(
+                    0,
+                    std::ptr::null(),
+                    0,
+                    libc::STATX_ALL,
+                    std::ptr::null_mut(),
+                )
+            };
+            r != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EFAULT)
+        })
+    }
+
+    /// `statx` で `stat` を取る。使えなければ (`ENOSYS`、または seccomp 等で拒まれた `EPERM`)
+    /// `None` (呼び出し側は `fstatat64` に戻す)。
     pub fn statx(dirfd: c_int, path: &CStr, flags: c_int) -> Option<io::Result<Stat>> {
         // SAFETY: statx は全フィールドが整数の構造体なので、0 で埋めた値は有効。
         let mut stx: libc::statx = unsafe { std::mem::zeroed() };
@@ -865,10 +886,13 @@ mod time64 {
         };
         if r != 0 {
             let e = io::Error::last_os_error();
-            if e.raw_os_error() == Some(libc::ENOSYS) {
-                return None;
+            match e.raw_os_error() {
+                Some(libc::ENOSYS) => return None,
+                // 古い Docker・seccomp は statx を EPERM で拒むことがある。std と同じく、不正な
+                // 引数での呼び出しが EFAULT になるか (statx が本当に使えるか) で見分ける
+                Some(libc::EPERM) if !statx_available() => return None,
+                _ => return Some(Err(e)),
             }
-            return Some(Err(e));
         }
         let ts = |t: libc::statx_timestamp| Timespec {
             sec: t.tv_sec,

@@ -593,9 +593,11 @@ fn timestamps_after_2038() {
         return;
     }
     drop(f);
+    // ファイルシステムによっては時刻が丸められるので、コピー元の時刻と比べる
+    let src = fs::metadata(d.join("a")).unwrap();
     assert_eq!(run_in(&d, &["-p", "a", "b"]), ok(""));
     let m = fs::metadata(d.join("b")).unwrap();
-    assert_eq!((m.mtime(), m.mtime_nsec()), (2_208_988_800, 123_456_789));
+    assert_eq!((m.mtime(), m.mtime_nsec()), (src.mtime(), src.mtime_nsec()));
     assert_eq!(run_in(&d, &["-a", "dir", "dir2"]), ok(""));
     assert_eq!(run_in(&d, &["-u", "a", "b"]), ok(""));
 }
