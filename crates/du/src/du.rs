@@ -131,8 +131,8 @@ impl Du {
         let out = match file {
             Ok(f) => StickyOut::new(PROG, f),
             Err(_) => {
-                // 標準出力が閉じている (`du >&-`)。GNU と同じく書き込みの失敗として扱う
-                // ための代わりの出力 (書けない記述子) を作れないので、そのまま終了時に報告する
+                // 標準出力の記述子を複製できない (記述子が足りない等。閉じた標準出力は
+                // fsh_common::stdfds が埋めるのでここには来ず、書き込みで失敗する)
                 fsh_common::report_close_stdout_write_error(PROG);
                 std::process::exit(1);
             }
@@ -228,10 +228,22 @@ impl Du {
                 self.ancestors.truncate(level);
                 is_dir_type = true;
             }
+            Info::Error(e) => {
+                // 読み込みの途中で失敗したディレクトリの post-order の訪問。GNU はここでも除外と
+                // ハードリンクの判定をし、pre-order で記録した自分自身に当たって読み飛ばし、
+                // 深さの記録がずれて abort しうる。除外とハードリンクは pre-order で判定済みなので
+                // 判定せずに数える
+                let msg = format!(
+                    "{}: {}",
+                    shell_quote(ent.path(), Style::IfNeeded, self.utf8),
+                    io_error_message(e)
+                );
+                self.ancestors.truncate(level);
+                self.error(msg);
+                ok = false;
+                is_dir_type = false;
+            }
             _ => {
-                if matches!(ent.info(), Info::Error(_)) {
-                    self.ancestors.truncate(level);
-                }
                 let mut excluded = self.o.exclude.excluded(ent.path());
                 if !excluded {
                     if matches!(ent.info(), Info::NoStatNeeded) {
@@ -279,15 +291,6 @@ impl Du {
                         self.ancestors.truncate(level);
                         self.ancestors.push(st.dev_ino());
                         return (Action::Continue, true);
-                    }
-                    Info::Error(e) => {
-                        let msg = format!(
-                            "{}: {}",
-                            shell_quote(ent.path(), Style::IfNeeded, self.utf8),
-                            io_error_message(e)
-                        );
-                        self.error(msg);
-                        ok = false;
                     }
                     Info::Cycle => {
                         let st = ent.stat().expect("stat できた項目");

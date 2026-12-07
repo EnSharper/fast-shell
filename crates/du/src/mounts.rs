@@ -146,8 +146,14 @@ fn mount_list() -> Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> {
     let list = unsafe { std::slice::from_raw_parts(buf, n as usize) };
     list.iter()
         .map(|fs| {
-            // SAFETY: 各名前は NUL で終わる固定長の配列。
-            let s = |a: &[libc::c_char]| unsafe { CStr::from_ptr(a.as_ptr()) }.to_bytes().to_vec();
+            // 固定長の配列の中で NUL までを取り出す (NUL が無ければ配列全体)
+            let s = |a: &[libc::c_char]| {
+                let b: Vec<u8> = a.iter().map(|&c| c as u8).collect();
+                match CStr::from_bytes_until_nul(&b) {
+                    Ok(c) => c.to_bytes().to_vec(),
+                    Err(_) => b,
+                }
+            };
             (
                 s(&fs.f_mntfromname),
                 s(&fs.f_mntonname),
