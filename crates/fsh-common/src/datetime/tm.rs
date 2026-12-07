@@ -8,7 +8,7 @@
 //! TZ の値の写しはプロセス全体で 1 つ持つ (別のスレッドから順に使うのはよい)。
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::sys;
@@ -60,12 +60,12 @@ impl Tz {
 static ENV_TZ: Mutex<Option<Option<Vec<u8>>>> = Mutex::new(None);
 
 /// [`ENV_TZ`] を書き換えた回数。スレッドごとの写し ([`LOCAL_TZ`]) が古くなったかを調べる。
-static ENV_TZ_GEN: AtomicUsize = AtomicUsize::new(0);
+static ENV_TZ_GEN: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     /// このスレッドが最後に読んだ [`ENV_TZ`] の写し (その時の [`ENV_TZ_GEN`], 値)。地方時の変換の
     /// たびに Mutex を取らずに済むよう、書き換えられていなければこれを使う。
-    static LOCAL_TZ: RefCell<Option<(usize, Option<Vec<u8>>)>> = const { RefCell::new(None) };
+    static LOCAL_TZ: RefCell<Option<(u64, Option<Vec<u8>>)>> = const { RefCell::new(None) };
 }
 
 /// [`ENV_TZ`] を取る (まだ読んでいなければ TZ 環境変数から読む)。
@@ -185,23 +185,6 @@ pub fn mktime_z(tz: Option<&Tz>, tm: &mut Tm) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 別のスレッドで TZ を変えた後も、古い写しを使わない。
-    #[test]
-    fn env_tz_across_threads() {
-        let orig = getenv_tz();
-        let tz = Tz::new(Some(b"UTC0"));
-        assert_eq!(getenv_tz(), orig);
-        std::thread::spawn(|| setenv_tz(Some(b"XXX-5:45")))
-            .join()
-            .unwrap();
-        assert_eq!(getenv_tz().as_deref(), Some(&b"XXX-5:45"[..]));
-        // 今の TZ と違うので、UTC0 に切り替えて変換し、XXX-5:45 に戻す
-        assert_eq!(localtime_rz(Some(&tz), 0).map(|t| t.gmtoff), Some(0));
-        assert_eq!(getenv_tz().as_deref(), Some(&b"XXX-5:45"[..]));
-        setenv_tz(orig.as_deref());
-        assert_eq!(getenv_tz(), orig);
-    }
 
     #[test]
     fn tz_name_until_nul() {

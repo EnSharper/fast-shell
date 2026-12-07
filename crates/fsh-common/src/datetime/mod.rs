@@ -28,6 +28,8 @@ pub(crate) mod sys;
 pub(crate) mod sys;
 pub mod tm;
 
+/// libc (Windows は UCRT) の時刻の変換と `tzset`。今の TZ 環境変数で変換する (TZ を変えるときは
+/// [`tm::setenv_tz`] を使い、`std::env::set_var` などで直接変えない)。
 pub use sys::{gmtime, localtime, mktime, timegm, tzset, TIME_T_MAX, TIME_T_MIN};
 
 /// 秒とナノ秒 (`struct timespec`。`nsec` は 0〜999999999)。
