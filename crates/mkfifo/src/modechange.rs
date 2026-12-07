@@ -20,6 +20,28 @@ const ALL_R: u32 = 0o444;
 const ALL_W: u32 = 0o222;
 const ALL_X: u32 = 0o111;
 
+/// 変更の演算子。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Op {
+    /// `=`: 対象のビットを `value` にする。
+    Equals,
+    /// `+`: `value` のビットを加える。
+    Add,
+    /// `-`: `value` のビットを除く。
+    Remove,
+}
+
+impl Op {
+    fn from_byte(c: u8) -> Option<Op> {
+        match c {
+            b'=' => Some(Op::Equals),
+            b'+' => Some(Op::Add),
+            b'-' => Some(Op::Remove),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flag {
     /// 通常の変更。
@@ -33,8 +55,7 @@ enum Flag {
 /// 1 つの変更 (gnulib の `struct mode_change`)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Change {
-    /// `=`・`+`・`-` のいずれか。
-    op: u8,
+    op: Op,
     flag: Flag,
     /// `u`・`g`・`o`・`a` で選んだビット (0 なら umask を適用する)。
     affected: u32,
@@ -51,7 +72,7 @@ pub struct ModeChange(Vec<Change>);
 /// `=ddd` 形式の変更を 1 つだけ持つ列を作る (gnulib の `make_node_op_equals`)。
 fn op_equals(new_mode: u32, mentioned: u32) -> ModeChange {
     ModeChange(vec![Change {
-        op: b'=',
+        op: Op::Equals,
         flag: Flag::Ordinary,
         affected: CHMOD_MODE_BITS,
         value: new_mode,
@@ -64,141 +85,167 @@ fn is_octal(c: Option<&u8>) -> bool {
     matches!(c, Some(b'0'..=b'7'))
 }
 
-/// モードの文字列を解析する (gnulib の `mode_compile`)。不正なら `None`。
-///
-/// 8 進数 (`0`〜`7777`) か、`[ugoa]*([-+=]([rwxXst]*|[ugo]))+|[-+=][0-7]+` を `,` で
-/// 区切って並べた記号形式を受け付ける。
-pub fn compile(s: &[u8]) -> Option<ModeChange> {
-    if is_octal(s.first()) {
-        let mut octal = 0u32;
-        let mut i = 0;
-        while is_octal(s.get(i)) {
-            octal = 8 * octal + u32::from(s[i] - b'0');
-            i += 1;
-            if octal > CHMOD_MODE_BITS {
+impl ModeChange {
+    /// モードの文字列を解析する (gnulib の `mode_compile`)。不正なら `None`。
+    ///
+    /// 8 進数 (`0`〜`7777`) か、`[ugoa]*([-+=]([rwxXst]*|[ugo]))+|[-+=][0-7]+` を `,` で
+    /// 区切って並べた記号形式を受け付ける。
+    pub fn compile(s: &[u8]) -> Option<ModeChange> {
+        if is_octal(s.first()) {
+            let mut octal = 0u32;
+            let mut i = 0;
+            while is_octal(s.get(i)) {
+                octal = 8 * octal + u32::from(s[i] - b'0');
+                i += 1;
+                if octal > CHMOD_MODE_BITS {
+                    return None;
+                }
+            }
+            if i != s.len() {
                 return None;
             }
+            // 5 桁未満なら、明示していない set-user-ID・set-group-ID は保つ (ディレクトリ用)
+            let mentioned = if i < 5 {
+                (octal & (S_ISUID | S_ISGID)) | S_ISVTX | S_IRWXUGO
+            } else {
+                CHMOD_MODE_BITS
+            };
+            return Some(op_equals(octal, mentioned));
         }
-        if i != s.len() {
-            return None;
-        }
-        // 5 桁未満なら、明示していない set-user-ID・set-group-ID は保つ (ディレクトリ用)
-        let mentioned = if i < 5 {
-            (octal & (S_ISUID | S_ISGID)) | S_ISVTX | S_IRWXUGO
-        } else {
-            CHMOD_MODE_BITS
-        };
-        return Some(op_equals(octal, mentioned));
-    }
 
-    let mut changes = Vec::new();
-    let mut p = 0;
-    loop {
-        // 対象のビット
-        let mut affected = 0;
+        let mut changes = Vec::new();
+        let mut p = 0;
         loop {
-            match s.get(p) {
-                Some(b'u') => affected |= S_ISUID | S_IRWXU,
-                Some(b'g') => affected |= S_ISGID | S_IRWXG,
-                Some(b'o') => affected |= S_ISVTX | S_IRWXO,
-                Some(b'a') => affected |= CHMOD_MODE_BITS,
-                Some(b'=' | b'+' | b'-') => break,
-                _ => return None,
+            // 対象のビット
+            let mut affected = 0;
+            loop {
+                match s.get(p) {
+                    Some(b'u') => affected |= S_ISUID | S_IRWXU,
+                    Some(b'g') => affected |= S_ISGID | S_IRWXG,
+                    Some(b'o') => affected |= S_ISVTX | S_IRWXO,
+                    Some(b'a') => affected |= CHMOD_MODE_BITS,
+                    Some(c) if Op::from_byte(*c).is_some() => break,
+                    _ => return None,
+                }
+                p += 1;
             }
-            p += 1;
-        }
-        loop {
-            let op = s[p];
-            p += 1;
-            let mut mentioned = 0;
-            let mut flag = Flag::CopyExisting;
-            let value;
-            match s.get(p) {
-                Some(b'0'..=b'7') => {
-                    let mut octal = 0u32;
-                    while is_octal(s.get(p)) {
-                        octal = 8 * octal + u32::from(s[p] - b'0');
-                        p += 1;
-                        if octal > CHMOD_MODE_BITS {
+            loop {
+                let Some(op) = Op::from_byte(s[p]) else {
+                    unreachable!("直前に演算子であることを確かめている")
+                };
+                p += 1;
+                let mut mentioned = 0;
+                let mut flag = Flag::CopyExisting;
+                let value;
+                match s.get(p) {
+                    Some(b'0'..=b'7') => {
+                        let mut octal = 0u32;
+                        while is_octal(s.get(p)) {
+                            octal = 8 * octal + u32::from(s[p] - b'0');
+                            p += 1;
+                            if octal > CHMOD_MODE_BITS {
+                                return None;
+                            }
+                        }
+                        if affected != 0 || !matches!(s.get(p), None | Some(b',')) {
                             return None;
                         }
+                        affected = CHMOD_MODE_BITS;
+                        mentioned = CHMOD_MODE_BITS;
+                        value = octal;
+                        flag = Flag::Ordinary;
                     }
-                    if affected != 0 || !matches!(s.get(p), None | Some(b',')) {
-                        return None;
-                    }
-                    affected = CHMOD_MODE_BITS;
-                    mentioned = CHMOD_MODE_BITS;
-                    value = octal;
-                    flag = Flag::Ordinary;
-                }
-                Some(b'u') => {
-                    value = S_IRWXU;
-                    p += 1;
-                }
-                Some(b'g') => {
-                    value = S_IRWXG;
-                    p += 1;
-                }
-                Some(b'o') => {
-                    value = S_IRWXO;
-                    p += 1;
-                }
-                _ => {
-                    let mut v = 0;
-                    flag = Flag::Ordinary;
-                    loop {
-                        match s.get(p) {
-                            Some(b'r') => v |= ALL_R,
-                            Some(b'w') => v |= ALL_W,
-                            Some(b'x') => v |= ALL_X,
-                            Some(b'X') => flag = Flag::XIfAnyX,
-                            Some(b's') => v |= S_ISUID | S_ISGID,
-                            Some(b't') => v |= S_ISVTX,
-                            _ => break,
-                        }
+                    Some(b'u') => {
+                        value = S_IRWXU;
                         p += 1;
                     }
-                    value = v;
+                    Some(b'g') => {
+                        value = S_IRWXG;
+                        p += 1;
+                    }
+                    Some(b'o') => {
+                        value = S_IRWXO;
+                        p += 1;
+                    }
+                    _ => {
+                        let mut v = 0;
+                        flag = Flag::Ordinary;
+                        loop {
+                            match s.get(p) {
+                                Some(b'r') => v |= ALL_R,
+                                Some(b'w') => v |= ALL_W,
+                                Some(b'x') => v |= ALL_X,
+                                Some(b'X') => flag = Flag::XIfAnyX,
+                                Some(b's') => v |= S_ISUID | S_ISGID,
+                                Some(b't') => v |= S_ISVTX,
+                                _ => break,
+                            }
+                            p += 1;
+                        }
+                        value = v;
+                    }
+                }
+                let mentioned = if mentioned != 0 {
+                    mentioned
+                } else if affected != 0 {
+                    affected & value
+                } else {
+                    value
+                };
+                changes.push(Change {
+                    op,
+                    flag,
+                    affected,
+                    value,
+                    mentioned,
+                });
+                if !s.get(p).is_some_and(|&c| Op::from_byte(c).is_some()) {
+                    break;
                 }
             }
-            let mentioned = if mentioned != 0 {
-                mentioned
-            } else if affected != 0 {
-                affected & value
-            } else {
-                value
-            };
-            changes.push(Change {
-                op,
-                flag,
-                affected,
-                value,
-                mentioned,
-            });
-            if !matches!(s.get(p), Some(b'=' | b'+' | b'-')) {
+            if s.get(p) != Some(&b',') {
                 break;
             }
+            p += 1;
         }
-        if s.get(p) != Some(&b',') {
-            break;
+        if p == s.len() {
+            Some(ModeChange(changes))
+        } else {
+            None
         }
-        p += 1;
     }
-    if p == s.len() {
-        Some(ModeChange(changes))
-    } else {
-        None
-    }
-}
 
-impl ModeChange {
+    /// 参照するファイルのモード `mode` と同じにする変更 (gnulib の `mode_create_from_ref`)。
+    ///
+    /// `mode` は `stat` の `st_mode` (種類のビットを含んでもよい)。chmod の `--reference` 用。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "chmod 等と共通化するときのための API (mkfifo では使わない)"
+        )
+    )]
+    pub fn from_ref_mode(mode: u32) -> ModeChange {
+        op_equals(mode, CHMOD_MODE_BITS)
+    }
+
     /// `old_mode` に変更を適用したモードを返す (gnulib の `mode_adjust`)。
     ///
-    /// `dir` はディレクトリかどうか (`X` が実行ビットを常に変え、明示しない set-user-ID・
-    /// set-group-ID を保つ)。`umask` は対象 (`ugoa`) を省いた変更に適用する。
+    /// - `dir`: 対象がディレクトリかどうか。真なら `X` は既存の実行ビットが無くても実行ビットを
+    ///   変え、変更で明示していない set-user-ID・set-group-ID は保つ (`chmod 755 dir` は
+    ///   set-group-ID を消さない。`chmod 00755 dir` は消す)。
+    /// - `umask`: 対象 (`ugoa`) を省いた変更 (`+x`・`=rw` 等) に適用する。
+    ///
     /// 戻り値はモードのビット (`CHMOD_MODE_BITS` の範囲) だけを含む。
     pub fn adjust(&self, old_mode: u32, dir: bool, umask: u32) -> u32 {
+        self.adjust_with_bits(old_mode, dir, umask).0
+    }
+
+    /// [`ModeChange::adjust`] に加えて、変更が影響するビットの集合 (gnulib の `pmode_bits`)
+    /// も返す。chmod が「指定どおりにならなかったビット」を診断するのに使う。
+    pub fn adjust_with_bits(&self, old_mode: u32, dir: bool, umask: u32) -> (u32, u32) {
         let mut new_mode = old_mode & CHMOD_MODE_BITS;
+        let mut mode_bits = 0;
         for c in &self.0 {
             let affected = c.affected;
             let omit_change = (if dir { S_ISUID | S_ISGID } else { 0 }) & !c.mentioned;
@@ -219,15 +266,22 @@ impl ModeChange {
             }
             value &= (if affected != 0 { affected } else { !umask }) & !omit_change;
             match c.op {
-                b'=' => {
+                Op::Equals => {
                     let preserved = (if affected != 0 { !affected } else { 0 }) | omit_change;
+                    mode_bits |= CHMOD_MODE_BITS & !preserved;
                     new_mode = (new_mode & preserved) | value;
                 }
-                b'+' => new_mode |= value,
-                _ => new_mode &= !value,
+                Op::Add => {
+                    mode_bits |= value;
+                    new_mode |= value;
+                }
+                Op::Remove => {
+                    mode_bits |= value;
+                    new_mode &= !value;
+                }
             }
         }
-        new_mode
+        (new_mode, mode_bits)
     }
 }
 
@@ -237,7 +291,7 @@ mod tests {
 
     /// 通常のファイル (`a=rw` から) に umask 022 で適用した結果。
     fn file_mode(s: &str) -> Option<u32> {
-        compile(s.as_bytes()).map(|c| c.adjust(0o666, false, 0o022))
+        ModeChange::compile(s.as_bytes()).map(|c| c.adjust(0o666, false, 0o022))
     }
 
     #[test]
@@ -284,11 +338,37 @@ mod tests {
 
     #[test]
     fn directory() {
-        let c = compile(b"a+X").unwrap();
+        let c = ModeChange::compile(b"a+X").unwrap();
         assert_eq!(c.adjust(0o644, true, 0o022), 0o755);
-        let c = compile(b"755").unwrap();
+        let c = ModeChange::compile(b"755").unwrap();
         assert_eq!(c.adjust(0o2700, true, 0), 0o2755);
-        let c = compile(b"00755").unwrap();
+        let c = ModeChange::compile(b"00755").unwrap();
         assert_eq!(c.adjust(0o2700, true, 0), 0o755);
+    }
+
+    #[test]
+    fn mode_bits() {
+        let bits = |s: &str, old: u32, dir: bool, umask: u32| {
+            ModeChange::compile(s.as_bytes())
+                .unwrap()
+                .adjust_with_bits(old, dir, umask)
+        };
+        assert_eq!(bits("644", 0o777, false, 0), (0o644, 0o7777));
+        // 5 桁未満の 8 進数は、ディレクトリの set-user-ID・set-group-ID に触れない
+        assert_eq!(bits("755", 0o2700, true, 0), (0o2755, 0o1777));
+        assert_eq!(bits("u+x", 0o644, false, 0), (0o744, 0o100));
+        assert_eq!(bits("+w", 0o444, false, 0o022), (0o644, 0o200));
+        assert_eq!(bits("go=", 0o755, false, 0), (0o700, 0o3077));
+        assert_eq!(bits("a-x", 0o644, false, 0), (0o644, 0o111));
+        assert_eq!(bits("o=u", 0o640, false, 0), (0o646, 0o1007));
+        assert_eq!(bits("=", 0o644, false, 0o022), (0, 0o7777));
+    }
+
+    #[test]
+    fn from_ref_mode() {
+        // 種類のビット (S_IFREG) は無視する
+        let c = ModeChange::from_ref_mode(0o100_640);
+        assert_eq!(c.adjust_with_bits(0o4777, false, 0o077), (0o640, 0o7777));
+        assert_eq!(c.adjust(0o2755, true, 0), 0o640);
     }
 }

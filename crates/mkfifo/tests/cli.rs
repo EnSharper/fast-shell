@@ -130,6 +130,35 @@ fn creates_fifos() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `ugoa` を省いた変更 (`=rw`・`+x` 等) には umask が掛かる。
+#[cfg(target_os = "linux")]
+#[test]
+fn umask_applies_without_who() {
+    let dir = temp_dir("umask");
+    for (umask, mode, name, expected) in [
+        ("077", "=rw", "f1", 0o600),
+        ("022", "=rw", "f2", 0o644),
+        ("027", "a=rw,+x", "f3", 0o776),
+        ("027", "=rwx", "f4", 0o750),
+        ("077", "u=rw,+r", "f5", 0o666),
+        ("000", "=rw", "f6", 0o666),
+    ] {
+        let out = Command::new("sh")
+            .args([
+                "-c",
+                &format!("umask {umask}; exec \"$0\" -m {mode} {name}"),
+                BIN,
+            ])
+            .current_dir(&dir)
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        assert_eq!(result(out), (String::new(), String::new(), 0), "{mode}");
+        assert_eq!(mode_of(&dir.join(name)), (true, expected), "{umask} {mode}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn partial_failure() {
