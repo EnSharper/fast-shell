@@ -15,6 +15,8 @@
 #
 # 収録するコマンドは crates/ の下で src/main.rs を持つクレート (ディレクトリ名 = 実行ファイル名) で、
 # コマンドを追加してもこのスクリプトや起動スクリプトの修正は要らない。
+# 例外として、Cargo の bin 名に使えない名前のコマンド (`[`) は別名でビルドし、下の extra_bins で
+# 名前を付け替えて収録する。
 set -euo pipefail
 
 if [ $# -lt 1 ] || [ $# -gt 2 ]; then
@@ -60,6 +62,24 @@ for main in crates/*/src/main.rs; do
     cp "$bin" "$stage/bin/"
     count=$((count + 1))
 done
+# Cargo の bin 名に使えない名前のコマンド (`<ビルドした bin 名>:<収録する名前>`)。
+# `[` は crates/test の lbracket としてビルドする (Cargo の bin 名はクレート名と同じく識別子に限られる)。
+# Windows には収録しない: PowerShell では `[` が型の構文になりコマンドとして呼べず、名前がワイルドカードとして
+# 解釈されるため起動スクリプト (fast-shell.ps1 の Get-Alias -Name 等) とも衝突する。cmd.exe でも使い道が無い。
+if [ "$windows" = 0 ]; then
+    extra_bins=('lbracket:[')
+else
+    extra_bins=()
+fi
+for pair in ${extra_bins[@]+"${extra_bins[@]}"}; do
+    bin=$release_dir/${pair%%:*}$exe
+    if [ ! -f "$bin" ]; then
+        echo "$0: $bin not found (run cargo build --release --target $target first)" >&2
+        exit 1
+    fi
+    cp "$bin" "$stage/bin/${pair#*:}$exe"
+done
+
 if [ "$count" -eq 0 ]; then
     echo "$0: no commands found under crates/" >&2
     exit 1
