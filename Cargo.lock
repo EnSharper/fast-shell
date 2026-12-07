@@ -329,6 +329,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pathchk"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
 name = "pr"
 version = "0.1.0-alpha.1"
 dependencies = [

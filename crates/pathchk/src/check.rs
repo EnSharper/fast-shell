@@ -1,0 +1,235 @@
+//! ファイル名の検査 (GNU coreutils 9.4 の `validate_file_name`)。
+//!
+//! 長さはロケールに関係なくバイト数で数える (GNU と同じ)。
+
+use std::ffi::OsStr;
+use std::io;
+
+use fsh_common::io_error_message;
+use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
+
+use crate::sys::{pathconf, Limit};
+
+/// POSIX の `_POSIX_PATH_MAX` (終端の NUL を含む)。
+const POSIX_PATH_MAX: u64 = 256;
+/// POSIX の `_POSIX_NAME_MAX`。
+const POSIX_NAME_MAX: u64 = 14;
+/// どのファイルシステムでも有効な要素の長さの下限 (glibc には `_XOPEN_NAME_MAX` が無いので
+/// GNU は `_POSIX_NAME_MAX` を使う)。
+const NAME_MAX_MINIMUM: u64 = POSIX_NAME_MAX;
+/// どのファイルシステムでも有効な全体の長さの下限 (同じく `_POSIX_PATH_MAX`)。
+const PATH_MAX_MINIMUM: u64 = POSIX_PATH_MAX;
+
+/// `name` を検査する。問題があれば GNU と同じエラーメッセージ (`pathchk: ` を除く) を返す。
+///
+/// - `basic` (`-p`): `_POSIX_PATH_MAX`・`_POSIX_NAME_MAX` と移植可能な文字集合で検査する。
+///   偽なら、存在する途中のディレクトリが検索可能かを `lstat` で調べ、上限は `pathconf` で求める。
+/// - `extra` (`-P`): 要素の先頭の `-` を検査する。
+/// - `basic` か `extra` なら空の名前も誤りとする。
+pub fn validate(name: &OsStr, basic: bool, extra: bool, utf8: bool) -> Result<(), String> {
+    let file = fsh_common::osstr::to_bytes(name);
+    let file: &[u8] = &file;
+    let filelen = file.len() as u64;
+
+    if extra && has_leading_hyphen(file) {
+        return Err(format!(
+            "leading '-' in a component of file name {}",
+            shell_quote(file, Style::Always, utf8)
+        ));
+    }
+    if (basic || extra) && file.is_empty() {
+        return Err("empty file name".to_owned());
+    }
+
+    let mut file_exists = false;
+    if basic {
+        if let Some(pos) = file.iter().position(|&c| !is_portable(c)) {
+            let len = char_len(&file[pos..], utf8);
+            return Err(format!(
+                "non-portable character {} in file name {}",
+                locale_quote_bytes(&file[pos..pos + len], utf8),
+                shell_quote(file, Style::Always, utf8)
+            ));
+        }
+    } else {
+        // 存在しない途中のディレクトリは ENOENT になるので誤りとしない。
+        // 空の名前は lstat が ENOENT でも誤りとする
+        match std::fs::symlink_metadata(name) {
+            Ok(_) => file_exists = true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !file.is_empty() => {}
+            Err(e) => {
+                return Err(format!(
+                    "{}: {}",
+                    shell_quote(file, Style::IfNeeded, utf8),
+                    io_error_message(&e)
+                ))
+            }
+        }
+    }
+
+    if basic || (!file_exists && PATH_MAX_MINIMUM <= filelen) {
+        let maxsize = if basic {
+            POSIX_PATH_MAX
+        } else {
+            let dir: &[u8] = if file.first() == Some(&b'/') {
+                b"/"
+            } else {
+                b"."
+            };
+            match pathconf(dir, Limit::PathMax) {
+                Ok(size) => size.unwrap_or(u64::MAX),
+                Err(e) => {
+                    return Err(format!(
+                        "{}: unable to determine maximum file name length: {}",
+                        String::from_utf8_lossy(dir),
+                        io_error_message(&e)
+                    ))
+                }
+            }
+        };
+        if maxsize <= filelen {
+            return Err(format!(
+                "limit {} exceeded by length {} of file name {}",
+                maxsize - 1,
+                filelen,
+                shell_quote(file, Style::Always, utf8)
+            ));
+        }
+    }
+
+    // すべての要素がどのファイルシステムでも有効な長さなら、pathconf を省ける
+    let check_component_lengths =
+        basic || (!file_exists && components(file).any(|(_, len)| NAME_MAX_MINIMUM < len as u64));
+    if !check_component_lengths {
+        return Ok(());
+    }
+
+    // pathconf が "." や "/" で ENOENT になる環境のため、既定は NAME_MAX_MINIMUM
+    let mut name_max = NAME_MAX_MINIMUM;
+    // 0 でなければ、分かっている要素の上限
+    let mut known_name_max = if basic { POSIX_NAME_MAX } else { 0 };
+    for (start, len) in components(file) {
+        if known_name_max != 0 {
+            name_max = known_name_max;
+        } else {
+            // 要素を含むディレクトリ (要素の直前までの文字列。先頭の要素なら ".")
+            let dir: &[u8] = if start == 0 { b"." } else { &file[..start] };
+            match pathconf(dir, Limit::NameMax) {
+                Ok(Some(n)) => name_max = n,
+                // 上限が無い
+                Ok(None) => name_max = u64::MAX,
+                // ディレクトリが存在しない: 親の上限を使う
+                Err(e) if e.kind() == io::ErrorKind::NotFound => known_name_max = name_max,
+                Err(e) => {
+                    return Err(format!(
+                        "{}: {}",
+                        shell_quote(dir, Style::IfNeeded, utf8),
+                        io_error_message(&e)
+                    ))
+                }
+            }
+        }
+        if name_max < len as u64 {
+            return Err(format!(
+                "limit {} exceeded by length {} of file name component {}",
+                name_max,
+                len,
+                locale_quote_bytes(&file[start..start + len], utf8)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// いずれかの要素が `-` で始まるか。
+fn has_leading_hyphen(file: &[u8]) -> bool {
+    file.iter()
+        .enumerate()
+        .any(|(i, &c)| c == b'-' && (i == 0 || file[i - 1] == b'/'))
+}
+
+/// POSIX の移植可能なファイル名の文字 (と区切りの `/`)。
+fn is_portable(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'/' | b'.' | b'_' | b'-')
+}
+
+/// 先頭の文字のバイト数 (`mbrlen`。不正・不完全な列なら 1)。`s` は空でない。
+fn char_len(s: &[u8], utf8: bool) -> usize {
+    if utf8 {
+        (1..=s.len().min(4))
+            .find(|&n| std::str::from_utf8(&s[..n]).is_ok())
+            .unwrap_or(1)
+    } else {
+        1
+    }
+}
+
+/// 空でない各要素の (開始位置, バイト数)。
+fn components(file: &[u8]) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut pos = 0;
+    std::iter::from_fn(move || {
+        while pos < file.len() && file[pos] == b'/' {
+            pos += 1;
+        }
+        if pos == file.len() {
+            return None;
+        }
+        let start = pos;
+        while pos < file.len() && file[pos] != b'/' {
+            pos += 1;
+        }
+        Some((start, pos - start))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(name: &str, basic: bool, extra: bool) -> Result<(), String> {
+        validate(OsStr::new(name), basic, extra, false)
+    }
+
+    #[test]
+    fn component_split() {
+        let v: Vec<_> = components(b"//ab///c/").collect();
+        assert_eq!(v, [(2, 2), (7, 1)]);
+        assert_eq!(components(b"///").count(), 0);
+    }
+
+    #[test]
+    fn char_lengths() {
+        assert_eq!(char_len(" x".as_bytes(), true), 1);
+        assert_eq!(char_len("éx".as_bytes(), true), 2);
+        assert_eq!(char_len("€".as_bytes(), true), 3);
+        assert_eq!(char_len(b"\xe2\x82", true), 1);
+        assert_eq!(char_len(b"\xff\x82", true), 1);
+        assert_eq!(char_len("é".as_bytes(), false), 1);
+    }
+
+    #[test]
+    fn portability() {
+        assert_eq!(check("a/b-c.d_E9", true, true), Ok(()));
+        assert_eq!(
+            check("a/-b", false, true),
+            Err("leading '-' in a component of file name 'a/-b'".into())
+        );
+        assert_eq!(check("a-b", false, true), Ok(()));
+        assert_eq!(check("", true, false), Err("empty file name".into()));
+        assert_eq!(
+            check("a b", true, false),
+            Err("non-portable character ' ' in file name 'a b'".into())
+        );
+        assert_eq!(
+            check("abcdefghijklmno", true, false),
+            Err("limit 14 exceeded by length 15 of file name component 'abcdefghijklmno'".into())
+        );
+        let long = "a/".repeat(128);
+        assert_eq!(
+            check(&long, true, false),
+            Err(format!(
+                "limit 255 exceeded by length 256 of file name '{long}'"
+            ))
+        );
+    }
+}
