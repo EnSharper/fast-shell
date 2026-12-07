@@ -13,6 +13,7 @@ pub mod f80;
 pub mod fastcopy;
 pub mod filemode;
 pub mod filter;
+pub mod fts;
 pub mod getopt;
 pub mod locale;
 pub mod md5;

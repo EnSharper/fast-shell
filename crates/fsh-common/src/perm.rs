@@ -132,9 +132,15 @@ pub fn lchmod(name: &OsStr, mode: u32) -> io::Result<()> {
 fn chmod_via_proc(path: &CString, mode: libc::mode_t) -> Option<io::Result<()>> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
+    // 32bit の glibc では LFS の版 (open64) を使う (GNU と同じ。libc クレートの open は
+    // open@GLIBC_2.0 に結び付く)
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    use libc::open;
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    use libc::open64 as open;
     // SAFETY: path は NUL で終わる有効な文字列。
     let fd = unsafe {
-        libc::open(
+        open(
             path.as_ptr(),
             libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
         )
@@ -170,6 +176,174 @@ fn chmod_via_proc(path: &CString, mode: libc::mode_t) -> Option<io::Result<()>> 
     } else {
         Some(Err(err))
     }
+}
+
+/// シンボリックリンクを辿らずに、ディレクトリの記述子 `dirfd` からの相対名 `name` のモードを
+/// `mode` にする (`fchmodat (dirfd, name, mode, AT_SYMLINK_NOFOLLOW)` に当たる)。
+///
+/// 走査 ([`crate::fts`]) で `fstatat (AT_SYMLINK_NOFOLLOW)` によりシンボリックリンクでないと
+/// 確かめた項目に使う (通常は `fchmodat (..., 0)` と同じ結果になる)。間にシンボリックリンクへ
+/// すり替えられた場合は、Linux では `EOPNOTSUPP` で失敗し (参照先を変えない)、macOS ではリンク
+/// 自体の権限を変える。`mode` はモードのビット (`mode_t` にそのまま変換する)。`dirfd` は
+/// `libc::AT_FDCWD` でもよい。
+///
+/// Linux では次の順に試す。
+/// 1. `fchmodat2 (dirfd, name, mode, AT_SYMLINK_NOFOLLOW)` (Linux 6.6 以降。1 回のシステムコール)。
+///    `ENOSYS` (古いカーネル) なら以降は使わない。`EPERM` は seccomp のフィルタ (古い Docker・
+///    podman・systemd の `SystemCallFilter` 等) が未知のシステムコールを拒んだ可能性があるため、
+///    2 で確かめ、2 が成功すれば以降は使わない (所有者でないための本当の `EPERM` なら 2 も同じ
+///    `EPERM` を返すので、結果は変わらない)。
+/// 2. `O_PATH | O_NOFOLLOW` で開いた記述子の `fstat` でシンボリックリンクでないことを確かめてから
+///    `/proc/self/fd/N` を `chmod` する (glibc の `fchmodat (AT_SYMLINK_NOFOLLOW)` の代替と同じ方法。
+///    glibc 2.39 の `fchmodat` は内部で fchmodat2 を呼び、`ENOSYS` のときだけこの方法に進むため、
+///    glibc は経由しない)。`chmod` 1 回につきシステムコールが 4 回になる。
+/// 3. `/proc` が使えなければ GNU 9.4 と同じ `fchmodat (..., 0)` (すり替えの競合が残る)。
+///
+/// Unix 専用。
+///
+/// # Errors
+///
+/// 各段のシステムコールが失敗した場合 (その `errno`)、シンボリックリンクだった場合
+/// (Linux では `EOPNOTSUPP`)。
+#[cfg(unix)]
+pub fn fchmodat_nofollow(
+    dirfd: std::os::fd::RawFd,
+    name: &std::ffi::CStr,
+    mode: u32,
+) -> io::Result<()> {
+    // `mode_t` は Linux では u32、macOS では u16。モードのビットの範囲ならどちらにも収まる
+    let mode = mode as libc::mode_t;
+    #[cfg(target_os = "linux")]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        /// fchmodat2 を使わない (使えないことがわかった)。
+        static NO_FCHMODAT2: AtomicBool = AtomicBool::new(false);
+
+        if !NO_FCHMODAT2.load(Ordering::Relaxed) {
+            match fchmodat2_nofollow(dirfd, name, mode) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {
+                    NO_FCHMODAT2.store(true, Ordering::Relaxed);
+                }
+                Err(e) if e.raw_os_error() == Some(libc::EPERM) => {
+                    let r = chmodat_via_proc(dirfd, name, mode);
+                    if r.is_ok() {
+                        // fchmodat2 だけが拒まれた (seccomp)。以降は使わない
+                        NO_FCHMODAT2.store(true, Ordering::Relaxed);
+                    }
+                    return r;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        chmodat_via_proc(dirfd, name, mode)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // SAFETY: name は NUL で終わる有効な文字列。
+        check(unsafe { libc::fchmodat(dirfd, name.as_ptr(), mode, libc::AT_SYMLINK_NOFOLLOW) })
+    }
+}
+
+/// システムコールの戻り値 `rc` (0 なら成功) を `io::Result` にする。
+#[cfg(unix)]
+fn check(rc: libc::c_int) -> io::Result<()> {
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// `fchmodat2 (dirfd, name, mode, AT_SYMLINK_NOFOLLOW)` のシステムコール。番号がわかっている
+/// アーキテクチャ (x86・x86-64・ARM・AArch64 など、452 を使うもの) 以外では `ENOSYS`。
+#[cfg(target_os = "linux")]
+fn fchmodat2_nofollow(
+    dirfd: std::os::fd::RawFd,
+    name: &std::ffi::CStr,
+    mode: libc::mode_t,
+) -> io::Result<()> {
+    // libc クレートは AArch64 の glibc 版に SYS_fchmodat2 を持たないため、番号を書く。
+    // x86 (i386)・x86-64 (x32 を除く)・ARM・AArch64・RISC-V (汎用のテーブル) では 452
+    // (mips・alpha 等は異なる)
+    #[cfg(any(
+        target_arch = "x86",
+        all(target_arch = "x86_64", target_pointer_width = "64"),
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    ))]
+    {
+        const SYS_FCHMODAT2: libc::c_long = 452;
+        // SAFETY: name は NUL で終わる有効な文字列。引数は fchmodat2 の (int, const char *,
+        // mode_t, unsigned int)。
+        let rc = unsafe {
+            libc::syscall(
+                SYS_FCHMODAT2,
+                dirfd,
+                name.as_ptr(),
+                libc::c_uint::from(mode),
+                libc::AT_SYMLINK_NOFOLLOW as libc::c_uint,
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(any(
+        target_arch = "x86",
+        all(target_arch = "x86_64", target_pointer_width = "64"),
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )))]
+    {
+        let _ = (dirfd, name, mode);
+        Err(io::Error::from_raw_os_error(libc::ENOSYS))
+    }
+}
+
+/// `O_PATH | O_NOFOLLOW` の記述子でシンボリックリンクでないことを確かめてから
+/// `/proc/self/fd/N` を `chmod` する。`/proc` が使えなければ `fchmodat (..., 0)`。
+#[cfg(target_os = "linux")]
+fn chmodat_via_proc(
+    dirfd: std::os::fd::RawFd,
+    name: &std::ffi::CStr,
+    mode: libc::mode_t,
+) -> io::Result<()> {
+    #[cfg(not(target_env = "gnu"))]
+    use libc::openat;
+    #[cfg(target_env = "gnu")]
+    use libc::openat64 as openat;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    // SAFETY: name は NUL で終わる有効な文字列。
+    let fd = unsafe {
+        openat(
+            dirfd,
+            name.as_ptr(),
+            libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fd は直前に開いた有効な記述子で、ほかに所有者はいない。
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    if crate::filemode::s_islnk(crate::fts::stat_fd(fd.as_raw_fd())?.mode()) {
+        return Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
+    }
+    let proc_path = CString::new(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+        .expect("数字だけの文字列に NUL は含まれない");
+    // SAFETY: proc_path は NUL で終わる有効な文字列。
+    match check(unsafe { libc::chmod(proc_path.as_ptr(), mode) }) {
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
+        r => return r,
+    }
+    // SAFETY: name は NUL で終わる有効な文字列。
+    check(unsafe { libc::fchmodat(dirfd, name.as_ptr(), mode, 0) })
 }
 
 #[cfg(test)]
@@ -235,6 +409,39 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
         let e = lchmod(OsStr::new("a\0b"), 0o600).unwrap_err();
         assert_eq!(e.raw_os_error(), Some(libc::EINVAL));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fchmodat_nofollow_does_not_follow_symlinks() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = std::env::temp_dir().join(format!("fsh-common-nofollow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("f");
+        std::fs::write(&file, "").unwrap();
+        std::os::unix::fs::symlink("f", dir.join("l")).unwrap();
+        let cdir = CString::new(dir.as_os_str().as_bytes()).unwrap();
+        // SAFETY: cdir は NUL で終わる有効な文字列。
+        let raw = unsafe { libc::open(cdir.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
+        assert!(raw >= 0);
+        // SAFETY: raw は直前に開いた有効な記述子で、ほかに所有者はいない。
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        let mode_of = |p: &std::path::Path| std::fs::metadata(p).unwrap().mode() & 0o7777;
+        fchmodat_nofollow(fd.as_raw_fd(), c"f", 0o600).unwrap();
+        assert_eq!(mode_of(&file), 0o600);
+        // リンクの参照先は変えない (Linux では失敗、macOS ではリンク自体を変える)
+        let r = fchmodat_nofollow(fd.as_raw_fd(), c"l", 0o644);
+        #[cfg(target_os = "linux")]
+        assert_eq!(r.unwrap_err().raw_os_error(), Some(libc::EOPNOTSUPP));
+        #[cfg(not(target_os = "linux"))]
+        let _ = r;
+        assert_eq!(mode_of(&file), 0o600);
+        drop(fd);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
