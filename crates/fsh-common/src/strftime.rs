@@ -46,6 +46,7 @@ impl Sink for crate::out::StickyOut {
 }
 
 /// 書式化する時刻。
+#[derive(Clone, Copy, Debug)]
 pub struct Time<'a> {
     pub tm: &'a Tm,
     /// ナノ秒 (`%N`)。
@@ -931,7 +932,7 @@ mod tests {
             32_503_680_000
         };
         while t < limit {
-            let tm = crate::datetime::sys::gmtime(t).unwrap();
+            let tm = crate::datetime::gmtime(t).unwrap();
             for &(chars, mods) in combos {
                 for (&c, &m) in chars.iter().flat_map(|c| mods.iter().map(move |m| (c, m))) {
                     let mut ufmt = vec![b' ', b'%'];

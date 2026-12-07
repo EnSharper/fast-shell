@@ -43,7 +43,7 @@ date [-u|--utc|--universal] [MMDDhhmm[[CC]YY][.ss]]
   略称。夏時間の判定に使う)、括弧のコメント、2 桁の年 (69〜99 は 19xx)、夏時間の境目の存在しない時刻の
   エラー、桁あふれの検出も GNU と同じ。`--debug` の出力 (`date: parsed date part: ...`・
   `date: error: invalid date/time value:` 等) も GNU と同じ文面にしている。
-  touch の `-d` でも使えるよう、モジュールとして独立させている。
+  `fsh_common::datetime` に置いて touch (`-d`・`-t`) と共有している。
 - **タイムゾーン**: gnulib の `time_rz.c` と同じく、TZ 環境変数を一時的に書き換えて libc の `localtime_r`・
   `mktime` を呼ぶ (`fsh_common::datetime::tm`)。IANA の名前・POSIX 形式 (`EST5EDT,M3.2.0,M11.1.0`)・不正な値・空の値の
   解釈は libc に任せるので GNU と同じになる。glibc の `mktime` は前回の結果を覚えていて曖昧な時刻
