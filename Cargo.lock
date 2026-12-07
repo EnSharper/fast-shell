@@ -352,6 +352,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hostname"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "id"
 version = "0.1.0-alpha.1"
 dependencies = [
