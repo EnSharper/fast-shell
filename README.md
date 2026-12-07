@@ -194,6 +194,9 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `date` | 日時を表示・設定する (書式、`-d` の日時の文字列の解釈、`-f` の一括変換に対応) | [crates/date](crates/date/README.md) |
 | `id` | ユーザーとグループの情報 (実 ID・実効 ID・補助グループ) を表示する | [crates/id](crates/id/README.md) |
 | `groups` | ユーザーの所属するグループを表示する (本体は id と共有) | [crates/groups](crates/groups/README.md) |
+| `who` | ログインしているユーザーなど utmp の記録 (起動時刻・ランレベル・終了したプロセス等) を表示する | [crates/who](crates/who/README.md) |
+| `users` | ログインしているユーザーの名前を並べて表示する (本体は who と共有) | [crates/users](crates/users/README.md) |
+| `pinky` | 軽量な finger。ユーザーの情報を表示する (本体は who と共有) | [crates/pinky](crates/pinky/README.md) |
 
 ## ビルド・テスト
 
