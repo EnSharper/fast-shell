@@ -11,6 +11,8 @@
 //! 静的な状態 (`tzname` 等) を使う。状態はスレッドローカルに持つが、環境変数はプロセス全体で
 //! 共有されるため、他のスレッドが同時に環境変数を読み書きしたり時刻を変換したりしてはならない。
 
+#[cfg(any(windows, test))]
+mod civil;
 pub mod parse_datetime;
 pub mod posixtm;
 #[cfg(unix)]
@@ -26,6 +28,22 @@ pub mod tm;
 pub struct Timespec {
     pub sec: i64,
     pub nsec: i32,
+}
+
+/// 地方時に変換する (pr・du・stat の時刻の表示)。変換できなければ `None`。
+///
+/// Unix では [`sys::localtime`] と同じ (libc の `localtime_r`。TZ 環境変数は libc が解釈する)。
+/// Windows では TZ 環境変数を見ず、OS のタイムゾーンの設定 (`SystemTimeToTzSpecificLocalTime`) で
+/// 変換する (UCRT の変換と違い 1970 年より前も扱える)。略称 (`zone`) は OS のタイムゾーンの名前。
+pub fn localtime_os(t: i64) -> Option<tm::Tm> {
+    #[cfg(unix)]
+    {
+        sys::localtime(t)
+    }
+    #[cfg(windows)]
+    {
+        sys::localtime_os(t)
+    }
 }
 
 /// 今の時刻 (gnulib の `gettime`)。

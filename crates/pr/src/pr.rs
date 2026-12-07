@@ -19,8 +19,8 @@ use fsh_common::{io_error_message, osstr, scan};
 
 use crate::args::Options;
 use crate::reader::{Reader, EOF};
-use crate::strftime::{self, Time};
-use crate::time::{self, Timespec};
+use fsh_common::datetime::{self, Timespec};
+use fsh_common::strftime::{self, Time};
 use fsh_common::width::mbswidth;
 
 /// 処理を止める理由。
@@ -145,10 +145,28 @@ pub struct Pr {
     now: Option<Timespec>,
 }
 
+/// ファイルの最終更新時刻。
+fn mtime(meta: &std::fs::Metadata) -> Option<Timespec> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(Timespec {
+            sec: meta.mtime(),
+            nsec: meta.mtime_nsec() as i32,
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        meta.modified().ok().map(Timespec::from_system_time)
+    }
+}
+
 impl Pr {
     pub fn new(o: Options, out: Out, utf8: bool) -> Self {
         let col_sep_length = o.col_sep_string.len().min(i32::MAX as usize) as i32;
-        time::init();
+        // 地方時を初期化する (TZ を読み込む)
+        #[cfg(unix)]
+        datetime::sys::tzset();
         Pr {
             o,
             out,
@@ -503,19 +521,25 @@ impl Pr {
     /// GNU の `init_header`。`meta` はファイルのメタデータ (標準入力・`-m` では `None`)。
     fn init_header(&mut self, filename: &[u8], meta: Option<Option<std::fs::Metadata>>) {
         let desc = if filename == b"-" { None } else { meta };
-        let t = match desc.as_ref().and_then(|m| m.as_ref()).and_then(time::mtime) {
+        let t = match desc.as_ref().and_then(|m| m.as_ref()).and_then(mtime) {
             Some(t) => t,
-            None => *self.now.get_or_insert_with(time::now),
+            None => *self.now.get_or_insert_with(datetime::gettime),
         };
-        self.date_text = match time::localtime(t.sec) {
-            Some(tm) => strftime::nstrftime(
-                &self.o.date_format,
-                &Time {
-                    tm: &tm,
-                    ns: t.nsec,
-                    t: t.sec,
-                },
-            ),
+        self.date_text = match datetime::localtime_os(t.sec) {
+            Some(tm) => {
+                let mut text = Vec::new();
+                strftime::fprintftime(
+                    &mut text,
+                    &self.o.date_format,
+                    &Time {
+                        tm: &tm,
+                        ns: t.nsec,
+                        tz: None,
+                        secs: Some(t.sec),
+                    },
+                );
+                text
+            }
             None => format!("{}.{:09}", t.sec, t.nsec).into_bytes(),
         };
         self.file_text = match &self.o.custom_header {

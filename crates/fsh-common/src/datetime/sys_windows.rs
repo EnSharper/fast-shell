@@ -187,3 +187,56 @@ pub fn tzset() {
     // SAFETY: 引数の無い UCRT の関数。
     unsafe { _tzset() };
 }
+
+/// OS のタイムゾーンの設定で地方時に変換する ([`super::localtime_os`])。
+pub fn localtime_os(t: i64) -> Option<Tm> {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{
+        FileTimeToSystemTime, GetTimeZoneInformation, SystemTimeToTzSpecificLocalTime,
+        TIME_ZONE_INFORMATION,
+    };
+
+    // 1601-01-01 からの 100 ナノ秒単位
+    let ticks = u64::try_from(t.checked_add(11_644_473_600)?)
+        .ok()?
+        .checked_mul(10_000_000)?;
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    // SAFETY: SYSTEMTIME・TIME_ZONE_INFORMATION は整数だけの構造体で、0 埋めは有効な値。
+    let mut utc: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    let mut tzi: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: 引数はすべて有効な領域を指す。
+    unsafe {
+        if FileTimeToSystemTime(&ft, &mut utc) == 0 {
+            return None;
+        }
+        if SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0 {
+            return None;
+        }
+        GetTimeZoneInformation(&mut tzi);
+    }
+    let local_secs = super::civil::days_from_civil(
+        i64::from(local.wYear),
+        i64::from(local.wMonth),
+        i64::from(local.wDay),
+    ) * 86_400
+        + i64::from(local.wHour) * 3600
+        + i64::from(local.wMinute) * 60
+        + i64::from(local.wSecond);
+    let gmtoff = local_secs - t;
+    let standard = -i64::from(tzi.Bias + tzi.StandardBias) * 60;
+    let isdst = i32::from(gmtoff != standard);
+    let name = if isdst != 0 {
+        &tzi.DaylightName[..]
+    } else {
+        &tzi.StandardName[..]
+    };
+    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    let zone = String::from_utf16_lossy(&name[..len]).into_bytes();
+    Some(super::civil::tm_from_local_secs(
+        local_secs, gmtoff, isdst, zone,
+    ))
+}

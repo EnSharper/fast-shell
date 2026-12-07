@@ -11,8 +11,8 @@ use fsh_common::quote::{locale_quote, shell_quote, Style};
 use fsh_common::{io_error_message, is_broken_pipe};
 
 use crate::args::{Options, TimeType};
-use crate::strftime::{self, Time};
-use crate::time;
+use fsh_common::datetime;
+use fsh_common::strftime::{self, Time};
 
 const PROG: &str = "du";
 
@@ -138,8 +138,10 @@ impl Du {
                 std::process::exit(1);
             }
         };
+        #[cfg(unix)]
         if o.time.is_some() {
-            time::init();
+            // 地方時を初期化する (TZ を読み込む)
+            datetime::sys::tzset();
         }
         Du {
             o,
@@ -452,14 +454,15 @@ impl Du {
         if let Some((_, format)) = &self.o.time {
             line.push(b'\t');
             let (sec, nsec) = dui.tmax;
-            match time::localtime(sec) {
+            match datetime::localtime_os(sec) {
                 Some(tm) => {
                     let t = Time {
                         tm: &tm,
                         ns: nsec as i32,
-                        t: sec,
+                        tz: None,
+                        secs: Some(sec),
                     };
-                    line.extend_from_slice(&strftime::nstrftime(format, &t));
+                    strftime::fprintftime(&mut line, format, &t);
                 }
                 None => {
                     let s = sec.to_string();
@@ -535,7 +538,7 @@ fn stat_time(st: &Stat, t: TimeType) -> Timespec {
     };
     match v {
         Ok(v) => {
-            let ts = time::timespec_from(v);
+            let ts = datetime::Timespec::from_system_time(v);
             (ts.sec, i64::from(ts.nsec))
         }
         Err(_) => (0, 0),
