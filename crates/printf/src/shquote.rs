@@ -1,7 +1,8 @@
 //! `%q` の引用 (gnulib の `quotearg_buffer_restyled` の `shell_escape_quoting_style`)。
 //!
-//! `fsh_common::quote::shell_quote` は `quotef` 相当で `:` や `{` を常に引用するなど細部が異なる
-//! ため、gnulib の処理 (`'` を含む場合の書き直しの癖も含めて) をそのまま移植している。
+//! gnulib の処理 (`'` を含む場合の書き直しの癖も含めて) を移植したもの。
+//! `fsh_common::quotearg::quotearg(arg, QuotingStyle::ShellEscape, utf8)` と同じ処理なので、
+//! 将来はそちらに置き換える予定。
 
 /// 引用の途中で外側の引用符が必要になった (gnulib の `force_outer_quoting_style`)。
 struct ForceOuter;

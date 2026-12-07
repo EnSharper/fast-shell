@@ -29,7 +29,8 @@ const KNOWN_FLAGS: u32 = FNM_PERIOD;
 
 /// `fnmatch (pattern, string, flags) == 0`。`utf8` はロケールが UTF-8 か、`posix` は
 /// `POSIXLY_CORRECT` が設定されているか。C の文字列と同じく、`pattern`・`string` は NUL を
-/// 含まないものとする。
+/// 含まないものとする。`flags` は `FNM_PERIOD` だけを扱い、ほかのビットは無視する
+/// (debug ビルドでは assert で検出する)。
 pub fn fnmatch(pattern: &[u8], string: &[u8], flags: u32, utf8: bool, posix: bool) -> bool {
     debug_assert_eq!(flags & !KNOWN_FLAGS, 0, "扱わないフラグ");
     let Some((pattern, string)) = strip_period(pattern, string, flags) else {
