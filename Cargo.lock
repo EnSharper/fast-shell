@@ -187,6 +187,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dir"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "ls",
+]
+
+[[package]]
 name = "dirname"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -361,6 +368,15 @@ dependencies = [
 
 [[package]]
 name = "logname"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
+name = "ls"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
@@ -829,6 +845,13 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "libc",
  "who",
+]
+
+[[package]]
+name = "vdir"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "ls",
 ]
 
 [[package]]
