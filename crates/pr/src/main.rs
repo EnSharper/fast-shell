@@ -5,7 +5,6 @@ mod pr;
 mod reader;
 mod strftime;
 mod time;
-mod width;
 
 use std::io;
 use std::process::ExitCode;

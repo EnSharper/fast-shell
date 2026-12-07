@@ -5,13 +5,14 @@ use std::hash::{BuildHasherDefault, Hasher};
 
 use fsh_common::filemode::{s_isdir, s_islnk, s_isreg};
 use fsh_common::fts::{self, Action, DevIno, Entry, Follow, Info, Stat};
+use fsh_common::human;
 use fsh_common::out::StickyOut;
 use fsh_common::quote::{locale_quote, shell_quote, Style};
 use fsh_common::{io_error_message, is_broken_pipe};
 
 use crate::args::{Options, TimeType};
 use crate::strftime::{self, Time};
-use crate::{human, time};
+use crate::time;
 
 const PROG: &str = "du";
 
@@ -446,8 +447,7 @@ impl Du {
             let q = n / bs + u64::from(n % bs != 0);
             push_u64(&mut line, q);
         } else {
-            let s = human::human_readable(n, self.o.human_opts, 1, self.o.block_size);
-            line.extend_from_slice(s.as_bytes());
+            human::human_readable_to(&mut line, n, self.o.human_opts, 1, self.o.block_size);
         }
         if let Some((_, format)) = &self.o.time {
             line.push(b'\t');

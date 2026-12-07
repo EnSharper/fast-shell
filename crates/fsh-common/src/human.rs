@@ -1,15 +1,46 @@
 //! ブロックサイズの解析と大きさの表示 (gnulib の `human.c` の `human_options`・`human_readable`)。
 //!
-//! 整数で正確に計算できない場合は、GNU と同じく `long double` (x86 の 80 ビット) で計算する
-//! (`fsh_common::f80`)。小数点はロケールによらず `.`、桁区切り (`human_group_digits`) は
-//! 区切り文字を空として扱う (C・C.UTF-8 ロケールの GNU と同じ。README の「GNU との差異」を参照)。
+//! df・du・ls・dd など、`--block-size`・`-h`・`--si` を持つコマンドで共有する。
+//!
+//! | gnulib | このモジュール |
+//! |---|---|
+//! | `human_options (spec, &opts, &block_size)` | [`human_options`] (結果は [`BlockSpec`]) |
+//! | `human_readable (n, buf, opts, from, to)` | [`human_readable`] / [`human_readable_to`] |
+//! | `default_block_size ()` | [`default_block_size`] |
+//! | `human_ceiling` 等の `enum` | [`CEILING`] 等の定数 |
+//!
+//! 整数で正確に計算できない場合は、gnulib と同じく `long double` (x86 の 80 ビット) で計算する
+//! ([`crate::f80`])。小数点はロケールによらず `.`、桁区切り ([`GROUP_DIGITS`]) は区切り文字を
+//! 空として扱う (C・C.UTF-8 ロケールの GNU と同じ)。
+//!
+//! # 例
+//!
+//! du の `-h` は `human_output_opts = human_autoscale | human_SI | human_base_1024;
+//! output_block_size = 1;` とし、バイト数を `human_readable (n, buf, human_output_opts, 1,
+//! output_block_size)` で表示する。
+//!
+//! ```
+//! use fsh_common::human::{human_options, human_readable, AUTOSCALE, BASE_1024, SI};
+//!
+//! assert_eq!(human_readable(1536, AUTOSCALE | SI | BASE_1024, 1, 1), "1.5K");
+//! // `--block-size=1M` (環境変数は見ない)
+//! let spec = human_options(Some(b"1M"), &|_| None, false);
+//! assert_eq!((spec.opts, spec.block_size), (0, 1 << 20));
+//! // 4 KiB を 1 MiB 単位で表示する (既定の `human_ceiling` で切り上げる)
+//! assert_eq!(human_readable(4096, spec.opts, 1, spec.block_size), "1");
+//! ```
 
-use fsh_common::argmatch::argmatch;
-use fsh_common::f80::printf::{Formatter, Spec};
-use fsh_common::f80::F80;
-use fsh_common::xstrtol::{xstrtoumax_base, Status};
+use std::io::Write;
+
+use crate::argmatch::argmatch;
+use crate::f80::printf::{Formatter, Spec};
+use crate::f80::F80;
+use crate::xstrtol::{xstrtoumax_base, Status};
 
 /// 端数の切り上げ (`human_ceiling`。0 なので値としては「指定なし」と同じ)。
+///
+/// 0 なので `opts & CEILING != 0` では判定できない。丸め方は
+/// `opts & (ROUND_TO_NEAREST | FLOOR | CEILING) == CEILING` のように比べる。
 pub const CEILING: u32 = 0;
 /// 最近接への丸め (`human_round_to_nearest`)。
 pub const ROUND_TO_NEAREST: u32 = 1;
@@ -135,7 +166,31 @@ pub fn human_options(
 /// gnulib の `human_readable (n, buf, opts, from_block_size, to_block_size)`。
 ///
 /// `n` は `from_block_size` 単位の値。`to_block_size` 単位 (自動の単位では 1) で表示する。
+/// 結果は ASCII だけからなる。出力のバッファに直接書くなら [`human_readable_to`] を使う。
+///
+/// # Panics
+///
+/// `to_block_size` が 0 の場合 (gnulib でも 0 による除算になる。[`human_options`] の結果は
+/// 0 にならない)。
 pub fn human_readable(n: u64, opts: u32, from_block_size: u64, to_block_size: u64) -> String {
+    let mut out = Vec::with_capacity(24);
+    human_readable_to(&mut out, n, opts, from_block_size, to_block_size);
+    // 数字・`.`・空白・単位の文字だけなので常に UTF-8
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// [`human_readable`] の結果を `out` の末尾に追加する (文字列を確保しない)。
+///
+/// # Panics
+///
+/// `to_block_size` が 0 の場合 ([`human_readable`] と同じ)。
+pub fn human_readable_to(
+    out: &mut Vec<u8>,
+    n: u64,
+    opts: u32,
+    from_block_size: u64,
+    to_block_size: u64,
+) {
     let base: u64 = if opts & BASE_1024 != 0 { 1024 } else { 1000 };
 
     // 整数で正確に計算できるか (gnulib と同じ条件)
@@ -148,8 +203,9 @@ pub fn human_readable(n: u64, opts: u32, from_block_size: u64, to_block_size: u6
         }
     } else if from_block_size != 0 && to_block_size % from_block_size == 0 {
         let divisor = to_block_size / from_block_size;
-        let r10 = (n % divisor) * 10;
-        let r2 = (r10 % divisor) * 2;
+        // gnulib と同じく `uintmax_t` の演算 (`divisor` が大きいとあふれて回り込む)
+        let r10 = (n % divisor).wrapping_mul(10);
+        let r2 = (r10 % divisor).wrapping_mul(2);
         let amt = n / divisor;
         let tenths = (r10 / divisor) as u32;
         let rounding = if r2 < divisor {
@@ -162,9 +218,9 @@ pub fn human_readable(n: u64, opts: u32, from_block_size: u64, to_block_size: u6
         None
     };
 
-    let (mut out, exponent) = match int_parts {
-        Some((amt, tenths, rounding)) => integer_form(amt, tenths, rounding, base, opts),
-        None => float_form(n, opts, from_block_size, to_block_size),
+    let exponent = match int_parts {
+        Some((amt, tenths, rounding)) => integer_form(out, amt, tenths, rounding, base, opts),
+        None => float_form(out, n, opts, from_block_size, to_block_size),
     };
 
     if opts & SI != 0 {
@@ -184,34 +240,34 @@ pub fn human_readable(n: u64, opts: u32, from_block_size: u64, to_block_size: u6
             }
         };
         if (exponent != 0 || opts & B != 0) && opts & SPACE_BEFORE_UNIT != 0 {
-            out.push(' ');
+            out.push(b' ');
         }
         if exponent != 0 {
             out.push(if opts & BASE_1024 == 0 && exponent == 1 {
-                'k'
+                b'k'
             } else {
-                char::from(POWER_LETTER[exponent as usize])
+                POWER_LETTER[exponent as usize]
             });
         }
         if opts & B != 0 {
             if opts & BASE_1024 != 0 && exponent != 0 {
-                out.push('i');
+                out.push(b'i');
             }
-            out.push('B');
+            out.push(b'B');
         }
     }
-    out
 }
 
-/// 整数で計算する場合 (`use_integer_arithmetic`)。数値の文字列と指数 (自動の単位でなければ
-/// `None`) を返す。
+/// 整数で計算する場合 (`use_integer_arithmetic`)。数値を `out` に書き、指数 (自動の単位で
+/// なければ `None`) を返す。
 fn integer_form(
+    out: &mut Vec<u8>,
     mut amt: u64,
     mut tenths: u32,
     mut rounding: u32,
     base: u64,
     opts: u32,
-) -> (String, Option<u32>) {
+) -> Option<u32> {
     let inexact_style = opts & (ROUND_TO_NEAREST | FLOOR | CEILING);
     let mut exponent = None;
     let mut frac: Option<u32> = None;
@@ -274,26 +330,29 @@ fn integer_form(
             }
         }
     }
-    let mut s = amt.to_string();
+    // `Vec<u8>` への書き込みは失敗しない
+    let _ = write!(out, "{amt}");
     if let Some(t) = frac {
-        s.push('.');
-        s.push(char::from(b'0' + t as u8));
+        out.push(b'.');
+        out.push(b'0' + t as u8);
     }
-    (s, exponent)
+    exponent
 }
 
-/// `long double` で計算する場合。数値の文字列と指数 (自動の単位でなければ `None`) を返す。
+/// `long double` で計算する場合。数値を `out` に書き、指数 (自動の単位でなければ `None`) を
+/// 返す。
 fn float_form(
+    out: &mut Vec<u8>,
     n: u64,
     opts: u32,
     from_block_size: u64,
     to_block_size: u64,
-) -> (String, Option<u32>) {
+) -> Option<u32> {
     let inexact_style = opts & (ROUND_TO_NEAREST | FLOOR | CEILING);
     let damt = F80::from_u64(n) * (F80::from_u64(from_block_size) / F80::from_u64(to_block_size));
     if opts & AUTOSCALE == 0 {
-        let s = format_f80(adjust_value(inexact_style, damt), 0);
-        return (s, None);
+        format_f80(out, adjust_value(inexact_style, damt), 0);
+        return None;
     }
     let base = F80::from_u64(if opts & BASE_1024 != 0 { 1024 } else { 1000 });
     let mut e = F80::from_u64(1);
@@ -306,17 +365,20 @@ fn float_form(
         }
     }
     let damt = damt / e;
-    let mut buf = format_f80(adjust_value(inexact_style, damt), 1);
+    let start = out.len();
+    format_f80(out, adjust_value(inexact_style, damt), 1);
     // 小数点と小数 1 桁 (2 文字) を除いて、整数部が 2 桁 (1024 の累乗) / 3 桁を超えるなら
     // 小数部を落とす
     let nonintegerlen = 2;
-    if 1 + nonintegerlen + usize::from(opts & BASE_1024 == 0) < buf.len()
-        || (opts & SUPPRESS_POINT_ZERO != 0 && buf.ends_with('0'))
+    let buflen = out.len() - start;
+    if 1 + nonintegerlen + usize::from(opts & BASE_1024 == 0) < buflen
+        || (opts & SUPPRESS_POINT_ZERO != 0 && out.last() == Some(&b'0'))
     {
+        out.truncate(start);
         let ten = F80::from_u64(10);
-        buf = format_f80(adjust_value(inexact_style, damt * ten) / ten, 0);
+        format_f80(out, adjust_value(inexact_style, damt * ten) / ten, 0);
     }
-    (buf, Some(exponent))
+    Some(exponent)
 }
 
 /// gnulib の `adjust_value`: 最近接への丸めでなければ、簡単にできる範囲で整数に切り上げ・切り捨てる。
@@ -340,11 +402,9 @@ fn le(a: F80, b: F80) -> bool {
     )
 }
 
-/// `printf ("%.<precision>Lf", v)`。
-fn format_f80(v: F80, precision: usize) -> String {
-    let mut out = Vec::new();
-    Formatter::new(Spec::fixed(Some(precision), None)).format(v, &mut out);
-    String::from_utf8_lossy(&out).into_owned()
+/// `printf ("%.<precision>Lf", v)` を `out` に追加する。
+fn format_f80(out: &mut Vec<u8>, v: F80, precision: usize) {
+    Formatter::new(Spec::fixed(Some(precision), None)).format(v, out);
 }
 
 #[cfg(test)]
@@ -424,5 +484,72 @@ mod tests {
             human_readable(10, SUPPRESS_POINT_ZERO | AUTOSCALE | SI | B, 1, 1),
             "10B"
         );
+    }
+
+    #[test]
+    fn huge_divisor_wraps_like_gnulib() {
+        // `(n % divisor) * 10` があふれる (gnulib の `uintmax_t` と同じく回り込む)
+        assert_eq!(human_readable(u64::MAX - 1, 0, 1, u64::MAX), "1");
+        assert_eq!(human_readable(u64::MAX - 1, FLOOR, 1, u64::MAX), "0");
+    }
+
+    #[test]
+    fn readable_to_appends() {
+        let mut out = b"x ".to_vec();
+        human_readable_to(&mut out, 1536, AUTOSCALE | SI | BASE_1024, 1, 1);
+        human_readable_to(&mut out, 4096, 0, 1, 1000);
+        assert_eq!(out, b"x 1.5K5");
+        // 浮動小数点の経路でも追加になる
+        let mut out = b"y".to_vec();
+        human_readable_to(&mut out, 1000, SI | B, 4096, 1000);
+        assert_eq!(out, b"y4096kB");
+    }
+
+    /// dd の書式 (`human_autoscale | human_round_to_nearest | human_space_before_unit |
+    /// human_SI | human_B`)。
+    fn dd(n: u64, base_1024: bool, from: u64, to: u64) -> String {
+        let mut opts = AUTOSCALE | ROUND_TO_NEAREST | SPACE_BEFORE_UNIT | SI | B;
+        if base_1024 {
+            opts |= BASE_1024;
+        }
+        human_readable(n, opts, from, to)
+    }
+
+    #[test]
+    fn dd_sizes() {
+        assert_eq!(dd(0, false, 1, 1), "0 B");
+        assert_eq!(dd(999, false, 1, 1), "999 B");
+        assert_eq!(dd(1000, false, 1, 1), "1.0 kB");
+        assert_eq!(dd(1000, true, 1, 1), "1000 B");
+        assert_eq!(dd(1024, true, 1, 1), "1.0 KiB");
+        assert_eq!(dd(1048576, false, 1, 1), "1.0 MB");
+        assert_eq!(dd(1048576, true, 1, 1), "1.0 MiB");
+        assert_eq!(dd(12345678, false, 1, 1), "12 MB");
+        assert_eq!(dd(1_073_741_824, false, 1, 1), "1.1 GB");
+        assert_eq!(dd(1_073_741_824, true, 1, 1), "1.0 GiB");
+        assert_eq!(dd(999_999, false, 1, 1), "1.0 MB");
+        assert_eq!(dd(u64::MAX, true, 1, 1), "16 EiB");
+    }
+
+    #[test]
+    fn dd_rates() {
+        // 0 バイトは浮動小数点の経路で 0.0 kB になる
+        assert_eq!(dd(0, false, 1_000_000_000, 21523), "0.0 kB");
+        assert_eq!(dd(12, false, 1_000_000_000, 38923), "308 kB");
+        // 1 秒ちょうどは整数の経路
+        assert_eq!(dd(512, false, 1_000_000_000, 1_000_000_000), "512 B");
+        // glibc の long double で計算した gnulib の結果
+        let cases: &[(u64, u64, &str)] = &[
+            (6882, 15625000, "440 kB"),
+            (2131173002397, 64805990109, "32.9 GB"),
+            (114966, 1977111303953, "0.1 kB"),
+            (1630247386109471, 681945, "2.4 EB"),
+            (2218085795073384990, 3053745998352641, "726 GB"),
+            (6619776294933, 4000000000, "1.7 TB"),
+            (11635849243705779, 241413161361575886, "48.2 MB"),
+        ];
+        for &(n, delta, want) in cases {
+            assert_eq!(dd(n, false, 1_000_000_000, delta), want, "{n} {delta}");
+        }
     }
 }

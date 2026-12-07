@@ -172,7 +172,6 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
  "libc",
- "unicode-width",
  "windows-sys",
 ]
 
@@ -254,6 +253,7 @@ dependencies = [
  "libc",
  "md-5",
  "memchr",
+ "unicode-width",
  "windows-sys",
 ]
 
@@ -469,7 +469,6 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
  "libc",
- "unicode-width",
  "windows-sys",
 ]
 
@@ -512,6 +511,14 @@ dependencies = [
 
 [[package]]
 name = "realpath"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
+name = "rm"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
@@ -627,7 +634,6 @@ dependencies = [
  "fsh-common",
  "libc",
  "memchr",
- "unicode-width",
  "windows-sys",
 ]
 
