@@ -161,6 +161,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `test`, `[` | 条件式 (文字列・整数・ファイルの検査) を評価して終了コードで返す | [crates/test](crates/test/README.md) |
 | `realpath` | 解決したファイル名の絶対パス (シンボリックリンク・`.`・`..` を含まない) を出力する | [crates/realpath](crates/realpath/README.md) |
 | `readlink` | シンボリックリンクの値か、正規化したファイル名を出力する | [crates/readlink](crates/readlink/README.md) |
+| `dd` | ファイルを変換しながらコピーする (ブロック単位の読み書き・文字コード変換・読み飛ばし) | [crates/dd](crates/dd/README.md) |
 | `truncate` | ファイルの大きさを縮める・伸ばす | [crates/truncate](crates/truncate/README.md) |
 
 ## ビルド・テスト
