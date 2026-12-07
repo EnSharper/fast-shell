@@ -117,7 +117,20 @@ pub fn link_at(source: &[u8], dir: &Dir, name: &[u8], follow: bool) -> io::Resul
     } else {
         src
     };
-    std::fs::hard_link(src, dir.join(name))
+    let link = dir.join(name);
+    std::fs::hard_link(src, &link).map_err(|e| exists_as_eexist(e, &link))
+}
+
+/// 作る先の名前が既にあって作れなかった場合のエラーを `EEXIST` に当たるもの
+/// (ERROR_ALREADY_EXISTS) にそろえる。`CreateSymbolicLinkW` は作る先がディレクトリへの
+/// シンボリックリンクなどの場合に ERROR_ACCESS_DENIED を返すが、POSIX の `symlinkat`・`linkat` は
+/// 名前があれば `EEXIST` を返し、GNU はそれを見て置き換え (`-f`) やディレクトリへの作成に進む。
+fn exists_as_eexist(e: io::Error, link: &Path) -> io::Error {
+    if std::fs::symlink_metadata(link).is_ok() {
+        exist_error()
+    } else {
+        e
+    }
 }
 
 /// 値が `target` のシンボリックリンク `dir`/`name` を作る。
@@ -129,41 +142,18 @@ pub fn symlink_at(target: &[u8], dir: &Dir, name: &[u8]) -> io::Result<()> {
         Some(p) if target.is_relative() => p.join(&target),
         _ => target.clone(),
     };
-    if std::fs::metadata(resolved).is_ok_and(|m| m.is_dir()) {
-        std::os::windows::fs::symlink_dir(target, link)
+    let r = if std::fs::metadata(resolved).is_ok_and(|m| m.is_dir()) {
+        std::os::windows::fs::symlink_dir(target, &link)
     } else {
-        std::os::windows::fs::symlink_file(target, link)
-    }
+        std::os::windows::fs::symlink_file(target, &link)
+    };
+    r.map_err(|e| exists_as_eexist(e, &link))
 }
 
-/// ERROR_ACCESS_DENIED。
-const ERROR_ACCESS_DENIED: i32 = 5;
-
-/// `dir` の中で名前を変える (既存のファイルは置き換える)。`MoveFileExW` はディレクトリへの
-/// シンボリックリンク・ジャンクションを置き換えられない (ERROR_ACCESS_DENIED) ため、その場合に
-/// 限り、置き換え先がそれ (名前代理の再解析点でディレクトリの属性を持つもの) なら削除してから
-/// 名前を変え直す (この場合は作る先が無い瞬間ができる)。
+/// `dir` の中で名前を変える (既存のファイルは置き換える。std の `rename` は POSIX の意味の
+/// `FileRenameInfoEx` を使い、ディレクトリへのシンボリックリンク・ジャンクションも置き換えられる)。
 pub fn rename_at(dir: &Dir, from: &[u8], to: &[u8]) -> io::Result<()> {
-    let (from, to) = (dir.join(from), dir.join(to));
-    std::fs::rename(&from, &to).or_else(|e| {
-        if e.raw_os_error() != Some(ERROR_ACCESS_DENIED) {
-            return Err(e);
-        }
-        match std::fs::symlink_metadata(&to) {
-            Ok(m) if is_dir_link(&m) => {
-                std::fs::remove_dir(&to)?;
-                std::fs::rename(&from, &to)
-            }
-            _ => Err(e),
-        }
-    })
-}
-
-/// ディレクトリへのシンボリックリンクかジャンクション (名前代理の再解析点で、ディレクトリの属性を
-/// 持つもの。クラウドファイルのプレースホルダーなど名前代理でない再解析点は含めない)。
-fn is_dir_link(m: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    m.file_type().is_symlink() && m.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0
+    std::fs::rename(dir.join(from), dir.join(to))
 }
 
 /// `dir` の中のファイル (ディレクトリへのシンボリックリンクを含む) を削除する。
