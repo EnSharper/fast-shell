@@ -393,21 +393,50 @@ mod sys {
 #[cfg(windows)]
 mod sys {
     //! Windows: 標準入出力の付け替えは Unix と同じ規則で行い (端末はコンソール)、コマンドは
-    //! コンソールから切り離した子プロセス (`DETACHED_PROCESS`) として起動する。コンソールを
-    //! 閉じても (SIGHUP に当たる) 子プロセスは終了しない。nohup は子の終了を待ってその終了コードを返す。
+    //! 自分のコンソールを持たない子プロセス (`CREATE_NO_WINDOW`。見えないコンソールを新しく持つ) として
+    //! 起動し、終了を待ってその終了コードを返す。
+    //!
+    //! - コンソールを閉じたとき・ログオフ・シャットダウン (SIGHUP に当たる) は、nohup は終了するが、
+    //!   子は別のコンソールにいるので終了しない。
+    //! - Ctrl+C・Ctrl+Break は子に届かないため、nohup が受けたら子を止めてから終了する
+    //!   (Unix で SIGINT がフォアグラウンドのコマンドに届くのに合わせる)。
+    //! - 孫のコンソールプログラムは子の見えないコンソールを受け継ぐので、新しいウィンドウは出ない。
 
     use std::ffi::OsString;
     use std::fs::{File, OpenOptions};
     use std::io::{self, IsTerminal};
+    use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
+    use std::sync::atomic::{AtomicPtr, Ordering};
 
     use fsh_common::osstr;
+    use windows_sys::core::BOOL;
+    use windows_sys::Win32::System::Console::{
+        SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT,
+    };
+    use windows_sys::Win32::System::Threading::{TerminateProcess, CREATE_NO_WINDOW};
 
     use crate::{appending_message, diag, exec_status, home_file, run_failed_message, PROG};
 
-    /// コンソールを持たない子プロセスとして起動する (`windows-sys` の `DETACHED_PROCESS`)。
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    /// Ctrl+C で止める子プロセスのハンドル (起動するまではヌル)。
+    static CHILD: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+    /// Ctrl+C で終了したプロセスの終了コード (`STATUS_CONTROL_C_EXIT`)。
+    const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
+
+    /// コンソールの制御イベントの処理。Ctrl+C・Ctrl+Break なら子を止める。どのイベントでも
+    /// 既定の処理 (nohup 自身の終了) に任せる。
+    unsafe extern "system" fn on_ctrl(ctrl: u32) -> BOOL {
+        if ctrl == CTRL_C_EVENT || ctrl == CTRL_BREAK_EVENT {
+            let child = CHILD.load(Ordering::Acquire);
+            if !child.is_null() {
+                // SAFETY: `child` は `Child` が保持している (wait の間は閉じない) プロセスのハンドル。
+                unsafe { TerminateProcess(child, STATUS_CONTROL_C_EXIT) };
+            }
+        }
+        0
+    }
 
     fn open_out(path: &[u8]) -> io::Result<File> {
         OpenOptions::new()
@@ -422,9 +451,18 @@ mod sys {
         let redirecting_stderr = io::stderr().is_terminal();
 
         let mut cmd = std::process::Command::new(&command[0]);
-        cmd.args(&command[1..]).creation_flags(DETACHED_PROCESS);
+        cmd.args(&command[1..]).creation_flags(CREATE_NO_WINDOW);
         if ignoring_input {
-            cmd.stdin(Stdio::null());
+            // GNU と同じく、読むとエラーになるよう書き込み専用で開く
+            match OpenOptions::new().write(true).open("NUL") {
+                Ok(f) => {
+                    cmd.stdin(Stdio::from(f));
+                }
+                Err(e) => {
+                    diag::error_with(PROG, b"failed to render standard input unusable", &e);
+                    return failure;
+                }
+            }
             if !redirecting_stdout && !redirecting_stderr {
                 diag::error(PROG, b"ignoring input");
             }
@@ -436,6 +474,7 @@ mod sys {
             let opened = match open_out(&file) {
                 Ok(f) => f,
                 Err(e) => {
+                    // GNU と同じく HOME だけを見る (USERPROFILE は見ない)
                     let home = std::env::var_os("HOME").map(|h| home_file(&osstr::to_bytes(&h)));
                     match home.as_ref().map(|h| open_out(h)) {
                         Some(Ok(f)) => {
@@ -496,6 +535,9 @@ mod sys {
 
         match cmd.spawn() {
             Ok(mut child) => {
+                CHILD.store(child.as_raw_handle(), Ordering::Release);
+                // SAFETY: 登録する関数は static のハンドルを読んで TerminateProcess を呼ぶだけ。
+                unsafe { SetConsoleCtrlHandler(Some(on_ctrl), 1) };
                 let code = match child.wait() {
                     Ok(status) => status.code().unwrap_or(1),
                     Err(_) => failure,

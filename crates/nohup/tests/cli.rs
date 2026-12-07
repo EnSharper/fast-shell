@@ -11,6 +11,7 @@ fn run_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(BIN);
     cmd.args(args)
         .env("LC_ALL", "C")
+        .env("PATH", "/usr/bin:/bin")
         .env_remove("POSIXLY_CORRECT");
     for (k, v) in envs {
         cmd.env(k, v);
@@ -118,6 +119,23 @@ fn run_command() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_commands() {
+    // 標準入出力はコンソールではないので付け替えない
+    assert_eq!(
+        result(&["cmd", "/c", "echo x"]),
+        ("x\r\n".into(), String::new(), 0)
+    );
+    assert_eq!(result(&["cmd", "/c", "exit 3"]).2, 3);
+    let (out, err, code) = result(&["nosuch-command-fsh"]);
+    assert_eq!((out.as_str(), code), ("", 127));
+    assert!(
+        err.starts_with("nohup: failed to run command 'nosuch-command-fsh': "),
+        "{err}"
+    );
+}
+
 #[cfg(target_os = "linux")]
 mod tty {
     //! 擬似端末を標準入出力にして起動する。
@@ -178,6 +196,7 @@ mod tty {
         cmd.args(["sh", "-c", script])
             .current_dir(dir)
             .env("LC_ALL", "C")
+            .env("PATH", "/usr/bin:/bin")
             .env_remove("POSIXLY_CORRECT")
             .stdin(Stdio::from(slave.try_clone().unwrap()))
             .stderr(Stdio::from(slave.try_clone().unwrap()));
@@ -289,6 +308,7 @@ mod tty {
             .arg("nosuch-command-fsh")
             .current_dir(&dir)
             .env("LC_ALL", "C")
+            .env("PATH", "/usr/bin:/bin")
             .stdin(Stdio::null())
             .stdout(Stdio::from(slave.try_clone().unwrap()))
             .stderr(Stdio::from(slave))
@@ -301,6 +321,89 @@ mod tty {
              nohup: failed to run command 'nosuch-command-fsh': No such file or directory\n"
         );
         assert_eq!(std::fs::read(dir.join("nohup.out")).unwrap(), b"");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn stdout_closed_stderr_terminal() {
+        // 標準出力が閉じていて標準エラーが端末なら、標準エラーだけを nohup.out に向け、
+        // 標準出力は閉じたまま渡す
+        let dir = temp_dir("closed");
+        let (master, slave) = openpty();
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "exec \"$0\" sh -c 'echo err >&2; echo out; echo st=$? >&2' >&-",
+            BIN,
+        ])
+        .current_dir(&dir)
+        .env("LC_ALL", "C")
+        .env("PATH", "/usr/bin:/bin")
+        .env_remove("POSIXLY_CORRECT")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(slave));
+        let status = cmd.status().unwrap();
+        drop(cmd);
+        assert_eq!(status.code(), Some(0));
+        assert_eq!(
+            read_all(master),
+            "nohup: appending output to 'nohup.out'\nnohup: redirecting stderr to stdout\n"
+        );
+        let content = std::fs::read_to_string(dir.join("nohup.out")).unwrap();
+        assert!(content.starts_with("err\n"), "{content}");
+        // 子の標準出力は閉じている (書き込みに失敗する)
+        assert!(
+            content.ends_with("st=1\n") || content.ends_with("st=2\n"),
+            "{content}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn stderr_write_failure() {
+        // メッセージを標準エラーに書けなければ、コマンドを実行せずに 125
+        let dir = temp_dir("full");
+        let (master, slave) = openpty();
+        let status = Command::new(BIN)
+            .args(["sh", "-c", "echo ran"])
+            .current_dir(&dir)
+            .env("LC_ALL", "C")
+            .env("PATH", "/usr/bin:/bin")
+            .env_remove("POSIXLY_CORRECT")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(slave))
+            .stderr(File::create("/dev/full").unwrap())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(125));
+        assert_eq!(read_all(master), "");
+        assert_eq!(std::fs::read(dir.join("nohup.out")).unwrap(), b"");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn open_failure_posixly_correct() {
+        let dir = temp_dir("posix");
+        std::fs::create_dir(dir.join("nohup.out")).unwrap();
+        let (master, slave) = openpty();
+        let status = Command::new(BIN)
+            .args(["sh", "-c", "echo ran"])
+            .current_dir(&dir)
+            .env("LC_ALL", "C")
+            .env("PATH", "/usr/bin:/bin")
+            .env("POSIXLY_CORRECT", "1")
+            .env_remove("HOME")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave))
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(127));
+        assert_eq!(
+            read_all(master),
+            "nohup: failed to open 'nohup.out': Is a directory\n"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
