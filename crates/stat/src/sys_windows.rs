@@ -15,19 +15,16 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 
-use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDiskFreeSpaceW, GetFileInformationByHandle, GetFullPathNameW,
     GetVolumeInformationW, GetVolumePathNameW, BY_HANDLE_FILE_INFORMATION,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
 };
-use windows_sys::Win32::System::Time::{
-    FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
-};
 
 use crate::args::Cached;
-use crate::{FileStat, FsStat, Tm, Ts};
+use crate::{FileStat, FsStat, Ts};
 
 pub const STAT_NAME: &str = "stat";
 
@@ -241,44 +238,6 @@ pub fn user_name(_uid: u32) -> Option<Vec<u8>> {
 /// Windows にはグループ ID が無いため常に `None`。
 pub fn group_name(_gid: u32) -> Option<Vec<u8>> {
     None
-}
-
-/// `sec` を地方時に変換する (Windows のタイムゾーンの設定。夏時間はその日付の規則による)。
-pub fn localtime(sec: i64) -> Option<Tm> {
-    let ticks = sec.checked_mul(10_000_000)?.checked_add(EPOCH_DIFF)?;
-    if ticks < 0 {
-        return None;
-    }
-    let ft = FILETIME {
-        dwLowDateTime: ticks as u32,
-        dwHighDateTime: (ticks >> 32) as u32,
-    };
-    // SAFETY: 構造体は整数だけなので 0 で埋めた値は有効。
-    let mut utc: SYSTEMTIME = unsafe { std::mem::zeroed() };
-    // SAFETY: 構造体は整数だけなので 0 で埋めた値は有効。
-    let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
-    // SAFETY: 構造体は整数だけなので 0 で埋めた値は有効。
-    let mut lft: FILETIME = unsafe { std::mem::zeroed() };
-    // SAFETY: 各ポインタは有効な構造体を指す。
-    unsafe {
-        if FileTimeToSystemTime(&ft, &mut utc) == 0
-            || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0
-            || SystemTimeToFileTime(&local, &mut lft) == 0
-        {
-            return None;
-        }
-    }
-    let gmtoff = (filetime_to_ticks(lft) - ticks) / 10_000_000;
-    Some(Tm {
-        year: i64::from(local.wYear),
-        mon: u32::from(local.wMonth),
-        mday: u32::from(local.wDay),
-        hour: u32::from(local.wHour),
-        min: u32::from(local.wMinute),
-        sec: u32::from(local.wSecond),
-        gmtoff,
-        zone_minus: false,
-    })
 }
 
 /// シンボリックリンクの内容。

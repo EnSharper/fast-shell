@@ -1368,6 +1368,7 @@ fn debug_strfdatetime(tm: &Tm, pc: Option<&Pc>) -> String {
         tm,
         ns: 0,
         tz: None,
+        secs: None,
     };
     let buf = strftime::nstrftime(100, b"(Y-M-D) %Y-%m-%d %H:%M:%S", &time).unwrap_or_default();
     let mut s = String::from_utf8_lossy(&buf).into_owned();

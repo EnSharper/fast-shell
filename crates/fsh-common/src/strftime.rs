@@ -55,6 +55,10 @@ pub struct Time<'a> {
     /// glibc の mktime は前回の結果を覚えていて、曖昧な時刻の解釈に影響するため、呼び出しの
     /// 回数も GNU に合わせる)。`None` は UTC。
     pub tz: Option<&'a crate::datetime::tm::Tz>,
+    /// `tm` の時刻 (エポックからの秒) が分かっていれば、`%s` は `tz` から求め直さずにこれを使う
+    /// (pr・du。Windows の地方時は UCRT の `mktime` と規則が異なるため)。`None` なら GNU と同じく
+    /// `mktime_z (tz, tm)` で求める。
+    pub secs: Option<i64>,
 }
 
 const ABDAY: [&[u8]; 7] = [b"Sun", b"Mon", b"Tue", b"Wed", b"Thu", b"Fri", b"Sat"];
@@ -182,8 +186,8 @@ fn underlying(modifier: u8, format_char: u8, tm: &Tm) -> Vec<u8> {
 }
 
 /// glibc の C ロケールの strftime の 1 つの指定 (`" %Od"` など) を真似る (libc の strftime が
-/// glibc と異なる Windows で使う。Unix でも曜日・月の名前と AM/PM はこれで求める)。年は 4 桁に埋める (glibc は埋めないが、Windows で扱える
-/// 1970〜3000 年では同じ)。
+/// glibc と異なる Windows で使う。Unix でも曜日・月の名前と AM/PM はこれで求める)。年は 4 桁に埋める (glibc は埋めないが、
+/// 1000 年以降 (Windows で扱える 1601〜30827 年を含む) では同じ)。
 fn emulate(ufmt: &[u8], tm: &Tm) -> Vec<u8> {
     let fc = *ufmt.last().unwrap_or(&0);
     let name = |table: &[&[u8]], i: i32| -> Vec<u8> {
@@ -223,6 +227,7 @@ fn emulate(ufmt: &[u8], tm: &Tm) -> Vec<u8> {
         tm,
         ns: 0,
         tz: None,
+        secs: None,
     };
     let _ = internal(&mut st, &sub, &time, false, 0, -1);
     out
@@ -533,15 +538,21 @@ fn internal(
                 }
             }
             b's' => {
-                let mut ltm = Tm {
-                    yday: -1,
-                    ..tp.clone()
+                let t = match time.secs {
+                    Some(t) => t,
+                    None => {
+                        let mut ltm = Tm {
+                            yday: -1,
+                            ..tp.clone()
+                        };
+                        let t = crate::datetime::tm::mktime_z(time.tz, &mut ltm);
+                        if ltm.yday < 0 {
+                            // EOVERFLOW: GNU はここで書式化をやめる
+                            return None;
+                        }
+                        t
+                    }
                 };
-                let t = crate::datetime::tm::mktime_z(time.tz, &mut ltm);
-                if ltm.yday < 0 {
-                    // EOVERFLOW: GNU はここで書式化をやめる
-                    return None;
-                }
                 let digits = t.unsigned_abs().to_string();
                 number_sign_and_padding(
                     st,
@@ -890,7 +901,16 @@ mod tests {
 
     fn fmt(format: &str, tm: &Tm, ns: i32) -> String {
         let mut out = Vec::new();
-        fprintftime(&mut out, format.as_bytes(), &Time { tm, ns, tz: None });
+        fprintftime(
+            &mut out,
+            format.as_bytes(),
+            &Time {
+                tm,
+                ns,
+                tz: None,
+                secs: None,
+            },
+        );
         String::from_utf8(out).unwrap()
     }
 

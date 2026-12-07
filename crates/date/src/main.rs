@@ -323,6 +323,7 @@ impl App {
                     tm: &tm,
                     ns: when.nsec,
                     tz: Some(tz),
+                    secs: None,
                 };
                 self.dirty = true;
                 if self.write_err.is_none() {

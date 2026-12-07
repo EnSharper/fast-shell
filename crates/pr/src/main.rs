@@ -3,8 +3,6 @@
 mod args;
 mod pr;
 mod reader;
-mod strftime;
-mod time;
 
 use std::io;
 use std::process::ExitCode;
