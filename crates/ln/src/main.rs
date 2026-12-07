@@ -222,8 +222,7 @@ fn prepare(mut opts: Options, utf8: bool) -> Result<(Ln, Plan), i32> {
     let mut ln = Ln::new(&opts, utf8);
     let mut target_directory = opts.target_directory.as_deref().map(bytes);
     let n_files = files.len();
-    let plan;
-    if opts.no_target_directory {
+    let plan = if opts.no_target_directory {
         if target_directory.is_some() {
             return Err(fatal(
                 "cannot combine --target-directory and --no-target-directory",
@@ -243,17 +242,17 @@ fn prepare(mut opts: Options, utf8: bool) -> Result<(Ln, Plan), i32> {
         }
         let dest = files.pop().expect("2 個");
         let source = files.pop().expect("2 個");
-        plan = Plan::Single {
+        Plan::Single {
             source,
             dest,
             attempt: Attempt::NotTried,
-        };
+        }
     } else if n_files < 2 && target_directory.is_none() {
-        plan = Plan::Dir {
+        Plan::Dir {
             dir: Dir::cwd(),
             dir_name: b".".to_vec(),
             files,
-        };
+        }
     } else {
         let single = n_files == 2 && target_directory.is_none();
         let mut attempt = Attempt::NotTried;
@@ -284,7 +283,7 @@ fn prepare(mut opts: Options, utf8: bool) -> Result<(Ln, Plan), i32> {
                 Err(_) => {}
             }
         }
-        plan = match opened {
+        match opened {
             Some((dir, dir_name)) => {
                 if opts.target_directory.is_none() {
                     files.pop();
@@ -304,8 +303,8 @@ fn prepare(mut opts: Options, utf8: bool) -> Result<(Ln, Plan), i32> {
                     attempt,
                 }
             }
-        };
-    }
+        }
+    };
     ln.backup_type = if opts.make_backups {
         let version = opts.version_control.as_deref().map(bytes);
         let env = std::env::var_os("VERSION_CONTROL").map(|v| bytes(&v));

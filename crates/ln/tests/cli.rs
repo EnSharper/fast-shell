@@ -61,6 +61,22 @@ fn fail(stderr: &str) -> (String, String, i32) {
     (String::new(), stderr.to_owned(), 1)
 }
 
+/// エラー番号 `code` の OS のエラー文 (本体と同じく `fsh_common::io_error_message` で作る)。
+fn os_error(code: i32) -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(code))
+}
+
+/// 存在しないファイルのエラー文 (`ENOENT`。Windows では ERROR_FILE_NOT_FOUND。どちらも 2)。
+fn enoent() -> String {
+    os_error(2)
+}
+
+/// 既にあるファイルのエラー文 (`EEXIST`)。
+#[cfg(unix)]
+fn eexist() -> String {
+    os_error(17)
+}
+
 fn write(path: &Path, data: &str) {
     std::fs::write(path, data).unwrap();
 }
@@ -94,31 +110,34 @@ fn usage_errors() {
             "{args:?}"
         );
     }
-    let fatal: [(&[&str], &str); 6] = [
+    let fatal: [(&[&str], String); 6] = [
         (
             &["-r", "a", "z"],
-            "ln: cannot do --relative without --symbolic\n",
+            "ln: cannot do --relative without --symbolic\n".to_owned(),
         ),
         (
             &["-t", ".", "-T", "a"],
-            "ln: cannot combine --target-directory and --no-target-directory\n",
+            "ln: cannot combine --target-directory and --no-target-directory\n".to_owned(),
         ),
         (
             &["-t", "nonex", "a"],
-            "ln: failed to access 'nonex': No such file or directory\n",
+            format!("ln: failed to access 'nonex': {}\n", enoent()),
         ),
-        (&["-t", "a", "a"], "ln: target 'a' is not a directory\n"),
+        (
+            &["-t", "a", "a"],
+            "ln: target 'a' is not a directory\n".to_owned(),
+        ),
         (
             &["-t", ".", "-t", ".", "a"],
-            "ln: multiple target directories specified\n",
+            "ln: multiple target directories specified\n".to_owned(),
         ),
         (
             &["a", "a", "nonex"],
-            "ln: target 'nonex': No such file or directory\n",
+            format!("ln: target 'nonex': {}\n", enoent()),
         ),
     ];
     for (args, msg) in fatal {
-        assert_eq!(run_in(&dir, args), fail(msg), "{args:?}");
+        assert_eq!(run_in(&dir, args), fail(&msg), "{args:?}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -193,7 +212,10 @@ fn links_and_verbose() {
     // ディレクトリへのシンボリックリンクはディレクトリとして扱う (-n なら置き換える)
     assert_eq!(
         run_in(&dir, &["-sv", "a", "sd"]),
-        fail("ln: failed to create symbolic link 'sd/a': File exists\n")
+        fail(&format!(
+            "ln: failed to create symbolic link 'sd/a': {}\n",
+            eexist()
+        ))
     );
     assert_eq!(run_in(&dir, &["-nsfv", "a", "sd"]), ok("'sd' -> 'a'\n"));
     assert_eq!(std::fs::read_link(dir.join("sd")).unwrap(), Path::new("a"));
@@ -212,37 +234,54 @@ fn link_errors() {
     let dir = temp_dir("errors");
     write(&dir.join("a"), "A");
     std::fs::create_dir(dir.join("d")).unwrap();
-    let cases: [(&[&str], &str); 7] = [
-        (&["d", "q"], "ln: d: hard link not allowed for directory\n"),
+    let cases: [(&[&str], String); 6] = [
         (
-            &["-s", "a", ""],
-            "ln: failed to create symbolic link '': No such file or directory\n",
+            &["d", "q"],
+            "ln: d: hard link not allowed for directory\n".to_owned(),
         ),
         (
-            &["-s", "", "e"],
-            "ln: failed to create symbolic link 'e' -> '': No such file or directory\n",
+            &["-s", "a", ""],
+            format!("ln: failed to create symbolic link '': {}\n", enoent()),
         ),
         (
             &["a", "a"],
-            "ln: failed to create hard link 'a': File exists\n",
+            format!("ln: failed to create hard link 'a': {}\n", eexist()),
         ),
-        (&["-f", "a", "a"], "ln: 'a' and 'a' are the same file\n"),
-        (&["-sf", "a", "a"], "ln: 'a' and 'a' are the same file\n"),
+        (
+            &["-f", "a", "a"],
+            "ln: 'a' and 'a' are the same file\n".to_owned(),
+        ),
+        (
+            &["-sf", "a", "a"],
+            "ln: 'a' and 'a' are the same file\n".to_owned(),
+        ),
         (
             &["nonex", "z"],
-            "ln: failed to access 'nonex': No such file or directory\n",
+            format!("ln: failed to access 'nonex': {}\n", enoent()),
         ),
     ];
     for (args, msg) in cases {
-        assert_eq!(run_in(&dir, args), fail(msg), "{args:?}");
+        assert_eq!(run_in(&dir, args), fail(&msg), "{args:?}");
     }
+    // 空の値のシンボリックリンクは Linux では ENOENT (macOS の symlink(2) は作れる)
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        run_in(&dir, &["-s", "", "e"]),
+        fail(&format!(
+            "ln: failed to create symbolic link 'e' -> '': {}\n",
+            enoent()
+        ))
+    );
     assert_eq!(
         run_in(&dir, &["-fT", "a", "d"]),
         fail("ln: d: cannot overwrite directory\n")
     );
     assert_eq!(
         run_in(&dir, &["-s", "x", "nodir/y"]),
-        fail("ln: failed to create symbolic link 'nodir/y': No such file or directory\n")
+        fail(&format!(
+            "ln: failed to create symbolic link 'nodir/y': {}\n",
+            enoent()
+        ))
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -348,7 +387,7 @@ fn posixly_correct() {
         .unwrap();
     assert_eq!(
         result(out),
-        fail("ln: target '-s': No such file or directory\n")
+        fail(&format!("ln: target '-s': {}\n", enoent()))
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -368,7 +407,7 @@ fn write_error() {
         .unwrap();
     assert_eq!(
         result(out),
-        fail("ln: write error: No space left on device\n")
+        fail(&format!("ln: write error: {}\n", os_error(28)))
     );
     assert!(dir.join("z").exists());
     std::fs::remove_dir_all(&dir).unwrap();
