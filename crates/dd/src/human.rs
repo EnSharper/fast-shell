@@ -61,20 +61,13 @@ pub fn format_0f(x: f64) -> String {
 mod tests {
     use super::*;
 
+    /// dd の書式の組み立て (基数・空白・`B`・最近接への丸め) の確認だけ。表示の網羅的な
+    /// テストは `fsh_common::human` の `dd_sizes`・`dd_rates`。
     #[test]
     fn sizes() {
-        assert_eq!(human_readable(0, false, 1, 1), "0 B");
         assert_eq!(human_readable(999, false, 1, 1), "999 B");
-        assert_eq!(human_readable(1000, false, 1, 1), "1.0 kB");
-        assert_eq!(human_readable(1000, true, 1, 1), "1000 B");
-        assert_eq!(human_readable(1024, true, 1, 1), "1.0 KiB");
-        assert_eq!(human_readable(1048576, false, 1, 1), "1.0 MB");
-        assert_eq!(human_readable(1048576, true, 1, 1), "1.0 MiB");
-        assert_eq!(human_readable(12345678, false, 1, 1), "12 MB");
-        assert_eq!(human_readable(1_073_741_824, false, 1, 1), "1.1 GB");
-        assert_eq!(human_readable(1_073_741_824, true, 1, 1), "1.0 GiB");
         assert_eq!(human_readable(999_999, false, 1, 1), "1.0 MB");
-        assert_eq!(human_readable(u64::MAX, true, 1, 1), "16 EiB");
+        assert_eq!(human_readable(1_073_741_824, true, 1, 1), "1.0 GiB");
     }
 
     #[test]

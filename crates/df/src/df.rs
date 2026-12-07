@@ -742,7 +742,11 @@ impl<'a> Df<'a> {
                     out.push(b' ');
                 }
                 let c = &self.columns[col];
-                width::ambsalign(out, cell, c.width, c.align, col == last, self.utf8);
+                let flags = if col == last { width::NO_RIGHT_PAD } else { 0 };
+                // 揃えられなければ (不正な UTF-8) そのまま出す (GNU と同じ)
+                if width::ambsalign(out, cell, c.width, c.align, flags, self.utf8).is_none() {
+                    out.extend_from_slice(cell);
+                }
             }
             out.push(b'\n');
         }

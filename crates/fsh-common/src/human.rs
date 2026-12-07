@@ -38,6 +38,9 @@ use crate::f80::F80;
 use crate::xstrtol::{xstrtoumax_base, Status};
 
 /// 端数の切り上げ (`human_ceiling`。0 なので値としては「指定なし」と同じ)。
+///
+/// 0 なので `opts & CEILING != 0` では判定できない。丸め方は
+/// `opts & (ROUND_TO_NEAREST | FLOOR | CEILING) == CEILING` のように比べる。
 pub const CEILING: u32 = 0;
 /// 最近接への丸め (`human_round_to_nearest`)。
 pub const ROUND_TO_NEAREST: u32 = 1;
@@ -164,6 +167,11 @@ pub fn human_options(
 ///
 /// `n` は `from_block_size` 単位の値。`to_block_size` 単位 (自動の単位では 1) で表示する。
 /// 結果は ASCII だけからなる。出力のバッファに直接書くなら [`human_readable_to`] を使う。
+///
+/// # Panics
+///
+/// `to_block_size` が 0 の場合 (gnulib でも 0 による除算になる。[`human_options`] の結果は
+/// 0 にならない)。
 pub fn human_readable(n: u64, opts: u32, from_block_size: u64, to_block_size: u64) -> String {
     let mut out = Vec::with_capacity(24);
     human_readable_to(&mut out, n, opts, from_block_size, to_block_size);
@@ -172,6 +180,10 @@ pub fn human_readable(n: u64, opts: u32, from_block_size: u64, to_block_size: u6
 }
 
 /// [`human_readable`] の結果を `out` の末尾に追加する (文字列を確保しない)。
+///
+/// # Panics
+///
+/// `to_block_size` が 0 の場合 ([`human_readable`] と同じ)。
 pub fn human_readable_to(
     out: &mut Vec<u8>,
     n: u64,
