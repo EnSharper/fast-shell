@@ -1,4 +1,12 @@
-//! 文字列の表示幅と桁揃え (gnulib の `mbswidth (s, 0)` と `ambsalign`)。
+//! 文字列の表示幅と桁揃え (gnulib の `mbswidth.c` と `mbsalign.c`)。
+//!
+//! | gnulib | このモジュール |
+//! |---|---|
+//! | `mbswidth (s, 0)` | [`mbswidth`] |
+//! | `ambsalign (s, &width, align, flags)` (`MBS_ALIGN_LEFT`・`MBS_ALIGN_RIGHT`、`flags` は 0 か `MBA_NO_RIGHT_PAD`) | [`ambsalign`] |
+//!
+//! ロケールは UTF-8 かそれ以外 (C ロケールと同じ 1 バイト 1 文字) かだけを区別し、呼び出し側が
+//! `utf8` で渡す ([`crate::locale::ctype_is_utf8`] で判定する)。文字の幅 (`wcwidth`) は `unicode-width` で求める。
 
 use unicode_width::UnicodeWidthChar;
 
@@ -71,10 +79,12 @@ fn decode(s: &[u8]) -> Decoded {
     }
 }
 
-/// 桁揃えの向き。
+/// 桁揃えの向き (`mbs_align_t`)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Align {
+    /// `MBS_ALIGN_LEFT`。
     Left,
+    /// `MBS_ALIGN_RIGHT`。
     Right,
 }
 
@@ -84,7 +94,7 @@ pub enum Align {
 /// `no_right_pad` は `MBA_NO_RIGHT_PAD` (最後の列)。UTF-8 ロケールでは、表示できない文字を
 /// U+FFFD に置き換え、幅を超える分を切り詰める。不正な UTF-8 を含むと揃えずにそのまま書く
 /// (`mbstowcs` が失敗する)。それ以外のロケールではバイト数を幅とし、超える分を切り詰める。
-pub fn align(
+pub fn ambsalign(
     out: &mut Vec<u8>,
     cell: &[u8],
     width: usize,
@@ -170,7 +180,7 @@ mod tests {
 
     fn aligned(cell: &[u8], width: usize, a: Align, last: bool, utf8: bool) -> Vec<u8> {
         let mut out = Vec::new();
-        align(&mut out, cell, width, a, last, utf8);
+        ambsalign(&mut out, cell, width, a, last, utf8);
         out
     }
 

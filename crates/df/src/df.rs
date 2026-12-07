@@ -6,10 +6,10 @@ use fsh_common::io_error_message;
 use fsh_common::quote::{shell_quote, Style};
 
 use crate::args::{Field, HeaderMode, Options};
-use crate::human::{self, AUTOSCALE, B, BASE_1024, GROUP_DIGITS, SI, SUPPRESS_POINT_ZERO};
 use crate::mounts::{MountEntry, DEV_BOGUS, DEV_UNKNOWN};
 use crate::sys::{self, FsUsage, Stat};
-use crate::width::{self, Align};
+use fsh_common::human::{self, AUTOSCALE, B, BASE_1024, GROUP_DIGITS, SI, SUPPRESS_POINT_ZERO};
+use fsh_common::width::{self, Align};
 
 /// 列の値の種類 (`field_type_t`)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -742,7 +742,7 @@ impl<'a> Df<'a> {
                     out.push(b' ');
                 }
                 let c = &self.columns[col];
-                width::align(out, cell, c.width, c.align, col == last, self.utf8);
+                width::ambsalign(out, cell, c.width, c.align, col == last, self.utf8);
             }
             out.push(b'\n');
         }

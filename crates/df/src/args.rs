@@ -7,7 +7,7 @@ use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
 use fsh_common::xstrtol::{self, Status};
 
-use crate::human::{self, AUTOSCALE, BASE_1024, SI};
+use fsh_common::human::{self, AUTOSCALE, BASE_1024, SI};
 
 /// 表示する列 (GNU の `display_field_t`)。並びは `field_data` と同じ。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

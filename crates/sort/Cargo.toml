@@ -15,7 +15,6 @@ workspace = true
 [dependencies]
 fsh-common = { path = "../fsh-common" }
 memchr = "2.7"
-unicode-width = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

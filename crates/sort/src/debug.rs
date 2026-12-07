@@ -8,7 +8,7 @@ use fsh_common::quote::locale_quote;
 
 use crate::compare::{getmonth, traverse_raw_number, unit_order, Comparator};
 use crate::key::{begfield, is_blank, limfield, Key};
-use crate::width::mbswidth;
+use fsh_common::width::mbswidth;
 
 /// 行を注釈付きで書く (GNU の `write_line` の `debug` の場合)。
 pub fn write_debug_line(

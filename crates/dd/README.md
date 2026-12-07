@@ -29,8 +29,8 @@
   は `invalid input flag` のエラーにする。`--help` のフラグの一覧も OS に合わせる。
 - 最後の統計 (`N+M records in`・`N+M records out`・`N truncated records`・
   `B bytes (SI, IEC) copied, T s, R/s`) は GNU と同じ書式・丸め方で表示する。量と速度の表記は gnulib の
-  `human_readable` を、整数で計算できない場合も含めて (`long double` の計算を `fsh_common::f80` で再現して)
-  同じにしている。経過時間は `%g`、進捗の行は `%.0f` で表示する。
+  `human_readable` (`fsh_common::human`) を、整数で計算できない場合も含めて (`long double` の計算を
+  `fsh_common::f80` で再現して) 同じにしている。経過時間は `%g`、進捗の行は `%.0f` で表示する。
 - Linux では SIGUSR1 (macOS では SIGINFO) で統計を表示して続け、SIGINT では統計を表示してから
   SIGINT で終了する。`POSIXLY_CORRECT` が設定されていれば SIGUSR1 は捕まえない (GNU と同じ)。
 - 部分的な読み込みの警告 (`warning: partial read ...; suggest iflag=fullblock`)、`noerror` での読み込みエラーの
