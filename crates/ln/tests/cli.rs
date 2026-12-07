@@ -304,9 +304,16 @@ fn large_files() {
     let dir = temp_dir("large");
     write(&dir.join("small"), "S");
     for name in ["big", "big2"] {
+        use std::os::unix::fs::MetadataExt;
         let f = std::fs::File::create(dir.join(name)).unwrap();
-        // 疎なファイルなのでディスクは使わない
-        f.set_len(3 << 30).unwrap();
+        // 疎なファイルにする (ディスクを使わない)。作れないファイルシステムでは飛ばす
+        let sparse =
+            f.set_len(3 << 30).is_ok() && f.metadata().is_ok_and(|m| m.blocks() * 512 < 1 << 20);
+        if !sparse {
+            drop(f);
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
     }
     std::fs::create_dir(dir.join("dst")).unwrap();
     assert_eq!(run_in(&dir, &["-f", "-t", "dst", "big", "small"]), ok(""));

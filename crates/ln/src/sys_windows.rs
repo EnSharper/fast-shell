@@ -136,26 +136,34 @@ pub fn symlink_at(target: &[u8], dir: &Dir, name: &[u8]) -> io::Result<()> {
     }
 }
 
+/// ERROR_ACCESS_DENIED。
+const ERROR_ACCESS_DENIED: i32 = 5;
+
 /// `dir` の中で名前を変える (既存のファイルは置き換える)。`MoveFileExW` はディレクトリへの
-/// シンボリックリンク・ジャンクションを置き換えられないため、置き換え先がそれなら先に削除して
-/// から名前を変える (この場合は作る先が無い瞬間ができる)。
+/// シンボリックリンク・ジャンクションを置き換えられない (ERROR_ACCESS_DENIED) ため、その場合に
+/// 限り、置き換え先がそれ (名前代理の再解析点でディレクトリの属性を持つもの) なら削除してから
+/// 名前を変え直す (この場合は作る先が無い瞬間ができる)。
 pub fn rename_at(dir: &Dir, from: &[u8], to: &[u8]) -> io::Result<()> {
     let (from, to) = (dir.join(from), dir.join(to));
-    std::fs::rename(&from, &to).or_else(|e| match std::fs::symlink_metadata(&to) {
-        Ok(m) if is_dir_link(&m) => {
-            std::fs::remove_dir(&to)?;
-            std::fs::rename(&from, &to)
+    std::fs::rename(&from, &to).or_else(|e| {
+        if e.raw_os_error() != Some(ERROR_ACCESS_DENIED) {
+            return Err(e);
         }
-        _ => Err(e),
+        match std::fs::symlink_metadata(&to) {
+            Ok(m) if is_dir_link(&m) => {
+                std::fs::remove_dir(&to)?;
+                std::fs::rename(&from, &to)
+            }
+            _ => Err(e),
+        }
     })
 }
 
-/// ディレクトリへのシンボリックリンクかジャンクション (ディレクトリの属性を持つ再解析ポイント)。
+/// ディレクトリへのシンボリックリンクかジャンクション (名前代理の再解析点で、ディレクトリの属性を
+/// 持つもの。クラウドファイルのプレースホルダーなど名前代理でない再解析点は含めない)。
 fn is_dir_link(m: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    m.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)
-        == (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)
+    m.file_type().is_symlink() && m.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0
 }
 
 /// `dir` の中のファイル (ディレクトリへのシンボリックリンクを含む) を削除する。
