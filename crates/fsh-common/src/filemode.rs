@@ -13,7 +13,8 @@
 //! Linux・macOS ではどれも `st_mode` と同じ値なので、`MetadataExt::mode()` の値をそのまま
 //! 渡せる。プラットフォームに依存する処理は含まないため、Windows でもビルド・利用できる
 //! (Windows で使う場合は、呼び出し側が POSIX の値のモードを組み立てて渡す)。
-//! 権限のビットの定数 (`S_IRUSR` 等) は [`crate::modechange`] にある。
+//! 種類のビットの定数 (`S_IFDIR` 等) と権限のビットの定数 (`S_IRUSR`・`S_IRWXU`・`S_IXUGO`・`S_ISUID` 等) は
+//! このモジュールに置いている ([`crate::modechange`] からも同じ名前で使える)。
 //!
 //! ```
 //! use fsh_common::filemode::{strmode, strmode_perms, S_IFDIR, S_IFREG};
@@ -24,11 +25,44 @@
 //! assert_eq!(&strmode_perms(0o4644), b"rwSr--r--");
 //! ```
 
-use crate::modechange::{
-    S_IRGRP, S_IROTH, S_IRUSR, S_ISGID, S_ISUID, S_ISVTX, S_IWGRP, S_IWOTH, S_IWUSR, S_IXGRP,
-    S_IXOTH, S_IXUSR,
-};
-
+/// set-user-ID。
+pub const S_ISUID: u32 = 0o4000;
+/// set-group-ID。
+pub const S_ISGID: u32 = 0o2000;
+/// sticky ビット。
+pub const S_ISVTX: u32 = 0o1000;
+/// 所有者の読み書き実行。
+pub const S_IRWXU: u32 = 0o700;
+/// 所有者の読み込み。
+pub const S_IRUSR: u32 = 0o400;
+/// 所有者の書き込み。
+pub const S_IWUSR: u32 = 0o200;
+/// 所有者の実行 (検索)。
+pub const S_IXUSR: u32 = 0o100;
+/// グループの読み書き実行。
+pub const S_IRWXG: u32 = 0o070;
+/// グループの読み込み。
+pub const S_IRGRP: u32 = 0o040;
+/// グループの書き込み。
+pub const S_IWGRP: u32 = 0o020;
+/// グループの実行 (検索)。
+pub const S_IXGRP: u32 = 0o010;
+/// その他のユーザーの読み書き実行。
+pub const S_IRWXO: u32 = 0o007;
+/// その他のユーザーの読み込み。
+pub const S_IROTH: u32 = 0o004;
+/// その他のユーザーの書き込み。
+pub const S_IWOTH: u32 = 0o002;
+/// その他のユーザーの実行 (検索)。
+pub const S_IXOTH: u32 = 0o001;
+/// 全員の読み込み (gnulib の `S_IRUGO`。`S_IRUSR | S_IRGRP | S_IROTH`)。
+pub const S_IRUGO: u32 = 0o444;
+/// 全員の書き込み (gnulib の `S_IWUGO`。`S_IWUSR | S_IWGRP | S_IWOTH`)。
+pub const S_IWUGO: u32 = 0o222;
+/// 全員の実行 (gnulib の `S_IXUGO`。`S_IXUSR | S_IXGRP | S_IXOTH`)。
+pub const S_IXUGO: u32 = 0o111;
+/// 全員の読み書き実行 (`S_IRWXUGO`)。mkfifo・mknod の「権限のビットだけか」の検査等に使う。
+pub const S_IRWXUGO: u32 = 0o777;
 /// ファイルの種類のビットのマスク。
 pub const S_IFMT: u32 = 0o170000;
 /// ソケット。
@@ -48,7 +82,9 @@ pub const S_IFIFO: u32 = 0o010000;
 /// ホワイトアウト (4.4BSD・macOS の `S_IFWHT`)。
 ///
 /// libc クレートは定義していないが、macOS の `<sys/stat.h>` では 0o160000。Linux・Windows には
-/// この種類が無い。[`ftypelet`] が `'w'` を返すのは macOS 系のターゲットだけ。
+/// この種類が無い。[`ftypelet`] が `'w'` を返すのは macOS 系のターゲットだけ。gnulib の
+/// filemode.c の `strmode` は `#if ! HAVE_DECL_STRMODE` で囲まれており、macOS では libc の
+/// BSD 由来の `strmode` (`S_IFWHT` を `w`、それ以外の未知の種類を `?` にする) が使われるため。
 pub const S_IFWHT: u32 = 0o160000;
 
 /// `S_ISREG`。
@@ -101,7 +137,8 @@ pub const fn s_issock(mode: u32) -> bool {
 }
 
 /// `S_ISWHT`。macOS 系のターゲットでだけ真になりうる (gnulib の sys_stat.h は、`S_ISWHT` の
-/// 無い Linux 等では常に偽にする)。
+/// 無い Linux 等では常に偽にする。macOS では GNU も libc の BSD 由来の `strmode` を使い、
+/// `S_IFWHT` を `w` にする。[`S_IFWHT`] を参照)。
 #[inline]
 #[must_use]
 pub const fn s_iswht(mode: u32) -> bool {
@@ -192,8 +229,9 @@ pub const fn strmode_perms(mode: u32) -> [u8; 9] {
 ///
 /// 1 文字目が種類 ([`ftypelet`])、続く 9 文字が権限 ([`strmode_perms`])、最後の 1 文字が空白の
 /// 11 バイト (gnulib の末尾の NUL は含まない)。末尾の空白は 4.4BSD の `strmode` との互換のための
-/// もので、ls は ACL・SELinux のコンテキストがあればここを `+`・`.` に置き換え、stat の `%A` と
-/// chmod は取り除いて使う。
+/// もの。ls (ls.c の `print_long_format`) は、一覧のどのファイルにも ACL・セキュリティ
+/// コンテキストが無ければこれを取り除き、あるときは空白のまま残すか、`+` (ACL)・`.` (コンテキスト
+/// のみ) に置き換える。stat の `%A` と chmod は取り除いて使う。
 #[must_use]
 pub const fn strmode(mode: u32) -> [u8; 11] {
     let p = strmode_perms(mode);
@@ -265,7 +303,7 @@ mod tests {
     /// 権限の定数が POSIX の値どおりで、Unix では libc の値とも一致する。
     #[test]
     fn perm_constants() {
-        use crate::modechange::*;
+        use crate::modechange::CHMOD_MODE_BITS;
         let ours = [
             S_ISUID, S_ISGID, S_ISVTX, S_IRWXU, S_IRUSR, S_IWUSR, S_IXUSR, S_IRWXG, S_IRGRP,
             S_IWGRP, S_IXGRP, S_IRWXO, S_IROTH, S_IWOTH, S_IXOTH,

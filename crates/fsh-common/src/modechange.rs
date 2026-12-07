@@ -9,7 +9,8 @@
 //! | [`ModeChange::adjust`] | `mode_adjust (..., nullptr)` |
 //! | [`ModeChange::adjust_with_bits`] | `mode_adjust (..., &pmode_bits)` |
 //!
-//! モードのビットは伝統的な 8 進の値 (`S_IRUSR` = 0o400 等) の `u32` で扱う (対応するすべての
+//! モードのビットは伝統的な 8 進の値 (`S_IRUSR` = 0o400 等。定数は [`crate::filemode`] にあり、
+//! このモジュールからも再公開している) の `u32` で扱う (対応するすべての
 //! プラットフォームで同じ値。`libc::mode_t` への変換は呼び出し側で行う)。プラットフォームに
 //! 依存する処理は含まないため、Windows でも使える。
 //!
@@ -25,44 +26,12 @@
 //! assert!(ModeChange::compile(b"u=ry").is_none());
 //! ```
 
-/// set-user-ID。
-pub const S_ISUID: u32 = 0o4000;
-/// set-group-ID。
-pub const S_ISGID: u32 = 0o2000;
-/// sticky ビット。
-pub const S_ISVTX: u32 = 0o1000;
-/// 所有者の読み書き実行。
-pub const S_IRWXU: u32 = 0o700;
-/// 所有者の読み込み。
-pub const S_IRUSR: u32 = 0o400;
-/// 所有者の書き込み。
-pub const S_IWUSR: u32 = 0o200;
-/// 所有者の実行 (検索)。
-pub const S_IXUSR: u32 = 0o100;
-/// グループの読み書き実行。
-pub const S_IRWXG: u32 = 0o070;
-/// グループの読み込み。
-pub const S_IRGRP: u32 = 0o040;
-/// グループの書き込み。
-pub const S_IWGRP: u32 = 0o020;
-/// グループの実行 (検索)。
-pub const S_IXGRP: u32 = 0o010;
-/// その他のユーザーの読み書き実行。
-pub const S_IRWXO: u32 = 0o007;
-/// その他のユーザーの読み込み。
-pub const S_IROTH: u32 = 0o004;
-/// その他のユーザーの書き込み。
-pub const S_IWOTH: u32 = 0o002;
-/// その他のユーザーの実行 (検索)。
-pub const S_IXOTH: u32 = 0o001;
-/// 全員の読み込み (gnulib の `S_IRUGO`。`S_IRUSR | S_IRGRP | S_IROTH`)。
-pub const S_IRUGO: u32 = 0o444;
-/// 全員の書き込み (gnulib の `S_IWUGO`。`S_IWUSR | S_IWGRP | S_IWOTH`)。
-pub const S_IWUGO: u32 = 0o222;
-/// 全員の実行 (gnulib の `S_IXUGO`。`S_IXUSR | S_IXGRP | S_IXOTH`)。
-pub const S_IXUGO: u32 = 0o111;
-/// 全員の読み書き実行 (`S_IRWXUGO`)。mkfifo・mknod の「権限のビットだけか」の検査等に使う。
-pub const S_IRWXUGO: u32 = 0o777;
+// 権限のビットの定数は filemode に置き、ここからも同じ名前で使えるようにする。
+pub use crate::filemode::{
+    S_IRGRP, S_IROTH, S_IRUGO, S_IRUSR, S_IRWXG, S_IRWXO, S_IRWXU, S_IRWXUGO, S_ISGID, S_ISUID,
+    S_ISVTX, S_IWGRP, S_IWOTH, S_IWUGO, S_IWUSR, S_IXGRP, S_IXOTH, S_IXUGO, S_IXUSR,
+};
+
 /// chmod で変えられるすべてのビット (`CHMOD_MODE_BITS`)。
 pub const CHMOD_MODE_BITS: u32 = 0o7777;
 
