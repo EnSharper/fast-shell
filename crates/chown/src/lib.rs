@@ -603,10 +603,8 @@ impl Chown {
                 }
             }
             do_chown = ok
-                && file_stats.is_some_and(|st| {
-                    (required_uid == NO_ID || required_uid == st.uid)
-                        && (required_gid == NO_ID || required_gid == st.gid)
-                });
+                && (required_uid == NO_ID || file_stats.is_some_and(|st| st.uid == required_uid))
+                && (required_gid == NO_ID || file_stats.is_some_and(|st| st.gid == required_gid));
         }
 
         // `chown -LR --preserve-root` で `/` へのシンボリックリンクを見つけた場合
@@ -629,8 +627,12 @@ impl Chown {
                     }
                 }
             } else {
-                let orig = file_stats.expect("do_chown なら stat している");
-                match ent.restricted_chown(&orig, uid, gid, required_uid, required_gid) {
+                // 参照先を変える場合は常に stat している (`FTS_NOSTAT` にしない)
+                let rch = match &file_stats {
+                    Some(orig) => ent.restricted_chown(orig, uid, gid, required_uid, required_gid),
+                    None => Rch::DoOrdinaryChown,
+                };
+                match rch {
                     Rch::Ok => {}
                     Rch::DoOrdinaryChown => {
                         if let Err(e) = ent.chown(uid, gid, true) {

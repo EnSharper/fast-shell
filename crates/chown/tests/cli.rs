@@ -454,6 +454,18 @@ fn change_as_root() {
     assert_eq!(ids::owner(&dir.join("d")), (4244, 0));
     assert_eq!(ids::owner(&dir.join("d/l")), (4244, 0));
     assert_eq!(ids::owner(&dir.join("d/f")), (4244, 4243));
+    // --preserve-root だけなら、木の中のディレクトリ以外は stat せずに変える (GNU の FTS_NOSTAT)
+    assert_eq!(
+        result(run_in(&dir, &["-R", "--preserve-root", "4244", "d"])),
+        ok("")
+    );
+    assert_eq!(ids::owner(&dir.join("d/f")), (4244, 4243));
+    assert_eq!(
+        result(run_in(&dir, &["-R", "--preserve-root", "4246", "d"])),
+        ok("")
+    );
+    assert_eq!(ids::owner(&dir.join("d/l")), (4246, 0));
+    assert_eq!(result(run_in(&dir, &["-R", "4244", "d"])), ok(""));
     // --from で一致するものだけ (d/f はグループが違うので変えない)
     assert_eq!(
         result(run_in(&dir, &["-Rc", "--from=:0", "0:0", "d"])),
