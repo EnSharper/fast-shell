@@ -1,0 +1,333 @@
+//! `stdbuf` バイナリを実際に起動して確認する結合テスト。
+//!
+//! 期待値は GNU coreutils 9.4 の `stdbuf` の出力に合わせている。COMMAND のバッファリングが
+//! 実際に変わることの確認は、`libstdbuf.so` を読み込める Linux だけで行う (macOS は SIP が
+//! `/bin/sh` 等のシステムのプログラムから `DYLD_INSERT_LIBRARIES` を取り除くため確かめない)。
+//! `libstdbuf.so` は `cargo build --workspace` (または `cargo build -p libstdbuf`) で
+//! stdbuf と同じディレクトリに作られる (無ければテストの中でビルドする。`lib_path` を参照)。
+
+use std::process::{Command, Output};
+
+const BIN: &str = env!("CARGO_BIN_EXE_stdbuf");
+
+fn command(args: &[&str], envs: &[(&str, &str)]) -> Command {
+    let mut cmd = Command::new(BIN);
+    cmd.args(args)
+        .env("LC_ALL", "C")
+        .env_remove("POSIXLY_CORRECT")
+        .env_remove("LD_PRELOAD")
+        .env_remove("_STDBUF_I")
+        .env_remove("_STDBUF_O")
+        .env_remove("_STDBUF_E");
+    // PATH に読めないディレクトリ (root 以外で実行したときの /root/... 等) があると、見つからない
+    // コマンドが EACCES (126) になるため、標準的なディレクトリだけにする
+    #[cfg(unix)]
+    cmd.env("PATH", "/usr/bin:/bin");
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    cmd
+}
+
+fn run_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
+    command(args, envs).output().unwrap()
+}
+
+/// (標準出力, 標準エラー, 終了コード)
+fn result_env(args: &[&str], envs: &[(&str, &str)]) -> (String, String, i32) {
+    let out = run_env(args, envs);
+    (
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+        out.status.code().unwrap(),
+    )
+}
+
+fn result(args: &[&str]) -> (String, String, i32) {
+    result_env(args, &[])
+}
+
+const TRY: &str = "Try 'stdbuf --help' for more information.\n";
+
+fn usage(msg: &str) -> (String, String, i32) {
+    (String::new(), format!("stdbuf: {msg}\n{TRY}"), 125)
+}
+
+fn fatal(msg: &str) -> (String, String, i32) {
+    (String::new(), format!("stdbuf: {msg}\n"), 125)
+}
+
+#[test]
+fn help_and_version() {
+    let (out, err, code) = result(&["--help", "-oX"]);
+    assert_eq!((err.as_str(), code), ("", 0));
+    assert!(out.starts_with(
+        "Usage: stdbuf OPTION... COMMAND\n\
+         Run COMMAND, with modified buffering operations for its standard streams.\n"
+    ));
+    assert!(out.contains("  -o, --output=MODE  adjust standard output stream buffering\n"));
+    assert!(out.contains("  125  if the stdbuf command itself fails\n"));
+    let (out, err, code) = result(&["--vers", "--foo"]);
+    assert_eq!((err.as_str(), code), ("", 0));
+    assert!(out.starts_with("stdbuf (fast-shell) "), "{out}");
+}
+
+#[test]
+fn usage_errors() {
+    assert_eq!(result(&[]), usage("missing operand"));
+    assert_eq!(result(&["-oL"]), usage("missing operand"));
+    assert_eq!(result(&["-oL", "--"]), usage("missing operand"));
+    assert_eq!(
+        result(&["true"]),
+        usage("you must specify a buffering mode option")
+    );
+    // 最初のオペランド以降はすべて COMMAND
+    assert_eq!(
+        result(&["true", "-oL"]),
+        usage("you must specify a buffering mode option")
+    );
+    assert_eq!(result(&["-o"]), usage("option requires an argument -- 'o'"));
+    assert_eq!(
+        result(&["--input"]),
+        usage("option '--input' requires an argument")
+    );
+    assert_eq!(result(&["-x", "true"]), usage("invalid option -- 'x'"));
+    assert_eq!(
+        result(&["--foo", "-oX"]),
+        usage("unrecognized option '--foo'")
+    );
+    assert_eq!(
+        result(&["--help=x"]),
+        usage("option '--help' doesn't allow an argument")
+    );
+    assert_eq!(
+        result(&["-iL", "true"]),
+        usage("line buffering stdin is meaningless")
+    );
+    assert_eq!(
+        result(&["--input", " Lx", "true"]),
+        usage("line buffering stdin is meaningless")
+    );
+}
+
+#[test]
+fn invalid_modes() {
+    assert_eq!(result(&["-oX", "--help"]), fatal("invalid mode 'X'"));
+    assert_eq!(result(&["-o", "", "true"]), fatal("invalid mode ''"));
+    assert_eq!(result(&["-e", " -1", "true"]), fatal("invalid mode '-1'"));
+    assert_eq!(result(&["-oLx", "true"]), fatal("invalid mode 'Lx'"));
+    assert_eq!(result(&["-o1b", "true"]), fatal("invalid mode '1b'"));
+    assert_eq!(result(&["-o0x10", "true"]), fatal("invalid mode '0x10'"));
+    assert_eq!(
+        result(&["-o16E", "true"]),
+        fatal("invalid mode '16E': Value too large for defined data type")
+    );
+    assert_eq!(
+        result(&["-o18446744073709551616", "true"]),
+        fatal("invalid mode '18446744073709551616': Value too large for defined data type")
+    );
+    assert_eq!(
+        result(&["-o99999999999999999999X", "true"]),
+        fatal("invalid mode '99999999999999999999X': Numerical result out of range")
+    );
+    // 引用符はロケールに従う
+    assert_eq!(
+        result_env(&["-o", "a'b", "true"], &[("LC_ALL", "C.UTF-8")]),
+        fatal("invalid mode \u{2018}a'b\u{2019}")
+    );
+    assert_eq!(
+        result_env(&["-o", "a'b", "true"], &[]),
+        fatal("invalid mode 'a\\'b'")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn unsupported_on_windows() {
+    assert_eq!(
+        result(&["-oL", "cmd"]),
+        fatal("changing the buffering of standard streams is not supported on this platform")
+    );
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::io::{BufRead, BufReader, Write};
+    use std::path::{Path, PathBuf};
+    use std::process::Stdio;
+    use std::sync::{mpsc, OnceLock};
+    use std::time::Duration;
+
+    use super::*;
+
+    /// stdbuf と同じディレクトリの `libstdbuf.so`。
+    ///
+    /// `cargo test -p stdbuf` は依存しない cdylib をビルドしないので、無ければ (テストを実行している
+    /// cargo で) `cargo build -p libstdbuf` を 1 回だけ実行して作る。`--target` を付けたテストでは
+    /// 作られる場所が異なるので、事前に `cargo build --workspace --target ...` しておくこと (CI はそうしている)。
+    fn lib_path() -> PathBuf {
+        static BUILD: OnceLock<()> = OnceLock::new();
+        let lib = Path::new(BIN).with_file_name("libstdbuf.so");
+        if !lib.exists() {
+            BUILD.get_or_init(|| {
+                let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+                let mut cmd = Command::new(cargo);
+                cmd.args(["build", "-p", "libstdbuf"]);
+                if Path::new(BIN).parent().and_then(Path::file_name) == Some("release".as_ref()) {
+                    cmd.arg("--release");
+                }
+                let status = cmd.status().unwrap();
+                assert!(status.success(), "cargo build -p libstdbuf に失敗した");
+            });
+        }
+        assert!(
+            lib.exists(),
+            "{} が無い (`cargo build -p libstdbuf` でビルドしてからテストする)",
+            lib.display()
+        );
+        lib
+    }
+
+    /// `libstdbuf.so` をシステムの `sh` に読み込めるか。64 ビットの OS で 32 ビットのターゲット
+    /// (i686) をテストする場合は、ELF のクラスが違うので読み込めない (GNU も同じ。ld.so が
+    /// `wrong ELF class` を表示して無視する)。その場合はバッファリングの確認を省く。
+    fn preload_works() -> bool {
+        let out = run_env(&["-oL", "sh", "-c", ":"], &[]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        if err.contains("wrong ELF class") {
+            eprintln!("libstdbuf.so を sh に読み込めない (ELF のクラスが違う) ので確認を省く");
+            return false;
+        }
+        assert_eq!((err.as_ref(), out.status.code()), ("", Some(0)));
+        true
+    }
+
+    const SHOW_ENV: &str = "env | grep -E '^(_STDBUF_|LD_PRELOAD=)' | sort";
+
+    #[test]
+    fn sets_environment() {
+        let lib = lib_path();
+        let lib = lib.to_str().unwrap();
+        let loadable = preload_works();
+        let (out, err, code) = result(&["-oL", "--error", " 0", "--in=4KB", "sh", "-c", SHOW_ENV]);
+        assert_eq!(code, 0);
+        if loadable {
+            assert_eq!(err, "");
+        }
+        assert_eq!(
+            out,
+            format!("LD_PRELOAD={lib}\n_STDBUF_E=0\n_STDBUF_I=4000\n_STDBUF_O=L\n")
+        );
+        // 後の指定が優先される
+        let (out, _, _) = result(&["-o1K", "-o", "1MiB", "-e0K", "sh", "-c", SHOW_ENV]);
+        assert_eq!(
+            out,
+            format!("LD_PRELOAD={lib}\n_STDBUF_E=0\n_STDBUF_O=1048576\n")
+        );
+        // 既に LD_PRELOAD があれば後ろに加える (空でも `:` で区切る)
+        let (out, _, _) = result_env(&["-o0", "sh", "-c", SHOW_ENV], &[("LD_PRELOAD", "")]);
+        assert_eq!(out, format!("LD_PRELOAD=:{lib}\n_STDBUF_O=0\n"));
+        let (out, _, _) = result_env(
+            &["-o0", "sh", "-c", SHOW_ENV],
+            &[("LD_PRELOAD", "libc.so.6")],
+        );
+        assert_eq!(out, format!("LD_PRELOAD=libc.so.6:{lib}\n_STDBUF_O=0\n"));
+    }
+
+    #[test]
+    fn command_errors() {
+        lib_path();
+        assert_eq!(
+            result(&["-oL", "nonexistent-command-xyz"]),
+            (
+                String::new(),
+                "stdbuf: failed to run command 'nonexistent-command-xyz': No such file or directory\n"
+                    .into(),
+                127
+            )
+        );
+        assert_eq!(
+            result(&["-oL", "/"]),
+            (
+                String::new(),
+                "stdbuf: failed to run command '/': Permission denied\n".into(),
+                126
+            )
+        );
+        assert_eq!(result(&["-oL", "sh", "-c", "exit 7"]).2, 7);
+    }
+
+    #[test]
+    fn library_not_found() {
+        // libstdbuf.so の無いディレクトリに stdbuf だけを置く
+        let dir = std::env::temp_dir().join(format!("fsh-stdbuf-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("stdbuf");
+        std::fs::copy(BIN, &bin).unwrap();
+        let out = Command::new(&bin)
+            .args(["-oL", "true"])
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            (String::from_utf8(out.stderr).unwrap(), out.status.code()),
+            ("stdbuf: failed to find 'libstdbuf.so'\n".into(), Some(125))
+        );
+    }
+
+    /// 標準出力がパイプでも、1 行書くごとに COMMAND (sed) が書き出すことを確かめる。
+    fn flushes_each_line(args: &[&str]) -> bool {
+        let mut child = command(args, &[])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut line = String::new();
+            BufReader::new(stdout).read_line(&mut line).unwrap();
+            tx.send(line).ok();
+        });
+        stdin.write_all(b"abc\n").unwrap();
+        stdin.flush().unwrap();
+        // バッファリングされていれば、入力を閉じるまで何も出てこない
+        let got = rx.recv_timeout(Duration::from_secs(10)).ok();
+        drop(stdin);
+        child.wait().unwrap();
+        reader.join().unwrap();
+        if let Some(line) = &got {
+            assert_eq!(line, "Abc\n");
+        }
+        got.is_some()
+    }
+
+    #[test]
+    fn changes_output_buffering() {
+        lib_path();
+        if !preload_works() {
+            return;
+        }
+        assert!(flushes_each_line(&["-oL", "sed", "s/a/A/"]));
+        assert!(flushes_each_line(&["-o0", "sed", "s/a/A/"]));
+    }
+
+    #[test]
+    fn changes_input_buffering() {
+        lib_path();
+        if !preload_works() {
+            return;
+        }
+        // バッファリングしなければ、sed は 1 行目だけを読んで終わり、残りを cat が読む
+        let mut child = command(&["-i0", "sh", "-c", "sed 1q; cat"], &[])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"a\nb\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "a\nb\n");
+    }
+}
