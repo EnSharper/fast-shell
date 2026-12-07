@@ -19,7 +19,8 @@ mod args;
 mod check;
 mod sys;
 
-use std::io::Write;
+use std::borrow::Cow;
+use std::io::{self, Write};
 
 use args::Command;
 use fsh_common::{io_error_message, is_broken_pipe};
@@ -40,13 +41,73 @@ fast-shell: <https://github.com/EnSharper/fast-shell>
 ";
 
 /// C の `main`。標準の起動処理を経ずに呼ばれる。
+///
+/// # Safety
+///
+/// C の起動処理から、`argc` 個の有効な NUL 終端の文字列へのポインタを持つ `argv` を渡して
+/// 呼ばれること (Windows では引数を使わない)。
 #[cfg(not(test))]
 #[no_mangle]
-pub extern "C" fn main(
-    _argc: std::ffi::c_int,
-    _argv: *const *const std::ffi::c_char,
+pub unsafe extern "C" fn main(
+    argc: std::ffi::c_int,
+    argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
-    run()
+    #[cfg(unix)]
+    {
+        let argc = usize::try_from(argc).unwrap_or(0);
+        let raw: &[*const std::ffi::c_char] = if argv.is_null() || argc == 0 {
+            &[]
+        } else {
+            // SAFETY: C の起動処理が渡す argv は argc 個の有効なポインタを持ち、
+            // プロセスの終了まで変更されない。
+            unsafe { std::slice::from_raw_parts(argv, argc) }
+        };
+        let names: Vec<&std::ffi::CStr> = raw
+            .iter()
+            .skip(1)
+            // SAFETY: argv の各要素はプロセスの終了まで有効な NUL 終端の文字列を指す
+            // (`argv[argc]` の NULL は含めていない)。
+            .map(|&p| unsafe { std::ffi::CStr::from_ptr(p) })
+            .collect();
+        run(&names)
+    }
+    #[cfg(windows)]
+    {
+        // C ランタイムの argv は ANSI コードページなので使わない
+        let _ = (argc, argv);
+        let names: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        run(&names)
+    }
+}
+
+/// コマンドラインの引数 1 つ。Unix では argv を複製せずに参照する。
+trait Name {
+    /// 名前のバイト列 (Windows では UTF-8)。
+    fn bytes(&self) -> Cow<'_, [u8]>;
+    /// `lstat` が成功するか。
+    fn lstat(&self) -> io::Result<()>;
+}
+
+#[cfg(unix)]
+impl Name for &std::ffi::CStr {
+    fn bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Borrowed(self.to_bytes())
+    }
+
+    fn lstat(&self) -> io::Result<()> {
+        sys::lstat(self)
+    }
+}
+
+#[cfg(not(unix))]
+impl Name for std::ffi::OsString {
+    fn bytes(&self) -> Cow<'_, [u8]> {
+        fsh_common::osstr::to_bytes(self)
+    }
+
+    fn lstat(&self) -> io::Result<()> {
+        std::fs::symlink_metadata(self).map(|_| ())
+    }
 }
 
 /// コマンド本体。終了コードを返す。
@@ -54,17 +115,25 @@ pub extern "C" fn main(
     test,
     expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
 )]
-fn run() -> i32 {
+fn run<N: Name>(args: &[N]) -> i32 {
     // 他のコマンドと同じく SIGPIPE を無視し、読み手が終了したら EPIPE で静かに終了する
     fsh_common::signal::ignore_sigpipe();
-    let text = match args::parse(std::env::args_os().skip(1)) {
+    // オプションの部分だけを OsString にして解析し、残りの NAME は複製せずに検査する
+    let n = args::option_count(args.iter().map(|a| a.bytes()));
+    let opts_part = args[..n]
+        .iter()
+        .map(|a| fsh_common::osstr::from_bytes(&a.bytes()));
+    let text = match args::parse(opts_part, n < args.len()) {
         Ok(Command::Help) => HELP.to_owned(),
         Ok(Command::Version) => format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")),
         Ok(Command::Run(opts)) => {
             let utf8 = fsh_common::locale::ctype_is_utf8();
             let mut ok = true;
-            for name in &opts.names {
-                if let Err(msg) = check::validate(name, opts.basic, opts.extra, utf8) {
+            for name in &args[n..] {
+                let file = name.bytes();
+                if let Err(msg) =
+                    check::validate(&file, opts.basic, opts.extra, utf8, || name.lstat())
+                {
                     fsh_common::report_error(PROG, msg);
                     ok = false;
                 }

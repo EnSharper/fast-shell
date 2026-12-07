@@ -1,5 +1,7 @@
 //! ファイル名の上限の問い合わせ (`pathconf`)。
 
+#[cfg(unix)]
+use std::ffi::CStr;
 use std::io;
 
 /// 問い合わせる上限の種類。
@@ -54,4 +56,19 @@ pub fn pathconf(_dir: &[u8], limit: Limit) -> io::Result<Option<u64>> {
         Limit::NameMax => 255,
         Limit::PathMax => 260,
     }))
+}
+
+/// `lstat (name)` が成功するか (属性は使わない)。
+///
+/// Linux の std の `symlink_metadata` は `statx` を使い、属性の取得が多い分だけ遅いため、
+/// GNU と同じ `lstat` を直接呼ぶ。
+#[cfg(unix)]
+pub fn lstat(name: &CStr) -> io::Result<()> {
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: name は NUL で終わる有効な文字列、st は書き込める stat の領域
+    if unsafe { libc::lstat(name.as_ptr(), st.as_mut_ptr()) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }

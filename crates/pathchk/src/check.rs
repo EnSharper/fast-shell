@@ -2,7 +2,6 @@
 //!
 //! 長さはロケールに関係なくバイト数で数える (GNU と同じ)。
 
-use std::ffi::OsStr;
 use std::io;
 
 use fsh_common::io_error_message;
@@ -26,9 +25,15 @@ const PATH_MAX_MINIMUM: u64 = POSIX_PATH_MAX;
 ///   偽なら、存在する途中のディレクトリが検索可能かを `lstat` で調べ、上限は `pathconf` で求める。
 /// - `extra` (`-P`): 要素の先頭の `-` を検査する。
 /// - `basic` か `extra` なら空の名前も誤りとする。
-pub fn validate(name: &OsStr, basic: bool, extra: bool, utf8: bool) -> Result<(), String> {
-    let file = fsh_common::osstr::to_bytes(name);
-    let file: &[u8] = &file;
+///
+/// `lstat` は名前の `lstat` (成否だけ) を返す。`basic` が偽のときだけ呼ぶ。
+pub fn validate(
+    file: &[u8],
+    basic: bool,
+    extra: bool,
+    utf8: bool,
+    lstat: impl FnOnce() -> io::Result<()>,
+) -> Result<(), String> {
     let filelen = file.len() as u64;
 
     if extra && has_leading_hyphen(file) {
@@ -54,7 +59,7 @@ pub fn validate(name: &OsStr, basic: bool, extra: bool, utf8: bool) -> Result<()
     } else {
         // 存在しない途中のディレクトリは ENOENT になるので誤りとしない。
         // 空の名前は lstat が ENOENT でも誤りとする
-        match std::fs::symlink_metadata(name) {
+        match lstat() {
             Ok(_) => file_exists = true,
             Err(e) if e.kind() == io::ErrorKind::NotFound && !file.is_empty() => {}
             Err(e) => {
@@ -187,7 +192,9 @@ mod tests {
     use super::*;
 
     fn check(name: &str, basic: bool, extra: bool) -> Result<(), String> {
-        validate(OsStr::new(name), basic, extra, false)
+        validate(name.as_bytes(), basic, extra, false, || {
+            std::fs::symlink_metadata(name).map(|_| ())
+        })
     }
 
     #[test]

@@ -63,12 +63,31 @@ const LONG_OPTS: [LongOpt<Opt>; 3] = [
     },
 ];
 
-/// 引数 (プログラム名を除く) を解析する。
+/// 引数 (プログラム名を除く) のうち、先頭のオプションの部分の個数 (`--` を含む)。
 ///
 /// GNU は短いオプションの文字列が `+` で始まるため、`POSIXLY_CORRECT` に関係なく
-/// 最初の NAME 以降をすべて NAME として扱う。
+/// 最初の NAME 以降をすべて NAME として扱う。どのオプションも引数を取らないので、
+/// `-` で始まる (`-` 自身を除く) 引数が続く間がオプションになる。
+/// 残りの NAME は [`parse`] に渡さずに複製せずに扱える。
+pub fn option_count<B: AsRef<[u8]>>(args: impl IntoIterator<Item = B>) -> usize {
+    let mut n = 0;
+    for arg in args {
+        let arg = arg.as_ref();
+        if arg.len() < 2 || arg[0] != b'-' {
+            break;
+        }
+        n += 1;
+        if arg == b"--" {
+            break;
+        }
+    }
+    n
+}
+
+/// オプションの部分 (`args`) を解析する。`more_names` は `args` の後に NAME が続くかどうか。
+///
 /// エラーは `Try 'pathchk --help' ...` を続けて表示するもの。
-pub fn parse<I>(args: I) -> Result<Command, UsageError>
+pub fn parse<I>(args: I, more_names: bool) -> Result<Command, UsageError>
 where
     I: IntoIterator<Item = OsString>,
 {
@@ -86,7 +105,7 @@ where
             Arg::Opt(Opt::Version, _) => return Ok(Command::Version),
         }
     }
-    if opts.names.is_empty() {
+    if opts.names.is_empty() && !more_names {
         return Err(UsageError("missing operand".to_owned()));
     }
     Ok(Command::Run(opts))
@@ -96,8 +115,14 @@ where
 mod tests {
     use super::*;
 
+    /// main と同じく、オプションの部分だけを解析して残りを NAME に加える。
     fn run(args: &[&str]) -> Result<Command, UsageError> {
-        parse(args.iter().map(OsString::from))
+        let n = option_count(args.iter().map(|a| a.as_bytes()));
+        let mut cmd = parse(args[..n].iter().map(OsString::from), n < args.len());
+        if let Ok(Command::Run(opts)) = &mut cmd {
+            opts.names.extend(args[n..].iter().map(OsString::from));
+        }
+        cmd
     }
 
     fn opts(basic: bool, extra: bool, names: &[&str]) -> Command {
@@ -119,6 +144,17 @@ mod tests {
         assert_eq!(run(&["--", "-p"]), Ok(opts(false, false, &["-p"])));
         assert_eq!(run(&["--he", "-x"]), Ok(Command::Help));
         assert_eq!(run(&["--v"]), Ok(Command::Version));
+        assert_eq!(run(&["-", "-p"]), Ok(opts(false, false, &["-", "-p"])));
+    }
+
+    #[test]
+    fn option_counts() {
+        let count = |args: &[&str]| option_count(args.iter().map(|a| a.as_bytes()));
+        assert_eq!(count(&[]), 0);
+        assert_eq!(count(&["-p", "--port", "a", "-P"]), 2);
+        assert_eq!(count(&["-p", "--", "-P"]), 2);
+        assert_eq!(count(&["-", "-p"]), 0);
+        assert_eq!(count(&["", "-p"]), 0);
     }
 
     #[test]

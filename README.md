@@ -167,6 +167,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `mktemp` | 一時ファイル・ディレクトリを安全に作り、その名前を出力する | [crates/mktemp](crates/mktemp/README.md) |
 | `uname`, `arch` | システムの情報 (カーネル名・ホスト名・リリース・マシン名など) を出力する | [crates/uname](crates/uname/README.md) |
 | `nproc` | 使える処理装置 (CPU) の数を出力する | [crates/nproc](crates/nproc/README.md) |
+| `pathchk` | ファイル名が有効か・移植可能かを検査する | [crates/pathchk](crates/pathchk/README.md) |
 
 ## ビルド・テスト
 
