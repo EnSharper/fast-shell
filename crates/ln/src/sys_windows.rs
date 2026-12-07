@@ -136,9 +136,26 @@ pub fn symlink_at(target: &[u8], dir: &Dir, name: &[u8]) -> io::Result<()> {
     }
 }
 
-/// `dir` の中で名前を変える (既存のファイルは置き換える)。
+/// `dir` の中で名前を変える (既存のファイルは置き換える)。`MoveFileExW` はディレクトリへの
+/// シンボリックリンク・ジャンクションを置き換えられないため、置き換え先がそれなら先に削除して
+/// から名前を変える (この場合は作る先が無い瞬間ができる)。
 pub fn rename_at(dir: &Dir, from: &[u8], to: &[u8]) -> io::Result<()> {
-    std::fs::rename(dir.join(from), dir.join(to))
+    let (from, to) = (dir.join(from), dir.join(to));
+    std::fs::rename(&from, &to).or_else(|e| match std::fs::symlink_metadata(&to) {
+        Ok(m) if is_dir_link(&m) => {
+            std::fs::remove_dir(&to)?;
+            std::fs::rename(&from, &to)
+        }
+        _ => Err(e),
+    })
+}
+
+/// ディレクトリへのシンボリックリンクかジャンクション (ディレクトリの属性を持つ再解析ポイント)。
+fn is_dir_link(m: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    m.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)
+        == (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)
 }
 
 /// `dir` の中のファイル (ディレクトリへのシンボリックリンクを含む) を削除する。
@@ -153,14 +170,6 @@ pub fn unlink_at(dir: &Dir, name: &[u8]) -> io::Result<()> {
 /// ディレクトリを unlink できるかもしれないか (gnulib の `UNLINK_CANNOT_UNLINK_DIR` で、できない)。
 pub fn may_unlink_dir() -> bool {
     false
-}
-
-/// 一時的な名前の乱数の種。
-pub fn random_seed() -> u64 {
-    let t = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as u64);
-    t ^ (u64::from(std::process::id()) << 32)
 }
 
 /// エラーの種類 (`errno` のうち、GNU が区別するもの)。

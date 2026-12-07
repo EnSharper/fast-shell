@@ -6,6 +6,14 @@ use std::io;
 
 use crate::backup::{BackupFs, NameMax};
 
+// 32bit の glibc では、libc クレートの `fstatat`・`readdir` は LFS でない版に結び付き、大きな
+// ファイル (2 GiB 以上) や 32bit に収まらない i ノード番号で `EOVERFLOW` になる。GNU と同じく
+// 64bit 版を使う (64bit の glibc では同じ関数)
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+use libc::{fstatat as c_fstatat, readdir, stat as stat_t};
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+use libc::{fstatat64 as c_fstatat, readdir64 as readdir, stat64 as stat_t};
+
 /// 作る先のディレクトリ (`AT_FDCWD` か、開いた記述子)。
 #[derive(Debug)]
 pub struct Dir {
@@ -53,8 +61,32 @@ fn check(r: c_int) -> io::Result<()> {
 /// ディレクトリを検索だけのために開くフラグ (gnulib の `O_PATHSEARCH`)。
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const O_PATHSEARCH: c_int = libc::O_PATH;
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+/// macOS 13 以降の `O_SEARCH` (古い macOS で `EINVAL` になれば `O_RDONLY` で開き直す)。
+#[cfg(target_vendor = "apple")]
+const O_PATHSEARCH: c_int = libc::O_SEARCH;
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
 const O_PATHSEARCH: c_int = libc::O_RDONLY;
+
+/// `openat (dirfd, path, flags)`。macOS で `O_SEARCH` を知らない (`EINVAL`) なら `O_RDONLY` で開き直す。
+fn open_dir_fd(dirfd: c_int, path: &CStr, flags: c_int) -> c_int {
+    // SAFETY: path は NUL で終わる有効な文字列。
+    let fd = unsafe { libc::openat(dirfd, path.as_ptr(), flags) };
+    #[cfg(target_vendor = "apple")]
+    if fd < 0
+        && flags & libc::O_EXEC != 0
+        && io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL)
+    {
+        // SAFETY: 同上。
+        return unsafe {
+            libc::openat(
+                dirfd,
+                path.as_ptr(),
+                flags & !libc::O_SEARCH | libc::O_RDONLY | libc::O_DIRECTORY,
+            )
+        };
+    }
+    fd
+}
 
 impl Dir {
     /// 現在のディレクトリ (`AT_FDCWD`)。
@@ -70,8 +102,7 @@ impl Dir {
             | libc::O_DIRECTORY
             | libc::O_CLOEXEC
             | if follow { 0 } else { libc::O_NOFOLLOW };
-        // SAFETY: p は NUL で終わる有効な文字列。
-        let fd = unsafe { libc::open(p.as_ptr(), flags) };
+        let fd = open_dir_fd(libc::AT_FDCWD, &p, flags);
         if fd < 0 {
             Err(io::Error::last_os_error())
         } else {
@@ -90,10 +121,10 @@ pub struct Meta {
 }
 
 fn fstatat(dirfd: c_int, name: &[u8], flags: c_int) -> io::Result<Meta> {
-    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let mut st = std::mem::MaybeUninit::<stat_t>::uninit();
     with_c(name, |p| {
         // SAFETY: p は NUL で終わる有効な文字列、st は書き込み可能な領域。
-        check(unsafe { libc::fstatat(dirfd, p.as_ptr(), st.as_mut_ptr(), flags) })
+        check(unsafe { c_fstatat(dirfd, p.as_ptr(), st.as_mut_ptr(), flags) })
     })??;
     // SAFETY: fstatat が成功したので st は初期化されている。
     let st = unsafe { st.assume_init() };
@@ -171,33 +202,6 @@ pub fn may_unlink_dir() -> bool {
     !cfg!(any(target_os = "linux", target_os = "android")) && unsafe { libc::geteuid() == 0 }
 }
 
-/// 一時的な名前の乱数の種。
-pub fn random_seed() -> u64 {
-    let mut seed = [0u8; 8];
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        // SAFETY: seed は 8 バイトの書き込み可能な領域。
-        let n =
-            unsafe { libc::getrandom(seed.as_mut_ptr().cast(), seed.len(), libc::GRND_NONBLOCK) };
-        if n == 8 {
-            return u64::from_ne_bytes(seed);
-        }
-    }
-    #[cfg(target_vendor = "apple")]
-    {
-        // SAFETY: seed は 8 バイトの書き込み可能な領域 (256 バイト以下)。
-        if unsafe { libc::getentropy(seed.as_mut_ptr().cast(), seed.len()) } == 0 {
-            return u64::from_ne_bytes(seed);
-        }
-    }
-    // 乱数が得られなければ時刻とプロセス ID から作る
-    let t = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as u64);
-    // SAFETY: getpid は常に成功する。
-    t ^ (u64::from(unsafe { libc::getpid() }.unsigned_abs()) << 32)
-}
-
 /// エラーの種類 (`errno` のうち、GNU が区別するもの)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Errno {
@@ -240,8 +244,7 @@ pub struct DirFs<'a>(pub &'a Dir);
 impl DirFs<'_> {
     fn open(&self, dir: &[u8], flags: c_int) -> Option<c_int> {
         let p = c_path(dir).ok()?;
-        // SAFETY: p は NUL で終わる有効な文字列。
-        let fd = unsafe { libc::openat(self.0.fd, p.as_ptr(), flags | libc::O_CLOEXEC) };
+        let fd = open_dir_fd(self.0.fd, &p, flags | libc::O_CLOEXEC);
         (fd >= 0).then_some(fd)
     }
 }
@@ -260,7 +263,7 @@ impl BackupFs for DirFs<'_> {
         }
         loop {
             // SAFETY: dirp は fdopendir が返した有効なストリーム。
-            let ent = unsafe { libc::readdir(dirp) };
+            let ent = unsafe { readdir(dirp) };
             if ent.is_null() {
                 break;
             }

@@ -46,9 +46,11 @@
 - **バックアップ**: `--backup` の値が無いか空なら環境変数 `VERSION_CONTROL`、それも無いか空なら
   `existing`。不正な値は `invalid argument 'X' for 'backup type'` (環境変数なら `'$VERSION_CONTROL'`)
   と候補の一覧。接尾辞は `-S`、無ければ `SIMPLE_BACKUP_SUFFIX`、空か `/` を含めば `~`。番号付きの
-  バックアップはディレクトリを読んで最大の番号に 1 を足す (`f.~9~` の次は `f.~10~`)。名前が長すぎれば
-  (`NAME_MAX` から 1 を引いた長さを超えれば) 付けた部分を `~` にし、それでも長ければ `~` の前を削る
-  (gnulib の `check_extension`)。リンクを作れなければバックアップを元の名前に戻す
+  バックアップはディレクトリを読んで最大の番号に 1 を足す (`f.~9~` の次は `f.~10~`)。番号付きの名前が
+  既存のものより長くなる場合と、`existing` で番号付きのバックアップが無く単純な名前にした場合は、名前が
+  長すぎれば (`NAME_MAX` から 1 を引いた長さを超えれば) 付けた部分を `~` にし、それでも長ければ `~` の
+  前を削る (gnulib の `check_extension`)。`simple` では切り詰めない (長すぎれば
+  `cannot backup 'X': File name too long`)。リンクを作れなければバックアップを元の名前に戻す
   (`cannot un-backup 'X'`)。
 - **-r**: 元のファイルと作る先の親ディレクトリを正規化 (`canonicalize_filename_mode` の `CAN_MISSING`。
   realpath のライブラリ) してから相対パスにする (GNU の `relpath`)。`PATH_MAX` 以上の長さになれば
@@ -108,8 +110,8 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 - **macOS**: `link(2)` がシンボリックリンクを辿るため、既定は `-L` (GNU を macOS でビルドした場合と同じ)。
   root ではディレクトリを unlink できるかもしれないとみなし、ハードリンクを作る前に元がディレクトリで
   ないことを確かめる (gnulib の `cannot_unlink_dir`。Linux では root でも調べない)。作る先の
-  ディレクトリは `O_RDONLY | O_DIRECTORY` で開く (Linux は `O_PATH`) ため、読めないディレクトリは
-  作る先にできない。
+  ディレクトリは `O_SEARCH | O_DIRECTORY` で開く (Linux は `O_PATH`)。`O_SEARCH` を知らない古い macOS
+  (`EINVAL`) では `O_RDONLY` で開き直すため、読めないディレクトリは作る先にできない。
 - **Windows**:
   - ハードリンクは `CreateHardLinkW` (NTFS などの対応するファイルシステムだけ。ディレクトリへの
     ハードリンクは作れない)。`-L` では `std::fs::canonicalize` で辿った先へのリンクを作る。
@@ -122,7 +124,9 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
     シンボリックリンクと同じく辿る (`-n` では辿らない)。
   - デバイスと i ノード番号はボリュームのシリアル番号とファイルのインデックス
     (`GetFileInformationByHandle`) で代用する。作る先のディレクトリは名前で持つ (記述子からの相対名の
-    操作は無い)。置き換えの `rename` は `MoveFileExW (MOVEFILE_REPLACE_EXISTING)`。
+    操作は無い)。置き換えの `rename` は `MoveFileExW (MOVEFILE_REPLACE_EXISTING)`。これはディレクトリへの
+    シンボリックリンク・ジャンクションを置き換えられないため (`ln -snf X dirlink`)、その場合は先に
+    リンクを削除してから名前を変える (作る先が無い瞬間ができ、名前の変更に失敗すればリンクは失われる)。
   - `-r` の相対パスの区切りは `\`。ドライブが異なれば相対パスにできないため元の名前を使う。
     パスの長さの上限 (`PATH_MAX`) の検査はしない。
   - エラーの理由は Windows のメッセージになる。

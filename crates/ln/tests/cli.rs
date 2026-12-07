@@ -52,7 +52,6 @@ fn result(out: Output) -> (String, String, i32) {
     )
 }
 
-#[cfg(unix)]
 fn ok(stdout: &str) -> (String, String, i32) {
     (stdout.to_owned(), String::new(), 0)
 }
@@ -77,11 +76,16 @@ fn eexist() -> String {
     os_error(17)
 }
 
+/// 既にあるファイルのエラー文 (ERROR_ALREADY_EXISTS)。
+#[cfg(windows)]
+fn eexist() -> String {
+    os_error(183)
+}
+
 fn write(path: &Path, data: &str) {
     std::fs::write(path, data).unwrap();
 }
 
-#[cfg(unix)]
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap()
 }
@@ -228,6 +232,96 @@ fn links_and_verbose() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// ハードリンクの作成・置き換え・エラー (Windows でも特権なしで作れる)。
+#[test]
+fn hard_links() {
+    let dir = temp_dir("hard");
+    write(&dir.join("a"), "A");
+    write(&dir.join("b"), "B");
+    std::fs::create_dir(dir.join("d")).unwrap();
+    assert_eq!(run_in(&dir, &["-v", "a", "z"]), ok("'z' => 'a'\n"));
+    assert_eq!(read(&dir.join("z")), "A");
+    assert_eq!(run_in(&dir, &["-fv", "a", "b"]), ok("'b' => 'a'\n"));
+    assert_eq!(read(&dir.join("b")), "A");
+    // 置き換えに使った一時的な名前 (CuXXXXXX) は残らない
+    let names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(names.iter().all(|n| !n.starts_with("Cu")), "{names:?}");
+    assert_eq!(run_in(&dir, &["-t", "d", "a", "b"]), ok(""));
+    assert_eq!(read(&dir.join("d/b")), "A");
+    let cases: [(&[&str], String); 5] = [
+        (
+            &["d", "q"],
+            "ln: d: hard link not allowed for directory\n".to_owned(),
+        ),
+        (
+            &["a", "a"],
+            format!("ln: failed to create hard link 'a': {}\n", eexist()),
+        ),
+        (
+            &["-f", "a", "a"],
+            "ln: 'a' and 'a' are the same file\n".to_owned(),
+        ),
+        (
+            &["nonex", "z"],
+            format!("ln: failed to access 'nonex': {}\n", enoent()),
+        ),
+        (
+            &["-fT", "a", "d"],
+            "ln: d: cannot overwrite directory\n".to_owned(),
+        ),
+    ];
+    for (args, msg) in cases {
+        assert_eq!(run_in(&dir, args), fail(&msg), "{args:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Windows: ディレクトリへのシンボリックリンクを -n -f で置き換える (シンボリックリンクを
+/// 作る権限が無ければ飛ばす)。
+#[cfg(windows)]
+#[test]
+fn replace_dir_symlink() {
+    let dir = temp_dir("dir-symlink");
+    write(&dir.join("a"), "A");
+    std::fs::create_dir(dir.join("d")).unwrap();
+    if std::os::windows::fs::symlink_dir("d", dir.join("dl")).is_err() {
+        std::fs::remove_dir_all(&dir).unwrap();
+        return;
+    }
+    assert_eq!(run_in(&dir, &["-snfv", "a", "dl"]), ok("'dl' -> 'a'\n"));
+    assert_eq!(std::fs::read_link(dir.join("dl")).unwrap(), Path::new("a"));
+    assert_eq!(read(&dir.join("dl")), "A");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 32bit の glibc でも 2 GiB 以上のファイルを扱える (LFS の fstatat64・readdir64)。
+#[cfg(target_os = "linux")]
+#[test]
+fn large_files() {
+    let dir = temp_dir("large");
+    write(&dir.join("small"), "S");
+    for name in ["big", "big2"] {
+        let f = std::fs::File::create(dir.join(name)).unwrap();
+        // 疎なファイルなのでディスクは使わない
+        f.set_len(3 << 30).unwrap();
+    }
+    std::fs::create_dir(dir.join("dst")).unwrap();
+    assert_eq!(run_in(&dir, &["-f", "-t", "dst", "big", "small"]), ok(""));
+    assert_eq!(run_in(&dir, &["-sf", "small", "big2"]), ok(""));
+    assert_eq!(
+        run_in(&dir, &["-sv", "--backup=numbered", "small", "big"]),
+        ok("'big.~1~' ~ 'big' -> 'small'\n")
+    );
+    assert_eq!(
+        std::fs::metadata(dir.join("big.~1~")).unwrap().len(),
+        3 << 30
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn link_errors() {
@@ -286,7 +380,6 @@ fn link_errors() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn backups() {
     let dir = temp_dir("backups");
@@ -316,7 +409,6 @@ fn backups() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn dest_set_protects_new_links() {
     let dir = temp_dir("dest-set");

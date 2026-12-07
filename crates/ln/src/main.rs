@@ -754,7 +754,7 @@ impl Ln {
         tmp.extend_from_slice(b"CuXXXXXX");
         let x = tmp.len() - 6;
         if self.rng == 0 {
-            self.rng = sys::random_seed() | 1;
+            self.rng = random_seed() | 1;
         }
         for _ in 0..ATTEMPTS {
             // xorshift64*
@@ -854,6 +854,15 @@ impl std::hash::Hasher for FxHasher {
 }
 
 type DestSet = HashMap<Vec<u8>, Vec<(u64, u64)>, std::hash::BuildHasherDefault<FxHasher>>;
+
+/// 一時的な名前の乱数の種 (std の `RandomState` の乱数の鍵で、時刻とプロセス ID をハッシュする)。
+fn random_seed() -> u64 {
+    use std::hash::BuildHasher;
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    std::collections::hash_map::RandomState::new().hash_one((t, std::process::id()))
+}
 
 /// gnulib の `ISSLASH`。
 #[inline]

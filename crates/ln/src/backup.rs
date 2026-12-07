@@ -159,9 +159,11 @@ pub fn find_backup_file_name(
         d.push(b'.');
         d
     };
+    // gnulib は単純なバックアップでは接尾辞を付けるだけで、長さを調べない (長すぎれば名前の変更が
+    // `ENAMETOOLONG` で失敗する)
     let check = if backup_type == BackupType::Simple {
         s.extend_from_slice(suffix);
-        true
+        false
     } else {
         let result = numbered_backup(fs, &parent(), &mut s, filelen, base_offset);
         match result {
@@ -361,27 +363,35 @@ mod tests {
 
     #[test]
     fn long_names() {
-        use BackupType::*;
+        use BackupType::{NumberedExisting, Simple};
         let mut fs = fake(&[]);
         let long = "x".repeat(254);
-        // 上限 255 から 1 を引いた 254 を超えるので `~` 1 文字に置き換え、さらに 1 文字削る
-        let got = find(&mut fs, &long, Simple, "0");
+        // 番号付きが無い existing は単純な名前になり、長さを調べる。上限 255 から 1 を引いた 254 を
+        // 超えるので `~` 1 文字に置き換え、さらに 1 文字削る
+        let got = find(&mut fs, &long, NumberedExisting, "0");
         assert_eq!(got, format!("{}~", "x".repeat(253)));
-        let got = find(&mut fs, &"x".repeat(250), Simple, "0123456789");
+        let got = find(&mut fs, &"x".repeat(250), NumberedExisting, "0123456789");
         assert_eq!(got, format!("{}~", "x".repeat(250)));
-        let got = find(&mut fs, &"x".repeat(253), Simple, "0");
+        let got = find(&mut fs, &"x".repeat(253), NumberedExisting, "0");
         assert_eq!(got, format!("{}0", "x".repeat(253)));
+        // simple では切り詰めない (gnulib は接尾辞を付けるだけ)
+        let got = find(&mut fs, &"x".repeat(253), Simple, "0123");
+        assert_eq!(got, format!("{}0123", "x".repeat(253)));
         fs.name_max = NameMax::Error;
-        let got = find(&mut fs, &long, Simple, "0");
+        let got = find(&mut fs, &long, NumberedExisting, "0");
         assert_eq!(got, format!("{long}0"));
         fs.name_max = NameMax::Unlimited;
         assert_eq!(
-            find(&mut fs, "abcdefghijklmn", Simple, "~"),
+            find(&mut fs, "abcdefghijklmn", NumberedExisting, "~"),
             "abcdefghijklm~"
         );
         assert_eq!(
-            find(&mut fs, "abcdefghijklm", Simple, "~"),
+            find(&mut fs, "abcdefghijklm", NumberedExisting, "~"),
             "abcdefghijklm~"
+        );
+        assert_eq!(
+            find(&mut fs, "abcdefghijklmn", Simple, "~"),
+            "abcdefghijklmn~"
         );
     }
 }
