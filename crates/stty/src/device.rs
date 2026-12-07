@@ -11,7 +11,7 @@ use crate::sys::Termios;
 /// 端末の大きさ (`struct winsize`)。
 #[cfg_attr(
     windows,
-    allow(dead_code, reason = "Windows では端末の大きさを扱えない")
+    expect(dead_code, reason = "Windows では端末の大きさを扱えない")
 )]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WinSize {
@@ -24,7 +24,7 @@ pub struct WinSize {
 /// `-F` のファイルを開くときのエラー。
 #[cfg_attr(
     windows,
-    allow(dead_code, reason = "Windows では O_NONBLOCK を使わない")
+    expect(dead_code, reason = "Windows では O_NONBLOCK を使わない")
 )]
 pub enum OpenError {
     /// 開けなかった。

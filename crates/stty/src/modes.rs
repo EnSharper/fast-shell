@@ -27,10 +27,6 @@ pub const REV: u8 = 4;
 /// 表示しない。
 pub const OMIT: u8 = 8;
 /// tcsetattr で設定しない (macOS の `extproc`)。
-#[cfg_attr(
-    not(target_vendor = "apple"),
-    allow(dead_code, reason = "macOS だけで使う")
-)]
 pub const NO_SETATTR: u8 = 16;
 
 /// 各フラグの設定。

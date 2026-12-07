@@ -105,11 +105,8 @@ fn run() -> i32 {
     };
     // GNU の error() は標準出力を書き出してからメッセージを表示し、終了時の close_stdout で
     // 書き込みの失敗を報告する
-    let written = if stty.out.is_empty() {
-        Ok(())
-    } else {
-        fsh_common::stdout_file().and_then(|mut f| f.write_all(&stty.out))
-    };
+    stty.flush_out();
+    let written = stty.write_error.take().map_or(Ok(()), Err);
     let mut status = 0;
     if let Err(fail) = result {
         status = EXIT_FAILURE;
@@ -157,6 +154,8 @@ struct Stty {
     /// エラーメッセージでの端末の名前 (`standard input` か `-F` のファイル名)。
     device_name: Vec<u8>,
     utf8: bool,
+    /// 標準出力への書き込みで最初に起きたエラー (GNU は終了時の close_stdout で報告する)。
+    write_error: Option<std::io::Error>,
 }
 
 impl Stty {
@@ -171,6 +170,20 @@ impl Stty {
             device: None,
             device_name: b"standard input".to_vec(),
             utf8,
+            write_error: None,
+        }
+    }
+
+    /// ためた出力を標準出力に書き出す (GNU の `fflush (stdout)`)。失敗したら最初のエラーを残す。
+    fn flush_out(&mut self) {
+        if self.out.is_empty() {
+            return;
+        }
+        let out = std::mem::take(&mut self.out);
+        if self.write_error.is_none() {
+            if let Err(e) = fsh_common::stdout_file().and_then(|mut f| f.write_all(&out)) {
+                self.write_error = Some(e);
+            }
         }
     }
 
@@ -398,6 +411,8 @@ impl Stty {
                         let line = n as cc_t;
                         mode.c_line = line;
                         if u64::from(line) != n {
+                            // GNU の error() と同じく、ここまでの出力を先に書き出す
+                            self.flush_out();
                             fsh_common::report_error(
                                 PROG,
                                 format!("invalid line discipline {}", self.quote(value)),

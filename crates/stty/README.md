@@ -7,7 +7,7 @@
 | オプション | 内容 |
 |---|---|
 | `-a`, `--all` | すべての設定を人が読む形式で表示する |
-| `-g`, `--save` | すべての設定を `stty` で読み戻せる形式 (`500:5:bf:...`) で表示する |
+| `-g`, `--save` | すべての設定を `stty` で読み戻せる形式 (`500:5:bf:...`) で表示する (`iflag:oflag:cflag:lflag` に続けて `c_cc` を `NCCS` 個。Linux は 32 個、macOS は 20 個) |
 | `-F DEVICE`, `--file=DEVICE` | 標準入力の代わりに `DEVICE` を開いて使う |
 | `--help`, `--version` | ヘルプ・バージョンの表示 |
 
@@ -21,7 +21,7 @@
 - 各フラグとその `-` 付き (`parenb`・`icrnl`・`opost`・`echo`・`nl1`・`tab3` 等)。
 - 組み合わせの設定: `sane`・`raw`・`cooked`・`cbreak`・`evenp`・`oddp`・`parity`・`nl`・`ek`・`litout`・`pass8`・
   `decctlq`・`tabs`・`lcase`・`LCASE`・`crt`・`dec` (と、それぞれの `-` 付き)。
-- `-g` の出力 (`iflag:oflag:cflag:lflag:cc0:...:cc31`) を引数に渡すと、その設定に戻す。
+- `-g` の出力 (Linux なら `iflag:oflag:cflag:lflag:cc0:...:cc31`) を引数に渡すと、その設定に戻す。
 
 挙動は GNU と同じ。
 
@@ -40,7 +40,7 @@
 - `line N` が `cc_t` に収まらない場合は `invalid line discipline` の警告を (GNU と同じく引数の検査と適用で
   2 回) 表示して続ける。
 
-## 高速化の方法
+## 起動時間について
 
 実行時間はほぼ起動時間だけなので、起動処理を減らしている。
 
@@ -75,6 +75,12 @@ hyperfine (`-N`、2000 回) による GNU coreutils 9.4 との比較 (Linux x86-
   同じ表で行い、その後の端末の操作 (`tcgetattr`) は常に
   `stty: 'standard input': Inappropriate ioctl for device` (`-F` なら `stty: <ファイル>: ...`) で失敗する
   (終了コード 1)。`-F` のファイルを開けない場合のメッセージは Windows のエラーの文言になる。
+- **glibc の版による違い (Linux)**: 速度の扱いは glibc の `cfsetispeed` 等に従うため、同じ glibc でビルドした
+  GNU と同じ動きになる。glibc 2.42 以降は入力と出力に別の速度を設定できる (`ispeed 9600 ospeed 4800` が
+  `asymmetric ... speeds not supported` にならない) ほか、`tcgetattr` が入力速度を c_cflag の `CIBAUD` のビットにも
+  入れるため、`-g` の c_cflag の値が変わる (例: `bf` → `f00bf`)。GNU も同じ。
+- **Windows の `unsigned long`**: Windows の `unsigned long` は 32 ビットなので、`line N` の上限 (`ULONG_MAX`) と
+  `-g` の形式の各値の解釈 (`strtoul`) は 32 ビットの幅で行う (32 ビットの Linux と同じ)。
 - **`-F`**: GNU はファイルを標準入力 (fd 0) に開き直して使うが、ここでは開いたファイルの fd をそのまま使う
   (端末への操作は同じ)。
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず静かに終了する。

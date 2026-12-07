@@ -88,12 +88,34 @@ fn invalid_arguments_are_checked_first() {
         result(run(&["intr", "ab"])),
         err("invalid integer argument: 'ab'")
     );
-    // macOS は入力と出力に別の速度を設定できる
-    #[cfg(not(target_vendor = "apple"))]
-    assert_eq!(
-        result(run(&["ispeed", "9600", "ospeed", "4800"])),
+    // 入力と出力に別の速度を設定できる環境 (macOS・glibc 2.42 以降) では検査を通り、
+    // 端末でないエラーになる
+    let expected = if separate_speeds() {
+        err("'standard input': Inappropriate ioctl for device")
+    } else {
         err("asymmetric input (9600), output (4800) speeds not supported")
-    );
+    };
+    assert_eq!(result(run(&["ispeed", "9600", "ospeed", "4800"])), expected);
+}
+
+/// 入力と出力に別の速度を設定できるか (macOS と glibc 2.42 以降。Windows は glibc 2.39 を模倣する)。
+fn separate_speeds() -> bool {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: gnu_get_libc_version は静的な NUL 終端の文字列を返す。
+        let v = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
+        let mut parts = v
+            .to_str()
+            .unwrap()
+            .split('.')
+            .map(|p| p.parse::<u32>().unwrap_or(0));
+        let version = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        version >= (2, 42)
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        cfg!(target_vendor = "apple")
+    }
 }
 
 #[test]
@@ -225,8 +247,20 @@ mod pty {
             result(run(&all))
         }
 
-        fn save(&self) -> String {
+        /// `-g` の出力そのもの。
+        fn save_raw(&self) -> String {
             self.run(&["-g"], None).0
+        }
+
+        /// `-g` の出力から c_cflag の `CIBAUD` (入力速度) を除いたもの。glibc 2.42 以降の
+        /// tcgetattr は入力速度をここにも入れるため、glibc の版によらずに比べられるようにする。
+        fn save(&self) -> String {
+            const CIBAUD: u32 = 0o2003600000;
+            let raw = self.save_raw();
+            let mut fields: Vec<String> = raw.trim_end().split(':').map(str::to_owned).collect();
+            let cflag = u32::from_str_radix(&fields[2], 16).unwrap();
+            fields[2] = format!("{:x}", cflag & !CIBAUD);
+            fields.join(":") + "\n"
         }
     }
 
@@ -278,6 +312,7 @@ isig icanon iexten echo echoe echok -echonl -noflsh -xcase
     #[test]
     fn settings() {
         let Some(pty) = Pty::open() else { return };
+        let initial = pty.save_raw();
         assert_eq!(
             pty.run_f(&["raw", "intr", "^X", "erase", "^H", "-echo"]),
             ok("")
@@ -294,7 +329,8 @@ isig icanon iexten echo echoe echok -echonl -noflsh -xcase
             "0:4:bf:8a30:18:1c:8:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0\n"
         );
         // -g の形式を読み戻す
-        assert_eq!(pty.run_f(&[DEFAULT_SAVE.trim_end()]), ok(""));
+        assert_eq!(pty.run_f(&[initial.trim_end()]), ok(""));
+        assert_eq!(pty.save_raw(), initial);
         assert_eq!(pty.save(), DEFAULT_SAVE);
 
         assert_eq!(

@@ -297,10 +297,16 @@ mod imp {
 
 pub use imp::*;
 
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[cfg(test)]
 mod tests {
     use super::emulated as e;
 
+    /// Windows 用の定義が Linux (glibc。x86 と aarch64 は asm-generic の同じ値) と同じ。
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+    ))]
     #[test]
     fn emulated_constants_match_linux() {
         macro_rules! same {
@@ -336,29 +342,67 @@ mod tests {
         );
     }
 
-    /// 速度の設定・取得の模倣が glibc と同じ結果になる。
+    /// 速度の設定・取得の模倣が glibc 2.39 と同じ結果になる。
+    ///
+    /// 期待値は glibc 2.39 (x86-64) で `c_cflag = CBAUD` の termios に `cfsetispeed`・`cfsetospeed` を
+    /// 呼んだ結果。glibc 2.42 以降は速度の扱いが変わった (`IBAUD0` を使わず、入力と出力に別の速度を
+    /// 持てる) ため、ホストの glibc とは比べない。
     #[test]
-    fn emulated_speed_matches_glibc() {
-        for &speed in &[0, 1, 13, 15, 16, 0o10001, 0o10017, 0o10020, 0o20000] {
-            for (input, output) in [(true, false), (false, true), (true, true)] {
-                let mut a = e::zeroed();
-                let mut b = super::imp::zeroed();
-                b.c_cflag = 0o10017;
-                a.c_cflag = 0o10017;
-                let (mut ra, mut rb) = (true, true);
-                if input {
-                    ra &= e::cfsetispeed(&mut a, speed);
-                    rb &= super::imp::cfsetispeed(&mut b, speed);
-                }
-                if output {
-                    ra &= e::cfsetospeed(&mut a, speed);
-                    rb &= super::imp::cfsetospeed(&mut b, speed);
-                }
-                assert_eq!(ra, rb, "{speed}");
-                assert_eq!(e::cfgetispeed(&a), super::imp::cfgetispeed(&b), "{speed}");
-                assert_eq!(e::cfgetospeed(&a), super::imp::cfgetospeed(&b), "{speed}");
-                assert_eq!((a.c_iflag, a.c_cflag), (b.c_iflag, b.c_cflag), "{speed}");
+    fn emulated_speed_matches_glibc_2_39() {
+        // (速度, 入力に設定, 出力に設定, 成功, cfgetispeed, cfgetospeed, c_iflag, c_cflag)
+        type Case = (u32, bool, bool, bool, u32, u32, u32, u32);
+        #[rustfmt::skip]
+        let expected: &[Case] = &[
+            (0o0, true, false, true, 0o0, 0o10017, 0o20000000000, 0o10017),
+            (0o0, false, true, true, 0o0, 0o0, 0o0, 0o0),
+            (0o0, true, true, true, 0o0, 0o0, 0o20000000000, 0o0),
+            (0o1, true, false, true, 0o1, 0o1, 0o0, 0o1),
+            (0o1, false, true, true, 0o1, 0o1, 0o0, 0o1),
+            (0o1, true, true, true, 0o1, 0o1, 0o0, 0o1),
+            (0o15, true, false, true, 0o15, 0o15, 0o0, 0o15),
+            (0o15, false, true, true, 0o15, 0o15, 0o0, 0o15),
+            (0o15, true, true, true, 0o15, 0o15, 0o0, 0o15),
+            (0o17, true, false, true, 0o17, 0o17, 0o0, 0o17),
+            (0o17, false, true, true, 0o17, 0o17, 0o0, 0o17),
+            (0o17, true, true, true, 0o17, 0o17, 0o0, 0o17),
+            (0o20, true, false, false, 0o10017, 0o10017, 0o0, 0o10017),
+            (0o20, false, true, false, 0o10017, 0o10017, 0o0, 0o10017),
+            (0o20, true, true, false, 0o10017, 0o10017, 0o0, 0o10017),
+            (0o10001, true, false, true, 0o10001, 0o10001, 0o0, 0o10001),
+            (0o10001, false, true, true, 0o10001, 0o10001, 0o0, 0o10001),
+            (0o10001, true, true, true, 0o10001, 0o10001, 0o0, 0o10001),
+            (0o10017, true, false, true, 0o10017, 0o10017, 0o0, 0o10017),
+            (0o10017, false, true, true, 0o10017, 0o10017, 0o0, 0o10017),
+            (0o10017, true, true, true, 0o10017, 0o10017, 0o0, 0o10017),
+            (0o10020, true, false, false, 0o10017, 0o10017, 0o0, 0o10017),
+            (0o10020, false, true, false, 0o10017, 0o10017, 0o0, 0o10017),
+            (0o10020, true, true, false, 0o10017, 0o10017, 0o0, 0o10017),
+            (0o20000, true, false, false, 0o10017, 0o10017, 0o0, 0o10017),
+            (0o20000, false, true, false, 0o10017, 0o10017, 0o0, 0o10017),
+            (0o20000, true, true, false, 0o10017, 0o10017, 0o0, 0o10017),
+        ];
+        for &(speed, input, output, ok, ispeed, ospeed, iflag, cflag) in expected {
+            let mut t = e::zeroed();
+            t.c_cflag = 0o10017;
+            let mut r = true;
+            if input {
+                r &= e::cfsetispeed(&mut t, speed);
             }
+            if output {
+                r &= e::cfsetospeed(&mut t, speed);
+            }
+            let got = (
+                r,
+                e::cfgetispeed(&t),
+                e::cfgetospeed(&t),
+                t.c_iflag,
+                t.c_cflag,
+            );
+            assert_eq!(
+                got,
+                (ok, ispeed, ospeed, iflag, cflag),
+                "{speed:#o} {input} {output}"
+            );
         }
     }
 }
