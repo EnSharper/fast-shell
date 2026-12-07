@@ -6,23 +6,17 @@
 //! `parse-datetime.c`。31 個の shift/reduce 衝突の解決を含む) と同じ表で駆動する。`--debug` の
 //! 出力 (`date: parsed date part: ...` 等) も GNU と同じ文面で標準エラーに書く。
 //!
-//! シングルスレッド専用 (TZ 環境変数を書き換え、`--debug` の出力は `date: ` を付けて標準エラーに
-//! 直接書く。touch などで共通化するときは接頭辞を引数にする)。
+//! シングルスレッド専用 (TZ 環境変数を書き換え、`--debug` の出力は標準エラーに直接書く)。
+//! gnulib の `--debug` の接頭辞は `date: ` 固定だが、ここでは呼び出し側がプログラム名を渡す。
 //!
-//! 地方時の変換は [`crate::tm`] (gnulib の `time_rz.c`) を使い、`TZ="..."` で始まる文字列では
+//! 地方時の変換は [`super::tm`] (gnulib の `time_rz.c`) を使い、`TZ="..."` で始まる文字列では
 //! そのタイムゾーンで解釈する。
 
 use std::io::Write;
 
+use super::tm::{getenv_tz, localtime_rz, mktime_z, Tm, Tz};
+use super::Timespec;
 use crate::strftime;
-use crate::tm::{localtime_rz, mktime_z, Tm, Tz};
-
-/// 秒とナノ秒 (`struct timespec`。`nsec` は 0〜999999999)。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Timespec {
-    pub sec: i64,
-    pub nsec: i32,
-}
 
 /// 整数と、その文字列の桁数 (`textint`)。
 #[derive(Clone, Copy, Debug, Default)]
@@ -83,7 +77,7 @@ const BILLION: i64 = 1_000_000_000;
 
 /// `time_t` に収まるか (`time_overflow` の否定。i686 の Linux は 32 ビット)。
 fn time_fits(v: i64) -> bool {
-    (crate::sys::TIME_T_MIN..=crate::sys::TIME_T_MAX).contains(&v)
+    (super::TIME_T_MIN..=super::TIME_T_MAX).contains(&v)
 }
 
 const fn hour(x: i32) -> i32 {
@@ -348,6 +342,8 @@ struct Pc<'a> {
     zones_seen: i64,
     year_seen: bool,
     debug: bool,
+    /// `--debug` の出力の接頭辞 (プログラム名)。
+    prog: &'a str,
     debug_dates_seen: bool,
     debug_days_seen: bool,
     debug_local_zones_seen: bool,
@@ -358,10 +354,11 @@ struct Pc<'a> {
     local_time_zone_table: Vec<LocalZone>,
 }
 
-/// `dbg_printf`: `date: ` を付けて標準エラーに書く。
-fn dbg(msg: &[u8]) {
-    let mut line = Vec::with_capacity(msg.len() + 6);
-    line.extend_from_slice(b"date: ");
+/// `dbg_printf`: `prog: ` を付けて標準エラーに書く (gnulib は `date: ` 固定)。
+fn dbg(prog: &str, msg: &[u8]) {
+    let mut line = Vec::with_capacity(prog.len() + 2 + msg.len());
+    line.extend_from_slice(prog.as_bytes());
+    line.extend_from_slice(b": ");
     line.extend_from_slice(msg);
     let _ = std::io::stderr().write_all(&line);
 }
@@ -510,7 +507,7 @@ impl Pc<'_> {
             s.push_str(&format!("number of seconds: {}", self.seconds.sec));
         }
         s.push('\n');
-        dbg(s.as_bytes());
+        dbg(self.prog, s.as_bytes());
     }
 
     /// `debug_print_relative_time`。
@@ -529,7 +526,7 @@ impl Pc<'_> {
             && r.ns == 0
         {
             s.push_str("today/this/now\n");
-            dbg(s.as_bytes());
+            dbg(self.prog, s.as_bytes());
             return;
         }
         let mut space = false;
@@ -551,7 +548,7 @@ impl Pc<'_> {
             }
         }
         s.push('\n');
-        dbg(s.as_bytes());
+        dbg(self.prog, s.as_bytes());
     }
 
     /// `digits_to_date_time`。
@@ -864,7 +861,7 @@ impl Pc<'_> {
                             let mut msg = b"error: unknown word '".to_vec();
                             msg.extend_from_slice(&buff);
                             msg.extend_from_slice(b"'\n");
-                            dbg(&msg);
+                            dbg(self.prog, &msg);
                         }
                         b'?' as i32
                     }
@@ -1147,22 +1144,28 @@ impl Pc<'_> {
                 // 先頭が 4 桁以上なら YYYY/MM/DD、それ以外は MM/DD/YY
                 if 4 <= v[0].textint.digits {
                     if self.debug {
-                        dbg(format!(
-                            "warning: value {} has {} digits. Assuming YYYY/MM/DD\n",
-                            v[0].textint.value, v[0].textint.digits
-                        )
-                        .as_bytes());
+                        dbg(
+                            self.prog,
+                            format!(
+                                "warning: value {} has {} digits. Assuming YYYY/MM/DD\n",
+                                v[0].textint.value, v[0].textint.digits
+                            )
+                            .as_bytes(),
+                        );
                     }
                     self.year = v[0].textint;
                     self.month = v[2].textint.value;
                     self.day = v[4].textint.value;
                 } else {
                     if self.debug {
-                        dbg(format!(
-                            "warning: value {} has less than 4 digits. Assuming MM/DD/YY[YY]\n",
-                            v[0].textint.value
-                        )
-                        .as_bytes());
+                        dbg(
+                            self.prog,
+                            format!(
+                                "warning: value {} has less than 4 digits. Assuming MM/DD/YY[YY]\n",
+                                v[0].textint.value
+                            )
+                            .as_bytes(),
+                        );
                     }
                     self.month = v[0].textint.value;
                     self.day = v[2].textint.value;
@@ -1325,16 +1328,19 @@ fn to_hour(hours: i64, meridian: i32) -> i32 {
 }
 
 /// `to_tm_year`: 年を `tm_year` (年 - 1900) にする。2 桁の年は 1969〜2068 とみなす。
-fn to_tm_year(textyear: TextInt, debug: bool) -> Option<i32> {
+fn to_tm_year(textyear: TextInt, debug: bool, prog: &str) -> Option<i32> {
     let mut year = textyear.value;
     if 0 <= year && textyear.digits == 2 {
         year += if year < 69 { 2000 } else { 1900 };
         if debug {
-            dbg(format!(
-                "warning: adjusting year value {} to {}\n",
-                textyear.value, year
-            )
-            .as_bytes());
+            dbg(
+                prog,
+                format!(
+                    "warning: adjusting year value {} to {}\n",
+                    textyear.value, year
+                )
+                .as_bytes(),
+            );
         }
     }
     let r = if year < 0 {
@@ -1346,7 +1352,10 @@ fn to_tm_year(textyear: TextInt, debug: bool) -> Option<i32> {
         Some(y) => Some(y),
         None => {
             if debug {
-                dbg(format!("error: out-of-range year {year}\n").as_bytes());
+                dbg(
+                    prog,
+                    format!("error: out-of-range year {year}\n").as_bytes(),
+                );
             }
             None
         }
@@ -1392,6 +1401,7 @@ fn debug_strftime(tm: &Tm) -> String {
 
 /// `debug_mktime_not_ok`。
 fn debug_mktime_not_ok(tm0: &Tm, tm1: &Tm, pc: &Pc, time_zone_seen: bool) {
+    let prog = pc.prog;
     let eq_sec = tm0.sec == tm1.sec;
     let eq_min = tm0.min == tm1.min;
     let eq_hour = tm0.hour == tm1.hour;
@@ -1402,17 +1412,23 @@ fn debug_mktime_not_ok(tm0: &Tm, tm1: &Tm, pc: &Pc, time_zone_seen: bool) {
     if !pc.debug {
         return;
     }
-    dbg(b"error: invalid date/time value:\n");
-    dbg(format!(
-        "    user provided time: '{}'\n",
-        debug_strfdatetime(tm0, Some(pc))
-    )
-    .as_bytes());
-    dbg(format!(
-        "       normalized time: '{}'\n",
-        debug_strfdatetime(tm1, Some(pc))
-    )
-    .as_bytes());
+    dbg(prog, b"error: invalid date/time value:\n");
+    dbg(
+        prog,
+        format!(
+            "    user provided time: '{}'\n",
+            debug_strfdatetime(tm0, Some(pc))
+        )
+        .as_bytes(),
+    );
+    dbg(
+        prog,
+        format!(
+            "       normalized time: '{}'\n",
+            debug_strfdatetime(tm1, Some(pc))
+        )
+        .as_bytes(),
+    );
     let mark = |eq: bool, s: &'static str| if eq { "" } else { s };
     let tmp = format!(
         "                                 {:>4} {:>2} {:>2} {:>2} {:>2} {:>2}",
@@ -1423,24 +1439,27 @@ fn debug_mktime_not_ok(tm0: &Tm, tm1: &Tm, pc: &Pc, time_zone_seen: bool) {
         mark(eq_min, "--"),
         mark(eq_sec, "--")
     );
-    dbg(format!("{}\n", tmp.trim_end_matches(' ')).as_bytes());
-    dbg(b"     possible reasons:\n");
+    dbg(prog, format!("{}\n", tmp.trim_end_matches(' ')).as_bytes());
+    dbg(prog, b"     possible reasons:\n");
     if dst_shift {
-        dbg(b"       nonexistent due to daylight-saving time;\n");
+        dbg(prog, b"       nonexistent due to daylight-saving time;\n");
     }
     if !eq_mday && !eq_month {
-        dbg(b"       invalid day/month combination;\n");
+        dbg(prog, b"       invalid day/month combination;\n");
     }
-    dbg(b"       numeric values overflow;\n");
-    dbg(format!(
-        "       {}\n",
-        if time_zone_seen {
-            "incorrect timezone"
-        } else {
-            "missing timezone"
-        }
-    )
-    .as_bytes());
+    dbg(prog, b"       numeric values overflow;\n");
+    dbg(
+        prog,
+        format!(
+            "       {}\n",
+            if time_zone_seen {
+                "incorrect timezone"
+            } else {
+                "missing timezone"
+            }
+        )
+        .as_bytes(),
+    );
 }
 
 /// バイト列を表示用の文字列にする (GNU は `%s` でそのまま出力する)。
@@ -1448,23 +1467,49 @@ fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
+/// `parse_datetime`: 日時の文字列 `p` を、TZ 環境変数のタイムゾーンで解釈する (`touch -d` など)。
+///
+/// `now` は相対的な指定の基準 (`None` なら今の時刻)。`p` は C の文字列と同じく最初の NUL までを
+/// 使う。解釈できなければ `None`。
+///
+/// ```
+/// use fsh_common::datetime::parse_datetime::parse_datetime;
+/// use fsh_common::datetime::Timespec;
+///
+/// let now = Timespec { sec: 1_700_000_000, nsec: 0 };
+/// let t = parse_datetime(b"1970-01-01 00:02:40 UTC + 1 minute", Some(now));
+/// assert_eq!(t, Some(Timespec { sec: 220, nsec: 0 }));
+/// let t = parse_datetime(b"@1700000000.5", Some(now));
+/// assert_eq!(t, Some(Timespec { sec: 1_700_000_000, nsec: 500_000_000 }));
+/// assert_eq!(parse_datetime(b"bogus", Some(now)), None);
+/// ```
+pub fn parse_datetime(p: &[u8], now: Option<Timespec>) -> Option<Timespec> {
+    let tzstring = getenv_tz();
+    let tz = Tz::new(tzstring.as_deref());
+    parse_datetime2(p, now, None, &tz, tzstring.as_deref())
+}
+
 /// `parse_datetime2`: 日時の文字列 `p` を解釈する。
 ///
-/// `now` は相対的な指定の基準 (`None` なら今の時刻)。`tzdefault` は既定のタイムゾーン
-/// (`tzalloc (tzstring)`)、`tzstring` は TZ 環境変数の値。`p` は C の文字列と同じく最初の NUL までを
-/// 使う。解釈できなければ `None`。
+/// `now` は相対的な指定の基準 (`None` なら今の時刻)。`debug` が `Some(prog)` なら
+/// (gnulib の `PARSE_DATETIME_DEBUG`)、解釈の過程を `prog: ` を付けて標準エラーに書く
+/// (`date --debug` は `Some("date")`)。`tzdefault` は既定のタイムゾーン (`tzalloc (tzstring)`)、
+/// `tzstring` は TZ 環境変数の値。`p` は C の文字列と同じく最初の NUL までを使う。
+/// 解釈できなければ `None`。
 pub fn parse_datetime2(
     p: &[u8],
     now: Option<Timespec>,
-    debug: bool,
+    debug: Option<&str>,
     tzdefault: &Tz,
     tzstring: Option<&[u8]>,
 ) -> Option<Timespec> {
+    let prog = debug.unwrap_or_default();
+    let debug = debug.is_some();
     let p = match p.iter().position(|&b| b == 0) {
         Some(n) => &p[..n],
         None => p,
     };
-    let now = now.unwrap_or_else(crate::gettime);
+    let now = now.unwrap_or_else(super::gettime);
     let start_ns = now.nsec;
 
     let mut i = 0;
@@ -1548,6 +1593,7 @@ pub fn parse_datetime2(
         zones_seen: 0,
         year_seen: false,
         debug,
+        prog,
         debug_dates_seen: false,
         debug_days_seen: false,
         debug_local_zones_seen: false,
@@ -1596,12 +1642,12 @@ pub fn parse_datetime2(
     if !pc.yyparse() {
         if debug {
             if pc.input.len() <= pc.pos {
-                dbg(b"error: parsing failed\n");
+                dbg(prog, b"error: parsing failed\n");
             } else {
                 let mut msg = b"error: parsing failed, stopped at '".to_vec();
                 msg.extend_from_slice(&pc.input[pc.pos..]);
                 msg.extend_from_slice(b"'\n");
-                dbg(&msg);
+                dbg(prog, &msg);
             }
         }
         return None;
@@ -1631,7 +1677,7 @@ pub fn parse_datetime2(
             s.push_str(&format!(" ({})", time_zone_str(pc.time_zone)));
         }
         s.push('\n');
-        dbg(s.as_bytes());
+        dbg(prog, s.as_bytes());
     }
 
     let result = if pc.timespec_seen {
@@ -1642,23 +1688,33 @@ pub fn parse_datetime2(
 
     if debug {
         match &tzstring {
-            None => dbg(b"timezone: system default\n"),
-            Some(ts) if ts == b"UTC0" => dbg(b"timezone: Universal Time\n"),
-            Some(ts) => {
-                dbg(format!("timezone: TZ=\"{}\" environment value\n", lossy(ts)).as_bytes())
-            }
+            None => dbg(prog, b"timezone: system default\n"),
+            Some(ts) if ts == b"UTC0" => dbg(prog, b"timezone: Universal Time\n"),
+            Some(ts) => dbg(
+                prog,
+                format!("timezone: TZ=\"{}\" environment value\n", lossy(ts)).as_bytes(),
+            ),
         }
-        dbg(format!("final: {}.{:09} (epoch-seconds)\n", result.sec, result.nsec).as_bytes());
+        dbg(
+            prog,
+            format!("final: {}.{:09} (epoch-seconds)\n", result.sec, result.nsec).as_bytes(),
+        );
         if let Some(gmt) = localtime_rz(None, result.sec) {
-            dbg(format!("final: {} (UTC)\n", debug_strfdatetime(&gmt, None)).as_bytes());
+            dbg(
+                prog,
+                format!("final: {} (UTC)\n", debug_strfdatetime(&gmt, None)).as_bytes(),
+            );
         }
         if let Some(lmt) = localtime_rz(Some(tz), result.sec) {
-            dbg(format!(
-                "final: {} (UTC{})\n",
-                debug_strfdatetime(&lmt, None),
-                time_zone_str(lmt.gmtoff as i32)
-            )
-            .as_bytes());
+            dbg(
+                prog,
+                format!(
+                    "final: {} (UTC{})\n",
+                    debug_strfdatetime(&lmt, None),
+                    time_zone_str(lmt.gmtoff as i32)
+                )
+                .as_bytes(),
+            );
         }
     }
     Some(result)
@@ -1666,30 +1722,31 @@ pub fn parse_datetime2(
 
 /// 絶対的な日時を求めて相対的な時間を加える (`parse_datetime_body` の後半)。
 fn resolve(pc: &mut Pc, tm: &mut Tm, tz: &Tz) -> Option<Timespec> {
+    let prog = pc.prog;
     let debug = pc.debug;
     let zones = pc.j_zones_seen + pc.local_zones_seen + pc.zones_seen;
     if 1 < (pc.times_seen | pc.dates_seen | pc.days_seen | pc.dsts_seen | zones) {
         if debug {
             if pc.times_seen > 1 {
-                dbg(b"error: seen multiple time parts\n");
+                dbg(prog, b"error: seen multiple time parts\n");
             }
             if pc.dates_seen > 1 {
-                dbg(b"error: seen multiple date parts\n");
+                dbg(prog, b"error: seen multiple date parts\n");
             }
             if pc.days_seen > 1 {
-                dbg(b"error: seen multiple days parts\n");
+                dbg(prog, b"error: seen multiple days parts\n");
             }
             if pc.dsts_seen > 1 {
-                dbg(b"error: seen multiple daylight-saving parts\n");
+                dbg(prog, b"error: seen multiple daylight-saving parts\n");
             }
             if zones > 1 {
-                dbg(b"error: seen multiple time-zone parts\n");
+                dbg(prog, b"error: seen multiple time-zone parts\n");
             }
         }
         return None;
     }
 
-    let year = to_tm_year(pc.year, debug);
+    let year = to_tm_year(pc.year, debug, prog);
     let mon = pc.month.checked_add(-1).and_then(|m| i32::try_from(m).ok());
     let mday = i32::try_from(pc.day).ok();
     match (year, mon, mday) {
@@ -1700,7 +1757,7 @@ fn resolve(pc: &mut Pc, tm: &mut Tm, tz: &Tz) -> Option<Timespec> {
         }
         _ => {
             if debug {
-                dbg(b"error: year, month, or day overflow\n");
+                dbg(prog, b"error: year, month, or day overflow\n");
             }
             return None;
         }
@@ -1714,23 +1771,29 @@ fn resolve(pc: &mut Pc, tm: &mut Tm, tz: &Tz) -> Option<Timespec> {
                 _ => "",
             };
             if debug {
-                dbg(format!("error: invalid hour {}{}\n", pc.hour, mrd).as_bytes());
+                dbg(
+                    prog,
+                    format!("error: invalid hour {}{}\n", pc.hour, mrd).as_bytes(),
+                );
             }
             return None;
         }
         tm.min = pc.minutes as i32;
         tm.sec = pc.seconds.sec as i32;
         if debug {
-            dbg(format!(
-                "{}: '{}'\n",
-                if pc.times_seen != 0 {
-                    "using specified time as starting value"
-                } else {
-                    "using current time as starting value"
-                },
-                debug_strftime(tm)
-            )
-            .as_bytes());
+            dbg(
+                prog,
+                format!(
+                    "{}: '{}'\n",
+                    if pc.times_seen != 0 {
+                        "using specified time as starting value"
+                    } else {
+                        "using current time as starting value"
+                    },
+                    debug_strftime(tm)
+                )
+                .as_bytes(),
+            );
         }
     } else {
         tm.hour = 0;
@@ -1738,7 +1801,10 @@ fn resolve(pc: &mut Pc, tm: &mut Tm, tz: &Tz) -> Option<Timespec> {
         tm.sec = 0;
         pc.seconds.nsec = 0;
         if debug {
-            dbg(b"warning: using midnight as starting time: 00:00:00\n");
+            dbg(
+                prog,
+                b"warning: using midnight as starting time: 00:00:00\n",
+            );
         }
     }
 
@@ -1804,7 +1870,7 @@ fn resolve(pc: &mut Pc, tm: &mut Tm, tz: &Tz) -> Option<Timespec> {
         }
         if tm.yday < 0 {
             if debug {
-                dbg(format!(
+                dbg(prog, format!(
                     "error: day '{}' (day ordinal={} number={}) resulted in an invalid date: '{}'\n",
                     pc.str_days(),
                     pc.day_ordinal,
@@ -1816,45 +1882,60 @@ fn resolve(pc: &mut Pc, tm: &mut Tm, tz: &Tz) -> Option<Timespec> {
             return None;
         }
         if debug {
-            dbg(format!(
-                "new start date: '{}' is '{}'\n",
-                pc.str_days(),
-                debug_strfdatetime(tm, Some(pc))
-            )
-            .as_bytes());
+            dbg(
+                prog,
+                format!(
+                    "new start date: '{}' is '{}'\n",
+                    pc.str_days(),
+                    debug_strfdatetime(tm, Some(pc))
+                )
+                .as_bytes(),
+            );
         }
     }
 
     if debug {
         if pc.dates_seen == 0 && pc.days_seen == 0 {
-            dbg(format!(
-                "using current date as starting value: '{}'\n",
-                debug_strfdate(tm)
-            )
-            .as_bytes());
+            dbg(
+                prog,
+                format!(
+                    "using current date as starting value: '{}'\n",
+                    debug_strfdate(tm)
+                )
+                .as_bytes(),
+            );
         }
         if pc.days_seen != 0 && pc.dates_seen != 0 {
-            dbg(format!(
-                "warning: day ({}) ignored when explicit dates are given\n",
-                pc.str_days()
-            )
-            .as_bytes());
+            dbg(
+                prog,
+                format!(
+                    "warning: day ({}) ignored when explicit dates are given\n",
+                    pc.str_days()
+                )
+                .as_bytes(),
+            );
         }
-        dbg(format!(
-            "starting date/time: '{}'\n",
-            debug_strfdatetime(tm, Some(pc))
-        )
-        .as_bytes());
+        dbg(
+            prog,
+            format!(
+                "starting date/time: '{}'\n",
+                debug_strfdatetime(tm, Some(pc))
+            )
+            .as_bytes(),
+        );
     }
 
     // 相対的な年・月・日を加える
     if pc.rel.year | pc.rel.month | pc.rel.day != 0 {
         if debug {
             if (pc.rel.year != 0 || pc.rel.month != 0) && tm.mday != 15 {
-                dbg(b"warning: when adding relative months/years, it is recommended to specify the 15th of the months\n");
+                dbg(prog, b"warning: when adding relative months/years, it is recommended to specify the 15th of the months\n");
             }
             if pc.rel.day != 0 && tm.hour != 12 {
-                dbg(b"warning: when adding relative days, it is recommended to specify noon\n");
+                dbg(
+                    prog,
+                    b"warning: when adding relative days, it is recommended to specify noon\n",
+                );
             }
         }
         let add = |a: i32, b: i64| {
@@ -1868,7 +1949,7 @@ fn resolve(pc: &mut Pc, tm: &mut Tm, tz: &Tz) -> Option<Timespec> {
             add(tm.mday, pc.rel.day),
         ) else {
             if debug {
-                dbg(b"error: parse-datetime.y:2144\n");
+                dbg(prog, b"error: parse-datetime.y:2144\n");
             }
             return None;
         };
@@ -1883,44 +1964,65 @@ fn resolve(pc: &mut Pc, tm: &mut Tm, tz: &Tz) -> Option<Timespec> {
         start = mktime_z(Some(tz), tm);
         if tm.wday < 0 {
             if debug {
-                dbg(format!(
-                    "error: adding relative date resulted in an invalid date: '{}'\n",
-                    debug_strfdatetime(tm, Some(pc))
-                )
-                .as_bytes());
+                dbg(
+                    prog,
+                    format!(
+                        "error: adding relative date resulted in an invalid date: '{}'\n",
+                        debug_strfdatetime(tm, Some(pc))
+                    )
+                    .as_bytes(),
+                );
             }
             return None;
         }
         if debug {
-            dbg(format!(
-                "after date adjustment ({:+} years, {:+} months, {:+} days),\n",
-                pc.rel.year, pc.rel.month, pc.rel.day
-            )
-            .as_bytes());
-            dbg(format!(
-                "    new date/time = '{}'\n",
-                debug_strfdatetime(tm, Some(pc))
-            )
-            .as_bytes());
+            dbg(
+                prog,
+                format!(
+                    "after date adjustment ({:+} years, {:+} months, {:+} days),\n",
+                    pc.rel.year, pc.rel.month, pc.rel.day
+                )
+                .as_bytes(),
+            );
+            dbg(
+                prog,
+                format!(
+                    "    new date/time = '{}'\n",
+                    debug_strfdatetime(tm, Some(pc))
+                )
+                .as_bytes(),
+            );
             if tm0.isdst != -1 && tm.isdst != tm0.isdst {
-                dbg(b"warning: daylight saving time changed after date adjustment\n");
+                dbg(
+                    prog,
+                    b"warning: daylight saving time changed after date adjustment\n",
+                );
             }
             if pc.rel.day == 0 && (tm.mday != day || (pc.rel.month == 0 && tm.mon != month)) {
-                dbg(b"warning: month/year adjustment resulted in shifted dates:\n");
-                dbg(format!(
-                    "     adjusted Y M D: {} {:02} {:02}\n",
-                    tm_year_str(year),
-                    month + 1,
-                    day
-                )
-                .as_bytes());
-                dbg(format!(
-                    "   normalized Y M D: {} {:02} {:02}\n",
-                    tm_year_str(tm.year),
-                    tm.mon + 1,
-                    tm.mday
-                )
-                .as_bytes());
+                dbg(
+                    prog,
+                    b"warning: month/year adjustment resulted in shifted dates:\n",
+                );
+                dbg(
+                    prog,
+                    format!(
+                        "     adjusted Y M D: {} {:02} {:02}\n",
+                        tm_year_str(year),
+                        month + 1,
+                        day
+                    )
+                    .as_bytes(),
+                );
+                dbg(
+                    prog,
+                    format!(
+                        "   normalized Y M D: {} {:02} {:02}\n",
+                        tm_year_str(tm.year),
+                        tm.mon + 1,
+                        tm.mday
+                    )
+                    .as_bytes(),
+                );
             }
         }
     }
@@ -1937,6 +2039,7 @@ fn resolve(pc: &mut Pc, tm: &mut Tm, tz: &Tz) -> Option<Timespec> {
             None => {
                 if debug {
                     dbg(
+                        prog,
                         format!("error: timezone {} caused time_t overflow\n", pc.time_zone)
                             .as_bytes(),
                     );
@@ -1947,12 +2050,15 @@ fn resolve(pc: &mut Pc, tm: &mut Tm, tz: &Tz) -> Option<Timespec> {
     }
 
     if debug {
-        dbg(format!(
-            "'{}' = {} epoch-seconds\n",
-            debug_strfdatetime(tm, Some(pc)),
-            start
-        )
-        .as_bytes());
+        dbg(
+            prog,
+            format!(
+                "'{}' = {} epoch-seconds\n",
+                debug_strfdatetime(tm, Some(pc)),
+                start
+            )
+            .as_bytes(),
+        );
     }
 
     // 相対的な時・分・秒を加える (閏秒は考えない)
@@ -1976,7 +2082,7 @@ fn resolve(pc: &mut Pc, tm: &mut Tm, tz: &Tz) -> Option<Timespec> {
         .filter(|&v| time_fits(v));
     let Some(t4) = t4 else {
         if debug {
-            dbg(b"error: adding relative time caused an overflow\n");
+            dbg(prog, b"error: adding relative time caused an overflow\n");
         }
         return None;
     };
@@ -1985,16 +2091,25 @@ fn resolve(pc: &mut Pc, tm: &mut Tm, tz: &Tz) -> Option<Timespec> {
         nsec: normalized_ns as i32,
     };
     if debug && (pc.rel.hour | pc.rel.minutes | pc.rel.seconds | i64::from(pc.rel.ns)) != 0 {
-        dbg(format!(
-            "after time adjustment ({:+} hours, {:+} minutes, {:+} seconds, {:+} ns),\n",
-            pc.rel.hour, pc.rel.minutes, pc.rel.seconds, pc.rel.ns
-        )
-        .as_bytes());
-        dbg(format!("    new time = {t4} epoch-seconds\n").as_bytes());
+        dbg(
+            prog,
+            format!(
+                "after time adjustment ({:+} hours, {:+} minutes, {:+} seconds, {:+} ns),\n",
+                pc.rel.hour, pc.rel.minutes, pc.rel.seconds, pc.rel.ns
+            )
+            .as_bytes(),
+        );
+        dbg(
+            prog,
+            format!("    new time = {t4} epoch-seconds\n").as_bytes(),
+        );
         if tm.isdst != -1 {
             if let Some(lmt) = localtime_rz(Some(tz), result.sec) {
                 if tm.isdst != lmt.isdst {
-                    dbg(b"warning: daylight saving time changed after time adjustment\n");
+                    dbg(
+                        prog,
+                        b"warning: daylight saving time changed after time adjustment\n",
+                    );
                 }
             }
         }

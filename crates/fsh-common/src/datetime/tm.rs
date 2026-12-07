@@ -4,11 +4,14 @@
 //! (`localtime_rz`) と逆変換 (`mktime_z`) は、gnulib と同じく TZ 環境変数を一時的に書き換えて
 //! `tzset` してから libc の `localtime_r`・`mktime` を呼び、元に戻す。値が同じなら書き換えない。
 //!
-//! 環境変数を書き換えるため、シングルスレッド専用 (状態はスレッドローカルに持つ)。
+//! 環境変数を書き換えるため、同時に複数のスレッドから使ってはならない ([`super`] を参照)。
+//! TZ の値の写しはプロセス全体で 1 つ持つ (別のスレッドから順に使うのはよい)。
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::sys;
+use super::sys;
 
 /// 分解した時刻。各フィールドは C の `struct tm` と同じ意味・型 (`int`) で持つ。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -39,10 +42,10 @@ pub struct Tz {
 }
 
 impl Tz {
-    /// `tzalloc (name)`。
+    /// `tzalloc (name)`。`name` は C の文字列と同じく最初の NUL までを使う。
     pub fn new(name: Option<&[u8]>) -> Tz {
         Tz {
-            name: name.map(<[u8]>::to_vec),
+            name: name.map(|n| until_nul(n).to_vec()),
         }
     }
 
@@ -52,42 +55,71 @@ impl Tz {
     }
 }
 
+/// 今の TZ 環境変数の値 (このプログラムだけが書き換えるため、最初に一度だけ読む)。`None` はまだ
+/// 読んでいない。どのスレッドから使っても同じ値を見るよう、プロセス全体で 1 つ持つ。
+static ENV_TZ: Mutex<Option<Option<Vec<u8>>>> = Mutex::new(None);
+
+/// [`ENV_TZ`] を書き換えた回数。スレッドごとの写し ([`LOCAL_TZ`]) が古くなったかを調べる。
+static ENV_TZ_GEN: AtomicU64 = AtomicU64::new(0);
+
 thread_local! {
-    /// 今の TZ 環境変数の値 (このプログラムだけが書き換えるため、最初に一度だけ読む)。
-    static ENV_TZ: RefCell<Option<Option<Vec<u8>>>> = const { RefCell::new(None) };
+    /// このスレッドが最後に読んだ [`ENV_TZ`] の写し (その時の [`ENV_TZ_GEN`], 値)。地方時の変換の
+    /// たびに Mutex を取らずに済むよう、書き換えられていなければこれを使う。
+    static LOCAL_TZ: RefCell<Option<(u64, Option<Vec<u8>>)>> = const { RefCell::new(None) };
+}
+
+/// [`ENV_TZ`] を取る (まだ読んでいなければ TZ 環境変数から読む)。
+fn lock_env_tz() -> MutexGuard<'static, Option<Option<Vec<u8>>>> {
+    let mut cell = ENV_TZ.lock().unwrap_or_else(PoisonError::into_inner);
+    if cell.is_none() {
+        *cell = Some(std::env::var_os("TZ").map(|v| crate::osstr::to_bytes(&v).into_owned()));
+    }
+    cell
+}
+
+/// TZ 環境変数の今の値を `f` に渡す。
+fn with_env_tz<T>(f: impl FnOnce(Option<&[u8]>) -> T) -> T {
+    let gen = ENV_TZ_GEN.load(Ordering::Acquire);
+    LOCAL_TZ.with(|local| {
+        let mut local = local.borrow_mut();
+        if !matches!(&*local, Some((g, _)) if *g == gen) {
+            let cell = lock_env_tz();
+            let value = cell.clone().flatten();
+            *local = Some((ENV_TZ_GEN.load(Ordering::Acquire), value));
+        }
+        f(local.as_ref().and_then(|(_, v)| v.as_deref()))
+    })
+}
+
+/// C の文字列と同じく最初の NUL までにする (環境変数の値は NUL を含められない)。
+fn until_nul(s: &[u8]) -> &[u8] {
+    match s.iter().position(|&b| b == 0) {
+        Some(n) => &s[..n],
+        None => s,
+    }
 }
 
 /// TZ 環境変数の今の値。
 pub fn getenv_tz() -> Option<Vec<u8>> {
-    ENV_TZ.with(|cell| {
-        cell.borrow_mut()
-            .get_or_insert_with(|| {
-                std::env::var_os("TZ").map(|v| fsh_common::osstr::to_bytes(&v).into_owned())
-            })
-            .clone()
-    })
+    with_env_tz(|v| v.map(<[u8]>::to_vec))
 }
 
-/// TZ 環境変数を `value` (`None` は削除) にして `tzset` する。
+/// TZ 環境変数を `value` (`None` は削除。最初の NUL までを使う) にして `tzset` する。
 pub fn setenv_tz(value: Option<&[u8]>) {
+    let value = value.map(until_nul);
+    let mut cell = lock_env_tz();
     sys::set_tz_env(value);
-    ENV_TZ.with(|cell| *cell.borrow_mut() = Some(value.map(<[u8]>::to_vec)));
+    *cell = Some(value.map(<[u8]>::to_vec));
+    ENV_TZ_GEN.fetch_add(1, Ordering::Release);
     sys::tzset();
 }
 
 /// `tz` を有効にして `f` を呼び、元の TZ に戻す (gnulib の `set_tz`・`revert_tz`)。
 fn with_tz<T>(tz: &Tz, f: impl FnOnce() -> T) -> T {
-    let same = ENV_TZ.with(|cell| {
-        let mut cell = cell.borrow_mut();
-        let cur = cell.get_or_insert_with(|| {
-            std::env::var_os("TZ").map(|v| fsh_common::osstr::to_bytes(&v).into_owned())
-        });
-        *cur == tz.name
-    });
-    if same {
+    let old = with_env_tz(|cur| (cur != tz.name()).then(|| cur.map(<[u8]>::to_vec)));
+    let Some(old) = old else {
         return f();
-    }
-    let old = getenv_tz();
+    };
     setenv_tz(tz.name());
     let r = f();
     setenv_tz(old.as_deref());
@@ -147,5 +179,16 @@ pub fn mktime_z(tz: Option<&Tz>, tm: &mut Tm) -> i64 {
             t
         }
         None => -1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tz_name_until_nul() {
+        assert_eq!(Tz::new(Some(b"UTC0\0junk")).name(), Some(&b"UTC0"[..]));
+        assert_eq!(Tz::new(None).name(), None);
     }
 }

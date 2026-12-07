@@ -16,27 +16,26 @@
 compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
-mod parse_datetime;
-mod posixtm;
-mod strftime;
 #[cfg(unix)]
 #[path = "sys_unix.rs"]
 mod sys;
 #[cfg(windows)]
 #[path = "sys_windows.rs"]
 mod sys;
-mod tm;
 
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader};
 
 use args::{ArgError, Command, Options};
+use fsh_common::datetime::parse_datetime::parse_datetime2;
+use fsh_common::datetime::posixtm::{self, PDS_CENTURY, PDS_SECONDS, PDS_TRAILING_YEAR};
+use fsh_common::datetime::tm::{self, localtime_rz, Tz};
+use fsh_common::datetime::{gettime, Timespec};
 use fsh_common::getopt::UsageError;
 use fsh_common::out::StickyOut;
 use fsh_common::quote::{locale_quote_bytes, shell_quote_os, Style};
+use fsh_common::strftime;
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
-use parse_datetime::{parse_datetime2, Timespec};
-use tm::{localtime_rz, Tz};
 
 const PROG: &str = "date";
 
@@ -163,30 +162,6 @@ pub extern "C" fn main(
     run()
 }
 
-/// 今の時刻 (`gettime`)。
-pub fn gettime() -> Timespec {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(d) => Timespec {
-            sec: d.as_secs() as i64,
-            nsec: d.subsec_nanos() as i32,
-        },
-        // エポックより前
-        Err(e) => negative(e.duration()),
-    }
-}
-
-/// エポックより `d` だけ前の時刻。
-fn negative(d: std::time::Duration) -> Timespec {
-    let mut sec = -(d.as_secs() as i64);
-    let mut nsec = d.subsec_nanos() as i32;
-    if nsec != 0 {
-        sec -= 1;
-        nsec = 1_000_000_000 - nsec;
-    }
-    Timespec { sec, nsec }
-}
-
 /// 時刻の分解能 (ナノ秒。gnulib の `gettime_res`)。
 fn gettime_res() -> i64 {
     fn gcd(mut a: i64, mut b: i64) -> i64 {
@@ -305,25 +280,6 @@ struct App {
     dirty: bool,
 }
 
-impl strftime::Sink for StickyOut {
-    fn put(&mut self, s: &[u8]) {
-        self.write(s);
-    }
-    fn fill(&mut self, b: u8, n: usize) {
-        if b == b' ' {
-            self.spaces(n as u64);
-        } else {
-            let chunk = [b; 512];
-            let mut n = n;
-            while n > 0 {
-                let k = n.min(chunk.len());
-                self.write(&chunk[..k]);
-                n -= k;
-            }
-        }
-    }
-}
-
 impl App {
     /// `error (0, 0, ...)`: 溜めた出力を書き出してからエラーメッセージを表示する。
     fn error(&mut self, msg: impl std::fmt::Display) {
@@ -425,7 +381,7 @@ impl App {
                     )));
                 }
             }
-            match parse_datetime2(&line, None, self.debug, tz, tzstring) {
+            match parse_datetime2(&line, None, self.debug.then_some(PROG), tz, tzstring) {
                 Some(when) => ok &= self.show_date(format, when, tz),
                 None => {
                     let mut l: &[u8] = &line;
@@ -597,8 +553,12 @@ fn single(
                 // POSIX の形式 (MMDDhhmm[[CC]YY][.ss]) で時計を設定する
                 *set_date = true;
                 datestr = osstr::to_bytes(op).into_owned();
-                when = posixtm::posixtime(&datestr, gettime().sec)
-                    .map(|sec| Timespec { sec, nsec: 0 });
+                when = posixtm::posixtime(
+                    &datestr,
+                    PDS_TRAILING_YEAR | PDS_CENTURY | PDS_SECONDS,
+                    gettime().sec,
+                )
+                .map(|sec| Timespec { sec, nsec: 0 });
             }
             None => when = Some(gettime()),
         }
@@ -624,7 +584,7 @@ fn single(
             .or(opts.datestr.as_ref())
             .map(|s| osstr::to_bytes(s).into_owned())
             .unwrap_or_default();
-        when = parse_datetime2(&s, None, opts.debug, tz, tzstring);
+        when = parse_datetime2(&s, None, opts.debug.then_some(PROG), tz, tzstring);
         datestr = s;
     }
     let Some(when) = when else {
@@ -657,16 +617,9 @@ fn mtime(meta: &std::fs::Metadata) -> Timespec {
     }
     #[cfg(not(unix))]
     {
-        use std::time::UNIX_EPOCH;
-        match meta.modified().map(|t| t.duration_since(UNIX_EPOCH)) {
-            Ok(Ok(d)) => Timespec {
-                sec: d.as_secs() as i64,
-                nsec: d.subsec_nanos() as i32,
-            },
-            // 1970 年より前は負の時刻にする
-            Ok(Err(e)) => negative(e.duration()),
-            Err(_) => Timespec::default(),
-        }
+        // 1970 年より前は負の時刻にする
+        meta.modified()
+            .map_or_else(|_| Timespec::default(), Timespec::from_system_time)
     }
 }
 

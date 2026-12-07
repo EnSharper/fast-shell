@@ -25,7 +25,7 @@ date [-u|--utc|--universal] [MMDDhhmm[[CC]YY][.ss]]
 | `-u`, `--utc`, `--universal` (`--uct`) | UTC で表示・設定する (`TZ=UTC0` と同じ) |
 | `--help`, `--version` | ヘルプ・バージョンの表示 |
 
-- **書式** (`+FORMAT`): gnulib の `nstrftime.c` (`fprintftime`) を移植している (`src/strftime.rs`)。
+- **書式** (`+FORMAT`): gnulib の `nstrftime.c` (`fprintftime`) を移植している (`fsh_common::strftime`。`crates/fsh-common/src/strftime.rs`)。
   すべての指定子 (`%N`・`%q`・`%s`・`%P`・`%k`・`%l`・`%:z`・`%::z`・`%:::z` などの GNU 拡張を含む)、
   フラグ (`-` `_` `0` `+` `^` `#`)・幅 (`INT_MAX` で頭打ち)・修飾子 (`E`・`O`) を GNU と同じに扱う。
   不正な指定 (`%Q`・`%5%`・`%:x`・`%::::z`・末尾の `%`) は GNU と同じく `%` からそのまま出力する。
@@ -33,7 +33,7 @@ date [-u|--utc|--universal] [MMDDhhmm[[CC]YY][.ss]]
   修飾子) も同じく libc に任せ (曜日・月の名前と AM/PM は C ロケールの表から引く。結果は同じ)、幅とフラグは
   gnulib と同じく後から付ける。`%-N` は GNU と同じく分解能に合わせた桁数 (`%9N` 等) にする。
   巨大な幅 (`%2147483647d`) も GNU と同じバイト数を、メモリに溜めずに出力する。
-- **日時の文字列** (`-d`・`-f`・`-s`): gnulib の `parse-datetime.y` を移植している (`src/parse_datetime.rs`)。
+- **日時の文字列** (`-d`・`-f`・`-s`): gnulib の `parse-datetime.y` を移植している (`fsh_common::datetime::parse_datetime`)。
   字句解析・単語の表 (月・曜日・単位・相対語・タイムゾーンの略称 (`JST`・`EST`・`CEST` 等 47 個と
   `UTC`・`GMT`・`UT`、軍用の 1 文字)・意味動作・`parse_datetime_body` をそのまま移植し、構文解析は Bison が
   生成した LALR(1) の表 (gnulib の `parse-datetime.c`。31 個の shift/reduce 衝突の解決を含む) と同じ表で
@@ -43,13 +43,13 @@ date [-u|--utc|--universal] [MMDDhhmm[[CC]YY][.ss]]
   略称。夏時間の判定に使う)、括弧のコメント、2 桁の年 (69〜99 は 19xx)、夏時間の境目の存在しない時刻の
   エラー、桁あふれの検出も GNU と同じ。`--debug` の出力 (`date: parsed date part: ...`・
   `date: error: invalid date/time value:` 等) も GNU と同じ文面にしている。
-  touch の `-d` でも使えるよう、モジュールとして独立させている。
+  `fsh_common::datetime` に置いて touch (`-d`・`-t`) と共有している。
 - **タイムゾーン**: gnulib の `time_rz.c` と同じく、TZ 環境変数を一時的に書き換えて libc の `localtime_r`・
-  `mktime` を呼ぶ (`src/tm.rs`)。IANA の名前・POSIX 形式 (`EST5EDT,M3.2.0,M11.1.0`)・不正な値・空の値の
+  `mktime` を呼ぶ (`fsh_common::datetime::tm`)。IANA の名前・POSIX 形式 (`EST5EDT,M3.2.0,M11.1.0`)・不正な値・空の値の
   解釈は libc に任せるので GNU と同じになる。glibc の `mktime` は前回の結果を覚えていて曖昧な時刻
   (夏時間の終わりの重なり) の解釈に影響するため、`%s` も GNU と同じく `mktime` で求め直し、呼び出しの
   回数を GNU に合わせている。
-- **`date MMDDhhmm[[CC]YY][.ss]`**: gnulib の `posixtm.c` を移植している (`src/posixtm.rs`。2 桁の年は
+- **`date MMDDhhmm[[CC]YY][.ss]`**: gnulib の `posixtm.c` を移植している (`fsh_common::datetime::posixtm`。2 桁の年は
   69〜99 が 19xx、`.60` は次の秒)。`-s` とともに、時計を設定し (Linux は `clock_settime`、権限が無ければ
   `date: cannot set date: Operation not permitted`)、設定の成否によらずその時刻を表示する。
 - **エラー**: `invalid date '...'`、`time '...' is out of range`、`the argument '...' lacks a leading '+';`、
