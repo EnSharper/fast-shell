@@ -235,7 +235,7 @@ where
         block_size: spec.block_size,
         inodes: false,
         time: None,
-        exclude: Exclude::new(utf8),
+        exclude: Exclude::new(utf8, env.posixly_correct),
         follow: Follow::Physical,
         xdev: false,
         files0_from: None,
@@ -269,18 +269,26 @@ where
             Err(e) => {
                 // GNU の getopt は、連結した短いオプションの途中の不正な文字の後も続きを解析する
                 // (fsh_common::getopt は連結の残りを捨てるので、残りを次の要素として戻す)
-                if e.0.starts_with("invalid option -- ") {
+                let invalid_short = e.0.starts_with("invalid option -- ");
+                msgs.push(e.0.into_bytes());
+                if invalid_short {
                     if let Some(cur) = parser.current_arg() {
-                        let cur = osstr::to_bytes(cur);
-                        let bad = 1 + consumed;
-                        if bad + 1 < cur.len() {
-                            let mut rest = b"-".to_vec();
-                            rest.extend_from_slice(&cur[bad + 1..]);
-                            queue.push_front(osstr::from_bytes(&rest));
+                        let cur = osstr::to_bytes(cur).into_owned();
+                        let mut rest = cur.get(2 + consumed..).unwrap_or_default();
+                        // 残りを `-` を付けて戻すと、`-` で始まる残りが長いオプションや `--` に
+                        // なってしまう。du の短いオプションに `-` は無いので、先頭の `-` は
+                        // ここで不正な文字として報告する
+                        while let Some(r) = rest.strip_prefix(b"-") {
+                            msgs.push(b"invalid option -- '-'".to_vec());
+                            rest = r;
+                        }
+                        if !rest.is_empty() {
+                            let mut arg = b"-".to_vec();
+                            arg.extend_from_slice(rest);
+                            queue.push_front(osstr::from_bytes(&arg));
                         }
                     }
                 }
-                msgs.push(e.0.into_bytes());
                 ok = false;
                 continue;
             }
@@ -647,6 +655,30 @@ mod tests {
             ]
         );
         assert_eq!(messages(&["-QQ"]).len(), 2);
+        // 残りが `-` で始まっても長いオプションにしない
+        let p = run(&["-q-help", "t"]);
+        assert!(matches!(p.command, Command::Usage));
+        assert_eq!(
+            messages(&["-q-help", "t"]),
+            [
+                "invalid option -- 'q'",
+                "invalid option -- '-'",
+                "invalid option -- 'e'",
+                "invalid option -- 'p'"
+            ]
+        );
+        assert_eq!(
+            messages(&["-q-", "-a", "t"]),
+            ["invalid option -- 'q'", "invalid option -- '-'"]
+        );
+        assert_eq!(
+            messages(&["-q--a", "t"]),
+            [
+                "invalid option -- 'q'",
+                "invalid option -- '-'",
+                "invalid option -- '-'"
+            ]
+        );
     }
 
     #[test]
