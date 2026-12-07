@@ -1,7 +1,21 @@
-//! glibc の `re_compile_pattern` + `re_search` 互換の正規表現 (GNU の tac・csplit・nl が使う
-//! BRE 系の構文)。
+//! glibc の `re_compile_pattern` + `re_search` / `re_match` 互換の正規表現 (GNU の tac・csplit・
+//! nl・expr・ptx が使う BRE 系の構文)。
 //!
 //! 構文は [`Syntax`] のフラグで切り替える (glibc の `re_syntax_options` に当たる)。
+//!
+//! 照合の入口は次のとおり。
+//!
+//! - [`Regex::is_match`]: 改行を含まない 1 行の中に一致があるか (csplit・nl)。
+//! - [`Regex::search_backward`]: 後ろから探した一致の範囲 (tac)。
+//! - [`Regex::match_at`] / [`Regex::captures_at`]: 位置を指定した先頭に固定の照合 (glibc の
+//!   `re_match`。expr・ptx)。
+//! - [`Regex::search_forward`] / [`Regex::search_forward_captures`]: 前向きの探索 (glibc の
+//!   `re_search` の `range` が 0 以上の場合。ptx)。
+//!
+//! グループの範囲 ([`Captures`]) が要らない呼び出しは、DFA 等の速い経路で一致の範囲だけを
+//! 求める。`^` `$` が改行の前後にも一致するか ([`Regex::set_newline_anchor`]) と、英字の
+//! 大文字・小文字の変換 ([`Regex::new_toupper`]) は glibc の `re_pattern_buffer` の
+//! `newline_anchor`・`translate` に当たる。
 //!
 //! - [`Syntax::EMACS`] (GNU tac は `re_syntax_options` を設定しないので値 0 の
 //!   `RE_SYNTAX_EMACS`): `*` `+` `?` が後置演算子 (`\+` `\?` はリテラル)、区間指定・
@@ -18,7 +32,7 @@
 //! - `\(` `\)` がグループ、`\|` が選択 (GNU 拡張)、`\1`〜`\9` が後方参照。
 //!   `(` `)` `|` `{` `}` はリテラル。
 //! - `^` はパターンの先頭・`\(` や `\|` の直後だけアンカー、`$` はパターンの末尾・`\)` や `\|` の
-//!   直前だけアンカー。`newline_anchor` が立つので改行の前後にも一致する。
+//!   直前だけアンカー。既定では `newline_anchor` が立つので改行の前後にも一致する。
 //! - 角括弧式では `[.x.]` と `[=x=]` が使え、`[z-a]` のような空の範囲もエラーにしない。
 //!   `[^...]` は改行にも一致する。
 //! - GNU 拡張の `\w` `\W` `\s` `\S` `\b` `\B` `\<` `\>` `` \` `` `\'`。
@@ -43,6 +57,7 @@ use std::fmt;
 use memchr::memmem;
 
 mod backtrack;
+mod captures;
 mod charset;
 mod compile;
 mod dfa;
@@ -53,7 +68,7 @@ mod tests;
 
 use backtrack::{Backtrack, Searcher};
 use charset::{decode, decode_before, is_ascii_word, is_char_boundary, is_word_char, ByteSet};
-use compile::{Inst, Prefilter};
+use compile::{Inst, Prefilter, Program};
 use dfa::Dfa;
 use parse::Look;
 use pike::Pike;
@@ -192,6 +207,12 @@ fn depth_tokens(pattern: &[u8]) -> usize {
     n
 }
 
+/// 前向きの探索で DFA が読んでよいバイト数 (探索した範囲の 1 バイトあたりの数と、基本の数)。
+/// 超えたら (一致しない開始位置ごとに遠くまで読んでいる)、すべての開始位置を同時に進める
+/// Pike VM に任せる (2 乗の時間にならないようにする)。
+const DFA_READ_PER_BYTE: usize = 8;
+const DFA_READ_BASE: usize = 4096;
+
 /// 照合の方式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -241,6 +262,31 @@ impl Fast {
     }
 }
 
+/// 一致全体とグループの範囲 (glibc の `struct re_registers`)。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Captures {
+    /// 0 番は一致全体、1 番以降は各グループ (一致に加わらなかったものは `None`)。
+    spans: Vec<Option<(usize, usize)>>,
+}
+
+impl Captures {
+    /// 一致全体の範囲 `(開始, 終了)`。
+    pub fn whole(&self) -> (usize, usize) {
+        self.spans[0].unwrap_or_default()
+    }
+
+    /// `i` 番のグループ (0 は一致全体) の範囲 `(開始, 終了)`。グループが一致に加わらなかった
+    /// 場合 (glibc で開始か終了が -1) と、`i` がグループの数より大きい場合は `None`。
+    pub fn get(&self, i: usize) -> Option<(usize, usize)> {
+        self.spans.get(i).copied().flatten()
+    }
+
+    /// グループの数 (一致全体を除く。[`Regex::group_count`] と同じ)。
+    pub fn group_count(&self) -> usize {
+        self.spans.len() - 1
+    }
+}
+
 /// コンパイル済みの正規表現。
 ///
 /// 照合の作業領域を内部に持つ (`RefCell`) ため `Sync` ではない。
@@ -254,6 +300,17 @@ pub struct Regex {
     dot: ByteSet,
     has_backref: bool,
     n_marks: usize,
+    /// グループの数 (glibc の `re_nsub`)。
+    n_groups: usize,
+    /// 省略できる繰り返しの本体そのものであるグループを閉じる `Save` の位置 (昇順)。
+    opt_closes: Box<[usize]>,
+    /// グループの範囲を求めるときに使う、区間指定を glibc と同じ形に展開した命令列 (形が
+    /// `prog` と異なる場合だけ)。
+    cap_program: Option<Box<Program>>,
+    /// `^` `$` が改行の後・前にも一致するか (glibc の `newline_anchor`)。
+    newline_anchor: bool,
+    /// 英字の大文字・小文字を区別しない後方参照 ([`Regex::new_toupper`])。
+    fold: bool,
     /// 後方参照されるグループのビット集合。
     referenced: u32,
     /// 一致の先頭になりうるバイト (glibc の fastmap)。
@@ -275,6 +332,10 @@ pub struct Regex {
     backtrack: RefCell<Backtrack>,
     /// 遅延構築の DFA (使える場合だけ。1 行の照合用)。
     dfa: Option<RefCell<Dfa>>,
+    /// 先頭に固定した最長一致の遅延構築の DFA (使える場合だけ。前向きの照合用)。
+    anchored_dfa: Option<RefCell<Dfa>>,
+    /// `^` か `$` を含むか (`newline_anchor` が立っていると `anchored_dfa` を使えない)。
+    has_line_look: bool,
     /// 後方参照の照合で記録する状態の数の上限 (テストで小さくする。`None` は既定)。
     state_limit: Option<usize>,
 }
@@ -288,15 +349,33 @@ impl Regex {
     /// 字句の少ないパターンは呼び出したスレッドで処理するので、呼び出したスレッドには 1 MiB 程度の
     /// スタックの空きが要る。
     pub fn new(pattern: &[u8], syntax: Syntax, utf8: bool) -> Result<Regex, Error> {
+        Self::with_fold(pattern, syntax, utf8, false)
+    }
+
+    /// [`Regex::new`] と同じだが、glibc の `re_pattern_buffer` の `translate` に `toupper` の表
+    /// (ASCII の英小文字を大文字にする) を与えてコンパイルした場合と同じ照合をする (GNU ptx の
+    /// `-f`)。
+    ///
+    /// glibc と同じく、パターンのエスケープしない文字と角括弧式の要素 (`[:lower:]` 等の文字
+    /// クラスの名前を除く) を大文字にし、照合する対象の文字も大文字にしてから比べる (後方参照も
+    /// 大文字にして比べる)。そのため `a` と `[a-z]` は英字の大文字・小文字の両方に一致し、
+    /// エスケープした英小文字 (EMACS 構文の `\a` 等) はどの文字にも一致しない。非 ASCII の文字は
+    /// 変えない。
+    pub fn new_toupper(pattern: &[u8], syntax: Syntax, utf8: bool) -> Result<Regex, Error> {
+        Self::with_fold(pattern, syntax, utf8, true)
+    }
+
+    /// [`Regex::new`] と [`Regex::new_toupper`] の本体。
+    fn with_fold(pattern: &[u8], syntax: Syntax, utf8: bool, fold: bool) -> Result<Regex, Error> {
         let tokens = depth_tokens(pattern);
         if tokens <= INLINE_DEPTH_TOKENS {
-            return Self::build(pattern, syntax, utf8);
+            return Self::build(pattern, syntax, utf8, fold);
         }
         let stack = STACK_BASE + tokens.min(parse::MAX_DEPTH) * STACK_PER_TOKEN;
         std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .stack_size(stack)
-                .spawn_scoped(scope, || Self::build(pattern, syntax, utf8))
+                .spawn_scoped(scope, || Self::build(pattern, syntax, utf8, fold))
                 // スタックを確保できなければ、大きすぎるパターンとして扱う
                 .map_or(Err(Error::Size), |handle| {
                     handle
@@ -307,11 +386,15 @@ impl Regex {
     }
 
     /// [`Regex::new`] の本体。
-    fn build(pattern: &[u8], syntax: Syntax, utf8: bool) -> Result<Regex, Error> {
-        let parsed = parse::parse(pattern, syntax, utf8)?;
+    fn build(pattern: &[u8], syntax: Syntax, utf8: bool, fold: bool) -> Result<Regex, Error> {
+        let mut parsed = parse::parse(pattern, syntax, utf8, fold)?;
+        if fold {
+            parsed.node = parse::fold_upper(parsed.node);
+        }
         let mode = if !utf8 {
             Mode::Bytes
-        } else if parsed.needs_chars {
+        } else if parsed.needs_chars || fold {
+            // glibc は `translate` があるとバイト単位の方式 (`optimize_utf8`) を使わない
             Mode::Utf8Chars
         } else {
             Mode::Utf8Bytes
@@ -329,7 +412,12 @@ impl Regex {
             None
         };
         let min_len = parse::min_len(&node);
-        let program = compile::compile(&node)?;
+        let program = compile::compile(&node, false)?;
+        let cap_program = if parsed.n_groups > 0 && parse::needs_glibc_shape(&node) {
+            Some(Box::new(compile::compile(&node, true)?))
+        } else {
+            None
+        };
         drop(node);
         let (first, can_be_empty) = compile::first_bytes(&program.prog, &program.sets);
         let n = program.prog.len();
@@ -343,6 +431,11 @@ impl Regex {
             dot: parse::dot_set(syntax).ascii_only(),
             has_backref: parsed.has_backref,
             n_marks: program.n_marks,
+            n_groups: parsed.n_groups,
+            opt_closes: program.opt_closes.into_boxed_slice(),
+            cap_program,
+            newline_anchor: true,
+            fold,
             sets: program.sets.into_boxed_slice(),
             referenced: parsed.referenced,
             prefilter: Prefilter::new(&first),
@@ -355,9 +448,16 @@ impl Regex {
             pike: RefCell::new(Pike::new(n, mode == Mode::Bytes)),
             backtrack: RefCell::new(Backtrack::default()),
             dfa: None,
+            anchored_dfa: None,
+            has_line_look: false,
             state_limit: None,
         };
+        re.has_line_look = re
+            .prog
+            .iter()
+            .any(|i| matches!(i, Inst::Look(Look::LineStart | Look::LineEnd)));
         re.dfa = Dfa::new(&re).map(RefCell::new);
+        re.anchored_dfa = Dfa::new_anchored(&re).map(RefCell::new);
         Ok(re)
     }
 
@@ -450,6 +550,249 @@ impl Regex {
         Ok(None)
     }
 
+    /// グループ (`\(...\)`) の数 (glibc の `re_nsub`)。
+    pub fn group_count(&self) -> usize {
+        self.n_groups
+    }
+
+    /// `^` `$` が改行の後・前にも一致するかを設定する (glibc の `re_pattern_buffer` の
+    /// `newline_anchor`。`re_compile_pattern` と同じく既定は真)。
+    ///
+    /// GNU expr は `re_compile_pattern` の後で偽にする (`^` `$` は対象の先頭・末尾にだけ一致する)。
+    /// [`Regex::is_match`] は改行を含まない 1 行を照合するので、この設定によらない。
+    pub fn set_newline_anchor(&mut self, newline_anchor: bool) {
+        self.newline_anchor = newline_anchor;
+    }
+
+    /// `hay` の位置 `start` から始まる一致 (先頭を `start` に固定した照合) の最長の終端
+    /// (glibc の `re_match (re, hay, hay.len(), start, NULL)` が一致の長さ `end - start` を
+    /// 返す場合の `end`)。
+    ///
+    /// `hay` は改行を含んでよい (`^` `$` の扱いは [`Regex::set_newline_anchor`] の設定による。
+    /// `start` より前の文字も `^` や `\b` 等の判定に使う)。`start` が `hay.len()` より大きいか、
+    /// UTF-8 の文字単位の方式で文字の途中なら一致しない。後方参照の照合で調べる状態が
+    /// 多すぎる場合は [`SearchError`] (glibc が -2 を返す場合に当たる)。
+    /// グループの範囲が要る場合は [`Regex::captures_at`] を使う。
+    pub fn match_at(&self, hay: &[u8], start: usize) -> Result<Option<usize>, SearchError> {
+        if start > hay.len() || hay.len() - start < self.min_len {
+            return Ok(None);
+        }
+        if self.mode == Mode::Utf8Chars && !is_char_boundary(hay, start) {
+            return Ok(None);
+        }
+        match &self.fast {
+            Some(Fast::Always) => return Ok(Some(start)),
+            Some(Fast::Anywhere(finder)) => {
+                let lit = finder.needle();
+                return Ok(hay[start..].starts_with(lit).then(|| start + lit.len()));
+            }
+            _ => {}
+        }
+        if let Some(dfa) = self.forward_dfa() {
+            if let (Some(end), _) = dfa.borrow_mut().longest(self, hay, start) {
+                return Ok(end);
+            }
+        }
+        let end = self.pike.borrow_mut().run(self, hay, start);
+        if !self.has_backref || end.is_none() {
+            return Ok(end);
+        }
+        // 後方参照を任意のバイト列とみなした照合で一致した場合だけ確かめる
+        Searcher::new(self, hay).run(start, true)
+    }
+
+    /// [`Regex::match_at`] と同じ照合で、一致全体とグループの範囲を返す (glibc の
+    /// `re_match (re, hay, hay.len(), start, &regs)`)。
+    ///
+    /// グループの範囲は glibc と同じ規則で決める (一致の終端に届く経路のうち、選択の左側・
+    /// 繰り返しの本体に入る方を優先して最初に見つかるもの。繰り返したグループは最後の反復の
+    /// 値)。glibc の癖も再現する: 空の分岐 (`\(\|a\)`) は後に試す、`\{m,n\}` は
+    /// ((<re>?<re>)?<re>)? の形に展開する、最後に文字を読んだ後に位置の条件 (`^` `\b` 等) を
+    /// 通らない経路を優先する、省略できる繰り返しの本体そのものであるグループが空の反復で
+    /// 閉じたら前の反復の値に戻す (`opt_subexp`)。
+    ///
+    /// glibc と異なる場合がある (glibc の癖を再現していない) のは、位置の条件を含むグループを
+    /// `\{m,n\}` や `\+` で繰り返す場合 (glibc は複製した位置の条件を正しく判定しないことが
+    /// あり、`\(\`b\)\{0,2\}` が `bbbb` の先頭で一致しない等、一致の有無や長さも異なる) と、
+    /// 後方参照を含む一部のパターン ([`Regex::search_backward`] 等と同じ)。
+    pub fn captures_at(&self, hay: &[u8], start: usize) -> Result<Option<Captures>, SearchError> {
+        match self.match_at(hay, start)? {
+            Some(end) => self.captures(hay, start, end).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// `hay` の中で、開始位置を `start` から `start + range` (`hay.len()` で頭打ち) へ向かって
+    /// 探し、最初に見つかった一致 (その開始位置での最長一致) の範囲を返す (glibc の
+    /// `re_search (re, hay, hay.len(), start, range, NULL)`。`range` は 0 以上の場合だけ)。
+    ///
+    /// `hay` の扱いは [`Regex::match_at`] と同じ。UTF-8 の文字単位の方式では、文字の途中の
+    /// 位置からは始めない。グループの範囲が要る場合は [`Regex::search_forward_captures`] を使う。
+    pub fn search_forward(
+        &self,
+        hay: &[u8],
+        start: usize,
+        range: usize,
+    ) -> Result<Option<(usize, usize)>, SearchError> {
+        if start > hay.len() || hay.len() - start < self.min_len {
+            return Ok(None);
+        }
+        let last = start.saturating_add(range).min(hay.len());
+        let rest = &hay[start..];
+        if let Some(req) = &self.required {
+            if req.find(rest).is_none() {
+                return Ok(None);
+            }
+        }
+        match &self.fast {
+            Some(Fast::Always) => return Ok(Some((start, start))),
+            Some(Fast::Anywhere(finder)) => {
+                let len = finder.needle().len();
+                return Ok(finder
+                    .find(rest)
+                    .map(|p| start + p)
+                    .filter(|&p| p <= last)
+                    .map(|p| (p, p + len)));
+            }
+            _ => {}
+        }
+        let mut from = start;
+        if let Some(dfa) = self.forward_dfa() {
+            // 候補の開始位置ごとに DFA で最長一致を調べる。読んだバイト数が多すぎる
+            // (一致しない開始位置ごとに遠くまで読む) か、状態が多すぎる場合は Pike VM に任せる
+            let mut dfa = dfa.borrow_mut();
+            let mut read = 0usize;
+            let Some(mut s) = self.forward_candidate(hay, start, last) else {
+                return Ok(None);
+            };
+            loop {
+                let (found, n) = dfa.longest(self, hay, s);
+                match found {
+                    Some(Some(end)) => return Ok(Some((s, end))),
+                    Some(None) => {}
+                    None => break,
+                }
+                read += n;
+                if s >= last {
+                    return Ok(None);
+                }
+                s += 1;
+                if read > DFA_READ_PER_BYTE * (s - start) + DFA_READ_BASE {
+                    break;
+                }
+                match self.forward_candidate(hay, s, last) {
+                    Some(next) => s = next,
+                    None => return Ok(None),
+                }
+            }
+            from = s;
+        }
+        // 開始位置をすべて同時に進めて、最も左の一致を探す
+        let Some((first, end)) = self.pike.borrow_mut().leftmost(self, hay, from, last) else {
+            return Ok(None);
+        };
+        if !self.has_backref {
+            return Ok(Some((first, end)));
+        }
+        // 後方参照があれば、近似で一致した最も左の位置から順に確かめる
+        let mut searcher = Searcher::new(self, hay);
+        let mut s = first;
+        loop {
+            if self.pike.borrow_mut().run(self, hay, s).is_some() {
+                if let Some(end) = searcher.run(s, true)? {
+                    return Ok(Some((s, end)));
+                }
+            }
+            if s >= last {
+                return Ok(None);
+            }
+            match self.forward_candidate(hay, s + 1, last) {
+                Some(next) => s = next,
+                None => return Ok(None),
+            }
+        }
+    }
+
+    /// [`Regex::search_forward`] と同じ探索で、一致全体とグループの範囲を返す (glibc の
+    /// `re_search (re, hay, hay.len(), start, range, &regs)`)。グループの範囲の規則は
+    /// [`Regex::captures_at`] と同じ。
+    pub fn search_forward_captures(
+        &self,
+        hay: &[u8],
+        start: usize,
+        range: usize,
+    ) -> Result<Option<Captures>, SearchError> {
+        match self.search_forward(hay, start, range)? {
+            Some((s, e)) => self.captures(hay, s, e).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// 範囲 `s..e` に一致することが分かっているときの、一致全体とグループの範囲。
+    fn captures(&self, hay: &[u8], s: usize, e: usize) -> Result<Captures, SearchError> {
+        let mut spans = Vec::with_capacity(self.n_groups + 1);
+        spans.push(Some((s, e)));
+        if self.n_groups == 0 {
+            return Ok(Captures { spans });
+        }
+        match captures::find(self, hay, s, e)? {
+            Some(caps) => spans.extend(caps.into_iter().map(|(a, b)| {
+                (a != captures::UNSET && b != captures::UNSET).then_some((a as usize, b as usize))
+            })),
+            // 一致の範囲は求めてあるので、ここには来ない
+            None => spans.resize(self.n_groups + 1, None),
+        }
+        Ok(Captures { spans })
+    }
+
+    /// 先頭に固定した最長一致の DFA (今の `newline_anchor` の設定で使える場合)。
+    fn forward_dfa(&self) -> Option<&RefCell<Dfa>> {
+        if self.newline_anchor && self.has_line_look {
+            return None;
+        }
+        self.anchored_dfa.as_ref()
+    }
+
+    /// 前向きの探索で、位置 `pos` から一致を始められるか (行頭のアンカー・先頭のバイト・
+    /// 文字の途中でないか)。
+    fn can_start_forward(&self, hay: &[u8], pos: usize) -> bool {
+        self.forward_candidate(hay, pos, pos) == Some(pos)
+    }
+
+    /// 前向きの探索で、`pos` 以上 `last` 以下の、一致を始められる最初の位置。
+    fn forward_candidate(&self, hay: &[u8], mut pos: usize, last: usize) -> Option<usize> {
+        loop {
+            if pos > last || pos > hay.len() {
+                return None;
+            }
+            match self.prog[0] {
+                Inst::Look(Look::BufStart) if pos > 0 => return None,
+                Inst::Look(Look::LineStart) if pos > 0 && hay[pos - 1] != b'\n' => {
+                    if !self.newline_anchor {
+                        return None;
+                    }
+                    pos += memchr::memchr(b'\n', &hay[pos..])? + 1;
+                    continue;
+                }
+                _ => {}
+            }
+            if !self.can_be_empty {
+                if pos >= hay.len() {
+                    return None;
+                }
+                if !self.first.contains(hay[pos]) {
+                    pos = self.next_candidate(hay, pos)?;
+                    continue;
+                }
+            }
+            if self.mode == Mode::Utf8Chars && !is_char_boundary(hay, pos) {
+                pos += 1;
+                continue;
+            }
+            return Some(pos);
+        }
+    }
+
     /// 1 行の照合で、位置 `pos` から一致を始められるか (文字の途中でなく、先頭のバイトが
     /// 候補か)。
     fn can_start(&self, hay: &[u8], pos: usize) -> bool {
@@ -489,6 +832,20 @@ impl Regex {
         }
     }
 
+    /// 後方参照: `hay[a..b]` と同じ文字列が位置 `pos` から始まるか ([`Regex::new_toupper`] なら
+    /// 英字の大文字・小文字を区別しない)。
+    #[inline]
+    fn backref_matches(&self, hay: &[u8], a: usize, b: usize, pos: usize) -> bool {
+        let Some(at) = hay.get(pos..pos + (b - a)) else {
+            return false;
+        };
+        if self.fold {
+            hay[a..b].eq_ignore_ascii_case(at)
+        } else {
+            hay[a..b] == *at
+        }
+    }
+
     /// 消費する命令 `inst` が位置 `pos` で一致したときの長さ。
     #[inline]
     fn step(&self, inst: &Inst, hay: &[u8], pos: usize) -> Option<usize> {
@@ -514,8 +871,8 @@ impl Regex {
     /// 位置の条件 `look` が位置 `pos` で成り立つか。
     fn look(&self, look: Look, hay: &[u8], pos: usize) -> bool {
         match look {
-            Look::LineStart => pos == 0 || hay[pos - 1] == b'\n',
-            Look::LineEnd => pos == hay.len() || hay[pos] == b'\n',
+            Look::LineStart => pos == 0 || (self.newline_anchor && hay[pos - 1] == b'\n'),
+            Look::LineEnd => pos == hay.len() || (self.newline_anchor && hay[pos] == b'\n'),
             Look::BufStart => pos == 0,
             Look::BufEnd => pos == hay.len(),
             Look::WordBoundary => self.word_before(hay, pos) != self.word_after(hay, pos),

@@ -38,21 +38,31 @@ pub(super) enum Inst {
 pub(super) const MAX_PROGRAM: usize = 1 << 23;
 
 /// コンパイルの結果。
+#[derive(Debug)]
 pub(super) struct Program {
     pub(super) prog: Vec<Inst>,
     /// 繰り返しの数 (`Mark` の番号の数)。
     pub(super) n_marks: usize,
     /// `Inst::Set` の集合。
     pub(super) sets: Vec<ByteSet>,
+    /// 省略できる繰り返しの本体そのものであるグループを閉じる `Save` の位置 (昇順。glibc の
+    /// `opt_subexp`。グループの範囲を求めるときに使う)。
+    pub(super) opt_closes: Vec<usize>,
 }
 
 /// `node` をコンパイルする (末尾に `Match` を置く)。
-pub(super) fn compile(node: &Node) -> Result<Program, Error> {
+///
+/// `glibc_shape` なら、`<re>{n,m}` の省略できる部分を glibc と同じ形に展開する (グループの範囲を
+/// 求めるとき用。[`Compiler::compile`] の `Node::Repeat` を参照)。
+pub(super) fn compile(node: &Node, glibc_shape: bool) -> Result<Program, Error> {
     let mut c = Compiler {
+        glibc_shape,
         prog: Vec::new(),
         n_marks: 0,
         sets: Vec::new(),
         set_ids: HashMap::new(),
+        opt_closes: Vec::new(),
+        dup: 0,
     };
     c.compile(node)?;
     c.push(Inst::Match)?;
@@ -60,14 +70,19 @@ pub(super) fn compile(node: &Node) -> Result<Program, Error> {
         prog: c.prog,
         n_marks: c.n_marks,
         sets: c.sets,
+        opt_closes: c.opt_closes,
     })
 }
 
 struct Compiler {
+    glibc_shape: bool,
     prog: Vec<Inst>,
     n_marks: usize,
     sets: Vec<ByteSet>,
     set_ids: HashMap<ByteSet, u32>,
+    opt_closes: Vec<usize>,
+    /// 複製した写しの中をコンパイルしている深さ (0 なら元の木)。
+    dup: usize,
 }
 
 impl Compiler {
@@ -106,6 +121,18 @@ impl Compiler {
                 }
             }
             Node::Alt(v) => {
+                // glibc は `a\|b\|c` を ((a|b)|c) の 2 分木にし、分岐の先の節点の番号順に試す。
+                // 空の分岐の先は選択の後ろの節点 (番号が大きい) なので、2 分木の各段で空の側を
+                // 後に試す (`\|a\|b` は a、空、b の順)。グループの範囲を求めるときの順序に効く
+                let mut order: Vec<&Node> = Vec::with_capacity(v.len());
+                for n in v {
+                    if order.len() == 1 && matches!(order[0], Node::Empty) {
+                        order.insert(0, n);
+                    } else {
+                        order.push(n);
+                    }
+                }
+                let v = order;
                 let mut jumps = Vec::new();
                 for (i, n) in v.iter().enumerate() {
                     if i + 1 < v.len() {
@@ -126,18 +153,39 @@ impl Compiler {
                 }
             }
             Node::Repeat(n, min, max) => {
-                for _ in 0..*min {
-                    self.compile(n)?;
+                // glibc は `<re>{n,m}` の本体を複製して並べる。省略できるグループの印
+                // (`opt_subexp`) は複製では消え、元の木 (最初の写し) にだけ残る。また最初の
+                // 省略できる写しの本体がグループそのものなら、そのグループに印を付ける
+                let mark = self.dup == 0;
+                for k in 0..*min {
+                    self.copy(n, k, false)?;
                 }
                 match max {
-                    None => self.star(n)?,
+                    None => self.star(n, *min, mark)?,
+                    Some(max) if self.glibc_shape => {
+                        // 残りの `<re>{0,k}` は glibc と同じく ((<re>?<re>)?<re>)? の形にする
+                        // (照合する文字列の集合は下の形と同じだが、グループの範囲を求めるときの
+                        // 経路の優先順位が異なる。1 回だけ繰り返す場合は最後の写しを使う)。
+                        // 外側の分岐から順に並べ、j 番目の分岐を飛ばす先は j 番目の写しの後
+                        let k = (*max - *min) as usize;
+                        let first = self.prog.len();
+                        for _ in 0..k {
+                            self.push(Inst::Split(0, 0))?;
+                        }
+                        for j in 1..=k {
+                            self.copy(n, *min + j as u32 - 1, mark && j == 1)?;
+                            let split = first + k - j;
+                            self.prog[split] = Inst::Split(split + 1, self.prog.len());
+                        }
+                    }
                     Some(max) => {
-                        // 残りの `<re>{0,k}` は (<re>(<re>...)?)? の形にする
+                        // 残りの `<re>{0,k}` は (<re>(<re>...)?)? の形にする (glibc の形より
+                        // 同時に進むスレッドが少ない)
                         let mut splits = Vec::new();
-                        for _ in *min..*max {
+                        for k in *min..*max {
                             splits.push(self.prog.len());
                             self.push(Inst::Split(0, 0))?;
-                            self.compile(n)?;
+                            self.copy(n, k, mark && k == *min)?;
                         }
                         let end = self.prog.len();
                         for s in splits {
@@ -150,13 +198,36 @@ impl Compiler {
         Ok(())
     }
 
-    fn star(&mut self, n: &Node) -> Result<(), Error> {
+    /// 繰り返しの `k` 番目 (0 から) の写しとして本体 `n` をコンパイルする。`mark` なら、本体が
+    /// グループそのものであれば、それを閉じる `Save` を `opt_closes` に記録する (glibc の
+    /// `parse_dup_op` の `mark_opt_subexp`)。
+    fn copy(&mut self, n: &Node, k: u32, mark: bool) -> Result<(), Error> {
+        let dup = usize::from(k > 0);
+        self.dup += dup;
+        let result = match n {
+            Node::Group(inner, idx) if mark => self.opt_group(inner, *idx),
+            _ => self.compile(n),
+        };
+        self.dup -= dup;
+        result
+    }
+
+    /// 省略できるグループ (閉じる `Save` を `opt_closes` に記録する)。
+    fn opt_group(&mut self, inner: &Node, idx: usize) -> Result<(), Error> {
+        self.push(Inst::Save(2 * idx))?;
+        self.compile(inner)?;
+        self.opt_closes.push(self.prog.len());
+        self.push(Inst::Save(2 * idx + 1))
+    }
+
+    /// `k` 番目の写しとして `n*` をコンパイルする (`opt` は [`Compiler::copy`] の `mark` と同じ)。
+    fn star(&mut self, n: &Node, k: u32, opt: bool) -> Result<(), Error> {
         let mark = self.n_marks;
         self.n_marks += 1;
         let split = self.prog.len();
         self.push(Inst::Split(split + 1, 0))?;
         self.push(Inst::Mark(mark))?;
-        self.compile(n)?;
+        self.copy(n, k, opt)?;
         let check = self.prog.len();
         self.push(Inst::Check(mark, 0))?;
         self.push(Inst::Jmp(split))?;

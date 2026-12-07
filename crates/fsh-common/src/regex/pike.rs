@@ -131,6 +131,101 @@ impl Pike {
         }
     }
 
+    /// `hay` の位置 `from`〜`last` から始まる一致のうち、最も左から始まるものの最長の範囲
+    /// (glibc の `re_search` の前向きの探索で見つかる一致)。すべての開始位置を同時に進める。
+    ///
+    /// スレッドは開始位置を持ち、同じ位置の同じ命令は開始位置の小さい方だけを残す (以後の
+    /// 一致は同じなので)。後方参照のあるパターンでは、後方参照を任意のバイト列とみなした
+    /// 近似 (本来の一致の開始位置より左を返しうる。一致が無ければ本来も無い)。
+    pub(super) fn leftmost(
+        &mut self,
+        re: &Regex,
+        hay: &[u8],
+        from: usize,
+        last: usize,
+    ) -> Option<(usize, usize)> {
+        self.clear();
+        let mut best: Option<(usize, usize)> = None;
+        let mut pos = re.forward_candidate(hay, from, last)?;
+        loop {
+            if best.is_none() && pos <= last && re.can_start_forward(hay, pos) {
+                if let Some(m) = self.add_from(re, hay, pos & self.mask, 0, pos, pos) {
+                    update_best(&mut best, m);
+                }
+            }
+            let slot = pos & self.mask;
+            if !self.sets[slot].is_empty() {
+                let cur = std::mem::replace(&mut self.sets[slot], SparseSet::new(0));
+                for (pc, st) in cur.iter_starts() {
+                    if best.is_some_and(|(b, _)| st > b) {
+                        continue;
+                    }
+                    let next = match re.prog[pc] {
+                        Inst::Backref(_) => (pos < hay.len()).then_some((pc, 1)),
+                        ref inst => re.step(inst, hay, pos).map(|n| (pc + 1, n)),
+                    };
+                    if let Some((pc, n)) = next {
+                        if let Some(m) =
+                            self.add_from(re, hay, (pos + n) & self.mask, pc, pos + n, st)
+                        {
+                            update_best(&mut best, m);
+                        }
+                    }
+                }
+                self.sets[slot] = cur;
+                self.sets[slot].clear();
+            }
+            if pos >= hay.len() {
+                return best;
+            }
+            pos += 1;
+            if self.sets.iter().all(SparseSet::is_empty) {
+                if best.is_some() {
+                    return best;
+                }
+                // 進行中のスレッドが無ければ、次の候補の位置まで飛ばす
+                pos = re.forward_candidate(hay, pos, last)?;
+            }
+        }
+    }
+
+    /// 開始位置 `st` のスレッドとして、`pc` から空遷移で届く命令を位置 `pos` の集合に加える。
+    /// 同じ命令が開始位置の大きいスレッドとしてあれば、開始位置を小さくしてたどり直す。
+    /// 一致に届いたら、その範囲を返す。
+    fn add_from(
+        &mut self,
+        re: &Regex,
+        hay: &[u8],
+        slot: usize,
+        pc: usize,
+        pos: usize,
+        st: usize,
+    ) -> Option<(usize, usize)> {
+        let mut matched = None;
+        self.stack.clear();
+        self.stack.push(pc);
+        while let Some(pc) = self.stack.pop() {
+            if !self.sets[slot].insert_min(pc, st) {
+                continue;
+            }
+            match &re.prog[pc] {
+                Inst::Match => matched = Some((st, pos)),
+                Inst::Jmp(x) => self.stack.push(*x),
+                Inst::Split(x, y) => {
+                    self.stack.push(*y);
+                    self.stack.push(*x);
+                }
+                Inst::Save(_) | Inst::Mark(_) | Inst::Check(..) | Inst::Unmark(_) => {
+                    self.stack.push(pc + 1)
+                }
+                Inst::Backref(_) => self.stack.push(pc + 1),
+                Inst::Look(l) if re.look(*l, hay, pos) => self.stack.push(pc + 1),
+                _ => {}
+            }
+        }
+        matched
+    }
+
     /// `pc` から空遷移で届く命令をすべて位置 `pos` の集合に加える。一致に届いたら真。
     fn add(&mut self, re: &Regex, hay: &[u8], slot: usize, pc: usize, pos: usize) -> bool {
         let mut matched = false;
@@ -161,6 +256,14 @@ impl Pike {
     }
 }
 
+/// 一致の候補 `m` が今までの `best` より左から始まるか、同じ位置から始まって長ければ置き換える。
+fn update_best(best: &mut Option<(usize, usize)>, m: (usize, usize)) {
+    match *best {
+        Some((s, e)) if s < m.0 || (s == m.0 && e >= m.1) => {}
+        _ => *best = Some(m),
+    }
+}
+
 /// 挿入順を保つ疎集合 (命令数は [`super::compile`] の上限で `u32` に収まる)。
 ///
 /// `sparse` は 0 で確保するだけなので (calloc)、触れたページだけが実際に使われる。`dense` は
@@ -169,6 +272,8 @@ impl Pike {
 struct SparseSet {
     dense: Vec<u32>,
     sparse: Vec<u32>,
+    /// `dense` と同じ並びの、スレッドの開始位置 ([`Pike::leftmost`] だけが使う)。
+    starts: Vec<usize>,
 }
 
 impl SparseSet {
@@ -176,6 +281,7 @@ impl SparseSet {
         SparseSet {
             dense: Vec::new(),
             sparse: vec![0; n],
+            starts: Vec::new(),
         }
     }
 
@@ -189,12 +295,37 @@ impl SparseSet {
         true
     }
 
+    /// 開始位置 `st` のスレッドとして `x` を加える。`x` が無いか、開始位置が `st` より大きい
+    /// スレッドとしてあれば (開始位置を `st` にして) 真。
+    fn insert_min(&mut self, x: usize, st: usize) -> bool {
+        let i = self.sparse[x] as usize;
+        if i < self.dense.len() && self.dense[i] as usize == x {
+            if self.starts[i] <= st {
+                return false;
+            }
+            self.starts[i] = st;
+            return true;
+        }
+        self.sparse[x] = self.dense.len() as u32;
+        self.dense.push(x as u32);
+        self.starts.push(st);
+        true
+    }
+
+    fn iter_starts(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.dense
+            .iter()
+            .zip(&self.starts)
+            .map(|(&x, &st)| (x as usize, st))
+    }
+
     fn is_empty(&self) -> bool {
         self.dense.is_empty()
     }
 
     fn clear(&mut self) {
         self.dense.clear();
+        self.starts.clear();
     }
 
     fn iter(&self) -> impl Iterator<Item = usize> + '_ {

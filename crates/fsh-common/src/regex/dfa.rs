@@ -26,6 +26,9 @@ const DFA_MAX_RESETS: u32 = 1;
 /// (`\(y*\)\{5000\}[ab]*a[ab]\{11\}x`) はどの値でも DFA を使い続ける)。
 const DFA_MIN_BYTES_PER_STATE: usize = 50;
 
+/// 先頭に固定した DFA で、状態が多すぎて作り直す回数の上限 (超えたら Pike VM に任せる)。
+const DFA_MAX_ANCHORED_RESETS: u32 = 8;
+
 /// 遷移が未計算であることを表す値。
 const UNKNOWN: u32 = u32::MAX;
 
@@ -55,6 +58,10 @@ pub(super) struct Dfa {
     seen: Vec<bool>,
     /// 状態がほとんど使い回されないまま作り直した回数。
     resets: u32,
+    /// 各位置で一致を始め直すか (偽なら [`Dfa::longest`] 用の先頭に固定した DFA)。
+    restart: bool,
+    /// 先頭に固定した照合の開始の状態 (開始位置が 0 か・末尾か の組ごと): (状態, 一致するか)。
+    anchored_start: [Option<(u32, bool)>; 4],
     /// 前回作り直してから照合したバイト数 (行の長さの合計)。
     scanned: usize,
 }
@@ -63,6 +70,21 @@ impl Dfa {
     /// `re` を DFA で照合できるなら作る (1 バイトずつ進む命令と、前後の文字によらない
     /// 位置の条件だけでできている場合)。
     pub(super) fn new(re: &Regex) -> Option<Dfa> {
+        Self::with_restart(re, !re.anchored)
+    }
+
+    /// 先頭に固定した最長一致 ([`Dfa::longest`]) 用の DFA (使えるパターンなら作る)。
+    ///
+    /// 位置の条件は、開始位置が 0 か、対象の末尾かだけで決まるものとして扱うので、
+    /// `newline_anchor` が立っていて `^` `$` を含むパターンには使えない (呼び出し側で除く)。
+    pub(super) fn new_anchored(re: &Regex) -> Option<Dfa> {
+        if re.has_backref {
+            return None;
+        }
+        Self::with_restart(re, false)
+    }
+
+    fn with_restart(re: &Regex, restart: bool) -> Option<Dfa> {
         if re.mode == Mode::Utf8Chars {
             return None;
         }
@@ -82,6 +104,8 @@ impl Dfa {
             seen: Vec::new(),
             resets: 0,
             scanned: 0,
+            restart,
+            anchored_start: [None; 4],
         })
     }
 
@@ -92,6 +116,7 @@ impl Dfa {
         self.words = 0;
         self.start = [None; 2];
         self.idle = None;
+        self.anchored_start = [None; 4];
     }
 
     /// `kernel` から空遷移で届く消費する命令の集合と、一致に届くか。
@@ -173,7 +198,7 @@ impl Dfa {
                 _ => None,
             })
             .collect();
-        if !re.anchored {
+        if self.restart {
             kernel.push(0);
         }
         let (set, mid) = self.closure(re, &kernel, false, false);
@@ -182,6 +207,56 @@ impl Dfa {
         let t = next << 2 | u32::from(end) << 1 | u32::from(mid);
         self.trans[state as usize * 256 + usize::from(b)] = t;
         t
+    }
+
+    /// 位置 `s` から始まる一致 (先頭に固定) の最長の終端 (`Some(None)` は一致なし)。
+    /// 状態が多すぎる場合は `None` (Pike VM に任せる)。2 つ目の値は読んだバイト数。
+    ///
+    /// `^` `\`` は位置 0 だけで、`$` `\'` は `hay` の末尾だけで成り立つものとして扱う
+    /// ([`Dfa::new_anchored`] を参照)。
+    pub(super) fn longest(
+        &mut self,
+        re: &Regex,
+        hay: &[u8],
+        s: usize,
+    ) -> (Option<Option<usize>>, usize) {
+        debug_assert!(!self.restart);
+        if self.full() {
+            if self.resets >= DFA_MAX_ANCHORED_RESETS {
+                return (None, 0);
+            }
+            self.resets += 1;
+            self.reset();
+        }
+        let len = hay.len();
+        let key = usize::from(s == 0) << 1 | usize::from(s == len);
+        let (mut state, matched) = match self.anchored_start[key] {
+            Some(st) => st,
+            None => {
+                let (set, m) = self.closure(re, &[0], s == 0, s == len);
+                let st = (self.intern(set), m);
+                self.anchored_start[key] = Some(st);
+                st
+            }
+        };
+        let mut best = matched.then_some(s);
+        let mut pos = s;
+        while pos < len && !self.sets[state as usize].is_empty() {
+            let b = hay[pos];
+            let mut t = self.trans[state as usize * 256 + usize::from(b)];
+            if t == UNKNOWN {
+                if self.full() {
+                    return (None, pos - s);
+                }
+                t = self.compute(re, state, b);
+            }
+            pos += 1;
+            if t & if pos == len { 2 } else { 1 } != 0 {
+                best = Some(pos);
+            }
+            state = t >> 2;
+        }
+        (Some(best), pos - s)
     }
 
     /// 改行を含まない `hay` の中に一致があるか。状態が多すぎて作り直しが続く場合は `None`
