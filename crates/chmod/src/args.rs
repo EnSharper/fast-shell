@@ -150,9 +150,14 @@ pub fn parse<I>(args: I, posixly_correct: bool, utf8: bool) -> Result<Command, U
 where
     I: IntoIterator<Item = OsString>,
 {
-    // getopt が最後に読んだ引数 (モードの文字を含む引数全体を取り出すため)。
-    // Parser は引数を 1 つずつ必要になった時点で読み、省略可能な引数のために次の要素を
-    // 先読みしないので、モードの文字が返った時点の値がその文字を含む引数になる
+    // getopt が最後に読んだ引数 (GNU の `argv[optind - 1]`。モードの文字を含む引数全体を
+    // 取り出すため)。
+    //
+    // この方法は `fsh_common::getopt::Parser` の次の性質に依存している: 引数は 1 つずつ必要に
+    // なった時点で読み、先読みしない。省略可能な引数 (`HasArg::Optional`) では次の要素を読まない。
+    // そのため、モードの文字が返った時点で最後に読んだ引数が、その文字を含む引数になる。
+    // Parser が先読みするように変わるとこの前提が崩れる (args::tests::mode_options で確かめている)。
+    // Parser に直前に読んだ引数を返す API があれば、それに置き換える。
     let current: Rc<RefCell<OsString>> = Rc::default();
     let tracked = {
         let current = Rc::clone(&current);

@@ -359,22 +359,76 @@ fn recursive() {
     remove_tree(&dir);
 }
 
+/// 深さ `depth` の木を作り、各階層のディレクトリと兄弟のファイルの名前を返す。
+///
+/// 各階層に兄弟のファイルを置き、`..` で開き直した親でも処理する項目が残るようにする
+/// (readdir の順序によらず、どれかは子のディレクトリより後になる)。
+#[cfg(unix)]
+fn make_deep_tree(root: &Path, depth: usize) -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    let mut p = root.to_path_buf();
+    for _ in 0..depth {
+        std::fs::create_dir(&p).unwrap();
+        set_mode(&p, 0o755);
+        all.push(p.clone());
+        for name in ["a", "m", "z", "f0", "f1", "f2"] {
+            touch(&p.join(name), 0o644);
+            all.push(p.join(name));
+        }
+        p.push("d");
+    }
+    all
+}
+
 #[cfg(unix)]
 #[test]
 fn deep_tree() {
-    // 開いておくディレクトリの数の上限を超える深さでも、すべて処理する
+    // 開いておくディレクトリの数の上限 (64) を超える深さでも、すべて処理する
     let dir = temp_dir("deep");
-    let mut p = dir.join("t");
-    for _ in 0..150 {
-        std::fs::create_dir_all(&p).unwrap();
-        p.push("d");
+    let all = make_deep_tree(&dir.join("t"), 150);
+    assert_eq!(result(run_in(&dir, &["-R", "go-r", "t"])), ok(""));
+    for p in &all {
+        let expected = if p.is_dir() { 0o711 } else { 0o600 };
+        assert_eq!(mode_of(p), expected, "{}", p.display());
     }
-    std::fs::create_dir(&p).unwrap();
-    touch(&p.join("f"), 0o644);
-    assert_eq!(result(run_in(&dir, &["-R", "go-rx", "t"])), ok(""));
-    assert_eq!(mode_of(&p), 0o700);
-    assert_eq!(mode_of(&p.join("f")), 0o600);
-    assert_eq!(mode_of(&dir.join("t")), 0o700);
+    remove_tree(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn deep_tree_with_few_descriptors() {
+    // 記述子の上限が小さくても (GNU の fts と同じく) 深い木を処理できる
+    let dir = temp_dir("deep-nofile");
+    let all = make_deep_tree(&dir.join("t"), 100);
+    for limit in [20, 10] {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["-R", "go-r", "t"])
+            .current_dir(&dir)
+            .env("LC_ALL", "C");
+        {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: setrlimit は async-signal-safe で、子プロセスの中で呼ぶだけ。
+            unsafe {
+                cmd.pre_exec(move || {
+                    let lim = libc::rlimit {
+                        rlim_cur: limit,
+                        rlim_max: limit,
+                    };
+                    if libc::setrlimit(libc::RLIMIT_NOFILE, &lim) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        assert_eq!(result(cmd.output().unwrap()), ok(""), "ulimit -n {limit}");
+        for p in &all {
+            let expected = if p.is_dir() { 0o711 } else { 0o600 };
+            assert_eq!(mode_of(p), expected, "{}", p.display());
+        }
+        // 次の上限のために戻す
+        assert_eq!(result(run_in(&dir, &["-R", "go+r", "t"])), ok(""));
+    }
     remove_tree(&dir);
 }
 

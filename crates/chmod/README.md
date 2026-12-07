@@ -45,14 +45,19 @@ GNU が使う gnulib の fts (`FTS_PHYSICAL | FTS_COMFOLLOW`) と同じ扱いに
   処理する)。走査中に見つけたシンボリックリンクは辿らず、リンク自体の権限も変えない。
 - ディレクトリは**モードを変えてから**開いて読む (fts の pre-order の訪問と同じ)。読み込みの権限を
   落とすと `cannot read directory`、実行の権限を落とすと中のファイルで `cannot access` になるのも同じ。
-- 中のファイルはディレクトリの記述子からの相対名で `fstatat (AT_SYMLINK_NOFOLLOW)`・`fchmodat` し、
-  サブディレクトリは `O_NOFOLLOW` で開く (GNU の fts と同程度に、走査中のすり替えでディレクトリの外へ
-  出ないようにする)。表示の名前は `ディレクトリ/名前` で、コマンドラインの名前の末尾の `/` は 1 つに
+- 中のファイルはディレクトリの記述子からの相対名で `fstatat (AT_SYMLINK_NOFOLLOW)` し、
+  `chmod` もシンボリックリンクを辿らない形で行う (Linux では `fchmodat2 (AT_SYMLINK_NOFOLLOW)`。
+  使えなければ glibc の `fchmodat (AT_SYMLINK_NOFOLLOW)`、`O_PATH` の記述子と `/proc/self/fd` の順に試し、
+  どれも使えなければ GNU 9.4 と同じ `fchmodat (..., 0)`。macOS では `fchmodat (AT_SYMLINK_NOFOLLOW)`)。
+  サブディレクトリは `O_NOFOLLOW` で開く。走査中のすり替えでディレクトリの外のファイルを変えない。
+  表示の名前は `ディレクトリ/名前` で、コマンドラインの名前の末尾の `/` は 1 つに
   まとめる (`d///` → `d/`、`d/x`)。
-- 順序は `readdir` の順。fts と同じく 100000 項目ずつに区切り、10000 項目を超える区切りは
-  (tmpfs・NFS・CIFS 以外では) i-node 番号の順に並べ替える。
-- 深い階層でも再帰せず、開いておくディレクトリは 64 個までにする (閉じた祖先へは `..` で戻り、
-  デバイスと i-node 番号を確かめる。違えば GNU と同じく `fts_read failed` で止める)。
+- 順序は `readdir` の順。fts と同じく 100000 項目ずつ読んで処理し (巨大なディレクトリでもメモリを
+  使い切らない)、10000 項目を超える区切りは (tmpfs・NFS・CIFS 以外では) i-node 番号の順に並べ替える。
+- 深い階層でも再帰しない。開いておくディレクトリは `RLIMIT_NOFILE` の 4 分の 1 (2〜64 個) までにし、
+  それでも記述子が足りなければ (`EMFILE`・`ENFILE`) 浅いディレクトリを閉じて開き直す
+  (`ulimit -n 10` でも深い木を処理できる)。閉じた祖先へは `..` で戻り、デバイスと i-node 番号を
+  確かめる (違えば GNU と同じく `fts_read failed` で止める)。
 - `--preserve-root` では、`/` と同じデバイス・i-node 番号のディレクトリを
   `it is dangerous to operate recursively on '/'` (別名なら `... on 'X' (same as '/')`) と
   `use --no-preserve-root to override this failsafe` を表示して飛ばす。
@@ -64,7 +69,7 @@ GNU が使う gnulib の fts (`FTS_PHYSICAL | FTS_COMFOLLOW`) と同じ扱いに
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
 - 走査は fts の汎用の処理 (項目ごとの構造体の確保、`FTSENT` の連結リスト) を使わず、
   ディレクトリごとに名前を 1 つのバッファに読み込んで、記述子からの相対名で処理する。
-  システムコールは GNU と同じ (ファイルごとに `fstatat` と `fchmodat` が 1 回ずつ) か少ない
+  システムコールは GNU と同じ (ファイルごとに `fstatat` と `fchmodat2` が 1 回ずつ) か少ない
   (GNU の fts はディレクトリごとに `fcntl` で記述子を複製する)。
 - 実行時間のほとんどはファイルごとの `fstatat`・`fchmodat` (カーネルの処理) で、GNU と同程度になる。
   GNU と同じくモードが変わらないファイルにも `fchmodat` を呼ぶ (ctime の更新や、所有者でない場合の
@@ -76,16 +81,16 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 
 | コマンド | GNU | fast-shell |
 |---|---|---|
-| `chmod -R u+w t` (100 ディレクトリ × 1000 ファイル) | 202.4 ms ± 13.3 | 203.7 ms ± 21.8 |
-| `chmod -R go-w,a+rX t` (同上) | 220.0 ms ± 22.7 | 228.5 ms ± 28.9 |
+| `chmod -R u+w t` (100 ディレクトリ × 1000 ファイル) | 232.7 ms ± 18.4 | 214.3 ms ± 16.6 |
+| `chmod -R go-w,a+rX t` (同上) | 228.5 ms ± 10.4 | 220.4 ms ± 12.2 |
 | `chmod -Rv u+w t > /dev/null` (同上) | 243.4 ms ± 21.0 | 254.4 ms ± 29.5 |
 | `xargs -a list chmod 644` (10000 ファイル) | 26.6 ms ± 5.9 | 24.0 ms ± 5.5 |
 | `xargs -a list chmod -v 644 > /dev/null` (10000 ファイル) | 30.6 ms ± 6.8 | 23.3 ms ± 4.0 |
 | `chmod 644 one` (`-N`、2000 回) | 1.4 ms ± 0.5 | 1.5 ms ± 0.6 |
 | `chmod -v u+x,go=rx one` (`-N`、2000 回) | 1.5 ms ± 0.4 | 1.4 ms ± 0.4 |
 
-`-R` はほとんどがシステム時間 (GNU 185 ms、fast-shell 190 ms) で、差はばらつきの範囲内。
-ユーザー時間は fast-shell のほうが少ない (`-R u+w t` で GNU 13.7 ms、fast-shell 10.4 ms)。
+`-R` はほとんどがシステム時間 (`-R u+w t` で GNU 216 ms、fast-shell 203 ms) で、差はばらつきの範囲内。
+ユーザー時間は fast-shell のほうが少ない (`-R u+w t` で GNU 15.6 ms、fast-shell 8.8 ms)。
 
 ## GNU との差異
 
@@ -94,6 +99,7 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
     `rw-rw-rw-` (ディレクトリは `rwxrwxrwx`) とみなす。シンボリックリンクは `rwxrwxrwx`。
   - 新しいモードに所有者の書き込み (`u+w`) が無ければ読み込み専用にし、あれば外す。それ以外の
     ビット (実行・グループ・その他・特殊なビット) は無視する (`-v` の表示は計算したモードのまま)。
+  - 属性はファイルを開いたハンドルで読み書きする (コマンドラインのシンボリックリンクは参照先を変える)。
   - umask は 0 とみなす。走査の順序は `std::fs::read_dir` の順で、シンボリックリンク (ジャンクション
     を含む) は辿らない。`--preserve-root` の `/` の判定と、輪の検出は行わない。
 - **輪の検出**: GNU の fts は輪を遅れて検出する (`cycle_check`) ため、警告するディレクトリが
@@ -104,7 +110,14 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 - **ロケール**: インストールされていない UTF-8 のロケール名 (`LC_ALL=en_US.UTF-8` 等) でも UTF-8 として
   引用符 (`‘…’`) と非 ASCII のファイル名の表示を選ぶ (GNU は `setlocale` に失敗して C になる)。
 - **SIGPIPE**: `-c`・`-v` の出力先のパイプが閉じられた場合、シグナルで終了せず静かに処理を続ける
-  (終了コードはモードの変更の結果だけで決まる)。
+  (終了コードはモードの変更の結果だけで決まる)。そのため結果が異なる: `chmod -Rv 600 big | head -1` は、
+  GNU は SIGPIPE で途中で止まる (12000 項目の木で 117 ファイルだけ変えた) が、fast-shell はすべての
+  ファイルのモードを変える。
+- **走査中のすり替え**: `-R` で `stat` した後、`chmod` する前に項目がシンボリックリンクへすり替えられた
+  場合、GNU 9.4 はリンクを辿って参照先 (`/etc/shadow` 等) のモードを変えてしまうが、fast-shell は
+  変えない (Linux では `changing permissions of 'X': Operation not supported` で失敗、macOS ではリンク自体の
+  権限を変える。上流の GNU 9.5 と同じ考え方)。すり替えの競合が起きたときだけの違いで、
+  通常の結果は同じ。
 - **標準出力を複製できない場合**: `-c`・`-v` で標準出力の記述子の複製 (`dup`) が `EMFILE` などで
   失敗した場合 (fast-shell だけで起きる)、表示を捨てて処理を続け、最後に `write error: 理由` で
   終了コード 1。

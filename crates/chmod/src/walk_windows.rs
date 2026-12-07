@@ -48,10 +48,22 @@ struct PathOps<'a> {
 }
 
 impl EntryOps for PathOps<'_> {
+    /// 属性の読み書きを同じハンドルで行う。名前で読み書きすると、読み (`metadata`) は
+    /// シンボリックリンクを辿るのに書き (`SetFileAttributesW`) はリンク自体に効くため、
+    /// コマンドラインのリンクの参照先を変えられない。ハンドルは参照先を開く。
     fn chmod(&mut self, mode: u32) -> io::Result<()> {
-        let mut perm = std::fs::metadata(self.path)?.permissions();
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        // ディレクトリも開けるようにする
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(self.path)?;
+        let mut perm = file.metadata()?.permissions();
         perm.set_readonly(mode & S_IWUSR == 0);
-        std::fs::set_permissions(self.path, perm)
+        file.set_permissions(perm)
     }
 
     fn stat_mode(&mut self) -> io::Result<u32> {
