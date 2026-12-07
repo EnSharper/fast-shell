@@ -39,7 +39,9 @@
 
 ### シンボリックリンクと走査 (`-R`)
 
-GNU が使う gnulib の fts (`FTS_PHYSICAL | FTS_COMFOLLOW`) と同じ扱いにする。
+GNU が使う gnulib の fts (`FTS_PHYSICAL | FTS_COMFOLLOW`) と同じ扱いにする。走査は共通の
+[`fsh_common::fts`](../fsh-common/src/fts/mod.rs) (chown・rm・du などと共用) で行い、木の中の
+ファイルのモードの変更は `fsh_common::perm::fchmodat_nofollow` で行う。
 
 - コマンドラインのシンボリックリンクは辿る (参照先のモードを変え、`-R` なら参照先のディレクトリの中も
   処理する)。走査中に見つけたシンボリックリンクは辿らず、リンク自体の権限も変えない。
