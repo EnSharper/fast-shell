@@ -643,3 +643,305 @@ fn backrefs_with_dfa_prefilter() {
     assert!(re.is_match(b"xyzzy").unwrap());
     assert!(!re.is_match(b"xyzy").unwrap());
 }
+
+// ---- 前向きの照合 (expr・ptx。期待値は glibc の re_match・re_search で確かめたもの) ----
+
+/// `re_match` の一致の長さとグループの範囲 (POSIX 基本構文、C ロケール、`newline_anchor` 0)。
+fn rm(pat: &str, hay: &[u8], start: usize) -> Option<Vec<Option<(usize, usize)>>> {
+    let mut re = Regex::new(pat.as_bytes(), P, false).unwrap();
+    re.set_newline_anchor(false);
+    let caps = re.captures_at(hay, start).unwrap()?;
+    let end = re.match_at(hay, start).unwrap();
+    assert_eq!(
+        end,
+        Some(caps.whole().1),
+        "match_at と captures_at の終端が異なる"
+    );
+    Some((0..=caps.group_count()).map(|i| caps.get(i)).collect())
+}
+
+/// `re_search` の一致とグループの範囲。
+fn rs(re: &Regex, hay: &[u8], start: usize, range: usize) -> Option<Vec<Option<(usize, usize)>>> {
+    let caps = re.search_forward_captures(hay, start, range).unwrap()?;
+    let found = re.search_forward(hay, start, range).unwrap();
+    assert_eq!(
+        found,
+        Some(caps.whole()),
+        "search_forward と captures の範囲が異なる"
+    );
+    Some((0..=caps.group_count()).map(|i| caps.get(i)).collect())
+}
+
+#[test]
+fn match_at_groups() {
+    assert_eq!(
+        rm("\\(a*\\)*", b"ab", 0),
+        Some(vec![Some((0, 1)), Some((0, 1))])
+    );
+    assert_eq!(
+        rm("\\(a\\|ab\\)\\(c\\|bcd\\)\\(d*\\)", b"abcd", 0),
+        Some(vec![Some((0, 4)), Some((0, 1)), Some((1, 4)), Some((4, 4))])
+    );
+    // 繰り返したグループは最後の反復の値
+    assert_eq!(
+        rm("\\(a\\)*\\(b\\)", b"aab", 0),
+        Some(vec![Some((0, 3)), Some((1, 2)), Some((2, 3))])
+    );
+    assert_eq!(
+        rm("\\(x\\)\\{2,3\\}", b"xxxx", 0),
+        Some(vec![Some((0, 3)), Some((2, 3))])
+    );
+    // 空の省略できる反復は前の反復の値を残す (glibc の opt_subexp)
+    assert_eq!(
+        rm("\\(x*\\)\\{2,3\\}", b"xxxx", 0),
+        Some(vec![Some((0, 4)), Some((0, 4))])
+    );
+    assert_eq!(
+        rm("\\(\\w\\{0,2\\}\\)\\{0,2\\}", b"ax\xff", 0),
+        Some(vec![Some((0, 2)), Some((2, 2))])
+    );
+    // 一致に加わらなかったグループ
+    assert_eq!(rm("\\(a\\)\\|b", b"b", 0), Some(vec![Some((0, 1)), None]));
+    assert_eq!(rm("\\(^\\)*", b"", 0), Some(vec![Some((0, 0)), None]));
+    assert_eq!(
+        rm("\\B\\|\\(\\)", b"", 0),
+        Some(vec![Some((0, 0)), Some((0, 0))])
+    );
+    assert_eq!(
+        rm("\\([0-9]*\\)", b"123abc", 0),
+        Some(vec![Some((0, 3)), Some((0, 3))])
+    );
+    // 先頭に固定する
+    assert_eq!(rm("b", b"ab", 0), None);
+    assert_eq!(rm("b", b"ab", 1), Some(vec![Some((1, 2))]));
+    assert_eq!(rm("", b"ab", 2), Some(vec![Some((2, 2))]));
+    assert_eq!(rm("", b"ab", 3), None);
+    // 後方参照
+    assert_eq!(
+        rm("\\(a*\\)b\\1", b"xaabaa", 1),
+        Some(vec![Some((1, 6)), Some((1, 3))])
+    );
+    assert_eq!(rm("\\(a*\\)b\\1", b"xaabaa", 0), None);
+}
+
+#[test]
+fn newline_anchor() {
+    // expr (newline_anchor 0): `^` `$` は対象の先頭・末尾だけ、`.` は改行にも一致する
+    assert_eq!(
+        rm("^\\(.*\\)$", b"ab\ncd", 0),
+        Some(vec![Some((0, 5)), Some((0, 5))])
+    );
+    assert_eq!(rm("a$", b"a\nb", 0), None);
+    let mut re = Regex::new(b"^c", P, false).unwrap();
+    assert_eq!(re.search_forward(b"ab\ncd", 1, 9), Ok(Some((3, 4))));
+    re.set_newline_anchor(false);
+    assert_eq!(re.search_forward(b"ab\ncd", 1, 9), Ok(None));
+    assert_eq!(re.search_forward(b"cd", 0, 9), Ok(Some((0, 1))));
+    let mut re = Regex::new(b"b$", E, false).unwrap();
+    assert_eq!(re.match_at(b"ab\nc", 1), Ok(Some(2)));
+    re.set_newline_anchor(false);
+    assert_eq!(re.match_at(b"ab\nc", 1), Ok(None));
+    // `.` は EMACS 構文では改行に一致しない
+    assert_eq!(re.match_at(b"ab\nc", 3), Ok(None));
+}
+
+#[test]
+fn search_forward_leftmost_longest() {
+    let re = Regex::new(b"\\(.\\+\\)\\{0,2\\}[a-c]", P, false).unwrap();
+    assert_eq!(
+        rs(&re, b"AxaA", 0, 6),
+        Some(vec![Some((0, 3)), Some((1, 2))])
+    );
+    let re = Regex::new(b"\\(\\|[ab]\\)\\{0,2\\}", P, false).unwrap();
+    assert_eq!(rs(&re, b"a", 0, 4), Some(vec![Some((0, 1)), Some((1, 1))]));
+    // 最も左の開始位置で最長
+    let re = Regex::new(b"ab*\\|b*c", E, false).unwrap();
+    assert_eq!(re.search_forward(b"xbbcabb", 0, 7), Ok(Some((1, 4))));
+    // 開始位置の範囲
+    let re = Regex::new(b"cd", P, false).unwrap();
+    assert_eq!(re.search_forward(b"abxcd", 0, 2), Ok(None));
+    assert_eq!(re.search_forward(b"abxcd", 0, 3), Ok(Some((3, 5))));
+    assert_eq!(re.search_forward(b"abxcd", 4, 3), Ok(None));
+    assert_eq!(re.search_forward(b"abxcd", 6, 3), Ok(None));
+    // 後方参照
+    let re = Regex::new(b"\\(a*\\)b\\1", P, false).unwrap();
+    assert_eq!(
+        rs(&re, b"xaabaab", 0, 9),
+        Some(vec![Some((1, 6)), Some((1, 3))])
+    );
+    let re = Regex::new(b"\\(.\\)\\1", P, false).unwrap();
+    assert_eq!(re.search_forward(b"abcddx", 0, 9), Ok(Some((3, 5))));
+    assert_eq!(re.search_forward(b"abcd", 0, 9), Ok(None));
+    // ptx の既定の文の終わり (EMACS 構文)
+    let re = Regex::new(b"[.?!][]\"')}]*\\($\\|\t\\|  \\)[ \t\n]*", E, false).unwrap();
+    assert_eq!(re.search_forward(b"a b. c.  d", 0, 10), Ok(Some((6, 9))));
+    assert_eq!(re.search_forward(b"a b.\nc", 0, 6), Ok(Some((3, 5))));
+    assert_eq!(re.search_forward(b"a b.c", 0, 5), Ok(None));
+}
+
+#[test]
+fn forward_utf8() {
+    // 文字単位の方式では文字の途中から始めない
+    let re = Regex::new(".".as_bytes(), P, true).unwrap();
+    assert_eq!(re.match_at("é".as_bytes(), 1), Ok(None));
+    let re = Regex::new("[é]".as_bytes(), P, true).unwrap();
+    assert_eq!(re.search_forward("xéé".as_bytes(), 2, 5), Ok(Some((3, 5))));
+    let re = Regex::new("\\(.\\)\\(.\\)".as_bytes(), P, true).unwrap();
+    assert_eq!(
+        rs(&re, "éa".as_bytes(), 0, 0),
+        Some(vec![Some((0, 3)), Some((0, 2)), Some((2, 3))])
+    );
+    // バイト単位の方式 (glibc の optimize_utf8) ではどのバイトからも始められる
+    let re = Regex::new(b"a*", P, true).unwrap();
+    assert_eq!(re.search_forward("éb".as_bytes(), 1, 5), Ok(Some((1, 1))));
+}
+
+#[test]
+fn toupper_translation() {
+    let re = Regex::new_toupper(b"[a-c]\\+", P, false).unwrap();
+    assert_eq!(re.search_forward(b"xyzBAd", 0, 9), Ok(Some((3, 5))));
+    let re = Regex::new_toupper(b"[[:lower:]]*", P, false).unwrap();
+    assert_eq!(re.match_at(b"aBc1", 0), Ok(Some(3)));
+    // 後方参照も大文字にして比べる
+    let re = Regex::new_toupper(b"\\(b\\)\\1", E, false).unwrap();
+    assert_eq!(re.match_at(b"bB", 0), Ok(Some(2)));
+    // エスケープした英小文字は変換しないので、どの文字にも一致しない
+    let re = Regex::new_toupper(b"\\a", E, false).unwrap();
+    assert_eq!(re.search_forward(b"aA", 0, 2), Ok(None));
+    // UTF-8 では glibc と同じく文字単位の方式になる
+    let re = Regex::new_toupper(b"x*", E, true).unwrap();
+    assert_eq!(re.search_forward("éb".as_bytes(), 1, 5), Ok(Some((2, 2))));
+    // 変換しない場合
+    let re = Regex::new(b"[a-c]\\+", P, false).unwrap();
+    assert_eq!(re.search_forward(b"xyzBAd", 0, 9), Ok(None));
+}
+
+#[test]
+fn forward_state_limit() {
+    // 状態の数が上限を超えたら、glibc の -2 にならってエラーにする
+    let mut re = Regex::new(b"\\(a*\\)\\(a*\\)x\\1\\2y", E, false).unwrap();
+    re.state_limit = Some(1000);
+    let mut hay = vec![b'a'; 100];
+    hay.extend_from_slice(b"xby");
+    assert_eq!(re.match_at(&hay, 0), Err(SearchError));
+    assert_eq!(re.search_forward(&hay, 0, hay.len()), Err(SearchError));
+    re.state_limit = None;
+    assert_eq!(re.match_at(&hay, 0), Ok(None));
+    assert_eq!(re.search_forward(&hay, 0, hay.len()), Ok(None));
+    // グループの範囲を求める探索も同じ上限を使う
+    let mut re = Regex::new(b"\\(a*\\)*\\(a*\\)*b", P, false).unwrap();
+    let mut hay = vec![b'a'; 100];
+    hay.push(b'b');
+    assert!(re.captures_at(&hay, 0).unwrap().is_some());
+    re.state_limit = Some(10);
+    assert_eq!(re.captures_at(&hay, 0), Err(SearchError));
+    assert_eq!(re.match_at(&hay, 0), Ok(Some(101)));
+}
+
+#[test]
+fn captures_on_long_input_without_backrefs() {
+    // 命令の多いパターン・長い対象でも、後方参照が無ければ状態の数の上限に当たらない
+    let cases: [(&[u8], usize); 3] = [
+        (b"\\([ab]*\\)\\{1,20\\}$", 30_000),
+        (b"\\([ab]*\\)\\{1,5\\}$", 130_000),
+        (b"\\(a\\|b\\)*\\(a\\|b\\)*\\(a\\|b\\)*$", 1_000_000),
+    ];
+    for (pat, len) in cases {
+        let mut re = Regex::new(pat, P, false).unwrap();
+        re.set_newline_anchor(false);
+        let hay = b"ab".repeat(len / 2);
+        let caps = re.captures_at(&hay, 0).unwrap().unwrap();
+        assert_eq!(caps.whole(), (0, hay.len()));
+        assert!(caps.get(1).is_some());
+    }
+    // 両方の枝が一致に届く分岐の多い長い一致 (調べ残した経路のスタックが大きくなる)
+    let re = Regex::new(b"\\(\\(a\\|\\)*\\(b\\|\\)*\\)*$", P, false).unwrap();
+    let hay = b"ab".repeat(50_000);
+    let caps = re.captures_at(&hay, 0).unwrap().unwrap();
+    assert_eq!(
+        (1..=3).map(|i| caps.get(i)).collect::<Vec<_>>(),
+        [
+            Some((99_998, 100_000)),
+            Some((99_998, 99_999)),
+            Some((99_999, 100_000))
+        ]
+    );
+    // glibc で確かめた値
+    let mut re = Regex::new(b"\\([ab]*\\)\\{1,5\\}$", P, false).unwrap();
+    re.set_newline_anchor(false);
+    let hay = b"ab".repeat(1000);
+    let caps = re.captures_at(&hay, 0).unwrap().unwrap();
+    assert_eq!(caps.get(1), Some((2000, 2000)));
+    let re = Regex::new(b"\\(a\\|b\\)*\\(a\\|b\\)*$", P, false).unwrap();
+    let caps = re.captures_at(&hay, 0).unwrap().unwrap();
+    assert_eq!((caps.get(1), caps.get(2)), (Some((1999, 2000)), None));
+}
+
+#[test]
+fn toupper_utf8_does_not_start_mid_char() {
+    let re = Regex::new_toupper(b"", P, true).unwrap();
+    assert_eq!(re.search_forward("é".as_bytes(), 1, 5), Ok(Some((2, 2))));
+    assert_eq!(re.match_at("é".as_bytes(), 1), Ok(None));
+    let caps = re.search_forward_captures("é".as_bytes(), 1, 5).unwrap();
+    assert_eq!(caps.map(|c| c.whole()), Some((2, 2)));
+    let re = Regex::new_toupper(b"\xa9", P, true).unwrap();
+    assert_eq!(re.search_forward("éé".as_bytes(), 0, 5), Ok(None));
+    assert_eq!(re.search_forward_captures("éé".as_bytes(), 0, 5), Ok(None));
+}
+
+/// DFA を使わない (Pike VM だけの) 前向きの探索の結果。
+fn search_pike(pat: &[u8], hay: &[u8], start: usize, range: usize) -> Option<(usize, usize)> {
+    let mut re = Regex::new(pat, E, false).unwrap();
+    re.anchored_dfa = None;
+    re.search_forward(hay, start, range).unwrap()
+}
+
+#[test]
+fn forward_dfa_falls_back_to_pike() {
+    // 一致しない開始位置ごとに遠くまで読む: 読んだ量が上限を超えたら Pike VM に任せる
+    let pat = b"a[^x]*b";
+    let mut hay = vec![b'a'; 3000];
+    hay.extend_from_slice(b"xab");
+    let re = Regex::new(pat, E, false).unwrap();
+    assert!(re.anchored_dfa.is_some());
+    assert_eq!(
+        re.search_forward(&hay, 0, hay.len()),
+        Ok(Some((3001, 3003)))
+    );
+    assert_eq!(search_pike(pat, &hay, 0, hay.len()), Some((3001, 3003)));
+    hay.truncate(3001);
+    assert_eq!(re.search_forward(&hay, 0, hay.len()), Ok(None));
+    assert_eq!(re.search_forward(&hay, 0, 10), Ok(None));
+    // 状態が多すぎて作り直しが続いた後も同じ結果になる
+    let pat = [&b"[ab]*a"[..], &b"[ab]".repeat(20), b"c"].concat();
+    let pat = &pat[..];
+    let re = Regex::new(pat, E, false).unwrap();
+    let mut x = 12345u32;
+    for _ in 0..80 {
+        let hay: Vec<u8> = (0..10_000)
+            .map(|_| {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                match x >> 16 & 4095 {
+                    0 => b'c',
+                    1 => b'x',
+                    k if k % 2 == 0 => b'a',
+                    _ => b'b',
+                }
+            })
+            .collect();
+        assert_eq!(
+            re.search_forward(&hay, 0, hay.len()).unwrap(),
+            search_pike(pat, &hay, 0, hay.len())
+        );
+        assert_eq!(
+            re.match_at(&hay, 0).unwrap(),
+            search_pike(pat, &hay, 0, 0).map(|(_, e)| e)
+        );
+    }
+    let dfa = re.anchored_dfa.as_ref().unwrap().borrow();
+    assert!(
+        dfa.resets() >= super::dfa::DFA_MAX_ANCHORED_RESETS,
+        "{}",
+        dfa.resets()
+    );
+}

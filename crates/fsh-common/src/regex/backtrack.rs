@@ -34,14 +34,14 @@ const BACKTRACK_STATES_PER_BYTE: usize = 8;
 /// 後方参照の照合の作業領域 (状態の記録・ハッシュ表・調べ残した経路のスタック) の使用中の
 /// 大きさの上限。`Vec` は倍々に確保するので、実際の確保はこの 2 倍程度まで (32 ビットの
 /// Windows のユーザー空間 2 GiB にも収まる)。
-const MAX_BACKTRACK_BYTES: usize = 256 << 20;
+pub(super) const MAX_BACKTRACK_BYTES: usize = 256 << 20;
 
 /// 長さ `len` の対象の照合で記録する状態の数の上限 (1 つの開始位置だけで超えたら
 /// [`SearchError`] にする)。
 ///
 /// 対象の長さに比例させる (GNU が普通に処理する長い行を拒否しないため)。別に、作業領域の
 /// 大きさを [`MAX_BACKTRACK_BYTES`] で抑える。
-fn backtrack_limit(len: usize) -> usize {
+pub(super) fn backtrack_limit(len: usize) -> usize {
     len.saturating_mul(BACKTRACK_STATES_PER_BYTE)
         .max(MIN_BACKTRACK_STATES)
 }
@@ -232,7 +232,7 @@ impl<'r, 'h> Searcher<'r, 'h> {
                         }
                         let (a, b) = (a as usize, b as usize);
                         let len = b - a;
-                        if hay.len() - pos < len || hay[a..b] != hay[pos..pos + len] {
+                        if !re.backref_matches(hay, a, b, pos) {
                             break;
                         }
                         if len > 0 {
@@ -293,7 +293,7 @@ const STATE_SET_INITIAL: usize = 64;
 ///
 /// 状態は数百万個になりうるので、1 個ずつ確保せずに 1 本の配列に詰める。
 #[derive(Debug, Default)]
-struct StateSet {
+pub(super) struct StateSet {
     /// 1 個の状態の語数。
     width: usize,
     /// 状態を `width` 語ずつ並べたもの。
@@ -305,21 +305,21 @@ struct StateSet {
 
 impl StateSet {
     /// 空にして、状態の語数を `width` にする。
-    fn reset(&mut self, width: usize) {
+    pub(super) fn reset(&mut self, width: usize) {
         self.width = width;
         self.clear();
     }
 
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.len
     }
 
     /// 使用中の大きさ (バイト)。
-    fn bytes(&self) -> usize {
+    pub(super) fn bytes(&self) -> usize {
         self.keys.len() * 8 + self.table.len() * 4
     }
 
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         self.keys.clear();
         if self.table.len() != STATE_SET_INITIAL {
             self.table.clear();
@@ -351,12 +351,12 @@ impl StateSet {
         }
     }
 
-    fn contains(&self, key: &[u64]) -> bool {
+    pub(super) fn contains(&self, key: &[u64]) -> bool {
         self.table[self.find(key)] != 0
     }
 
     /// 無い状態 `key` を加える。
-    fn insert(&mut self, key: &[u64]) {
+    pub(super) fn insert(&mut self, key: &[u64]) {
         if (self.len + 1) * 2 > self.table.len() {
             self.grow();
         }

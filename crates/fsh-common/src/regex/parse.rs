@@ -77,11 +77,23 @@ pub(super) struct Parsed {
     pub(super) has_backref: bool,
     /// 後方参照されるグループのビット集合。
     pub(super) referenced: u32,
+    /// グループの数 (glibc の `re_nsub`)。
+    pub(super) n_groups: usize,
 }
 
 /// `pattern` を構文解析する。
-pub(super) fn parse(pattern: &[u8], syntax: Syntax, utf8: bool) -> Result<Parsed, Error> {
+///
+/// `fold` なら glibc の `translate` に `toupper` の表を与えた場合と同じく、エスケープしない文字と
+/// 角括弧式の要素 (文字クラスの名前を除く) を ASCII の大文字にし、照合する対象の文字も大文字に
+/// してから比べるものとして構文木を作る ([`fold_upper`])。
+pub(super) fn parse(
+    pattern: &[u8],
+    syntax: Syntax,
+    utf8: bool,
+    fold: bool,
+) -> Result<Parsed, Error> {
     let mut p = Parser {
+        fold,
         pat: pattern,
         pos: 0,
         syntax,
@@ -101,6 +113,7 @@ pub(super) fn parse(pattern: &[u8], syntax: Syntax, utf8: bool) -> Result<Parsed
         needs_chars: p.needs_chars,
         has_backref: p.has_backref,
         referenced: p.referenced,
+        n_groups: p.n_groups,
     })
 }
 
@@ -155,6 +168,8 @@ enum Stop {
 }
 
 struct Parser<'a> {
+    /// 大文字に変換する (glibc の `translate` が `toupper`)。
+    fold: bool,
     pat: &'a [u8],
     pos: usize,
     syntax: Syntax,
@@ -213,9 +228,18 @@ impl Parser<'_> {
             b'[' => Token::OpenBracket,
             b'^' if pos == 0 || caret_anchors => Token::Anchor(Look::LineStart),
             b'$' if self.dollar_is_anchor(pos) => Token::Anchor(Look::LineEnd),
-            _ => Token::Char(c),
+            _ => Token::Char(self.translate(c)),
         };
         (t, 1)
+    }
+
+    /// パターンの文字の変換 (glibc の `translate`)。
+    fn translate(&self, c: u8) -> u8 {
+        if self.fold {
+            c.to_ascii_uppercase()
+        } else {
+            c
+        }
     }
 
     /// `$` がアンカーか (パターンの末尾か、直後が `\|` か `\)`)。
@@ -461,24 +485,23 @@ impl Parser<'_> {
     }
 
     fn char_class(&mut self, pred: Pred, negate: bool) -> Node {
-        if !self.utf8 {
-            let mut set = ByteSet::default();
-            for b in 0..=255u8 {
-                if pred.matches_byte(b) != negate {
-                    set.insert(b);
-                }
+        // glibc の `build_charclass_op` と同じく、変換した文字の集合を作ってから否定する
+        let top = if self.utf8 { 0x80 } else { 0x100 };
+        let mut set = ByteSet::default();
+        for b in 0..top {
+            if pred.matches_byte(b as u8) {
+                set.insert(self.translate(b as u8));
             }
+        }
+        if negate {
+            set.negate();
+        }
+        if !self.utf8 {
             return Node::Set(set);
         }
         self.needs_chars = true;
-        let mut ascii = ByteSet::default();
-        for b in 0..0x80u8 {
-            if pred.matches_byte(b) != negate {
-                ascii.insert(b);
-            }
-        }
         Node::Class(Box::new(Class {
-            ascii,
+            ascii: set.ascii_only(),
             ranges: Vec::new(),
             preds: vec![pred],
             negate,
@@ -563,7 +586,7 @@ impl Parser<'_> {
                         let top = if self.utf8 { 0x80 } else { 0x100 };
                         for b in 0..top {
                             if pred.matches_byte(b as u8) {
-                                bytes.insert(b as u8);
+                                bytes.insert(self.translate(b as u8));
                             }
                         }
                         if self.utf8 {
@@ -628,7 +651,7 @@ impl Parser<'_> {
             }
         }
         self.pos += 1;
-        Ok(Elem::Byte(c))
+        Ok(Elem::Byte(self.translate(c)))
     }
 
     /// `[.x.]` `[=x=]` `[:name:]` (`self.pos` は `[` の位置)。
@@ -655,9 +678,9 @@ impl Parser<'_> {
             return Err(Error::Collate);
         }
         Ok(if delim == b'.' {
-            Elem::Byte(name[0])
+            Elem::Byte(self.translate(name[0]))
         } else {
-            Elem::Equiv(name[0])
+            Elem::Equiv(self.translate(name[0]))
         })
     }
 }
@@ -714,6 +737,24 @@ fn contains_group(node: &Node) -> bool {
     false
 }
 
+/// グループの範囲を求めるときに、glibc と同じ形に展開した命令列 ([`super::compile::compile`] の
+/// `glibc_shape`) が要るか (2 回以上省略できる区間指定の本体がグループを含む場合。それ以外では
+/// 展開の形によってグループの範囲は変わらない)。
+pub(super) fn needs_glibc_shape(node: &Node) -> bool {
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        match n {
+            Node::Repeat(inner, min, Some(max)) if max - min >= 2 && contains_group(inner) => {
+                return true;
+            }
+            Node::Group(inner, _) | Node::Repeat(inner, _, _) => stack.push(inner),
+            Node::Concat(v) | Node::Alt(v) => stack.extend(v.iter()),
+            _ => {}
+        }
+    }
+    false
+}
+
 /// 繰り返しを付ける (glibc と同じく `{0}` と `{0,0}` は空になる)。
 fn repeat(node: Node, min: u32, max: Option<u32>) -> Node {
     if matches!(node, Node::Empty) || (min == 0 && max == Some(0)) {
@@ -757,6 +798,46 @@ pub(super) fn to_char_mode(node: Node) -> Node {
         Node::Concat(v) => Node::Concat(v.into_iter().map(to_char_mode).collect()),
         Node::Alt(v) => Node::Alt(v.into_iter().map(to_char_mode).collect()),
         Node::Repeat(n, min, max) => Node::Repeat(Box::new(to_char_mode(*n)), min, max),
+        other => other,
+    }
+}
+
+/// 照合する対象の文字を ASCII の大文字にしてから比べる場合 (glibc の `translate` が `toupper`)
+/// と同じ結果になるよう、元の対象をそのまま照合する構文木に直す (1 バイトの照合を、変換した
+/// バイトが一致するバイトの集合にする)。
+///
+/// 変換は ASCII の英字だけを変える (glibc の C・UTF-8 ロケールの `toupper` は 0x80 以上の
+/// バイトを変えない) ので、非 ASCII の文字の照合と単語の構成文字の判定はそのまま。
+pub(super) fn fold_upper(node: Node) -> Node {
+    fn fold_set(set: &ByteSet, top: u16) -> ByteSet {
+        let mut out = ByteSet::default();
+        for b in 0..top {
+            let b = b as u8;
+            if set.contains(b.to_ascii_uppercase()) {
+                out.insert(b);
+            }
+        }
+        out
+    }
+    match node {
+        Node::Byte(c) if c.is_ascii_alphabetic() => {
+            let mut set = ByteSet::default();
+            // 変換後の対象に小文字は無いので、エスケープした小文字 (`\a`) はどれにも一致しない
+            if c.is_ascii_uppercase() {
+                set.insert(c);
+                set.insert(c.to_ascii_lowercase());
+            }
+            Node::Set(set)
+        }
+        Node::Set(set) => Node::Set(fold_set(&set, 0x100)),
+        Node::Class(mut class) => {
+            class.ascii = fold_set(&class.ascii, 0x80);
+            Node::Class(class)
+        }
+        Node::Group(n, i) => Node::Group(Box::new(fold_upper(*n)), i),
+        Node::Concat(v) => Node::Concat(v.into_iter().map(fold_upper).collect()),
+        Node::Alt(v) => Node::Alt(v.into_iter().map(fold_upper).collect()),
+        Node::Repeat(n, min, max) => Node::Repeat(Box::new(fold_upper(*n)), min, max),
         other => other,
     }
 }
