@@ -54,13 +54,22 @@ pub fn is_not_dir(err: &io::Error) -> bool {
 pub fn is_non_empty_dir(dir: &OsStr) -> bool {
     use std::os::unix::ffi::OsStrExt;
 
+    // 32bit の glibc では、libc クレートの `readdir`・`open` は LFS でない版 (`readdir@GLIBC_2.0`) に
+    // 結び付き、inode 番号が 32bit に収まらない項目 (overlayfs の xino など) で `EOVERFLOW` になる。
+    // GNU と同じく 64bit 版 (`readdir64`・`open64`) を使う。回帰テストは inode 番号の大きい
+    // ファイルシステムが要るため置かず、i686 版の `nm -D` で `readdir64` を確かめている
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    use libc::{open, readdir};
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    use libc::{open64 as open, readdir64 as readdir};
+
     let Ok(path) = std::ffi::CString::new(dir.as_bytes()) else {
         return false;
     };
     let flags =
         libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOCTTY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
     // SAFETY: `path` は NUL で終わる有効な文字列。
-    let fd = unsafe { libc::open(path.as_ptr(), flags) };
+    let fd = unsafe { open(path.as_ptr(), flags) };
     if fd < 0 {
         return false;
     }
@@ -74,7 +83,7 @@ pub fn is_non_empty_dir(dir: &OsStr) -> bool {
     let mut non_empty = false;
     loop {
         // SAFETY: `dirp` は `closedir` するまで有効な `DIR`。
-        let ent = unsafe { libc::readdir(dirp) };
+        let ent = unsafe { readdir(dirp) };
         if ent.is_null() {
             break;
         }
