@@ -23,7 +23,7 @@ use std::ffi::OsStr;
 use std::io;
 
 use args::{Command, Options};
-use fsh_common::out::StickyOut;
+use fsh_common::out::Out;
 use fsh_common::quote::{shell_quote, Style};
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
 
@@ -77,25 +77,17 @@ fn run() -> i32 {
             return 1;
         }
     };
-    // 標準出力は -v のときだけ使う (GNU も -v が無ければ何も書かず、閉じた標準出力でも成功する)
-    let out = if opts.verbose {
-        match fsh_common::stdout_file() {
-            Ok(file) => Some(StickyOut::new(PROG, file)),
-            Err(e) => {
-                fsh_common::report_error(
-                    PROG,
-                    format!("standard output: {}", io_error_message(&e)),
-                );
-                return 1;
-            }
-        }
-    } else {
-        None
+    // 標準出力は -v のときだけ使う (GNU も -v が無ければ何も書かず、閉じた標準出力でも成功する)。
+    // 標準出力を複製できなくても (EMFILE 等) 削除は続け、終了時に書き込みエラーとして報告する
+    let (out, write_error) = match opts.verbose.then(fsh_common::stdout_file) {
+        None => (None, None),
+        Some(Ok(file)) => (Some(Out::new(PROG, file)), None),
+        Some(Err(e)) => (None, Some(e)),
     };
     let mut rmdir = Rmdir {
         opts: &opts,
         out,
-        pending: false,
+        write_error,
         utf8: locale::ctype_is_utf8(),
     };
     let mut ok = true;
@@ -114,9 +106,9 @@ fn run() -> i32 {
 struct Rmdir<'a> {
     opts: &'a Options,
     /// `-v` のときの標準出力。
-    out: Option<StickyOut>,
-    /// 最後にエラーメッセージを表示して書き出した後に、`-v` の出力を溜めたか。
-    pending: bool,
+    out: Option<Out>,
+    /// 終了時の書き出しより前に起きた最初の書き込みエラー (GNU の `ferror (stdout)` に当たる)。
+    write_error: Option<io::Error>,
     /// エラーメッセージ・`-v` の表示の引用で UTF-8 の文字をそのまま出すか。
     utf8: bool,
 }
@@ -208,13 +200,17 @@ impl Rmdir<'_> {
 
     /// `-v` の `rmdir: removing directory, 'DIR'` を表示する。
     fn verbose(&mut self, dir: &[u8]) {
-        if let Some(out) = &mut self.out {
-            let quoted = shell_quote(dir, Style::Always, self.utf8);
-            out.write(PROG.as_bytes());
-            out.write(b": removing directory, ");
-            out.write(quoted.as_bytes());
-            out.write(b"\n");
-            self.pending = true;
+        let Some(out) = &mut self.out else {
+            return;
+        };
+        let mut line = Vec::with_capacity(PROG.len() + 24 + dir.len());
+        line.extend_from_slice(PROG.as_bytes());
+        line.extend_from_slice(b": removing directory, ");
+        line.extend_from_slice(shell_quote(dir, Style::Always, self.utf8).as_bytes());
+        line.push(b'\n');
+        // バッファが一杯になったときの書き出しの失敗も、GNU の stdio と同じく覚えておいて続ける
+        if let Err(e) = out.write(&line) {
+            self.write_error.get_or_insert(e);
         }
     }
 
@@ -225,32 +221,35 @@ impl Rmdir<'_> {
 
     /// エラーメッセージを表示する (GNU の `error` と同じく、先に `-v` の出力を書き出す)。
     fn report_error(&mut self, msg: String) {
-        match &mut self.out {
-            Some(out) => {
-                out.report_error(msg);
-                self.pending = false;
+        // GNU の `error` と同じく、先に溜めた出力を書き出す (失敗は覚えておいて続ける)
+        if let Some(out) = &mut self.out {
+            if let Err(e) = out.flush() {
+                self.write_error.get_or_insert(e);
             }
-            None => fsh_common::report_error(PROG, msg),
         }
+        fsh_common::report_error(PROG, msg);
     }
 
     /// 溜めている `-v` の出力を書き出す。書き込みに失敗していれば GNU の `close_stdout` と同じく
     /// `write error` を表示して偽を返す (EPIPE なら静かに真を返す)。
+    ///
+    /// GNU の `close_stream` は、終了時の `fclose` (最後の書き出し) が失敗すればその原因を付け、
+    /// 途中の書き出しだけが失敗していれば原因を付けない (閉じた標準出力なら EBADF を付ける)。
     fn finish(&mut self) -> bool {
-        let Some(out) = &mut self.out else {
-            return true;
+        let last = match &mut self.out {
+            Some(out) => out.flush(),
+            None => Ok(()),
         };
-        let failed_before = out.failed();
-        match out.finish() {
-            Ok(()) => true,
-            Err(e) if is_broken_pipe(&e) => true,
-            // 書き込みの失敗が途中 (エラーメッセージの前の書き出し) だけで、終了時に書き出すものが
-            // 無ければ、GNU は原因を付けない (`fclose` は成功するため。閉じた標準出力なら EBADF)
-            Err(_) if failed_before && !self.pending => {
+        match (last, self.write_error.take()) {
+            (Ok(()), None) => true,
+            (Err(e), _) => write_failure(&e) == 0,
+            (Ok(()), Some(e)) if is_broken_pipe(&e) => true,
+            // 標準出力を複製できなかった (fast-shell だけで起きる。原因を付ける)
+            (Ok(()), Some(e)) if self.out.is_none() => write_failure(&e) == 0,
+            (Ok(()), Some(_)) => {
                 fsh_common::report_close_stdout_write_error(PROG);
                 false
             }
-            Err(e) => write_failure(&e) == 0,
         }
     }
 }
