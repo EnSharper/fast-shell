@@ -219,7 +219,8 @@ impl Chcon {
             ok &= file_ok;
             action
         });
-        if let Err(e) = result {
+        // 作業ディレクトリのエラーで止めた後は表示しない (GNU はその時点で終了している)
+        if let (Err(e), false) = (result, self.stopped) {
             self.report_error(format!("fts_read failed: {}", io_error_message(&e.error)));
             ok = false;
         }

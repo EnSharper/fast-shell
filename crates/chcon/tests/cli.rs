@@ -328,12 +328,15 @@ fn set_full_context() {
     }
     // `/` の扱いは、判定が壊れても何も書き換えない指定で確かめる: 使えない文字を含むユーザーは
     // コンテキストの付いたファイルでも置き換えに失敗し (`failed to set user ...`)、付いていない
-    // ファイルは一部の指定では変わらない
-    assert_eq!(
-        result(run_in(&dir, &["-R", "--preserve-root", "-u", "a b", "/"])),
-        err("chcon: it is dangerous to operate recursively on '/'\n\
-             chcon: use --no-preserve-root to override this failsafe\n")
-    );
+    // ファイルは一部の指定では変わらない。ただし判定が退行するとファイルシステム全体を走査する
+    // (FUSE やネットワークのマウントで長引く・止まる) ので、root では実行しない
+    if !xattr::is_root() {
+        assert_eq!(
+            result(run_in(&dir, &["-R", "--preserve-root", "-u", "a b", "/"])),
+            err("chcon: it is dangerous to operate recursively on '/'\n\
+                 chcon: use --no-preserve-root to override this failsafe\n")
+        );
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
