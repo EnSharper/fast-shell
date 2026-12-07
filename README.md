@@ -165,6 +165,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `truncate` | ファイルの大きさを縮める・伸ばす | [crates/truncate](crates/truncate/README.md) |
 | `factor` | 整数を素因数分解する (2^128 以上の任意の大きさの数にも対応) | [crates/factor](crates/factor/README.md) |
 | `mktemp` | 一時ファイル・ディレクトリを安全に作り、その名前を出力する | [crates/mktemp](crates/mktemp/README.md) |
+| `uname`, `arch` | システムの情報 (カーネル名・ホスト名・リリース・マシン名など) を出力する | [crates/uname](crates/uname/README.md) |
 
 ## ビルド・テスト
 

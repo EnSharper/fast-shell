@@ -1,0 +1,40 @@
+[package]
+name = "uname"
+description = "uname / arch: システムの情報を出力する (GNU coreutils 互換)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "uname"
+path = "src/main.rs"
+test = false
+
+# GNU と同じく同じソースから arch も作る (名前の付け替えは不要。dist/package.sh の extra_bins で収録する)
+[[bin]]
+name = "arch"
+path = "src/bin/arch.rs"
+test = false
+
+[lints]
+workspace = true
+
+[dependencies]
+fsh-common = { path = "../fsh-common" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+    "Wdk_System_SystemServices",
+] }
