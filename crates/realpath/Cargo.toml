@@ -1,0 +1,23 @@
+[package]
+name = "realpath"
+description = "realpath: 解決したファイル名の絶対パスを出力する (GNU coreutils 互換)。readlink とパスの正規化を共有する"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+# パスの正規化 (gnulib の canonicalize_filename_mode) はライブラリにして readlink と共有する
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+fsh-common = { path = "../fsh-common" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

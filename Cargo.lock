@@ -328,6 +328,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "readlink"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "realpath",
+]
+
+[[package]]
+name = "realpath"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
 name = "seq"
 version = "0.1.0-alpha.1"
 dependencies = [
