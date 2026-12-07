@@ -25,7 +25,7 @@ use fsh_common::quote::{locale_quote_bytes, shell_quote, shell_quote_os, Style};
 use fsh_common::{io_error_message, is_broken_pipe, locale};
 
 /// 変えない ID (C の `(uid_t) -1`)。
-pub const NO_ID: u32 = u32::MAX;
+pub(crate) const NO_ID: u32 = u32::MAX;
 
 /// どちらのコマンドとして動くか。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,7 +209,7 @@ fn parse_user_spec_or_warn(
 
 /// 変更の前後の比較と表示に使う `stat` の値 (`struct stat` の一部)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FileStat {
+pub(crate) struct FileStat {
     pub mode: u32,
     pub dev: u64,
     pub ino: u64,
@@ -219,7 +219,14 @@ pub struct FileStat {
 
 /// GNU の `restricted_chown` の結果 (`enum RCH_status`)。
 #[derive(Debug)]
-pub enum Rch {
+#[cfg_attr(
+    windows,
+    expect(
+        dead_code,
+        reason = "Windows では restricted_chown を行わず、常に DoOrdinaryChown を返す"
+    )
+)]
+pub(crate) enum Rch {
     /// `fchown` と `close` が成功した (`RC_ok`)。
     Ok,
     /// 開いたファイルが `stat` したものと違った (`RC_inode_changed`)。
@@ -231,7 +238,7 @@ pub enum Rch {
 }
 
 /// 1 つのファイルへの操作 (プラットフォームごとの実装。`sys` で [`Entry`] に実装する)。
-pub trait EntryOps {
+pub(crate) trait EntryOps {
     /// 所有者とグループを変える (`follow` なら GNU の `chownat`、偽なら `lchownat`)。
     fn chown(&mut self, uid: u32, gid: u32, follow: bool) -> io::Result<()>;
     /// シンボリックリンクを辿って `stat` する。
@@ -257,7 +264,7 @@ enum ChangeStatus {
 }
 
 /// 処理全体の状態 (GNU の `struct Chown_option` と、変更する ID)。
-pub struct Chown {
+pub(crate) struct Chown {
     mode: Mode,
     uid: u32,
     gid: u32,
@@ -287,7 +294,7 @@ pub struct Chown {
 
 /// [`Chown::visit`] の結果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Visit {
+pub(crate) struct Visit {
     /// 成功したか (GNU の `change_file_owner` の戻り値)。
     pub ok: bool,
     pub action: Action,
@@ -490,7 +497,7 @@ impl Chown {
     }
 
     /// 1 つのファイルを処理する (GNU の `change_file_owner`)。
-    pub fn visit(&mut self, ent: &mut Entry<'_>) -> Visit {
+    pub(crate) fn visit(&mut self, ent: &mut Entry<'_>) -> Visit {
         const STOP: Visit = Visit {
             ok: false,
             action: Action::Skip,
@@ -599,6 +606,9 @@ impl Chown {
                         );
                         self.report_unless_silent(msg);
                         ok = false;
+                        // GNU 9.4 は初期化していない stat を表示に使う。ここでは元の所有者が
+                        // 不明なときの形 (`failed to change ownership of 'L' to NEW`) にする
+                        file_stats = None;
                     }
                 }
             }

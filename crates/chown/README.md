@@ -107,13 +107,14 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 ## GNU との差異
 
 - **辿れないシンボリックリンクの `-v` の表示**: 参照先を変える場合にシンボリックリンクを辿れなかった
-  (`cannot dereference`) とき、`failed to change ownership of 'L' from OLD to NEW` の `OLD` に
-  リンク自体の所有者を表示する。GNU 9.4 は初期化していない `struct stat` (直前に辿れたリンクの参照先の
-  値か、不定の値) を表示する。
+  (`cannot dereference`) とき、元の所有者が不明なときの形 `failed to change ownership of 'L' to NEW`
+  (chgrp は `failed to change group of 'L' to NEW`) で表示する。GNU 9.4 は初期化していない `struct stat`
+  (直前に辿れたリンクの参照先の値か、不定の値) を `from OLD` に表示する。
 - **Windows**: POSIX の所有者 (UID・GID) とユーザー・グループのデータベースが無いため、GNU を MinGW で
   ビルドした場合 (gnulib の `chown` の代わりの関数が常に `ENOSYS` で失敗する) と同じく所有者を変えられない。
   - 名前は引けない (数字だけ受け付ける。名前は `invalid user`・`invalid group`)。`stat` の所有者・
-    グループは常に 0 で、表示も数字。
+    グループは常に 0 で、表示も数字。そのため `--from=0` (`--from=:0` 等) はすべてのファイルに一致し、
+    0 以外の `--from` はどのファイルにも一致しない。
   - 所有者かグループを変える指定では、ファイルごとに
     `changing ownership of 'F': This function is not supported on this system.`
     (`ERROR_CALL_NOT_IMPLEMENTED`) で失敗する。何も変えない指定 (`chown : F`・`chgrp '' F`) は成功する
