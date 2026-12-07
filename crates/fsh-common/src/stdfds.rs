@@ -130,6 +130,12 @@ extern "C" fn fill() {
         return;
     }
     CLOSED.store(mask, Ordering::Relaxed);
+    // 32bit の glibc では LFS の版 (open64) を使う (libc クレートの open は open@GLIBC_2.0 に
+    // 結び付く)
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    use libc::open;
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    use libc::open64 as open;
     // 小さい番号から順に開く (open は空いている最小の番号を返すので、閉じている fd に入る)
     for fd in 0..=2 {
         if mask & (1 << fd) == 0 {
@@ -142,7 +148,7 @@ extern "C" fn fill() {
         };
         // SAFETY: NUL 終端の文字列を渡す。O_CLOEXEC は付けない (exec した子にも閉じた向きの
         // まま渡す。env は `reclose` で閉じ直す)。
-        let got = unsafe { libc::open(c"/dev/null".as_ptr(), flags) };
+        let got = unsafe { open(c"/dev/null".as_ptr(), flags) };
         if got < 0 {
             continue;
         }
