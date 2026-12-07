@@ -134,6 +134,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "date"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
 name = "dd"
 version = "0.1.0-alpha.1"
 dependencies = [
