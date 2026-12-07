@@ -3,13 +3,15 @@
 //! 書式は `syntax_bits` (gnulib の `PDS_*`) で決まる。
 //!
 //! - `date MMDDhhmm[[CC]YY][.ss]`: `PDS_TRAILING_YEAR | PDS_CENTURY | PDS_SECONDS`
-//! - `touch -t [[CC]YY]MMDDhhmm[.ss]`: `PDS_CENTURY | PDS_SECONDS`
+//! - `touch -t [[CC]YY]MMDDhhmm[.ss]`: `PDS_LEADING_YEAR | PDS_CENTURY | PDS_SECONDS`
 //! - `touch MMDDhhmm[YY] FILE...` (廃止された形式): `PDS_TRAILING_YEAR | PDS_PRE_2000`
 
 use super::sys;
 use super::tm::Tm;
 
-/// 年を `MMDDhhmm` の後に置く (無ければ前に置く。gnulib の `PDS_LEADING_YEAR` は 0)。
+/// 年を `MMDDhhmm` の前に置く (既定。gnulib と同じく 0 で、`PDS_TRAILING_YEAR` が無いことを表す)。
+pub const PDS_LEADING_YEAR: u32 = 0;
+/// 年を `MMDDhhmm` の後に置く。
 pub const PDS_TRAILING_YEAR: u32 = 1;
 /// 4 桁の年 (`CCYY`) を受け付ける。
 pub const PDS_CENTURY: u32 = 2;
@@ -101,11 +103,12 @@ fn parse(s: &[u8], syntax_bits: u32, now: i64) -> Option<Tm> {
 /// `time (NULL)`)。`s` は C の文字列と同じく最初の NUL までを使う。
 ///
 /// ```
-/// use fsh_common::datetime::posixtm::{posixtime, PDS_CENTURY, PDS_SECONDS};
+/// use fsh_common::datetime::posixtm::{posixtime, PDS_CENTURY, PDS_LEADING_YEAR, PDS_SECONDS};
 ///
 /// // touch -t [[CC]YY]MMDDhhmm[.ss]
-/// assert!(posixtime(b"202401021530.45", PDS_CENTURY | PDS_SECONDS, 0).is_some());
-/// assert_eq!(posixtime(b"202413021530", PDS_CENTURY | PDS_SECONDS, 0), None);
+/// let bits = PDS_LEADING_YEAR | PDS_CENTURY | PDS_SECONDS;
+/// assert!(posixtime(b"202401021530.45", bits, 0).is_some());
+/// assert_eq!(posixtime(b"202413021530", bits, 0), None);
 /// ```
 pub fn posixtime(s: &[u8], syntax_bits: u32, now: i64) -> Option<i64> {
     let s = match s.iter().position(|&b| b == 0) {

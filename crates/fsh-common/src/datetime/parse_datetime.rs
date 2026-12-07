@@ -77,7 +77,7 @@ const BILLION: i64 = 1_000_000_000;
 
 /// `time_t` に収まるか (`time_overflow` の否定。i686 の Linux は 32 ビット)。
 fn time_fits(v: i64) -> bool {
-    (super::sys::TIME_T_MIN..=super::sys::TIME_T_MAX).contains(&v)
+    (super::TIME_T_MIN..=super::TIME_T_MAX).contains(&v)
 }
 
 const fn hour(x: i32) -> i32 {
