@@ -15,8 +15,8 @@
 - ファイルの引数があれば、GNU と同じシステムコールを同じ順で呼ぶ (strace で確認)。
   1. `open (FILE, O_RDONLY | O_NONBLOCK)`。失敗したら `open (FILE, O_WRONLY | O_NONBLOCK)` で開き直す
      (読めないが書けるファイル)。両方失敗したら、読み込み用の `open` の errno で
-     `sync: error opening 'FILE': ...` と報告する (例えば書き込み用でしか開けないディレクトリは `EISDIR` でなく
-     読み込み用の errno になる)。`O_NONBLOCK` は読み手の無い FIFO で待たないため。
+     `sync: error opening 'FILE': ...` と報告する (例えば読めないディレクトリは、書き込み用の `open` の `EISDIR` でなく
+     読み込み用の `open` の `EACCES` になる)。`O_NONBLOCK` は読み手の無い FIFO で待たないため。
   2. `fcntl (F_GETFL)`・`fcntl (F_SETFL)` で `O_NONBLOCK` を外す。失敗したら
      `couldn't reset non-blocking mode 'FILE': ...`。
   3. `fsync` (既定)・`fdatasync` (`-d`)・`syncfs` (`-f`)。失敗したら `error syncing 'FILE': ...`
