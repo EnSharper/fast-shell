@@ -186,8 +186,8 @@ fn underlying(modifier: u8, format_char: u8, tm: &Tm) -> Vec<u8> {
 }
 
 /// glibc の C ロケールの strftime の 1 つの指定 (`" %Od"` など) を真似る (libc の strftime が
-/// glibc と異なる Windows で使う。Unix でも曜日・月の名前と AM/PM はこれで求める)。年は 4 桁に埋める (glibc は埋めないが、Windows で扱える
-/// 1970〜3000 年では同じ)。
+/// glibc と異なる Windows で使う。Unix でも曜日・月の名前と AM/PM はこれで求める)。年は 4 桁に埋める (glibc は埋めないが、
+/// 1000 年以降 (Windows で扱える 1601〜30827 年を含む) では同じ)。
 fn emulate(ufmt: &[u8], tm: &Tm) -> Vec<u8> {
     let fc = *ufmt.last().unwrap_or(&0);
     let name = |table: &[&[u8]], i: i32| -> Vec<u8> {

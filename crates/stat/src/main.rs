@@ -530,8 +530,6 @@ fn push_year(out: &mut Vec<u8>, year: i64) {
 /// 地方時の `%Y-%m-%d %H:%M:%S` と ` %z` (変換できなければ `None`)。
 type LocalParts = Option<(Vec<u8>, [u8; 6])>;
 
-/// 人が読む形式の時刻 (stat.c の `human_time`。`%Y-%m-%d %H:%M:%S.%N %z`) を作る。
-///
 /// `sec` を地方時に変換する ([`fsh_common::datetime::localtime_os`])。変換できなければ `None`。
 ///
 /// 32 ビットの `time_t` のターゲット (i686 の Linux) では、範囲外の時刻は変換できない。
@@ -556,6 +554,8 @@ fn localtime(sec: i64) -> Option<Tm> {
     })
 }
 
+/// 人が読む形式の時刻 (stat.c の `human_time`。`%Y-%m-%d %H:%M:%S.%N %z`) を作る。
+///
 /// 同じ秒の時刻は地方時への変換をやり直さない (多くのファイルで時刻が重なるため)。
 #[derive(Default)]
 struct HumanTime {

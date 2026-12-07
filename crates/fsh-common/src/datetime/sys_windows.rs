@@ -204,9 +204,11 @@ pub fn localtime_os(t: i64) -> Option<Tm> {
         dwLowDateTime: ticks as u32,
         dwHighDateTime: (ticks >> 32) as u32,
     };
-    // SAFETY: SYSTEMTIME・TIME_ZONE_INFORMATION は整数だけの構造体で、0 埋めは有効な値。
+    // SAFETY: SYSTEMTIME は整数だけの構造体で、0 埋めは有効な値。
     let mut utc: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    // SAFETY: SYSTEMTIME は整数だけの構造体で、0 埋めは有効な値。
     let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    // SAFETY: TIME_ZONE_INFORMATION は整数と u16 の配列だけの構造体で、0 埋めは有効な値。
     let mut tzi: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: 引数はすべて有効な領域を指す。
     unsafe {
