@@ -52,6 +52,32 @@ fn ok(stdout: &str) -> (String, String, i32) {
     (stdout.to_owned(), String::new(), 0)
 }
 
+/// エラー番号 `code` の OS のエラー文 (本体と同じく `fsh_common::io_error_message` で作る)。
+fn os_error(code: i32) -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(code))
+}
+
+/// ENOENT (Windows の `ERROR_FILE_NOT_FOUND` も 2)。
+fn enoent() -> String {
+    os_error(2)
+}
+
+/// ENOTEMPTY (Windows は `ERROR_DIR_NOT_EMPTY`)。
+fn enotempty() -> String {
+    #[cfg(unix)]
+    return os_error(libc::ENOTEMPTY);
+    #[cfg(windows)]
+    return os_error(145);
+}
+
+/// ENOTDIR (Windows は `ERROR_DIRECTORY`)。
+fn enotdir() -> String {
+    #[cfg(unix)]
+    return os_error(libc::ENOTDIR);
+    #[cfg(windows)]
+    return os_error(267);
+}
+
 #[test]
 fn usage_errors() {
     let dir = temp_dir("usage");
@@ -115,21 +141,28 @@ fn removes_empty_directories() {
         result(run_in(&dir, &["ne", "nonexist", "f", "a/b", "f/"])),
         (
             String::new(),
-            "rmdir: failed to remove 'ne': Directory not empty\n\
-             rmdir: failed to remove 'nonexist': No such file or directory\n\
-             rmdir: failed to remove 'f': Not a directory\n\
-             rmdir: failed to remove 'f/': Not a directory\n"
-                .to_owned(),
+            format!(
+                "rmdir: failed to remove 'ne': {}\n\
+                 rmdir: failed to remove 'nonexist': {}\n\
+                 rmdir: failed to remove 'f': {}\n\
+                 rmdir: failed to remove 'f/': {}\n",
+                enotempty(),
+                enoent(),
+                enotdir(),
+                enotdir()
+            ),
             1
         )
     );
     assert!(!dir.join("a/b").exists());
     assert!(dir.join("a").exists());
+    // `.` は Unix の rmdir(2) では EINVAL (Windows では別の理由で失敗する)
+    #[cfg(unix)]
     assert_eq!(
         result(run_in(&dir, &["."])),
         (
             String::new(),
-            "rmdir: failed to remove '.': Invalid argument\n".to_owned(),
+            format!("rmdir: failed to remove '.': {}\n", os_error(libc::EINVAL)),
             1
         )
     );
@@ -153,7 +186,7 @@ fn parents_and_verbose() {
         result(run_in(&dir, &["--parents", "p/q/r"])),
         (
             String::new(),
-            "rmdir: failed to remove directory 'p/q': Directory not empty\n".to_owned(),
+            format!("rmdir: failed to remove directory 'p/q': {}\n", enotempty()),
             1
         )
     );
@@ -166,20 +199,30 @@ fn parents_and_verbose() {
     );
     assert!(dir.join("p/q").exists() && !dir.join("p/q/r").exists());
     // 標準出力とエラーの順序 (エラーの前に -v の出力を書き出す)
+    #[cfg(unix)]
+    verbose_order(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `-v` の出力とエラーメッセージを同じパイプに出したときの順序。
+#[cfg(unix)]
+fn verbose_order(dir: &Path) {
     let out = Command::new("sh")
         .arg("-c")
         .arg(format!("'{BIN}' -v p x/y 2>&1"))
-        .current_dir(&dir)
+        .current_dir(dir)
         .env("LC_ALL", "C")
         .output()
         .unwrap();
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        "rmdir: removing directory, 'p'\n\
-         rmdir: failed to remove 'p': Directory not empty\n\
-         rmdir: removing directory, 'x/y'\n"
+        format!(
+            "rmdir: removing directory, 'p'\n\
+             rmdir: failed to remove 'p': {}\n\
+             rmdir: removing directory, 'x/y'\n",
+            enotempty()
+        )
     );
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -190,7 +233,7 @@ fn ignore_fail_on_non_empty() {
         result(run_in(&dir, &["--ign", "ne", "nonexist"])),
         (
             String::new(),
-            "rmdir: failed to remove 'nonexist': No such file or directory\n".to_owned(),
+            format!("rmdir: failed to remove 'nonexist': {}\n", enoent()),
             1
         )
     );
@@ -206,7 +249,7 @@ fn posixly_correct_and_quoting() {
         result(run_env(&dir, &["e", "-v"], &[("POSIXLY_CORRECT", "1")])),
         (
             String::new(),
-            "rmdir: failed to remove '-v': No such file or directory\n".to_owned(),
+            format!("rmdir: failed to remove '-v': {}\n", enoent()),
             1
         )
     );
@@ -239,8 +282,8 @@ fn symlinks() {
     if cfg!(target_os = "linux") {
         expected.push_str("rmdir: failed to remove 'le/': Symbolic link not followed\n");
     }
-    expected.push_str("rmdir: failed to remove 'le': Not a directory\n");
-    expected.push_str("rmdir: failed to remove 'lf/': Not a directory\n");
+    expected.push_str(&format!("rmdir: failed to remove 'le': {}\n", enotdir()));
+    expected.push_str(&format!("rmdir: failed to remove 'lf/': {}\n", enotdir()));
     if cfg!(target_os = "linux") {
         expected.push_str("rmdir: failed to remove 'broken/': Symbolic link not followed\n");
         assert_eq!(err, expected);
@@ -278,7 +321,10 @@ fn write_errors() {
     assert_eq!(
         sh("\"$R\" -v ne 2>&1 >/dev/full; echo $?"),
         (
-            "rmdir: failed to remove 'ne': Directory not empty\nrmdir: write error\n1\n".to_owned(),
+            format!(
+                "rmdir: failed to remove 'ne': {}\nrmdir: write error\n1\n",
+                enotempty()
+            ),
             0
         )
     );
