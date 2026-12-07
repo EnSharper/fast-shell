@@ -45,7 +45,8 @@ $ uptime
     エラーが無ければ、`setlocale (LC_ALL, "")` が残した `errno` (ロケールのファイルが無い環境で
     `LANG=C.UTF-8` などなら `: No such file or directory`、C ロケールなら何も付かない) や、glibc が
     `/var/log/wtmpx` などの有無を確かめた `access` の `errno` が付く。これも GNU と同じになるように
-    再現している。
+    再現している。この再現は glibc 2.39 で確かめた挙動 (EOF のときに `errno` を戻す、`access` を 1 回
+    呼ぶ) に依っており、glibc の版によっては GNU が添える `errno` が変わり得る。
 - 書き込みに失敗したら `uptime: write error: ...` で終了コード 1。
 
 ## 高速化の方法
