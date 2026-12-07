@@ -433,4 +433,61 @@ fn cross_file_system_move() {
             1
         )
     );
+
+    fs::remove_dir_all(d.join("t")).unwrap();
+    fs::remove_dir_all(s.join("t")).unwrap();
+
+    // 途中でコピーに失敗したら元を削除しない (読めないファイル。root は読めるので調べない)
+    // SAFETY: geteuid は引数を取らず、失敗しない。
+    if unsafe { libc::geteuid() } != 0 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(d.join("t/sub")).unwrap();
+        fs::write(d.join("t/sub/f"), "F").unwrap();
+        fs::write(d.join("t/u"), "U").unwrap();
+        fs::set_permissions(d.join("t/u"), fs::Permissions::from_mode(0o000)).unwrap();
+        let (_, err, code) = run_in(&d, &["t", s_str]);
+        assert_eq!(
+            (err.as_str(), code),
+            ("mv: cannot open 't/u' for reading: Permission denied\n", 1)
+        );
+        assert_eq!(read(d.join("t/sub/f")), "F");
+        assert!(d.join("t/u").exists());
+        fs::set_permissions(d.join("t/u"), fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read(d.join("t/u")), "U");
+        fs::remove_dir_all(d.join("t")).unwrap();
+        let _ = fs::remove_dir_all(s.join("t"));
+    }
+
+    // 書き込みの失敗 (RLIMIT_FSIZE を超える。uid に依らない) でも元を削除しない
+    {
+        use std::os::unix::process::CommandExt;
+        fs::write(d.join("big"), vec![b'x'; 200_000]).unwrap();
+        let mut cmd = command(&d, &["big", s_str]);
+        // SAFETY: fork と exec の間では async-signal-safe な setrlimit・signal だけを呼ぶ
+        // (メモリの確保やロックは行わない)。
+        unsafe {
+            cmd.pre_exec(|| {
+                let lim = libc::rlimit {
+                    rlim_cur: 100_000,
+                    rlim_max: 100_000,
+                };
+                if libc::setrlimit(libc::RLIMIT_FSIZE, &lim) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let (_, err, code) = result(cmd.stdin(Stdio::null()).output().unwrap());
+        assert_eq!(
+            (err, code),
+            (
+                format!("mv: error writing '{s_str}/big': File too large\n"),
+                1
+            )
+        );
+        assert_eq!(fs::metadata(d.join("big")).unwrap().len(), 200_000);
+    }
 }

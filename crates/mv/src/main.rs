@@ -163,16 +163,15 @@ fn run() -> i32 {
     let ok = match mv.main(files, &o) {
         Ok(ok) => ok,
         Err(code) => {
+            // GNU の atexit (close_stdin) と close_stdout
+            mv.close_stdin();
             mv.cp.rep.finish();
             return code;
         }
     };
-    let stdin_error = mv.cp.input.close();
-    if let Some(msg) = &stdin_error {
-        mv.cp.rep.error(msg);
-    }
+    let stdin_ok = mv.close_stdin();
     let written = mv.cp.rep.finish();
-    if ok && written && stdin_error.is_none() {
+    if ok && written && stdin_ok {
         0
     } else {
         1
@@ -186,23 +185,35 @@ struct Mover {
 }
 
 /// rm の表示を cp の表示と同じバッファに書く (`copied 'A' -> 'B'` と `removed 'A'` の順序を保つ)。
-struct RmSink<'a>(&'a mut Reporter, bool);
+struct RmSink<'a> {
+    rep: &'a mut Reporter,
+    verbose: bool,
+}
 
 impl rm::Sink for RmSink<'_> {
     fn verbose(&self) -> bool {
-        self.1
+        self.verbose
     }
 
     fn print(&mut self, data: &[u8]) {
-        self.0.print(data);
+        self.rep.print(data);
     }
 
     fn error(&mut self, msg: &dyn std::fmt::Display) {
-        self.0.error(msg);
+        self.rep.error(msg);
     }
 }
 
 impl Mover {
+    /// GNU の `close_stdin` (問い合わせで読んだ標準入力を閉じる)。成功なら真。
+    fn close_stdin(&mut self) -> bool {
+        let stdin_error = self.cp.input.close();
+        if let Some(msg) = &stdin_error {
+            self.cp.rep.error(msg);
+        }
+        stdin_error.is_none()
+    }
+
     fn q(&self, s: &[u8]) -> String {
         self.cp.rep.q(s)
     }
@@ -359,7 +370,10 @@ impl Mover {
         // コピーしたので元を削除する (GNU の rm_option_init の設定で remove.c の rm)
         let verbose = self.cp.x.verbose;
         let utf8 = self.utf8;
-        let mut sink = RmSink(&mut self.cp.rep, verbose);
+        let mut sink = RmSink {
+            rep: &mut self.cp.rep,
+            verbose,
+        };
         match rm::remove_for_move(PROG, &[osstr::from_bytes(source)], utf8, &mut sink) {
             Ok(ok) => ok,
             Err(e) => {
@@ -370,6 +384,8 @@ impl Mover {
                     io_error_message(&e)
                 );
                 self.cp.rep.error(msg);
+                // GNU の atexit (close_stdin) と close_stdout
+                self.close_stdin();
                 self.cp.rep.finish();
                 std::process::exit(1);
             }

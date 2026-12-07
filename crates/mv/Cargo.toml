@@ -16,3 +16,6 @@ workspace = true
 cp = { path = "../cp" }
 fsh-common = { path = "../fsh-common" }
 rm = { path = "../rm" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"

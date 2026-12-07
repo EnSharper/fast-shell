@@ -175,7 +175,7 @@ pub trait Sink {
 
 /// rm の標準出力への表示。
 #[derive(Debug)]
-pub struct StdoutSink {
+pub(crate) struct StdoutSink {
     prog: &'static str,
     /// `-v` のときの標準出力。
     out: Option<Out>,
@@ -190,7 +190,7 @@ pub struct StdoutSink {
 impl StdoutSink {
     /// 標準出力は `verbose` のときだけ使う。複製できなくても (EMFILE 等) 処理は続け、終了時に
     /// 書き込みエラーとして報告する。
-    pub fn new(prog: &'static str, verbose: bool) -> StdoutSink {
+    pub(crate) fn new(prog: &'static str, verbose: bool) -> StdoutSink {
         let (out, write_error, line_buffered) = match verbose.then(fsh_common::stdout_file) {
             None => (None, None, false),
             Some(Ok(file)) => {
@@ -211,7 +211,7 @@ impl StdoutSink {
 
     /// 溜めている `-v` の出力を書き出す。書き込みに失敗していれば GNU の `close_stdout` と
     /// 同じく `write error` を表示して偽を返す (EPIPE なら静かに真を返す)。
-    pub fn finish(&mut self) -> bool {
+    pub(crate) fn finish(&mut self) -> bool {
         let last = match &mut self.out {
             Some(out) => out.flush(),
             None => Ok(()),
