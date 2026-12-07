@@ -30,7 +30,7 @@ GNU と同じく、utmp の読み込み (gnulib の `readutmp.c`) を [users](..
   無くなった利用者の記録 (`kill (pid, 0)` が `ESRCH`) を除く。1 つならそのファイル (`/var/log/wtmp`
   など) を読み、除かない。2 つ (`who am i`・`who mom likes`) なら `-m` と同じ。3 つ以上は
   `extra operand` (3 つ目を表示) で終了コード 1。
-- 開けない・読めないファイル (存在しない・ディレクトリ・パイプ等) は、glibc の `getutxent` と同じく
+- Linux では、開けない・読めないファイル (存在しない・ディレクトリ・パイプ等) は、glibc の `getutxent` と同じく
   記録が 0 件として扱う (エラーにしない)。末尾の大きさの足りない記録は無視する。glibc と同じく
   `/var/run/utmpx`・`/var/log/wtmpx` が無ければ `x` の無い方を読む。
 - 既定の utmp を読んだとき (`-q` を除く)、gnulib と同じく起動時刻の記録が無ければ推定した記録を足す
@@ -82,10 +82,14 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
   10 秒で諦める) を取る。fast-shell はロックを取らずにファイルを読む (書き込み中の記録を読む可能性がある)。
 - **systemd-logind**: GNU 9.4 は gnulib の設定次第で systemd-logind からログインの情報を得るが、比較した
   Ubuntu の GNU は libsystemd を使わずに utmp のファイルを読む。fast-shell もファイルだけを読む。
-- **macOS**: libc の `utmpxname`・`getutxent` で読む (gnulib と同じ)。`ut_exit` (`-d` の `term=`・`exit=`)
+- **macOS**: libc の `utmpxname`・`getutxent` で読む (gnulib と同じ)。`x` で終わらないファイル名は
+  `utmpxname` が受け付けず、既定の `/var/run/utmpx` を読む (gnulib と同じ)。`ut_exit` (`-d` の `term=`・`exit=`)
   は常に 0。確かめたのはビルドだけ。
 - **Windows**: utmp が無いため、記録は常に 0 件 (`who` は何も表示せず、`who -q` は `# users=0`)。GNU の
   native Windows 版と違い、起動時刻の記録も足さない。ファイルを指定しても読まない。
+- **存在しないロケール**: 時刻の書式は `setlocale` の結果で判断する (存在しなければ C 扱い) が、
+  エラーメッセージの引用符 ('…' / ‘…’) は既存のコマンドと同じく環境変数の名前で判断するため、
+  `LC_ALL=xx_YY.UTF-8` のような存在しない UTF-8 のロケールでは GNU ('…') と違い ‘…’ になる。
 - **翻訳**: `system boot`・`LOGIN`・見出しなどの翻訳には対応しない。月の名前は C ロケールのものだけ
   (C・POSIX 以外のロケールでは数字の書式になるので影響しない)。
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。

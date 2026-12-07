@@ -70,6 +70,8 @@ fn help_and_version() {
     assert_eq!(code, 0);
 }
 
+// macOS の utmpxname は `x` で終わらない名前を受け付けず、既定の utmpx を読む (gnulib と同じ)
+#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn unreadable_file_is_empty() {
     let dir = env!("CARGO_MANIFEST_DIR");

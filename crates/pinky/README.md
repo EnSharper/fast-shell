@@ -31,7 +31,8 @@ utmp の読み込みは [who](../who/README.md) のライブラリ (`who::run_pi
 - 時刻の書式は who と同じ (`LC_TIME` が C・POSIX なら `%b %e %H:%M`、それ以外は `%Y-%m-%d %H:%M`)。
 - 長い形式は utmp を読まない。`Login name:`・`In real life:`・`Directory:`・`Shell:` に続けて、
   `~/.project` (`Project: ` に続けて中身) と `~/.plan` (`Plan:` の行に続けて中身) を開ければそのまま
-  表示する。ユーザーが見つからなければ `In real life:  ???` で終える。
+  表示する (シンボリックリンクはたどり、FIFO なら書き手が現れるまで待つ。GNU の `fopen` と同じ)。
+  ユーザーが見つからなければ `In real life:  ???` で終える。
 - `-l` でユーザーを指定しなければ `no username specified; at least one must be specified when using -l`
   で終了コード 1。`-s`・`-l` は後のものが有効。
 - 書き込みに失敗したら `pinky: write error: ...` で終了コード 1。

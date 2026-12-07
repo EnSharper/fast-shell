@@ -35,6 +35,7 @@ fn result(out: Output) -> (String, String, i32) {
     )
 }
 
+#[cfg(not(target_vendor = "apple"))]
 fn ok(stdout: &str) -> (String, String, i32) {
     (stdout.to_owned(), String::new(), 0)
 }
@@ -83,6 +84,8 @@ fn help_and_version() {
     assert_eq!(code, 0);
 }
 
+// macOS の utmpxname は `x` で終わらない名前を受け付けず、既定の utmpx を読む (gnulib と同じ)
+#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn unreadable_files_are_empty() {
     // glibc の getutxent と同じく、開けない・読めないファイルは 0 件 (エラーにしない)

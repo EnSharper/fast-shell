@@ -153,7 +153,7 @@ pub fn read_utmp<'a>(file: &OsStr, buf: &'a mut Vec<u8>, options: u32) -> Vec<Ut
     let field = |rec: &'a [u8], off: usize, len: usize| -> Cow<'a, [u8]> {
         Cow::Borrowed(until_nul(&rec[off..off + len]))
     };
-    let mut entries = Vec::with_capacity(buf.len() / size + 1);
+    let mut entries = Vec::new();
     let mut runlevel_sec = 0;
     let buf: &'a [u8] = buf;
     for rec in buf.chunks_exact(size) {
@@ -208,6 +208,12 @@ pub fn read_utmp<'a>(file: &OsStr, buf: &'a mut Vec<u8>, options: u32) -> Vec<Ut
     }
     entries
 }
+
+// glibc の `struct utmpx` の大きさ (libc の設定で並びが変わったらビルドを止める)
+#[cfg(all(target_os = "linux", any(target_arch = "x86", target_arch = "x86_64")))]
+const _: () = assert!(std::mem::size_of::<libc::utmpx>() == 384);
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const _: () = assert!(std::mem::size_of::<libc::utmpx>() == 400);
 
 /// glibc の `utmpxname` が開くファイル名 (`TRANSFORM_UTMP_FILE_NAME`)。
 ///
