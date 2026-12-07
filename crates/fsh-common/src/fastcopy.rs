@@ -32,7 +32,8 @@ pub enum Outcome {
 pub enum Interruptible {
     /// [`copy_limited`] と同じ結果で終わった。
     Finished(Outcome),
-    /// 転送中にシグナルで割り込まれた (EINTR)。転送済みの分のファイル位置は進んでいる。
+    /// シグナルで割り込まれた (EINTR か、転送後に `pending()` が真だった)。
+    /// 転送済みの分のファイル位置は進んでいる。
     /// 呼び出し側はシグナルを処理してから、残りについて再度呼び出せばよい。
     Interrupted,
 }
@@ -57,7 +58,8 @@ pub fn copy(input: &File, output: &File) -> Outcome {
 ///   呼び出しで 0 バイトだった場合は、空のファイルとは限らない (procfs 等) ため、確認のため
 ///   `Fallback` を返す。
 /// - [`Outcome::Fallback`] … カーネル内でコピーできない。転送済みの分を除いた残り
-///   (`limit - 転送したバイト数`) を read/write で処理すること。
+///   (`limit - 転送したバイト数`) を read/write で処理すること。`Fallback` は、現在の位置から
+///   read/write で続ければよいことだけを意味する (それまでに転送した分は有効)。
 /// - [`Outcome::BrokenPipe`] … 出力先のパイプの読み手が終了した。
 ///
 /// `limit` が 0 なら何もせず `(Done, 0)` を返す。
@@ -65,23 +67,39 @@ pub fn copy(input: &File, output: &File) -> Outcome {
 /// シグナルで割り込まれた (EINTR) 場合は再試行する。
 #[cfg(target_os = "linux")]
 pub fn copy_limited(input: &File, output: &File, limit: u64) -> (Outcome, u64) {
-    match transfer(input, output, limit, true) {
+    match transfer(input, output, limit, true, || false) {
         (Interruptible::Finished(outcome), n) => (outcome, n),
         // restart = true では Interrupted を返さない
         (Interruptible::Interrupted, _) => unreachable!("EINTR is retried"),
     }
 }
 
-/// [`copy_limited`] と同じだが、シグナルで割り込まれたら (EINTR) 再試行せずに戻る。
+/// [`copy_limited`] と同じだが、シグナルを受けたらその場で呼び出し側に戻る。
 ///
 /// SA_RESTART なしでシグナルを捕まえるコマンド (`dd` の SIGUSR1・SIGINT 等) が、
-/// 読み手の止まったパイプへの `splice` などでブロックしている間に届いたシグナルを
-/// すぐに処理できるようにする。戻り値の 2 つ目はこの呼び出しで転送したバイト数。
+/// 読み手の遅い・止まったパイプへの `splice` などの間に届いたシグナルをすぐに
+/// 処理できるようにする。戻り値の 2 つ目はこの呼び出しで転送したバイト数。
+///
+/// `pending` は「処理すべきシグナルが届いているか」を返す関数 (シグナルハンドラーが
+/// 立てるフラグを読む等)。次の 2 つの場合に [`Interruptible::Interrupted`] を返す。
+///
+/// - システムコールが EINTR で失敗した (ブロック中にシグナルが届いた)。
+/// - システムコールが転送して戻った後で `pending()` が真だった (転送中にシグナルが
+///   届き、ハンドラーは実行されたが EINTR にはならなかった)。この確認は転送するたびに
+///   行い、`limit` に達した場合も `Finished(Done)` より先に行う。
+///
+/// 1 回のシステムコールで転送する量は、`splice` ではパイプの容量 (広げられれば 1 MiB、
+/// 既定 64 KiB) まで、`copy_file_range`・`sendfile` では 16 MiB までに抑える。そのため
+/// シグナルに気づくのが遅れるのは、最大でこの量を転送する間になる。ただし、`pending()`
+/// を確かめた後、システムコールがブロックし始めるまでの間にシグナルが届いた場合は
+/// EINTR にならないため、そのシステムコールが戻るまで (読み手が止まっていれば読み手が
+/// 再開するか終了するまで) 気づけない (GNU dd も read/write の間でしか確かめないため
+/// 同じ)。呼び出す前に届いたシグナルは、呼び出し側が確かめること。
 ///
 /// - [`Interruptible::Finished`] … [`copy_limited`] と同じ規則の結果。
-/// - [`Interruptible::Interrupted`] … EINTR で戻った。転送した分 (0 のこともある) の
-///   ファイル位置は進んでいるので、シグナルを処理してから `limit - 転送したバイト数` を
-///   上限に再度呼び出せばよい。
+/// - [`Interruptible::Interrupted`] … 転送した分 (0 のこともある) のファイル位置は
+///   進んでいるので、シグナルを処理してから `limit - 転送したバイト数` を上限に
+///   再度呼び出せばよい (0 になっていれば続きは無い)。
 ///
 /// 「最初の呼び出しで 0 バイトなら `Fallback`」の規則は呼び出しごとに判定する。
 /// EINTR がそれより前に起きた場合 (何も転送しないうちに割り込まれた場合) は
@@ -92,15 +110,27 @@ pub fn copy_limited(input: &File, output: &File, limit: u64) -> (Outcome, u64) {
 ///
 /// `limit` が 0 なら何もせず `(Finished(Done), 0)` を返す。
 #[cfg(target_os = "linux")]
-pub fn copy_limited_interruptible(input: &File, output: &File, limit: u64) -> (Interruptible, u64) {
-    transfer(input, output, limit, false)
+pub fn copy_limited_interruptible(
+    input: &File,
+    output: &File,
+    limit: u64,
+    pending: impl Fn() -> bool,
+) -> (Interruptible, u64) {
+    transfer(input, output, limit, false, pending)
 }
 
 /// [`copy`] / [`copy_limited`] / [`copy_limited_interruptible`] の本体。
 ///
-/// `restart` が真なら EINTR を再試行し、偽なら [`Interruptible::Interrupted`] を返す。
+/// `restart` が真なら EINTR を再試行し、`pending` は呼ばない。偽なら EINTR のときと、
+/// 転送後の `pending()` が真のときに [`Interruptible::Interrupted`] を返す。
 #[cfg(target_os = "linux")]
-fn transfer(input: &File, output: &File, limit: u64, restart: bool) -> (Interruptible, u64) {
+fn transfer(
+    input: &File,
+    output: &File,
+    limit: u64,
+    restart: bool,
+    pending: impl Fn() -> bool,
+) -> (Interruptible, u64) {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::FileTypeExt;
 
@@ -140,6 +170,9 @@ fn transfer(input: &File, output: &File, limit: u64, restart: bool) -> (Interrup
     }
     // 1 回の呼び出しで転送する最大のバイト数 (32bit でも ssize_t に収まる)
     const CHUNK: usize = 1 << 30;
+    // シグナルを待つ場合は、気づくまでの遅れを抑えるため 1 回の量を小さくする
+    const INTERRUPTIBLE_CHUNK: usize = 16 << 20;
+    let chunk = if restart { CHUNK } else { INTERRUPTIBLE_CHUNK };
     let (fd_in, fd_out) = (input.as_raw_fd(), output.as_raw_fd());
     let mut copied: u64 = 0;
     loop {
@@ -147,7 +180,7 @@ fn transfer(input: &File, output: &File, limit: u64, restart: bool) -> (Interrup
         if remaining == 0 {
             return (Interruptible::Finished(Outcome::Done), copied);
         }
-        let len = usize::try_from(remaining).map_or(CHUNK, |r| r.min(CHUNK));
+        let len = usize::try_from(remaining).map_or(chunk, |r| r.min(chunk));
         // SAFETY: 2 つの記述子は呼び出し中に有効で、オフセットに NULL を渡すので
         // ユーザー空間のメモリには触れない。
         let n = unsafe {
@@ -173,7 +206,12 @@ fn transfer(input: &File, output: &File, limit: u64, restart: bool) -> (Interrup
         };
         match n {
             // 正の値は len 以下 (32bit でも isize に収まる) なので u64 にそのまま変換できる
-            n if n > 0 => copied += n as u64,
+            n if n > 0 => {
+                copied += n as u64;
+                if !restart && pending() {
+                    return (Interruptible::Interrupted, copied);
+                }
+            }
             // 最初の呼び出しで 0 なら空のファイルとは限らない (procfs 等は 0 を返す) ため
             // read/write で確かめる (GNU cat と同じ)
             0 => {
@@ -237,7 +275,12 @@ pub fn copy_limited(_input: &File, _output: &File, limit: u64) -> (Outcome, u64)
 
 /// Linux 以外ではカーネル内コピーを使わない (`limit` が 0 なら `(Finished(Done), 0)`)。
 #[cfg(not(target_os = "linux"))]
-pub fn copy_limited_interruptible(input: &File, output: &File, limit: u64) -> (Interruptible, u64) {
+pub fn copy_limited_interruptible(
+    input: &File,
+    output: &File,
+    limit: u64,
+    _pending: impl Fn() -> bool,
+) -> (Interruptible, u64) {
     let (outcome, n) = copy_limited(input, output, limit);
     (Interruptible::Finished(outcome), n)
 }
@@ -424,27 +467,72 @@ mod tests {
         assert_eq!(reader.join().unwrap(), &data[..300_001]);
     }
 
-    extern "C" fn ignore_signal(_: libc::c_int) {}
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::time::{Duration, Instant};
+
+    /// SIGUSR1 を使うテストを直列にするロック (ハンドラーはプロセス全体で共有のため)。
+    static SIGUSR1_LOCK: Mutex<()> = Mutex::new(());
+    /// SIGUSR1 のハンドラーが立てるフラグ (dd のシグナルのフラグに相当)。
+    static SIGNALED: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn set_signaled(_: libc::c_int) {
+        SIGNALED.store(true, Ordering::SeqCst);
+    }
+
+    /// SIGUSR1 に SA_RESTART なしのハンドラー (dd と同じ設定) を設定し、このスレッドの
+    /// SIGUSR1 のブロックを解除する。破棄するときに元のハンドラーとマスクに戻す。
+    struct Sigusr1Guard {
+        old_action: libc::sigaction,
+        old_mask: crate::signal::SigMask,
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl Sigusr1Guard {
+        fn install() -> Sigusr1Guard {
+            let lock = SIGUSR1_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            SIGNALED.store(false, Ordering::SeqCst);
+            // 親が SIGUSR1 をブロックしたまま exec した場合でも届くようにする
+            let old_mask = crate::signal::SigMask::current().unwrap();
+            let mut mask = old_mask;
+            mask.remove(libc::SIGUSR1);
+            mask.set_current().unwrap();
+            // SAFETY: sigaction 構造体はゼロ初期化が有効な値で、ハンドラーは
+            // アトミック変数に書くだけ (async-signal-safe)。元の設定を old_action に受け取る。
+            let old_action = unsafe {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = set_signaled as extern "C" fn(libc::c_int) as libc::sighandler_t;
+                sa.sa_flags = 0;
+                libc::sigemptyset(&mut sa.sa_mask);
+                let mut old: libc::sigaction = std::mem::zeroed();
+                assert_eq!(libc::sigaction(libc::SIGUSR1, &sa, &mut old), 0);
+                old
+            };
+            Sigusr1Guard {
+                old_action,
+                old_mask,
+                _lock: lock,
+            }
+        }
+    }
+
+    impl Drop for Sigusr1Guard {
+        fn drop(&mut self) {
+            // SAFETY: install で受け取った元の設定に戻す。
+            unsafe { libc::sigaction(libc::SIGUSR1, &self.old_action, std::ptr::null_mut()) };
+            let _ = self.old_mask.set_current();
+        }
+    }
+
+    fn signaled() -> bool {
+        SIGNALED.load(Ordering::SeqCst)
+    }
 
     #[test]
     fn interruptible_returns_on_eintr_and_resumes() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::Arc;
-
-        // SA_RESTART なしのハンドラ (dd の SIGUSR1 と同じ設定)。このテストの
-        // バイナリでは SIGUSR1 を他に使っていない。
-        // SAFETY: sigaction 構造体はゼロ初期化が有効な値で、ハンドラは何もしない
-        // (async-signal-safe)。
-        unsafe {
-            let mut sa: libc::sigaction = std::mem::zeroed();
-            sa.sa_sigaction = ignore_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
-            sa.sa_flags = 0;
-            libc::sigemptyset(&mut sa.sa_mask);
-            assert_eq!(libc::sigaction(libc::SIGUSR1, &sa, std::ptr::null_mut()), 0);
-        }
-
+        let _guard = Sigusr1Guard::install();
         let data: Vec<u8> = (0..4_000_000u32).map(|i| (i % 239) as u8).collect();
-        let mut input = temp_file("eintr-in", &data);
+        let input = temp_file("eintr-in", &data);
         // 読み手が読まないパイプ: 容量を満たした後の splice はブロックする
         let (mut rd, wr) = pipe();
         let done = Arc::new(AtomicBool::new(false));
@@ -454,19 +542,20 @@ mod tests {
             let done = Arc::clone(&done);
             move || {
                 while !done.load(Ordering::Acquire) {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    std::thread::sleep(Duration::from_millis(20));
                     // SAFETY: target は join されるまで生きているテストのスレッド
                     // (done を立てるまで終わらない)。
                     unsafe { libc::pthread_kill(target, libc::SIGUSR1) };
                 }
             }
         });
-        let (outcome, first) = copy_limited_interruptible(&input, &wr, u64::MAX);
+        let (outcome, first) = copy_limited_interruptible(&input, &wr, u64::MAX, signaled);
         done.store(true, Ordering::Release);
         killer.join().unwrap();
         assert_eq!(outcome, Interruptible::Interrupted);
         assert!(first > 0 && first < data.len() as u64, "first = {first}");
-        assert_eq!(input.stream_position().unwrap(), first);
+        let mut pos = &input;
+        assert_eq!(pos.stream_position().unwrap(), first);
 
         // 読み手を動かして続きを転送すると、全体が欠けずに届く
         let reader = std::thread::spawn(move || {
@@ -474,11 +563,127 @@ mod tests {
             rd.read_to_end(&mut got).unwrap();
             got
         });
-        let (outcome, rest) = copy_limited_interruptible(&input, &wr, u64::MAX);
+        SIGNALED.store(false, Ordering::SeqCst);
+        let (outcome, rest) = copy_limited_interruptible(&input, &wr, u64::MAX, signaled);
         drop(wr);
         assert_eq!(outcome, Interruptible::Finished(Outcome::Done));
         assert_eq!(first + rest, data.len() as u64);
         assert_eq!(reader.join().unwrap(), data);
+    }
+
+    /// 転送中 (ブロックしていない間) に届き、EINTR にならなかったシグナルにも、
+    /// 次の転送の後で気づいて戻る。読み手が `pause` ごとに休む場合を調べる。
+    ///
+    /// 同じ入力を先頭から `limit` まで転送することを、シグナルを送り終えるまで繰り返す。
+    /// `pending()` が真を返したのに `Finished` で戻ったら失敗にする。最後の `pending()` の
+    /// 後から戻るまでの間 (スレッドが横取りされた場合など) にシグナルが届いて、フラグが
+    /// 立ったまま `Finished` で戻るのは避けられないため、少数なら許す。
+    fn check_signal_noticed_during_transfer(name: &str, pause: Duration) {
+        const SIGNALS: u32 = 20;
+        const LEN: usize = 8 << 20;
+        let _guard = Sigusr1Guard::install();
+        let mut input = temp_file(name, &vec![b'q'; LEN]);
+        let (mut rd, wr) = pipe();
+        let reader = std::thread::spawn(move || {
+            let mut buf = vec![0; 64 << 10];
+            let mut total = 0u64;
+            loop {
+                match rd.read(&mut buf).unwrap() {
+                    0 => return total,
+                    n => total += n as u64,
+                }
+                if !pause.is_zero() {
+                    std::thread::sleep(pause);
+                }
+            }
+        });
+        // 1 つ送るごとに、テストのスレッドが処理するまで待ってから次を送る。
+        // 戻り値は送ってから処理されるまでの最大の時間
+        let handled = Arc::new(AtomicU32::new(0));
+        // SAFETY: 引数を取らず、常に成功する。
+        let target = unsafe { libc::pthread_self() };
+        let killer = std::thread::spawn({
+            let handled = Arc::clone(&handled);
+            move || {
+                let mut max_latency = Duration::ZERO;
+                for i in 0..SIGNALS {
+                    std::thread::sleep(Duration::from_millis(3 + u64::from(i % 7)));
+                    let sent = Instant::now();
+                    // SAFETY: target は join されるまで生きているテストのスレッド
+                    // (handled が SIGNALS に達するまで転送のループを抜けない)。
+                    unsafe { libc::pthread_kill(target, libc::SIGUSR1) };
+                    while handled.load(Ordering::SeqCst) <= i {
+                        if sent.elapsed() > Duration::from_secs(10) {
+                            return None;
+                        }
+                        std::thread::sleep(Duration::from_micros(200));
+                    }
+                    max_latency = max_latency.max(sent.elapsed());
+                }
+                Some(max_latency)
+            }
+        });
+        let mut total = 0u64;
+        let mut late = 0u32;
+        let mut after_last_check = 0u32;
+        let seen = AtomicBool::new(false);
+        let pending = || {
+            let f = signaled();
+            if f {
+                seen.store(true, Ordering::SeqCst);
+            }
+            f
+        };
+        let mut remaining = 0u64;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while handled.load(Ordering::SeqCst) < SIGNALS && Instant::now() < deadline {
+            if remaining == 0 {
+                input.seek(SeekFrom::Start(0)).unwrap();
+                remaining = LEN as u64;
+            }
+            seen.store(false, Ordering::SeqCst);
+            let (outcome, n) = copy_limited_interruptible(&input, &wr, remaining, pending);
+            total += n;
+            remaining -= n;
+            let flag = SIGNALED.swap(false, Ordering::SeqCst);
+            match outcome {
+                Interruptible::Interrupted => assert!(flag),
+                Interruptible::Finished(outcome) => {
+                    assert_eq!(outcome, Outcome::Done);
+                    assert_eq!(remaining, 0);
+                    if seen.load(Ordering::SeqCst) {
+                        // pending() が真だったのに続けた
+                        late += 1;
+                    } else if flag {
+                        after_last_check += 1;
+                    }
+                }
+            }
+            if flag {
+                handled.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let max_latency = killer.join().unwrap().expect("signal not handled");
+        drop(wr);
+        assert_eq!(late, 0, "pending() was true but returned Finished");
+        assert!(
+            after_last_check * 4 <= SIGNALS,
+            "signals noticed only after Finished: {after_last_check}"
+        );
+        assert_eq!(handled.load(Ordering::SeqCst), SIGNALS);
+        assert_eq!(reader.join().unwrap(), total);
+        // 1 回の splice (最大 1 MiB) の間に気づくはず。負荷に備えて余裕を持たせる
+        assert!(max_latency < Duration::from_secs(2), "{max_latency:?}");
+    }
+
+    #[test]
+    fn interruptible_notices_signal_with_fast_reader() {
+        check_signal_noticed_during_transfer("fast-in", Duration::ZERO);
+    }
+
+    #[test]
+    fn interruptible_notices_signal_with_slow_reader() {
+        check_signal_noticed_during_transfer("slow-in", Duration::from_millis(1));
     }
 
     #[test]
@@ -486,11 +691,11 @@ mod tests {
         let input = temp_file("int-empty-in", b"");
         let output = temp_file("int-empty-out", b"");
         assert_eq!(
-            copy_limited_interruptible(&input, &output, 0),
+            copy_limited_interruptible(&input, &output, 0, || false),
             (Interruptible::Finished(Outcome::Done), 0)
         );
         assert_eq!(
-            copy_limited_interruptible(&input, &output, 10),
+            copy_limited_interruptible(&input, &output, 10, || false),
             (Interruptible::Finished(Outcome::Fallback), 0)
         );
     }
