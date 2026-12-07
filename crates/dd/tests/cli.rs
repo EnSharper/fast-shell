@@ -512,3 +512,29 @@ fn large_copy_matches_input() {
     let out = dd(&dir, &["if=in", "bs=64k", "count=10", "status=none"]);
     assert!(out.stdout == data[..655360]);
 }
+
+/// procfs のファイル (st_size が 0 で、読み込みが短くなる) では、カーネル内コピーを使わず
+/// GNU と同じく読み込みごとに部分的なレコードとして数える。
+#[cfg(target_os = "linux")]
+#[test]
+fn procfs_short_reads() {
+    let dir = workdir("procfs");
+    for args in [
+        &["if=/proc/self/maps", "bs=4096"][..],
+        &["if=/proc/self/maps", "bs=4096", "of=/dev/null"],
+        &["if=/proc/self/maps", "bs=4096", "count=1"],
+    ] {
+        let out = dd(&dir, args);
+        let err = stderr_of(&out);
+        assert!(err.starts_with("0+"), "{args:?}: {err}");
+        let lines: Vec<&str> = err.lines().collect();
+        let records_in = lines[0].strip_suffix(" records in").unwrap();
+        assert_eq!(lines[1], format!("{records_in} records out"), "{args:?}");
+        let bytes: usize = lines[2].split(' ').next().unwrap().parse().unwrap();
+        if !args.contains(&"of=/dev/null") {
+            assert_eq!(out.stdout.len(), bytes, "{args:?}");
+            // seq_file はページを超えない行単位で返すので、1 回の読み込みは 4096 バイト未満
+            assert!(bytes < 4096 || !args.contains(&"count=1"), "{args:?}");
+        }
+    }
+}

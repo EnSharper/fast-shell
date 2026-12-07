@@ -282,7 +282,11 @@ fn run(dd: &mut Dd, s: &Settings) -> i32 {
     let result = dd.dd_copy(&mut bufs);
     let copy_status = match result {
         Ok(code) => code,
-        Err(Exit::BrokenPipe) => return 0,
+        Err(Exit::BrokenPipe) => {
+            // 保留中の SIGINT があれば、GNU と同じく統計を出してシグナルで終了する
+            dd.process_signals();
+            return 0;
+        }
         Err(Exit::Die(code)) => return code,
         Err(Exit::Quit(code)) => {
             return match dd.finish_up() {
@@ -310,7 +314,10 @@ fn run(dd: &mut Dd, s: &Settings) -> i32 {
             }
         }
     } else {
-        for (which, enabled) in [(Which::Input, dd.i_nocache), (Which::Output, dd.o_nocache)] {
+        for (which, enabled) in [
+            (Which::Input, dd.i_nocache || dd.i_nocache_eof),
+            (Which::Output, dd.o_nocache || dd.o_nocache_eof),
+        ] {
             if enabled {
                 let _ = dd.invalidate_cache(which, 0);
             }

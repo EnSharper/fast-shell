@@ -77,8 +77,8 @@ pub struct Dd {
     fullblock: bool,
     pub i_nocache: bool,
     pub o_nocache: bool,
-    i_nocache_eof: bool,
-    o_nocache_eof: bool,
+    pub i_nocache_eof: bool,
+    pub o_nocache_eof: bool,
 
     trans_table: [u8; 256],
     translation_needed: bool,
@@ -118,6 +118,15 @@ pub struct Dd {
     output_offset: i64,
     /// 標準エラーへの書き込みに失敗したか (終了コードを 1 にする)。
     pub stderr_failed: bool,
+}
+
+/// 最小公倍数 (あふれたら `None`)。
+fn lcm(a: u64, b: u64) -> Option<u64> {
+    let (mut x, mut y) = (a, b);
+    while y != 0 {
+        (x, y) = (y, x % y);
+    }
+    (a / x).checked_mul(b)
 }
 
 /// `buf` がすべて 0 か。
@@ -1106,93 +1115,76 @@ impl Dd {
         if !self.kernel_copy_eligible() {
             return Ok(false);
         }
-        let ibs = self.ibs;
-        let obs = self.obs;
+        let ibs = self.ibs as u64;
+        let obs = self.obs as u64;
         let two_bufs = self.conversions & conv::TWOBUFS != 0;
+        // コピーの単位。twobufs では入力と出力のブロックの両方の倍数にして、引き継いだときに
+        // 出力のバッファが空 (GNU と同じ状態) になるようにする
+        let unit = if two_bufs { lcm(ibs, obs) } else { Some(ibs) };
+        let Some(unit) = unit.filter(|&u| u <= KERNEL_COPY_CHUNK as u64) else {
+            return Ok(false);
+        };
+        // st_size が 0 のファイル (procfs 等) は読み込みが短くなりうるので使わない。st_size が
+        // 実際より大きい・伸びるファイルでも安全なよう、st_size までの完全な単位だけをコピーし、
+        // 残りは通常の読み込みに任せる
+        let Ok(meta) = self.file(Which::Input).metadata() else {
+            return Ok(false);
+        };
+        if meta.len() == 0 || self.input_offset < 0 {
+            return Ok(false);
+        }
+        let avail = meta.len().saturating_sub(self.input_offset as u64);
         let limit = if self.max_records == i64::MAX {
             u64::MAX
         } else {
             (self.max_records as u64)
-                .saturating_mul(ibs as u64)
+                .saturating_mul(ibs)
                 .saturating_add(self.max_bytes as u64)
         };
-        let chunk = ((KERNEL_COPY_CHUNK / ibs).max(1) * ibs) as u64;
+        let cap = limit.min(avail) / unit * unit;
+        let chunk = (KERNEL_COPY_CHUNK as u64 / unit).max(1) * unit;
         let mut copied: u64 = 0;
-        // twobufs で出力したバイト数 (出力のレコード数の計算に使う)
-        let mut out_total: u64 = 0;
-        loop {
+        while copied < cap {
             self.process_signals();
             self.maybe_progress();
-            let remaining = limit - copied;
-            if remaining == 0 {
-                break;
-            }
-            let req = remaining.min(chunk);
+            let req = (cap - copied).min(chunk);
             let (outcome, n) = fsh_common::fastcopy::copy_limited(
                 self.file(Which::Input),
                 self.file(Which::Output),
                 req,
             );
             copied += n;
-            let full = (n / ibs as u64) as i64;
-            let rem = (n % ibs as u64) as usize;
-            let finished = match outcome {
-                fsh_common::fastcopy::Outcome::BrokenPipe => {
-                    // 書けた分だけを数える
-                    self.r_full += full;
-                    return Err(Exit::BrokenPipe);
-                }
-                fsh_common::fastcopy::Outcome::Done => n < req,
-                fsh_common::fastcopy::Outcome::Fallback => true,
-            };
-            // 完全なレコード
-            self.r_full += full;
             self.advance_input_offset(n as i64);
-            let last_partial = rem != 0 && outcome == fsh_common::fastcopy::Outcome::Done;
-            if last_partial {
-                self.r_partial += 1;
+            // 単位に揃った部分は、通常の読み書きと同じレコード数になる
+            let aligned = n - n % unit;
+            self.r_full += (aligned / ibs) as i64;
+            self.w_full += (aligned / obs) as i64;
+            self.w_bytes += aligned as i64;
+            if outcome == fsh_common::fastcopy::Outcome::BrokenPipe {
+                self.process_signals();
+                return Err(Exit::BrokenPipe);
             }
-            if two_bufs {
-                out_total += n;
-                self.w_full = (out_total / obs as u64) as i64;
-                self.w_bytes = self.w_full * obs as i64;
-            } else {
-                self.w_full += full;
-                self.w_bytes += (full as u64 * ibs as u64) as i64;
-                if last_partial {
-                    self.w_partial += 1;
-                    self.w_bytes += rem as i64;
-                }
-            }
-            if !finished {
+            if n == req && outcome == fsh_common::fastcopy::Outcome::Done {
                 continue;
             }
+            // 短い転送 (ファイルが縮んだ等) かエラー。転送済みの端数を数え、途中のレコードが
+            // あれば残りを読んで 1 レコードにしてから、通常の読み書きに戻る
+            let left = n % unit;
+            self.w_bytes += left as i64;
             if two_bufs {
-                // 出力の最後の半端なブロック
-                self.w_bytes = out_total as i64;
-                if out_total % obs as u64 != 0 {
+                self.r_full += (left / ibs) as i64;
+                self.w_full += (left / obs) as i64;
+                if left % obs != 0 {
                     self.w_partial += 1;
                 }
             }
-            if outcome == fsh_common::fastcopy::Outcome::Done {
-                return Ok(true);
-            }
-            // カーネル内でコピーできなかった。途中のレコードがあれば、残りを読んで 1 レコードにする
+            let rem = (left % ibs) as usize;
             if rem != 0 {
-                if !two_bufs {
-                    self.w_bytes += rem as i64;
-                }
                 return self.complete_record(bufs, rem);
             }
             return Ok(false);
         }
-        if two_bufs {
-            self.w_bytes = out_total as i64;
-            if out_total % obs as u64 != 0 {
-                self.w_partial += 1;
-            }
-        }
-        Ok(true)
+        Ok(false)
     }
 
     /// カーネル内コピーが途中のレコードで止まった場合に、そのレコードの残りを読んで書く。
