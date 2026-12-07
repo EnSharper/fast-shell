@@ -172,6 +172,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `logname` | 利用者のログイン名を出力する | [crates/logname](crates/logname/README.md) |
 | `hostid` | ホストの数値の識別子を 16 進数で出力する | [crates/hostid](crates/hostid/README.md) |
 | `link` | 既存のファイルへのハードリンクを作る (`link(2)` を呼ぶだけ) | [crates/link](crates/link/README.md) |
+| `unlink` | 1 つのファイルを削除する (`unlink(2)` を呼ぶだけ) | [crates/unlink](crates/unlink/README.md) |
 
 ## ビルド・テスト
 
