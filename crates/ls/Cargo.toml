@@ -1,0 +1,29 @@
+[package]
+name = "ls"
+description = "ls: ディレクトリの内容を一覧表示する (GNU coreutils 互換。dir・vdir と共有)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fsh-common = { path = "../fsh-common" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+] }
+
+[dev-dependencies]
+fsh-common = { path = "../fsh-common" }

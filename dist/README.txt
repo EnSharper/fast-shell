@@ -55,3 +55,6 @@ GNU coreutils 互換のコマンドを Rust で高速に再実装したものの
     その場で書き換えられると、書き換え後の内容が出力されることがあります。
 
 ライセンス: MIT (LICENSE を参照)
+ただし dircolors に埋め込まれた既定のデータベース (dircolors -p の出力) は GNU coreutils 9.4 の
+dircolors.hin から取り込んだもので、FSF all-permissive の許諾 (その先頭の著作権表示と許諾文) が
+適用されます。
