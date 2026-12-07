@@ -174,7 +174,30 @@ fn iso_minutes() {
 #[cfg(unix)]
 #[test]
 fn format_flags() {
-    check(&["-d", "@1700000000.000123", "+%-d|%_H|%^a|%#Z|%:z|%::z|%:::z|%N|%3N|%-N|%q|%+6Y|%10F|%s"], "America/St_Johns", b"14|18|TUE|nst|-03:30|-03:30:00|-03:30|000123000|000|000123000|4|+02023|2023-11-14|1700000000\n", b"", 0);
+    check(
+        &[
+            "-d",
+            "@1700000000.000123",
+            "+%-d|%_H|%^a|%#Z|%:z|%::z|%:::z|%N|%3N|%q|%+6Y|%10F|%s",
+        ],
+        "America/St_Johns",
+        b"14|18|TUE|nst|-03:30|-03:30:00|-03:30|000123000|000|4|+02023|2023-11-14|1700000000\n",
+        b"",
+        0,
+    );
+}
+
+/// `%-N` は時計の分解能の桁数になる (Linux は 1 ナノ秒なので 9 桁。macOS は 1 マイクロ秒で 6 桁)。
+#[cfg(target_os = "linux")]
+#[test]
+fn format_resolution_nanoseconds() {
+    check(
+        &["-d", "@1700000000.000123", "+%-N"],
+        "UTC0",
+        b"000123000\n",
+        b"",
+        0,
+    );
 }
 
 #[test]
@@ -200,7 +223,20 @@ fn format_bad() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+/// 32 ビットの time_t (i686) では 1901 年より前は地方時に変換できない。
+#[cfg(all(target_os = "linux", target_pointer_width = "32"))]
+#[test]
+fn before_1901_on_32bit() {
+    check(
+        &["-d", "@-62167219201", "+%Y"],
+        "UTC0",
+        b"",
+        b"date: time '-62167219201' is out of range\n",
+        1,
+    );
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))]
 #[test]
 fn format_negative_year() {
     check(
@@ -395,7 +431,28 @@ fn rfc_ambiguous() {
 
 #[test]
 fn two_digit_year() {
+    check(&["-d", "1/2/70", "+%F"], "UTC0", b"1970-01-02\n", b"", 0);
+    check(&["-d", "1/2/30", "+%F"], "UTC0", b"2030-01-02\n", b"", 0);
+}
+
+/// 1969 年 (69 は 19xx)。Windows の UCRT は 1970 年より前を変換できない。
+#[cfg(unix)]
+#[test]
+fn two_digit_year_1969() {
     check(&["-d", "1/2/69", "+%F"], "UTC0", b"1969-01-02\n", b"", 0);
+}
+
+/// Windows では 1970 年より前の日時は解釈できない (README の「プラットフォームごとの扱い」)。
+#[cfg(windows)]
+#[test]
+fn before_1970_on_windows() {
+    check(
+        &["-d", "1/2/69", "+%F"],
+        "UTC0",
+        b"",
+        b"date: invalid date '1/2/69'\n",
+        1,
+    );
 }
 
 #[test]
