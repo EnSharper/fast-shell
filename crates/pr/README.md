@@ -50,10 +50,11 @@ GNU 9.4 のすべてのオプションに対応する。
   オプションを読む。
 - **ヘッダーの日付**: ファイルは最終更新時刻、標準入力と `-m` は最初に取得した現在時刻を使う。
   既定の書式は `%Y-%m-%d %H:%M`、`POSIXLY_CORRECT` が設定されていて `LC_TIME` が C・POSIX の
-  ときは `%b %e %H:%M %Y`。書式は gnulib の `nstrftime` と同じ解釈で、コマンド側で実装している
+  ときは `%b %e %H:%M %Y`。書式は gnulib の `nstrftime` の移植 (`fsh_common::strftime`。date と共通) で解釈する
   (フラグ `_ - 0 + ^ #`・幅・`E`/`O` 修飾子・`%N`・`%s`・`%:z` などの GNU 拡張・不明な変換の
-  そのままの出力)。地方時への変換は Unix では libc の `localtime_r` で行い、`TZ` の扱いは GNU と
-  同じ。地方時に変換できない時刻は `秒.ナノ秒` で表示する。
+  そのままの出力)。地方時への変換 (`fsh_common::datetime::localtime_os`) は Unix では libc の `localtime_r` で
+  行い、`TZ` の扱いは GNU と同じ。曜日・月の名前、`%c`・`%x` などと `E`・`O` 修飾子の付いた変換は、
+  GNU と同じく Unix では libc の strftime (C ロケール) の結果になる。地方時に変換できない時刻は `秒.ナノ秒` で表示する。
 - **文字幅**: GNU 9.4 の pr はバイト単位で動く。本実装も同じく、`isprint` が真のバイト (0x20〜0x7e)
   を幅 1、バックスペースを幅 -1、タブを次のタブ位置まで、それ以外を幅 0 と数える (UTF-8 の文字も
   バイトごとに数える)。ヘッダーの中央寄せだけは GNU と同じく `mbswidth` (UTF-8 ロケールでは
@@ -68,8 +69,7 @@ GNU 9.4 のすべてのオプションに対応する。
 - `src/pr.rs`: ページ付けと段組みの本体 (GNU の `print_files` 以下)。
 - `src/reader.rs`: `getc`・`ungetc` 相当の入力。標準入力は段・ファイルをまたいで共有する
   (`pr -m - -` や `pr - -` で GNU の `stdin` と同じ順に読む)。
-- `src/strftime.rs`: gnulib の `nstrftime` (C ロケール)。
-- `src/time.rs`: 現在時刻・更新時刻と地方時への変換。
+- `fsh_common::strftime`・`fsh_common::datetime`: gnulib の `nstrftime` と地方時への変換 (date と共通)。
 - `fsh_common::width`: gnulib の `mbswidth` (df・sort と共通)。
 
 ## 高速化の方法

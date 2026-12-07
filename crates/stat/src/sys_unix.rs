@@ -11,7 +11,7 @@ use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 use crate::args::Cached;
-use crate::{FileStat, FsStat, Tm, Ts};
+use crate::{FileStat, FsStat, Ts};
 
 /// `stat` に失敗したときのメッセージの関数名 (`cannot statx 'f'`)。
 #[cfg(target_os = "linux")]
@@ -274,43 +274,6 @@ pub fn group_name(gid: u32) -> Option<Vec<u8>> {
         let gr = libc::getgrgid(gid as libc::gid_t);
         (!gr.is_null()).then(|| CStr::from_ptr((*gr).gr_name).to_bytes().to_vec())
     }
-}
-
-/// `sec` を地方時に変換する (`localtime_r`)。変換できなければ `None`。
-///
-/// 32 ビットの `time_t` のターゲット (i686) では、範囲外の時刻は変換できない。
-#[allow(
-    clippy::unnecessary_cast,
-    clippy::useless_conversion,
-    reason = "time_t・tm_gmtoff の幅がターゲットによって異なる"
-)]
-pub fn localtime(sec: i64) -> Option<Tm> {
-    extern "C" {
-        fn tzset();
-    }
-    // localtime_r は tzset を呼ぶとは限らないため、最初の変換の前に一度だけ呼ぶ
-    // (起動時ではなく時刻を表示するときに TZ を読む。GNU の human_time と同じ)
-    static TZSET: std::sync::Once = std::sync::Once::new();
-    // SAFETY: tzset は引数を取らず、環境変数 TZ を読むだけ。
-    TZSET.call_once(|| unsafe { tzset() });
-    let t = libc::time_t::try_from(sec).ok()?;
-    // SAFETY: tm は整数とポインタだけの構造体なので、0 で埋めた値は有効。
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: t と tm は有効な領域。
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
-        return None;
-    }
-    Some(Tm {
-        year: i64::from(tm.tm_year) + 1900,
-        mon: tm.tm_mon as u32 + 1,
-        mday: tm.tm_mday as u32,
-        hour: tm.tm_hour as u32,
-        min: tm.tm_min as u32,
-        sec: tm.tm_sec as u32,
-        gmtoff: tm.tm_gmtoff as i64,
-        // SAFETY: tm_zone は NULL か、localtime_r が設定した NUL で終わる文字列。
-        zone_minus: !tm.tm_zone.is_null() && unsafe { *tm.tm_zone } == b'-' as libc::c_char,
-    })
 }
 
 /// シンボリックリンクの内容 (`areadlink_with_size`)。

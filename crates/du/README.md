@@ -54,8 +54,8 @@ GNU の `process_file` をそのまま移している。
 - ブロックサイズの解析と人が読む形式の表示は df と共通の `fsh_common::human` (gnulib の `human.c`) を
   使う。`-h`・`--si`・`-B` の書式が無い既定の表示は、`human_readable` の整数の経路と同じ切り上げの
   割り算を直接行う。
-- 時刻の書式 (`src/strftime.rs`・`src/time.rs`) は pr の移植 (gnulib の `nstrftime` を C ロケールで
-  動かした場合) と同じもの。
+- 時刻の書式は `fsh_common::strftime` (gnulib の `nstrftime` の移植。date・pr と共通)、地方時への変換は
+  `fsh_common::datetime::localtime_os` (pr・stat と共通) を使う。
 - `--exclude` の照合 (`src/exclude.rs`) は gnulib の `exclude.c` を `EXCLUDE_WILDCARDS` だけで使った
   場合と同じ。ワイルドカードを含まないパターンは `\` を除いて完全一致で、含むものはフラグ無しの
   `fnmatch` で、名前全体と `/` の後ろから始まる部分のそれぞれと照合する。`fnmatch` は glibc 2.39 の
