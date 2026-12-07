@@ -195,6 +195,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "du"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "echo"
 version = "0.1.0-alpha.1"
 dependencies = [
