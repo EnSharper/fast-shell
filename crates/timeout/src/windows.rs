@@ -12,7 +12,7 @@
 use std::os::windows::io::AsRawHandle;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{HANDLE, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
 };
@@ -44,9 +44,13 @@ pub fn run(opts: &Options, utf8: bool) -> i32 {
         }
     };
     let process = child.as_raw_handle() as HANDLE;
-    if !job.is_null() {
-        // SAFETY: 作った Job と、生きている子プロセスのハンドルを渡す。
-        unsafe { AssignProcessToJobObject(job, process) };
+    let mut job = job;
+    // SAFETY: 作った Job と、生きている子プロセスのハンドルを渡す。
+    if !job.is_null() && unsafe { AssignProcessToJobObject(job, process) } == 0 {
+        // Job に入れられなければ (Job を許さない別の Job の中など)、コマンドだけを終了させる
+        // SAFETY: 作った Job のハンドルを閉じるだけ。
+        unsafe { CloseHandle(job) };
+        job = std::ptr::null_mut();
     }
     // Ctrl+C はコマンドに任せる (この設定は起動済みの子には影響しない)
     fsh_common::signal::ignore_interrupts();
@@ -56,7 +60,9 @@ pub fn run(opts: &Options, utf8: bool) -> i32 {
     if !wait_for(process, opts.duration) {
         timed_out = true;
         terminate(opts, job, process, opts.signal, utf8);
-        if opts.kill_after != 0.0 && !wait_for(process, opts.kill_after) {
+        // SIGKILL で終わったら --preserve-status が無くても 137 (Unix と同じ)
+        killed = opts.signal == SIGKILL;
+        if !killed && opts.kill_after != 0.0 && !wait_for(process, opts.kill_after) {
             terminate(opts, job, process, SIGKILL, utf8);
             killed = true;
         }

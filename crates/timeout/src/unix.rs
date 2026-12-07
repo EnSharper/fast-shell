@@ -97,24 +97,16 @@ pub fn run(opts: &Options, utf8: bool) -> i32 {
     }
     install_sigchld();
 
-    // 速い posix_spawnp (vfork 相当) で起動し、失敗したら GNU と同じ fork・execvp で起動し直す
-    // (エラーの表示・終了コードや、ENOEXEC のときの /bin/sh での実行を GNU と同じにするため)
-    let pid = match spawn(&argv) {
-        Some(pid) => pid,
-        None => {
-            // SAFETY: timeout は単一スレッドなので、fork の後の子でもすべての処理を安全に行える。
-            let pid = unsafe { libc::fork() };
-            if pid == -1 {
-                let e = std::io::Error::last_os_error();
-                report_error(format!("fork system call failed: {}", io_error_message(&e)));
-                return EXIT_CANCELED;
-            }
-            if pid == 0 {
-                exec_child(&argv, opts, utf8);
-            }
-            pid
-        }
-    };
+    // SAFETY: timeout は単一スレッドなので、fork の後の子でもすべての処理を安全に行える。
+    let pid = unsafe { libc::fork() };
+    if pid == -1 {
+        let e = std::io::Error::last_os_error();
+        report_error(format!("fork system call failed: {}", io_error_message(&e)));
+        return EXIT_CANCELED;
+    }
+    if pid == 0 {
+        exec_child(&argv, opts, utf8);
+    }
     MONITORED_PID.store(pid, Ordering::SeqCst);
 
     // タイマーは SIGALRM を送るので、それを止めたマスクを引き継いでいないようにする
@@ -176,61 +168,6 @@ pub fn run(opts: &Options, utf8: bool) -> i32 {
     } else {
         status
     }
-}
-
-/// `posix_spawnp` でコマンドを起動する (Linux の glibc は `clone (CLONE_VM | CLONE_VFORK)` で
-/// 起動するので、fork でページテーブルを複製するより速い)。失敗したら `None`。
-///
-/// 子の状態は fork・execvp で起動した場合と同じにする: SIGTTIN・SIGTTOU を既定に戻し
-/// (glibc はハンドラーを設定したシグナルも既定に戻す)、シグナルマスクは引き継ぎ、起動時に閉じていた
-/// 標準入出力は閉じて渡す。
-#[cfg(target_os = "linux")]
-fn spawn(argv: &[*const c_char]) -> Option<libc::pid_t> {
-    extern "C" {
-        static environ: *const *const c_char;
-    }
-    // SAFETY: 以下はすべて、初期化した posix_spawnattr_t・posix_spawn_file_actions_t と、
-    // NUL 終端の文字列の配列 `argv`・`environ` を glibc に渡すだけ。単一スレッドなので
-    // `environ` を同時に書き換える処理は無い。
-    unsafe {
-        let mut attr: libc::posix_spawnattr_t = std::mem::zeroed();
-        if libc::posix_spawnattr_init(&mut attr) != 0 {
-            return None;
-        }
-        let mut actions: libc::posix_spawn_file_actions_t = std::mem::zeroed();
-        if libc::posix_spawn_file_actions_init(&mut actions) != 0 {
-            libc::posix_spawnattr_destroy(&mut attr);
-            return None;
-        }
-        let sigdefault = sigset(&[libc::SIGTTIN, libc::SIGTTOU]);
-        let mut ok = libc::posix_spawnattr_setsigdefault(&mut attr, &sigdefault) == 0
-            && libc::posix_spawnattr_setflags(&mut attr, libc::POSIX_SPAWN_SETSIGDEF as _) == 0;
-        for fd in 0..=2 {
-            if ok && fsh_common::stdfds::was_closed(fd) {
-                ok = libc::posix_spawn_file_actions_addclose(&mut actions, fd) == 0;
-            }
-        }
-        let mut pid: libc::pid_t = 0;
-        if ok {
-            ok = libc::posix_spawnp(
-                &mut pid,
-                argv[0],
-                &actions,
-                &attr,
-                argv.as_ptr().cast(),
-                environ.cast(),
-            ) == 0;
-        }
-        libc::posix_spawn_file_actions_destroy(&mut actions);
-        libc::posix_spawnattr_destroy(&mut attr);
-        ok.then_some(pid)
-    }
-}
-
-/// Linux 以外では常に fork・execvp で起動する。
-#[cfg(not(target_os = "linux"))]
-fn spawn(_argv: &[*const c_char]) -> Option<libc::pid_t> {
-    None
 }
 
 /// fork した子: コマンドを `execvp` で実行する。失敗したら GNU と同じメッセージで終了する。

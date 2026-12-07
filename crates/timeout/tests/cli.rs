@@ -160,17 +160,10 @@ mod unix {
 
     #[test]
     fn kill_after() {
-        // TERM を無視するコマンドには -k の後で KILL を送り、timeout 自身もそれで終わる
+        // TERM を無視するコマンドには (sh が trap を設定するより先に TERM が届かないよう、
+        // 最初の時間は長めにする) -k の後で KILL を送り、timeout 自身もそれで終わる
         let out = run_with(
-            &[
-                "-v",
-                "-k",
-                "0.2",
-                "0.2",
-                "sh",
-                "-c",
-                "trap '' TERM; sleep 5",
-            ],
+            &["-v", "-k", "0.2", "1", "sh", "-c", "trap '' TERM; sleep 5"],
             "C",
         );
         use std::os::unix::process::ExitStatusExt;
@@ -182,21 +175,13 @@ mod unix {
         );
         // --foreground では timeout 自身には送らず、137 で終わる
         assert_eq!(
-            sh(
-                &["--foreground", "-k", "0.2", "0.2"],
-                "trap '' TERM; sleep 5"
-            )
-            .2,
+            sh(&["--foreground", "-k", "0.2", "1"], "trap '' TERM; sleep 5").2,
             137
         );
-        // 時間内に終われば時間切れの扱い (124)
-        assert_eq!(sh(&["0.2"], "trap '' TERM; sleep 0.6; exit 5").2, 124);
+        // 時間切れの後でコマンドが自分で終わっても時間切れの扱い (124)
+        assert_eq!(sh(&["1"], "trap '' TERM; sleep 2; exit 5").2, 124);
         assert_eq!(
-            sh(
-                &["--preserve-status", "0.2"],
-                "trap '' TERM; sleep 0.6; exit 5"
-            )
-            .2,
+            sh(&["--preserve-status", "1"], "trap '' TERM; sleep 2; exit 5").2,
             5
         );
     }

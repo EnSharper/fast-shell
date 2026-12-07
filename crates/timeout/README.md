@@ -36,12 +36,7 @@ GNU 9.4 の timeout.c と同じ順序・同じシステムコールで動く。
 1. `--foreground` でなければ `setpgid (0, 0)` で自分のプロセスグループを作る。
 2. SIGALRM・SIGINT・SIGQUIT・SIGHUP・SIGTERM と `-s` のシグナルにハンドラーを設定し (無視されていても
    設定する。`SA_RESTART`)、SIGTTIN・SIGTTOU を無視、SIGCHLD に空のハンドラーを設定して止めを外す。
-3. コマンドを起動する。GNU は `fork` して子で SIGTTIN・SIGTTOU を既定に戻して `execvp` する。
-   fast-shell は Linux では速い `posix_spawnp` (glibc は `clone (CLONE_VM | CLONE_VFORK)` を使い、ページ
-   テーブルを複製しない) で、SIGTTIN・SIGTTOU を既定に戻して (`POSIX_SPAWN_SETSIGDEF`) 起動する。
-   起動に失敗したら (コマンドが無い・実行できない・`#!` の無いスクリプト (`ENOEXEC`) など)、GNU と同じ
-   `fork`・`execvp` で起動し直し、エラーの表示・終了コード・`/bin/sh` での実行を GNU と同じにする。
-   macOS では常に `fork`・`execvp`。
+3. `fork` して子で SIGTTIN・SIGTTOU を既定に戻して `execvp` する (起動時に閉じていた標準入出力は閉じて渡す)。
 4. 親は SIGALRM の止めを外してタイマーを設定する。Linux は `timer_create (CLOCK_REALTIME)`・
    `timer_settime` (ナノ秒単位に切り上げ)、macOS は `setitimer` (マイクロ秒単位)、失敗したら `alarm`。
 5. ハンドラーのシグナルと SIGCHLD を止め、`waitpid (WNOHANG)` と `sigsuspend` を繰り返して子を待つ。
@@ -74,13 +69,18 @@ GNU と同じ動作をそのまま再現しているため、次の指定では 
 - `-s 0` では何もしない。`-k` は最初の終了で止まらなかった場合 (`-s 0` のとき) に、その秒数の後で
   終了コード 137 で終了させる。
 - Ctrl+C はコマンドにも届くので、timeout 自身は無視してコマンドの終了を待つ。
+- Job に入れられなかった場合 (Job の入れ子を許さない Job の中で動いているなど) は、コマンドだけを
+  `TerminateProcess` で終了させる。
+- 標準エラーへの書き込みに失敗しても終了コードを 125 にしない (Unix では GNU と同じく 125)。
 - 指定できるシグナルは MSVC の表 (`INT`・`ILL`・`ABRT`・`FPE`・`SEGV`・`TERM`・`BREAK`) と番号だけ。
 
 ## 高速化の方法
 
-- 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
-- Linux ではコマンドを `posix_spawnp` (vfork 相当) で起動し、`fork` のページテーブルの複製を省く
-  (上の「Unix での動作」を参照)。
+起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
+コマンドの起動は GNU と同じ `fork`・`execvp` にしている。`posix_spawnp` (vfork 相当) も試したが、
+glibc は子の `exec` が終わるまで親のシグナルを止めるため、その間に timeout が受けた TERM 等が pid を
+記録する前に配送され、コマンドが時間制限なしで残る競合が GNU より起きやすくなるので採らなかった
+(速度の差も計測のばらつきの範囲内だった)。
 
 ### 計測結果
 
@@ -88,20 +88,15 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
 
 | コマンド | GNU | fast-shell |
 |---|---|---|
-| `timeout 10 true` (5000 回) | 2.5 ms ± 0.6 | 2.3 ms ± 0.5 |
-| `timeout x true` (引数のエラー。起動だけ、5000 回) | 1.3 ms ± 0.4 | 1.4 ms ± 0.4 |
+| `timeout 10 true` (5000 回) | 2.5 ms ± 0.4 | 2.7 ms ± 0.5 |
+| `timeout x true` (引数のエラー。起動だけ、5000 回) | 1.2 ms ± 0.5 | 1.3 ms ± 0.3 |
 
-すぐ終わるコマンドを包んだときのオーバーヘッドは GNU と同等 (別の回の計測では 2.4 ms ± 0.5 と
-2.4 ms ± 0.6 で差は無かった)。`fork` を `posix_spawnp` にした分で、起動の遅さ (`libgcc_s.so` の
-読み込み。true の README を参照) を打ち消している。他の作業と CPU を共有する VM での計測なので、
-ばらつきが大きい。
+すぐ終わるコマンドを包んだときのオーバーヘッドは GNU より 0.1〜0.2 ms 遅い。起動の遅さ
+(`libgcc_s.so` の読み込み。true の README を参照) と、`fork` で複製するページテーブルがやや大きい
+(バイナリが大きい) ことによる。他の作業と CPU を共有する VM での計測なので、ばらつきが大きい。
 
 ## GNU との差異
 
-- **起動直後のシグナル**: GNU では `fork` から `exec` までの間に子がシグナル (SIGINT 等) を受けると、
-  子に残った cleanup のハンドラーが `128 + シグナル番号` で子を終了させる。Linux の fast-shell は
-  `posix_spawnp` の間シグナルを止めるので、そのシグナルは `exec` した後のコマンドに届く (コマンドが
-  既定の動作で終われば timeout も同じシグナルで終わる)。起動のごく短い間だけの差。
 - **小数点**: 常に `.` で解析する (GNU の `cl_strtod` はロケールの小数点 (`de_DE` なら `,`) も受け付ける)。
 - **32 ビットの `time_t`**: i686 の Linux では libc クレートの `time_t` が 32 ビットなので、タイマーに
   設定できる最大の長さは 2^31 秒になる (それより長い DURATION はその長さに切り詰める)。
