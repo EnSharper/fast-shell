@@ -37,7 +37,11 @@ pub fn run(opts: &Options, utf8: bool) -> i32 {
         .spawn()
     {
         Ok(c) => c,
-        Err(e) => return crate::report_exec_failure(&opts.command[0], &e, utf8),
+        Err(e) => {
+            let (msg, status) = crate::exec_failure(&opts.command[0], &e, utf8);
+            fsh_common::report_error_bytes(PROG, &msg);
+            return status;
+        }
     };
     let process = child.as_raw_handle() as HANDLE;
     if !job.is_null() {

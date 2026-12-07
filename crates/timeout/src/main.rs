@@ -138,20 +138,20 @@ fn write_stdout(data: &[u8]) -> i32 {
     }
 }
 
-/// コマンドを起動できなかったときのメッセージ (`failed to run command 'X': 理由`) を表示し、
-/// 終了コード (見つからなければ 127、それ以外は 126) を返す。
-fn report_exec_failure(command: &std::ffi::OsStr, err: &std::io::Error, utf8: bool) -> i32 {
+/// コマンドを起動できなかったときのメッセージ (`failed to run command 'X': 理由`。`timeout: ` と
+/// 改行を除く) と終了コード (見つからなければ 127、それ以外は 126)。
+fn exec_failure(command: &std::ffi::OsStr, err: &std::io::Error, utf8: bool) -> (Vec<u8>, i32) {
     let name = fsh_common::osstr::to_bytes(command);
     let mut msg = b"failed to run command ".to_vec();
     msg.extend_from_slice(fsh_common::quote::locale_quote_bytes(&name, utf8).as_bytes());
     msg.extend_from_slice(b": ");
     msg.extend_from_slice(io_error_message(err).as_bytes());
-    fsh_common::report_error_bytes(PROG, &msg);
-    if err.kind() == std::io::ErrorKind::NotFound {
+    let status = if err.kind() == std::io::ErrorKind::NotFound {
         EXIT_ENOENT
     } else {
         EXIT_CANNOT_INVOKE
-    }
+    };
+    (msg, status)
 }
 
 /// `sending signal NAME to command 'X'` (`-v` の表示。`timeout: ` と改行を含む)。

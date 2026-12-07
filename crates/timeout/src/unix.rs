@@ -11,8 +11,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
+use fsh_common::io_error_message;
 use fsh_common::signal::{sig2str_or_number, SIGNUM_BOUND};
-use fsh_common::{io_error_message, report_error};
 
 use crate::args::Options;
 use crate::{EXIT_CANCELED, EXIT_TIMEDOUT, PROG};
@@ -27,6 +27,39 @@ static FOREGROUND: AtomicBool = AtomicBool::new(false);
 /// `-v` のとき、シグナル番号 (0〜[`SIGNUM_BOUND`]) ごとの表示 (`timeout: sending signal ...`)。
 /// ハンドラーの中でメモリを確保しないよう、ハンドラーを設定する前に作っておく。
 static VERBOSE_MESSAGES: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+/// 標準エラーへの書き込みに失敗したか。GNU は終了時の `close_stdout` で標準エラーのエラーを
+/// 見つけると終了コード 125 で終わる (`timeout -v 1 sleep 2 2>&-` は 124 でなく 125)。
+static STDERR_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// `buf` を標準エラーに書く (`write` だけを使うので async-signal-safe)。失敗したら記録する。
+///
+/// `std::io::stderr()` は閉じた標準エラー (`EBADF`) への書き込みを成功扱いにするので使わない。
+fn write_stderr(mut buf: &[u8]) {
+    while !buf.is_empty() {
+        // SAFETY: 有効なバッファを fd 2 に書くだけ。
+        let n = unsafe { libc::write(2, buf.as_ptr().cast(), buf.len()) };
+        if n < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            STDERR_FAILED.store(true, Ordering::SeqCst);
+            return;
+        }
+        if n == 0 {
+            STDERR_FAILED.store(true, Ordering::SeqCst);
+            return;
+        }
+        buf = &buf[n as usize..];
+    }
+}
+
+/// `timeout: MSG` と改行を標準エラーに書く (GNU の `error (0, ...)`)。
+fn report_error(msg: impl AsRef<[u8]>) {
+    let mut line = format!("{PROG}: ").into_bytes();
+    line.extend_from_slice(msg.as_ref());
+    line.push(b'\n');
+    write_stderr(&line);
+}
 
 /// コマンドを起動し、終了を待って終了コードを返す。
 pub fn run(opts: &Options, utf8: bool) -> i32 {
@@ -64,19 +97,24 @@ pub fn run(opts: &Options, utf8: bool) -> i32 {
     }
     install_sigchld();
 
-    // SAFETY: timeout は単一スレッドなので、fork の後の子でもすべての処理を安全に行える。
-    let pid = unsafe { libc::fork() };
-    if pid == -1 {
-        let e = std::io::Error::last_os_error();
-        report_error(
-            PROG,
-            format!("fork system call failed: {}", io_error_message(&e)),
-        );
-        return EXIT_CANCELED;
-    }
-    if pid == 0 {
-        exec_child(&argv, opts, utf8);
-    }
+    // 速い posix_spawnp (vfork 相当) で起動し、失敗したら GNU と同じ fork・execvp で起動し直す
+    // (エラーの表示・終了コードや、ENOEXEC のときの /bin/sh での実行を GNU と同じにするため)
+    let pid = match spawn(&argv) {
+        Some(pid) => pid,
+        None => {
+            // SAFETY: timeout は単一スレッドなので、fork の後の子でもすべての処理を安全に行える。
+            let pid = unsafe { libc::fork() };
+            if pid == -1 {
+                let e = std::io::Error::last_os_error();
+                report_error(format!("fork system call failed: {}", io_error_message(&e)));
+                return EXIT_CANCELED;
+            }
+            if pid == 0 {
+                exec_child(&argv, opts, utf8);
+            }
+            pid
+        }
+    };
     MONITORED_PID.store(pid, Ordering::SeqCst);
 
     // タイマーは SIGALRM を送るので、それを止めたマスクを引き継いでいないようにする
@@ -101,17 +139,17 @@ pub fn run(opts: &Options, utf8: bool) -> i32 {
     let mut preserve_status = opts.preserve_status;
     let status = if wait_result < 0 {
         let e = std::io::Error::last_os_error();
-        report_error(
-            PROG,
-            format!("error waiting for command: {}", io_error_message(&e)),
-        );
+        report_error(format!(
+            "error waiting for command: {}",
+            io_error_message(&e)
+        ));
         EXIT_CANCELED
     } else if libc::WIFEXITED(status) {
         libc::WEXITSTATUS(status)
     } else if libc::WIFSIGNALED(status) {
         let sig = libc::WTERMSIG(status);
         if libc::WCOREDUMP(status) {
-            report_error(PROG, "the monitored command dumped core");
+            report_error("the monitored command dumped core");
         }
         if !timed_out && disable_core_dumps() {
             // 同じシグナルで自分も終了する
@@ -127,14 +165,72 @@ pub fn run(opts: &Options, utf8: bool) -> i32 {
         }
         sig + 128
     } else {
-        report_error(PROG, format!("unknown status from command ({status})"));
+        report_error(format!("unknown status from command ({status})"));
         1
     };
-    if timed_out && !preserve_status {
+    if STDERR_FAILED.load(Ordering::SeqCst) {
+        // GNU の close_stdout が標準エラーのエラーで _exit (EXIT_CANCELED) する
+        EXIT_CANCELED
+    } else if timed_out && !preserve_status {
         EXIT_TIMEDOUT
     } else {
         status
     }
+}
+
+/// `posix_spawnp` でコマンドを起動する (Linux の glibc は `clone (CLONE_VM | CLONE_VFORK)` で
+/// 起動するので、fork でページテーブルを複製するより速い)。失敗したら `None`。
+///
+/// 子の状態は fork・execvp で起動した場合と同じにする: SIGTTIN・SIGTTOU を既定に戻し
+/// (glibc はハンドラーを設定したシグナルも既定に戻す)、シグナルマスクは引き継ぎ、起動時に閉じていた
+/// 標準入出力は閉じて渡す。
+#[cfg(target_os = "linux")]
+fn spawn(argv: &[*const c_char]) -> Option<libc::pid_t> {
+    extern "C" {
+        static environ: *const *const c_char;
+    }
+    // SAFETY: 以下はすべて、初期化した posix_spawnattr_t・posix_spawn_file_actions_t と、
+    // NUL 終端の文字列の配列 `argv`・`environ` を glibc に渡すだけ。単一スレッドなので
+    // `environ` を同時に書き換える処理は無い。
+    unsafe {
+        let mut attr: libc::posix_spawnattr_t = std::mem::zeroed();
+        if libc::posix_spawnattr_init(&mut attr) != 0 {
+            return None;
+        }
+        let mut actions: libc::posix_spawn_file_actions_t = std::mem::zeroed();
+        if libc::posix_spawn_file_actions_init(&mut actions) != 0 {
+            libc::posix_spawnattr_destroy(&mut attr);
+            return None;
+        }
+        let sigdefault = sigset(&[libc::SIGTTIN, libc::SIGTTOU]);
+        let mut ok = libc::posix_spawnattr_setsigdefault(&mut attr, &sigdefault) == 0
+            && libc::posix_spawnattr_setflags(&mut attr, libc::POSIX_SPAWN_SETSIGDEF as _) == 0;
+        for fd in 0..=2 {
+            if ok && fsh_common::stdfds::was_closed(fd) {
+                ok = libc::posix_spawn_file_actions_addclose(&mut actions, fd) == 0;
+            }
+        }
+        let mut pid: libc::pid_t = 0;
+        if ok {
+            ok = libc::posix_spawnp(
+                &mut pid,
+                argv[0],
+                &actions,
+                &attr,
+                argv.as_ptr().cast(),
+                environ.cast(),
+            ) == 0;
+        }
+        libc::posix_spawn_file_actions_destroy(&mut actions);
+        libc::posix_spawnattr_destroy(&mut attr);
+        ok.then_some(pid)
+    }
+}
+
+/// Linux 以外では常に fork・execvp で起動する。
+#[cfg(not(target_os = "linux"))]
+fn spawn(_argv: &[*const c_char]) -> Option<libc::pid_t> {
+    None
 }
 
 /// fork した子: コマンドを `execvp` で実行する。失敗したら GNU と同じメッセージで終了する。
@@ -153,7 +249,14 @@ fn exec_child(argv: &[*const c_char], opts: &Options, utf8: bool) -> ! {
     // 呼び出しの間は呼び出し元の `args` が保持する。
     unsafe { libc::execvp(argv[0], argv.as_ptr()) };
     let err = std::io::Error::last_os_error();
-    let status = crate::report_exec_failure(&opts.command[0], &err, utf8);
+    let (msg, status) = crate::exec_failure(&opts.command[0], &err, utf8);
+    report_error(msg);
+    // 標準エラーに書けなければ、GNU の close_stdout と同じく 125
+    let status = if STDERR_FAILED.load(Ordering::SeqCst) {
+        EXIT_CANCELED
+    } else {
+        status
+    };
     // SAFETY: 子プロセスを終了するだけ。
     unsafe { libc::_exit(status) }
 }
@@ -220,8 +323,7 @@ extern "C" fn cleanup(sig: c_int) {
         .get()
         .and_then(|m| usize::try_from(sig).ok().and_then(|i| m.get(i)))
     {
-        // SAFETY: 有効なバッファを標準エラーに書くだけ。async-signal-safe。
-        unsafe { libc::write(2, msg.as_ptr().cast(), msg.len()) };
+        write_stderr(msg);
     }
     // コマンドが自分でグループのリーダーになった場合や、別のグループにいる場合に備え、直接送る
     send_sig(pid, sig);
@@ -316,7 +418,7 @@ fn settimeout(duration: f64, warn: bool) {
 /// `timeout: MSG: <errno の説明>` (警告。終了しない)。
 fn warn_os_error(msg: &str) {
     let e = std::io::Error::last_os_error();
-    report_error(PROG, format!("{msg}: {}", io_error_message(&e)));
+    report_error(format!("{msg}: {}", io_error_message(&e)));
 }
 
 /// gnulib の `dtotimespec`: 秒数を `timespec` にする (端数のナノ秒は切り上げる)。
