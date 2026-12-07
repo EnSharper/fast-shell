@@ -252,3 +252,39 @@ fn rel_root(dir: &Path, head: &str, depth: usize) -> String {
     let up = vec![".."; n].join("/");
     format!("{head}{up}\n")
 }
+
+/// 既存のディレクトリの下の、存在しない長さ 4095 バイトのパス (`/` を足すと PATH_MAX に届く)。
+#[cfg(target_os = "linux")]
+fn path_of_4095_bytes(dir: &Path) -> String {
+    let mut p = dir.to_str().unwrap().to_owned();
+    while 4095 - p.len() - 1 > 255 {
+        p.push('/');
+        p.push_str(&"x".repeat(200));
+    }
+    std::fs::create_dir_all(&p).unwrap();
+    let rest = 4095 - p.len() - 1;
+    format!("{p}/{}", "q".repeat(rest))
+}
+
+/// `readlink` が ENOENT でも、`/` を足した dir_check は ENAMETOOLONG になる (GNU と同じく失敗する)。
+#[cfg(target_os = "linux")]
+#[test]
+fn dir_check_at_path_max() {
+    let dir = work_dir("pathmax");
+    let q = path_of_4095_bytes(&dir);
+    assert_eq!(q.len(), 4095);
+    for args in [
+        vec![format!("{q}/")],
+        vec![format!("{q}/.")],
+        vec!["-e".to_owned(), format!("{q}/")],
+        vec!["-e".to_owned(), format!("{q}/.")],
+    ] {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (out, err, code) = run_in(&dir, &args, false);
+        assert_eq!((out.as_str(), code), ("", 1), "{args:?}");
+        assert!(err.ends_with(": File name too long\n"), "{args:?}: {err}");
+    }
+    // -m は存在を問わない
+    let (out, _, code) = run_in(&dir, &["-m", &format!("{q}/")], false);
+    assert_eq!((out, code), (format!("{q}\n"), 0));
+}

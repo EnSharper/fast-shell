@@ -147,3 +147,24 @@ fn symlinks() {
     // 最後に指定したものが有効
     assert_eq!(run(&["-mf", "dangling"]).2, 1);
 }
+
+/// `/` を足すと PATH_MAX に届く存在しない名前は、GNU と同じく `File name too long` で失敗する。
+#[cfg(target_os = "linux")]
+#[test]
+fn dir_check_at_path_max() {
+    let dir = work_dir("pathmax");
+    let mut p = dir.to_str().unwrap().to_owned();
+    while 4095 - p.len() - 1 > 255 {
+        p.push('/');
+        p.push_str(&"x".repeat(200));
+    }
+    std::fs::create_dir_all(&p).unwrap();
+    let q = format!("{p}/{}", "q".repeat(4095 - p.len() - 1));
+    assert_eq!(
+        run_in(&dir, &["-f", &format!("{q}/")]),
+        (String::new(), String::new(), 1)
+    );
+    let (out, err, code) = run_in(&dir, &["-fv", &format!("{q}/")]);
+    assert_eq!((out.as_str(), code), ("", 1));
+    assert!(err.ends_with(": File name too long\n"), "{err}");
+}

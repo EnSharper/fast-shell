@@ -8,6 +8,12 @@
 /// 扱う環境でだけ正規化後に残る)。
 pub fn path_prefix(prefix: &[u8], path: &[u8]) -> bool {
     // 先頭はどちらも '/'
+    // Windows のドライブ・UNC の根 (`C:/`・`//srv/`) は `/` で終わる。その下のパスはすべて配下
+    // (GNU の path_prefix は `/` で始まるパスしか想定しておらず、Windows では配下と判定しない)
+    #[cfg(windows)]
+    if prefix.len() > 1 && prefix.last() == Some(&b'/') {
+        return path.starts_with(prefix);
+    }
     let prefix = prefix.get(1..).unwrap_or_default();
     let path = path.get(1..).unwrap_or_default();
     match prefix {

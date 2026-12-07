@@ -11,7 +11,8 @@
 //!   ディレクトリとして検索できること (`dir_check`) を覚えておき、同じパスでは呼び直さない
 //!   (多数の引数で同じ親ディレクトリを何度も調べないため)。最後の要素は毎回調べる。
 //! - `readlink` が `EINVAL` (シンボリックリンクでない) 以外で失敗した位置では、GNU が続けて行う
-//!   `dir_check` を省く (同じパスなので同じ `errno` で失敗する)。
+//!   `dir_check` を省く (同じパスなので同じ `errno` で失敗する)。ただし `dir_check` は末尾に `/` を
+//!   足して 1 バイト長くなるため、足すと `PATH_MAX` に届く長さ (`ENAMETOOLONG` に変わりうる) では省かない。
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -27,6 +28,19 @@ pub enum Mode {
     AllButLast,
     /// 存在しなくてもよい (ディレクトリでなくてもよい)。
     Missing,
+}
+
+/// `readlink` が失敗した長さ `len` のパスで、`dir_check` を省いてよいか (末尾に `/` を足しても
+/// `PATH_MAX` (NUL を含む長さの上限) に届かなければ、`dir_check` も `readlink` と同じ `errno` で失敗する)。
+#[cfg(unix)]
+fn may_skip_dir_check(len: usize) -> bool {
+    len + 1 < libc::PATH_MAX as usize
+}
+
+/// Windows ではパスの長さの扱いが異なるため省かない。
+#[cfg(not(unix))]
+fn may_skip_dir_check(_len: usize) -> bool {
+    false
 }
 
 /// シンボリックリンクをこの数まではループの検査をせずにたどる (gnulib と同じ)。
@@ -190,6 +204,9 @@ fn eloop() -> io::Error {
 }
 
 /// `ENOTDIR` (`Not a directory`)。
+///
+/// realpath の `-e` で `--relative-to`・`--relative-base` がディレクトリでないときのエラー
+/// (GNU の `error (EXIT_FAILURE, ENOTDIR, ...)`) に使うため公開している。
 pub fn not_a_directory() -> io::Error {
     #[cfg(unix)]
     return io::Error::from_raw_os_error(libc::ENOTDIR);
@@ -221,6 +238,7 @@ enum Link {
 }
 
 impl<F: Fs> Canonicalizer<F> {
+    /// `fs` を使う正規化器を作る (キャッシュは空)。
     pub fn new(fs: F) -> Self {
         Canonicalizer {
             fs,
@@ -424,9 +442,11 @@ impl<F: Fs> Canonicalizer<F> {
                 };
                 let checked = if suffix_requires_dir_check(rest) {
                     match readlink_err {
-                        // readlink と同じパスなので dir_check も同じ errno で失敗する
-                        Some(e) => Err(e),
-                        None => self.dir_check(rname),
+                        // readlink と同じパスなので dir_check も同じ errno で失敗する。ただし
+                        // dir_check は `/` を足すので、それで PATH_MAX に届くなら (ENAMETOOLONG に
+                        // なりうるので) 省かない
+                        Some(e) if may_skip_dir_check(rname.len()) => Err(e),
+                        _ => self.dir_check(rname),
                     }
                 } else if !nolinks {
                     readlink_err.map_or(Ok(()), Err)
@@ -474,6 +494,7 @@ mod unix {
     }
 
     impl SysFs {
+        /// 実際のファイルシステムを作る。
         pub fn new() -> Self {
             SysFs::default()
         }
@@ -585,6 +606,7 @@ mod windows {
     }
 
     impl SysFs {
+        /// 実際のファイルシステムを作る。
         pub fn new() -> Self {
             SysFs::default()
         }

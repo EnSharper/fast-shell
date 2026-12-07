@@ -48,7 +48,8 @@ GNU は引数ごとに `getcwd` を呼び、すべての要素を `readlink` す
   `find /usr -print0 | xargs -0 realpath` のような同じ親ディレクトリを持つ多数の引数では、
   `readlink` の回数が GNU の約 1/5 になる (`/usr` の先頭 1500 件で GNU 8856 回、本実装 1601 回)。
 - `readlink` が `EINVAL` (シンボリックリンクでない) 以外で失敗した位置では、GNU が続けて行う
-  `faccessat` を省く (同じパスなので同じ `errno` で失敗する)。
+  `faccessat` を省く (同じパスなので同じ `errno` で失敗する)。ただし `faccessat` は末尾に `/` を足して
+  調べるので、足すと `PATH_MAX` に届く長さのパスでは (`File name too long` に変わりうるため) 省かない。
 - glibc の `faccessat (AT_EACCESS)` (`faccessat2`) の代わりに、実 ID と実効 ID が等しければ `access` を使う
   (glibc の `euidaccess` と同じ考え方。ID の比較は最初の 1 回だけ)。結果は同じ。
 - 出力は 64 KiB のバッファにまとめて書く。起動処理を減らしている (`#![no_main]`。詳細は
@@ -80,7 +81,13 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
   現在のディレクトリから絶対パスにする。シンボリックリンクとジャンクションを解決し (`\\?\` は取り除く)、
   出力の区切りは `\` にする。`std::fs::canonicalize` (`\\?\` の付いたパスを返し、すべての要素が存在
   しなければならない) は使わない。ループの検出に使う i ノード番号の代わりに、親ディレクトリの
-  `canonicalize` の結果のハッシュを使う。エラーメッセージは OS の文言になる。
+  `canonicalize` の結果のハッシュを使う。エラーメッセージは OS の文言になる。`--relative-base` に
+  ドライブや UNC の根 (`C:\`・`\\server\`) を指定した場合は、その下のパスをすべて配下として扱う
+  (GNU の `path_prefix` は `/` で始まる根しか想定していない)。
+- **メモリを使い切る入力**: `ln -s la/.. la; realpath la` のように解決するたびに名前が伸びるリンクは、
+  GNU と同じく止まらない。メモリを使い切ったとき、GNU は `realpath: memory exhausted` で終了コード 1、
+  本実装は Rust のメモリ確保の失敗 (`memory allocation of N bytes failed`) で abort する (シグナルで終了し、
+  シェルでは終了コード 134)。readlink の `-f`・`-e`・`-m` も同じ。
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
 - **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示する (GNU は生のバイト)。
 - **ヘルプ・バージョン**: 文面は独自 (`realpath (fast-shell) <バージョン>`)。メッセージの翻訳には対応しない。
