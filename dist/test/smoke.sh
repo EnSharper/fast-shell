@@ -140,4 +140,19 @@ else
     echo "skip: fish not found"
 fi
 
+# stdbuf が同梱の libstdbuf を見つけて COMMAND に読み込ませること (Linux のみ。macOS は SIP で
+# システムのプログラムには効かないため確かめない)
+if [ "$(uname -s)" = Linux ]; then
+    echo "--- stdbuf"
+    # LD_PRELOAD は bin/../libexec/... の形になるので、同じファイルかで確かめる
+    if out=$("$root/bin/stdbuf" -oL sh -c 'printf "%s\n%s" "$LD_PRELOAD" "$_STDBUF_O"') &&
+        [ "$(printf '%s\n' "$out" | sed -n 2p)" = L ] &&
+        [ "$(printf '%s\n' "$out" | sed -n 1p)" -ef "$root/libexec/fast-shell/libstdbuf.so" ]; then
+        echo "ok: stdbuf"
+    else
+        echo "FAILED: stdbuf: ${out:-}" >&2
+        fail=1
+    fi
+fi
+
 exit "$fail"

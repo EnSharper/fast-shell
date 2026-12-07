@@ -87,6 +87,23 @@ for pair in ${extra_bins[@]+"${extra_bins[@]}"}; do
     cp "$bin" "$stage/bin/${pair#*:}$exe"
 done
 
+# stdbuf が COMMAND に読み込ませる共有ライブラリ (stdbuf は ../libexec/fast-shell/ も探す)
+case $target in
+    *-windows-*) ;;
+    *)
+        case $target in
+            *-apple-*) lib=libstdbuf.dylib ;;
+            *) lib=libstdbuf.so ;;
+        esac
+        if [ ! -f "$release_dir/$lib" ]; then
+            echo "$0: $release_dir/$lib not found (run cargo build --release --target $target first)" >&2
+            exit 1
+        fi
+        mkdir -p "$stage/libexec/fast-shell"
+        cp "$release_dir/$lib" "$stage/libexec/fast-shell/"
+        ;;
+esac
+
 if [ "$count" -eq 0 ]; then
     echo "$0: no commands found under crates/" >&2
     exit 1
