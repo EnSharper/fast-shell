@@ -3,8 +3,8 @@
 ログインしているユーザーなど、utmp の記録を表示する。GNU coreutils 9.4 の `who` と互換。
 
 GNU と同じく、utmp の読み込み (gnulib の `readutmp.c`) を [users](../users/README.md)・
-[pinky](../pinky/README.md) と共有する (このクレートのライブラリの `who::run_users`・`who::run_pinky` を
-それぞれのクレートが呼ぶ)。
+[pinky](../pinky/README.md)・[uptime](../uptime/README.md) と共有する (このクレートのライブラリの
+`who::run_users`・`who::run_pinky`・`who::run_uptime` をそれぞれのクレートが呼ぶ)。
 
 ## 対応オプション
 
@@ -32,7 +32,8 @@ GNU と同じく、utmp の読み込み (gnulib の `readutmp.c`) を [users](..
   `extra operand` (3 つ目を表示) で終了コード 1。
 - Linux では、開けない・読めないファイル (存在しない・ディレクトリ・パイプ等) は、glibc の `getutxent` と同じく
   記録が 0 件として扱う (エラーにしない)。末尾の大きさの足りない記録は無視する。glibc と同じく
-  `/var/run/utmpx`・`/var/log/wtmpx` が無ければ `x` の無い方を読む。
+  `/var/run/utmpx`・`/var/log/wtmpx` が無ければ `x` の無い方を、`/var/run/utmp`・`/var/log/wtmp` は
+  `x` の付いた方があればそちらを読む。
 - 既定の utmp を読んだとき (`-q` を除く)、gnulib と同じく起動時刻の記録が無ければ推定した記録を足す
   (Linux は `/var/lib/systemd/random-seed` 等・`/var/run/utmp` の更新時刻、それも無ければ現在時刻から
   起動してからの時間 (`CLOCK_BOOTTIME`) を引いた時刻。macOS は `kern.boottime`)。起動時刻の記録が

@@ -21,6 +21,7 @@ pub struct LocalTime {
     pub mday: i32,
     pub hour: i32,
     pub min: i32,
+    pub sec: i32,
 }
 
 /// 端末の状態 (`stat` の結果のうち使う部分)。
@@ -321,6 +322,7 @@ pub fn localtime(t: i64) -> Option<LocalTime> {
         mday: tm.tm_mday,
         hour: tm.tm_hour,
         min: tm.tm_min,
+        sec: tm.tm_sec,
     })
 }
 
@@ -328,4 +330,104 @@ pub fn localtime(t: i64) -> Option<LocalTime> {
 #[cfg(not(unix))]
 pub fn localtime(_t: i64) -> Option<LocalTime> {
     None
+}
+
+/// ロケールを環境変数から設定し (GNU の `setlocale (LC_ALL, "")`)、直後の `errno` を返す。
+///
+/// GNU の uptime は起動時刻が分からないとき、その時点の `errno` を添えて表示する。読み込みで
+/// エラーが起きなければ、`setlocale` が (ロケールのファイルを探して) 残した値がそのまま表示される
+/// ため、それを再現するのに使う。
+#[cfg(unix)]
+pub fn setlocale_errno() -> i32 {
+    fsh_common::errno::set_errno(0);
+    // SAFETY: 引数は NUL で終わる文字列。他のスレッドがロケールを使っていない起動時に呼ぶ。
+    unsafe { libc::setlocale(libc::LC_ALL, c"".as_ptr()) };
+    fsh_common::errno::errno()
+}
+
+/// ロケールを設定した直後の `errno` (Windows では設定しないので 0)。
+#[cfg(not(unix))]
+pub fn setlocale_errno() -> i32 {
+    0
+}
+
+/// `LC_NUMERIC` の小数点 (`localeconv ()->decimal_point`。`printf` の `%f` が使う)。
+#[cfg(unix)]
+pub fn decimal_point() -> Vec<u8> {
+    use std::ffi::CStr;
+
+    // SAFETY: localeconv は静的な領域を指すポインタを返す。次の setlocale・localeconv までの間に
+    // すぐ複製する。
+    unsafe {
+        let lc = libc::localeconv();
+        if lc.is_null() || (*lc).decimal_point.is_null() {
+            return b".".to_vec();
+        }
+        let p = CStr::from_ptr((*lc).decimal_point).to_bytes();
+        // glibc の printf と同じく、空なら `.`
+        if p.is_empty() {
+            b".".to_vec()
+        } else {
+            p.to_vec()
+        }
+    }
+}
+
+/// `LC_NUMERIC` の小数点 (Windows では常に `.`)。
+#[cfg(not(unix))]
+pub fn decimal_point() -> Vec<u8> {
+    b".".to_vec()
+}
+
+/// 1・5・15 分のロードアベレージ (`getloadavg`)。得られなければ `None` (`-1`)。
+#[cfg(unix)]
+pub fn loadavg() -> Option<Vec<f64>> {
+    let mut avg = [0f64; 3];
+    // SAFETY: avg は 3 要素の書き込み可能な配列。
+    let n = unsafe { libc::getloadavg(avg.as_mut_ptr(), 3) };
+    let n = usize::try_from(n).ok()?;
+    Some(avg[..n.min(3)].to_vec())
+}
+
+/// ロードアベレージ (Windows には無い。GNU の native Windows 版の `getloadavg` も `-1`)。
+#[cfg(not(unix))]
+pub fn loadavg() -> Option<Vec<f64>> {
+    None
+}
+
+/// 現在時刻 `now` を地方時に分解する。Windows では `GetLocalTime` の結果を使う。
+#[cfg(unix)]
+pub fn local_now(now: i64) -> Option<LocalTime> {
+    localtime(now)
+}
+
+/// 現在時刻を地方時に分解する (Windows の `GetLocalTime`)。
+#[cfg(windows)]
+pub fn local_now(_now: i64) -> Option<LocalTime> {
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+
+    // SAFETY: GetLocalTime は引数の構造体に書くだけで、失敗しない。
+    let st = unsafe {
+        let mut st = std::mem::zeroed();
+        GetLocalTime(&mut st);
+        st
+    };
+    Some(LocalTime {
+        year: i64::from(st.wYear),
+        mon: i32::from(st.wMonth) - 1,
+        mday: i32::from(st.wDay),
+        hour: i32::from(st.wHour),
+        min: i32::from(st.wMinute),
+        sec: i32::from(st.wSecond),
+    })
+}
+
+/// 起動してからの時間から求めた起動時刻 (Windows の `GetTickCount64`)。
+#[cfg(windows)]
+pub fn boot_time_from_tick_count(now: i64) -> Option<i64> {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+
+    // SAFETY: 引数を取らず、失敗しない。
+    let ms = unsafe { GetTickCount64() };
+    now.checked_sub(i64::try_from(ms / 1000).ok()?)
 }
