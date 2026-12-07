@@ -166,6 +166,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `factor` | 整数を素因数分解する (2^128 以上の任意の大きさの数にも対応) | [crates/factor](crates/factor/README.md) |
 | `mktemp` | 一時ファイル・ディレクトリを安全に作り、その名前を出力する | [crates/mktemp](crates/mktemp/README.md) |
 | `uname`, `arch` | システムの情報 (カーネル名・ホスト名・リリース・マシン名など) を出力する | [crates/uname](crates/uname/README.md) |
+| `nproc` | 使える処理装置 (CPU) の数を出力する | [crates/nproc](crates/nproc/README.md) |
 | `tty` | 標準入力につながった端末のファイル名を出力する | [crates/tty](crates/tty/README.md) |
 | `whoami` | 実効ユーザー ID に対応するユーザー名を出力する | [crates/whoami](crates/whoami/README.md) |
 | `logname` | 利用者のログイン名を出力する | [crates/logname](crates/logname/README.md) |
