@@ -8,6 +8,7 @@
 #
 #   fast-shell-<version>-<target>/             展開後と同じ構成のディレクトリ
 #     bin/                                     各コマンド (cat, head, ...。Windows は .exe)
+#     libexec/fast-shell/                      stdbuf が読み込ませる libstdbuf.so (macOS は .dylib。Windows には無い)
 #     activate, activate.fish                  bash / zsh / fish 用 (Windows は activate のみ。Git Bash 用)
 #     fast-shell.cmd, fast-shell.ps1           Windows のみ
 #     README.txt, LICENSE
@@ -86,6 +87,23 @@ for pair in ${extra_bins[@]+"${extra_bins[@]}"}; do
     fi
     cp "$bin" "$stage/bin/${pair#*:}$exe"
 done
+
+# stdbuf が COMMAND に読み込ませる共有ライブラリ (stdbuf は ../libexec/fast-shell/ も探す)
+case $target in
+    *-windows-*) ;;
+    *)
+        case $target in
+            *-apple-*) lib=libstdbuf.dylib ;;
+            *) lib=libstdbuf.so ;;
+        esac
+        if [ ! -f "$release_dir/$lib" ]; then
+            echo "$0: $release_dir/$lib not found (run cargo build --release --target $target first)" >&2
+            exit 1
+        fi
+        mkdir -p "$stage/libexec/fast-shell"
+        cp "$release_dir/$lib" "$stage/libexec/fast-shell/"
+        ;;
+esac
 
 if [ "$count" -eq 0 ]; then
     echo "$0: no commands found under crates/" >&2

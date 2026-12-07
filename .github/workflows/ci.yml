@@ -120,6 +120,8 @@ jobs:
         if: matrix.target == 'i686-unknown-linux-gnu'
         run: sudo apt-get update && sudo apt-get install -y gcc-multilib
       - run: cargo build --workspace --target ${{ matrix.target }}
+      # 配布する libstdbuf は release でだけ no_std になるので、そのビルド (リンク) も確かめる
+      - run: cargo build --release --locked -p libstdbuf --target ${{ matrix.target }}
       # Tier 2 (ARM: 動作保証なし) はビルド失敗のみ CI を落とし、テスト失敗は許容する
       - run: cargo test --workspace --target ${{ matrix.target }}
         continue-on-error: ${{ matrix.tier == 2 }}

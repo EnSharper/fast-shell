@@ -1,0 +1,25 @@
+[package]
+name = "libstdbuf"
+description = "libstdbuf: stdbuf が子プロセスに読み込ませる、標準入出力のバッファリングを変える共有ライブラリ (GNU coreutils 互換)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+# `libstdbuf.so` (macOS は `libstdbuf.dylib`) を作る。Cargo が名前に `lib` を前置するので、
+# ライブラリ名は `stdbuf` にする (stdbuf コマンドの実行ファイルとはファイル名が異なる)。
+# 単体テストは無い (動作は crates/stdbuf/tests/cli.rs で確かめる)
+[lib]
+name = "stdbuf"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[lints]
+workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
