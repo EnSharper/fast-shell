@@ -535,3 +535,74 @@ fn write_errors() {
     assert_eq!(sh("\"$R\" a >&-"), res("", "", 0));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Windows の区切り `\` を使った `.`・`..` も拒否する。入れ子にした一時ディレクトリの中で実行し、
+/// 判定を誤っても一時ディレクトリの外は消さない。
+#[cfg(windows)]
+#[test]
+fn windows_refuses_dot_with_backslash() {
+    let dir = temp_dir("windot");
+    make(&dir, &["a/b/x", "a/keep"]);
+    let cwd = dir.join("a").join("b");
+    let (out, err, code) = result(run_in(&cwd, &["-rf", "..\\", ".\\", "x\\..", "."]));
+    assert_eq!(
+        (out.as_str(), err.as_str(), code),
+        (
+            "",
+            "rm: refusing to remove '.' or '..' directory: skipping '..\\'\n\
+             rm: refusing to remove '.' or '..' directory: skipping '.\\'\n\
+             rm: refusing to remove '.' or '..' directory: skipping 'x\\..'\n\
+             rm: refusing to remove '.' or '..' directory: skipping '.'\n",
+            1
+        )
+    );
+    assert_eq!(listing(&dir), ["a", "a/b", "a/b/x", "a/keep"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// ジャンクションはリンク自体を削除し、参照先の中身は残す。
+#[cfg(windows)]
+#[test]
+fn windows_junction_is_not_followed() {
+    let dir = temp_dir("junction");
+    make(&dir, &["target/keep", "d/"]);
+    let status = Command::new("cmd")
+        .args(["/c", "mklink", "/J", "d\\j", "target"])
+        .current_dir(&dir)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let (out, err, code) = result(run_in(&dir, &["-rv", "d"]));
+    assert_eq!(
+        (out.as_str(), err.as_str(), code),
+        ("removed 'd/j'\nremoved directory 'd'\n", "", 0)
+    );
+    assert_eq!(listing(&dir), ["target", "target/keep"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 読み込み専用のファイルも (Unix と同じく) 削除でき、ハードリンクの属性は変えない。
+#[cfg(windows)]
+#[test]
+fn windows_readonly_files() {
+    let dir = temp_dir("readonly");
+    make(&dir, &["ro", "d/inner"]);
+    std::fs::hard_link(dir.join("ro"), dir.join("link")).unwrap();
+    for name in ["ro", "d/inner"] {
+        let mut perm = std::fs::metadata(dir.join(name)).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(dir.join(name), perm).unwrap();
+    }
+    assert_eq!(result(run_in(&dir, &["-r", "ro", "d"])), res("", "", 0));
+    assert_eq!(listing(&dir), ["link"]);
+    let mut perm = std::fs::metadata(dir.join("link")).unwrap().permissions();
+    assert!(perm.readonly());
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "後片付けのために属性を外す"
+    )]
+    perm.set_readonly(false);
+    std::fs::set_permissions(dir.join("link"), perm).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

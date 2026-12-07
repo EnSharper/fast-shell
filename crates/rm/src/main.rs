@@ -321,12 +321,37 @@ fn file_type(info: &FileInfo) -> &'static str {
     }
 }
 
-/// gnulib の `last_component` (末尾の `/` は残す)。
+/// 名前の区切りか (gnulib の `ISSLASH`。Windows では `/` と `\\`)。
+#[cfg(windows)]
+const fn is_sep(b: u8) -> bool {
+    b == b'/' || b == b'\\'
+}
+
+/// 名前の区切りか (gnulib の `ISSLASH`)。
+#[cfg(not(windows))]
+const fn is_sep(b: u8) -> bool {
+    b == b'/'
+}
+
+/// ドライブの接頭辞 (`C:`) の長さ (gnulib の `FILE_SYSTEM_PREFIX_LEN`。Windows 以外では 0)。
+fn prefix_len(name: &[u8]) -> usize {
+    if cfg!(windows) && name.len() >= 2 && name[1] == b':' && name[0].is_ascii_alphabetic() {
+        2
+    } else {
+        0
+    }
+}
+
+/// gnulib の `last_component` (ドライブの接頭辞と先頭の区切りを飛ばす。末尾の区切りは残す)。
 fn last_component(name: &[u8]) -> &[u8] {
-    let mut base = name.iter().position(|&b| b != b'/').unwrap_or(name.len());
+    let prefix = prefix_len(name);
+    let mut base = name[prefix..]
+        .iter()
+        .position(|&b| !is_sep(b))
+        .map_or(name.len(), |i| prefix + i);
     let mut last_was_slash = false;
     for (i, &b) in name.iter().enumerate().skip(base) {
-        if b == b'/' {
+        if is_sep(b) {
             last_was_slash = true;
         } else if last_was_slash {
             base = i;
@@ -336,27 +361,34 @@ fn last_component(name: &[u8]) -> &[u8] {
     &name[base..]
 }
 
-/// gnulib の `dot_or_dotdot`: `.`・`..` (の後に `/` が続くものを含む) か。
+/// gnulib の `dot_or_dotdot`: `.`・`..` (の後に区切りが続くものを含む) か。
 fn dot_or_dotdot(name: &[u8]) -> bool {
     if name.first() != Some(&b'.') {
         return false;
     }
     let sep = name.get(1 + usize::from(name.get(1) == Some(&b'.')));
-    matches!(sep, None | Some(b'/'))
+    sep.is_none_or(|&b| is_sep(b))
+}
+
+/// コマンドラインの名前が `.`・`..` を指すので拒否するか (GNU の
+/// `dot_or_dotdot (last_component (name))`)。Windows では、ドライブの作業ディレクトリを指す
+/// `C:` (接頭辞だけ) も拒否する (GNU には無い。`.` と同じく作業ディレクトリを丸ごと消さないため)。
+fn refuse_dot(name: &[u8]) -> bool {
+    dot_or_dotdot(last_component(name)) || (prefix_len(name) > 0 && prefix_len(name) == name.len())
 }
 
 /// gnulib の `file_name_concat (dir, "..")`。
 fn parent_name(dir: &[u8]) -> Vec<u8> {
     let base = last_component(dir);
     let base_start = dir.len() - base.len();
-    // base_len: 末尾の `/` を除いた長さ (1 文字は残す)
+    // base_len: 末尾の区切りを除いた長さ (1 文字は残す)
     let mut base_len = base.len();
-    while base_len > 1 && base[base_len - 1] == b'/' {
+    while base_len > 1 && is_sep(base[base_len - 1]) {
         base_len -= 1;
     }
     let dir_len = base_start + base_len;
     let mut out = dir[..dir_len].to_vec();
-    if base_len > 0 && dir[dir_len - 1] != b'/' {
+    if base_len > 0 && !is_sep(dir[dir_len - 1]) {
         out.push(b'/');
     }
     out.extend_from_slice(b"..");
@@ -371,8 +403,10 @@ struct Rm {
     remove_empty_dirs: bool,
     recursive: bool,
     preserve_all_root: bool,
-    /// `-r --preserve-root` のときの `/` のデバイスと i-node 番号。
+    /// `-r --preserve-root` のときの `/` のデバイスと i-node 番号 (Windows では常に `None`)。
     root_dev_ino: Option<DevIno>,
+    /// `-r --preserve-root` か (Windows ではドライブ・共有のルートの判定に使う)。
+    preserve_root: bool,
     /// 標準入力が端末か (または `---presume-input-tty`)。必要になるまで調べない。
     stdin_tty: Option<bool>,
     presume_tty: bool,
@@ -413,6 +447,7 @@ impl Rm {
             recursive: opts.recursive,
             preserve_all_root: opts.preserve_all_root,
             root_dev_ino,
+            preserve_root: opts.recursive && opts.preserve_root,
             stdin_tty: None,
             presume_tty: opts.presume_tty,
             can_write_any: None,
@@ -583,7 +618,7 @@ impl Rm {
     fn check_command_line_dir(&mut self, ent: &Entry<'_>) -> Option<Status> {
         let path = ent.path();
         let accpath = osstr::to_bytes(ent_name(ent)).into_owned();
-        if dot_or_dotdot(last_component(&accpath)) {
+        if refuse_dot(&accpath) {
             let msg = format!(
                 "refusing to remove {} or {} directory: skipping {}",
                 self.quote(b"."),
@@ -593,13 +628,11 @@ impl Rm {
             self.report_error(msg);
             return Some(Status::Error);
         }
-        if let (Some(root), Some(st)) = (self.root_dev_ino, ent.stat()) {
-            if st.dev_ino() == root {
-                for msg in fts::root_dev_ino_warning(path, self.utf8) {
-                    self.report_error(msg);
-                }
-                return Some(Status::Error);
+        if self.is_root(ent) {
+            for msg in fts::root_dev_ino_warning(path, self.utf8) {
+                self.report_error(msg);
             }
+            return Some(Status::Error);
         }
         if self.preserve_all_root {
             let parent = parent_name(&accpath);
@@ -626,6 +659,25 @@ impl Rm {
             }
         }
         None
+    }
+
+    /// `--preserve-root` で守る `/` か (GNU の `ROOT_DEV_INO_CHECK`。`/` とデバイス・i-node 番号が
+    /// 同じディレクトリ)。
+    #[cfg(unix)]
+    fn is_root(&self, ent: &Entry<'_>) -> bool {
+        match (self.root_dev_ino, ent.stat()) {
+            (Some(root), Some(st)) => self.preserve_root && st.dev_ino() == root,
+            _ => false,
+        }
+    }
+
+    /// `--preserve-root` で守るルートか (Windows。デバイス・i-node 番号が無いため、正規化した名前が
+    /// ドライブや共有のルートかで判定する。`sys::is_root_dir`)。
+    #[cfg(windows)]
+    fn is_root(&self, ent: &Entry<'_>) -> bool {
+        // Windows の root_dev_ino は常に None (fts::root_dev_ino)
+        debug_assert!(self.root_dev_ino.is_none());
+        self.preserve_root && sys::is_root_dir(ent.access_path())
     }
 
     /// post-order のディレクトリと読めなかったディレクトリ (GNU の `FTS_DP`・`FTS_DNR`)。
@@ -956,6 +1008,62 @@ mod tests {
         assert_eq!(parent_name(b"/"), b"/..");
         assert_eq!(parent_name(b"//"), b"//..");
         assert_eq!(parent_name(b"/a"), b"/a/..");
+    }
+
+    /// Windows では `\\` も区切りで、ドライブの接頭辞 (`C:`) を飛ばす。
+    #[cfg(windows)]
+    #[test]
+    fn windows_separators_and_drive_prefix() {
+        assert_eq!(last_component(b"a\\b"), b"b");
+        assert_eq!(last_component(b"a\\b\\"), b"b\\");
+        assert_eq!(last_component(b"C:.."), b"..");
+        assert_eq!(last_component(b"C:\\"), b"");
+        for yes in [
+            &b".."[..],
+            b"..\\",
+            b".\\",
+            b"d\\..",
+            b"d/..\\",
+            b"C:..",
+            b"C:.",
+            b"C:",
+            b"c:\\x\\..",
+        ] {
+            assert!(refuse_dot(yes), "{yes:?}");
+        }
+        for no in [&b"C:\\"[..], b"\\", b"C:x", b"..x", b"d\\..x", b"x\\"] {
+            assert!(!refuse_dot(no), "{no:?}");
+        }
+        assert_eq!(parent_name(b"a\\"), b"a\\..");
+        assert_eq!(parent_name(b"x\\a"), b"x\\a/..");
+    }
+
+    /// Windows の `--preserve-root` の判定 (実際に削除はしない)。
+    #[cfg(windows)]
+    #[test]
+    fn windows_root_detection() {
+        use std::path::Path;
+        for root in ["C:\\", "\\", "/", "C:/", "C:\\.."] {
+            assert!(sys::is_root_name(Path::new(root)), "{root}");
+        }
+        for not in ["C:\\x", "x", "..", ".", "C:", "\\x\\.."] {
+            assert!(!sys::is_root_name(Path::new(not)), "{not}");
+        }
+        // 正規化してルートになる名前
+        let drive_root = std::env::temp_dir()
+            .ancestors()
+            .last()
+            .unwrap()
+            .to_path_buf();
+        assert!(sys::is_root_dir(&drive_root), "{drive_root:?}");
+        assert!(sys::is_root_dir(Path::new("\\")));
+        assert!(sys::is_root_dir(Path::new("/")));
+        assert!(!sys::is_root_dir(&std::env::temp_dir()));
+        let mut up = std::env::temp_dir();
+        for _ in 0..64 {
+            up.push("..");
+        }
+        assert!(sys::is_root_dir(&up), "{up:?}");
     }
 
     #[test]

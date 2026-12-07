@@ -164,6 +164,7 @@ mod sys {
                     libc::newlocale(libc::LC_ALL_MASK, c"C".as_ptr(), std::ptr::null_mut())
                 };
             }
+            // freelocale はしない: 作るのはプロセスで 1 度だけで、終了まで (問い合わせのたびに) 使う
             Locale(loc)
         }
 

@@ -4,15 +4,20 @@
 //!
 //! - 書き込み禁止の判定は、ディレクトリ以外のファイルの読み込み専用の属性で行う (ディレクトリの
 //!   読み込み専用の属性は中身の作成・削除を妨げないため、書き込み禁止とみなさない)。
-//! - Windows は読み込み専用のファイル (とディレクトリ) を削除できないため、削除がアクセス拒否で
-//!   失敗し、読み込み専用の属性が付いていれば、属性を外して削除し直す (Unix の rm は親に書き込めれば
-//!   ファイルの権限によらず削除できる)。削除し直しても失敗すれば属性を元に戻す。
+//! - Windows は読み込み専用のファイル (とディレクトリ) を通常の方法 (`DeleteFileW`・
+//!   `RemoveDirectoryW`) では削除できないため、削除がアクセス拒否で失敗し、読み込み専用の属性が
+//!   付いていれば、`FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE` を付けた
+//!   `SetFileInformationByHandle (FileDispositionInfoEx)` で削除し直す (Unix の rm は親に書き込めれば
+//!   ファイルの権限によらず削除できる)。属性は変えないので、残ったハードリンクの属性も変わらない。
+//!   ハンドルは `FILE_FLAG_OPEN_REPARSE_POINT` で開き、シンボリックリンクの参照先には触れない。
 //! - ディレクトリへのシンボリックリンクとジャンクションは `RemoveDirectoryW` で削除する
 //!   (リンク自体を削除し、参照先には触れない)。
 
+use std::ffi::c_void;
 use std::io;
-use std::os::windows::fs::FileTypeExt;
-use std::path::Path;
+use std::os::windows::fs::{FileTypeExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
+use std::path::{Component, Path};
 
 use fsh_common::fts::{Entry, Stat};
 
@@ -21,16 +26,24 @@ use crate::{DirStatus, EntryOps, FileInfo};
 /// ERROR_ACCESS_DENIED。
 const ACCESS_DENIED: i32 = 5;
 
+/// `lstat` の結果 (走査の `stat` があればそれを使う。`Follow::Physical` なのでリンク自体の結果)。
+fn metadata(ent: &Entry<'_>) -> io::Result<std::fs::Metadata> {
+    match ent.stat() {
+        Some(st) => Ok(st.metadata().clone()),
+        None => std::fs::symlink_metadata(ent.access_path()),
+    }
+}
+
 impl EntryOps for Entry<'_> {
     fn lstat(&self) -> io::Result<FileInfo> {
-        std::fs::symlink_metadata(self.access_path()).map(|m| FileInfo {
+        metadata(self).map(|m| FileInfo {
             size: i64::try_from(m.len()).unwrap_or(i64::MAX),
             mode: Stat::from(m).mode(),
         })
     }
 
     fn access_write(&self) -> io::Result<bool> {
-        let m = std::fs::symlink_metadata(self.access_path())?;
+        let m = metadata(self)?;
         Ok(m.is_dir() || !m.permissions().readonly())
     }
 
@@ -47,40 +60,111 @@ impl EntryOps for Entry<'_> {
 
     fn remove(&self, is_dir: bool) -> io::Result<()> {
         let path = self.access_path();
+        let meta = metadata(self).ok();
         let link_dir = !is_dir
-            && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink_dir());
-        let remove = |p: &Path| {
-            if is_dir || link_dir {
-                std::fs::remove_dir(p)
-            } else {
-                std::fs::remove_file(p)
-            }
+            && meta
+                .as_ref()
+                .is_some_and(|m| m.file_type().is_symlink_dir());
+        let r = if is_dir || link_dir {
+            std::fs::remove_dir(path)
+        } else {
+            std::fs::remove_file(path)
         };
-        match remove(path) {
+        match r {
             Err(e) if e.raw_os_error() == Some(ACCESS_DENIED) => {
-                let Ok(meta) = std::fs::symlink_metadata(path) else {
-                    return Err(e);
-                };
-                let mut perm = meta.permissions();
-                if !perm.readonly() {
-                    return Err(e);
+                // 走査の後に変わっていることもあるので、属性は読み直す
+                let readonly =
+                    std::fs::symlink_metadata(path).is_ok_and(|m| m.permissions().readonly());
+                if readonly && delete_ignoring_readonly(path).is_ok() {
+                    Ok(())
+                } else {
+                    Err(e)
                 }
-                #[expect(
-                    clippy::permissions_set_readonly_false,
-                    reason = "Windows の読み込み専用の属性を外すだけ"
-                )]
-                perm.set_readonly(false);
-                if std::fs::set_permissions(path, perm.clone()).is_err() {
-                    return Err(e);
-                }
-                remove(path).inspect_err(|_| {
-                    perm.set_readonly(true);
-                    let _ = std::fs::set_permissions(path, perm);
-                })
             }
             r => r,
         }
     }
+}
+
+/// 読み込み専用の属性を無視して削除する (属性は変えない)。
+fn delete_ignoring_readonly(path: &Path) -> io::Result<()> {
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+    // ディレクトリも開けるようにし、シンボリックリンク・ジャンクションは辿らない
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_DISPOSITION_INFO_EX: i32 = 21;
+    const FLAG_DELETE: u32 = 0x1;
+    const FLAG_POSIX_SEMANTICS: u32 = 0x2;
+    const FLAG_IGNORE_READONLY_ATTRIBUTE: u32 = 0x10;
+
+    #[repr(C)]
+    struct FileDispositionInfoEx {
+        flags: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetFileInformationByHandle(
+            handle: *mut c_void,
+            class: i32,
+            info: *const c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    let file = std::fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(FILE_SHARE_ALL)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let set = |flags: u32| {
+        let info = FileDispositionInfoEx { flags };
+        // SAFETY: ハンドルは上で開いた有効なもので、info は FILE_DISPOSITION_INFO_EX と同じ配置の
+        // 読み取り可能な領域。
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FILE_DISPOSITION_INFO_EX,
+                std::ptr::from_ref(&info).cast(),
+                // 4 バイトの構造体
+                std::mem::size_of::<FileDispositionInfoEx>() as u32,
+            )
+        };
+        if ok != 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+    // POSIX の削除の意味 (すぐに名前を消す) に対応しないファイルシステム (FAT 等) では外して試す
+    set(FLAG_DELETE | FLAG_POSIX_SEMANTICS | FLAG_IGNORE_READONLY_ATTRIBUTE)
+        .or_else(|_| set(FLAG_DELETE | FLAG_IGNORE_READONLY_ATTRIBUTE))
+}
+
+/// `--preserve-root` で守るルートか (GNU の `ROOT_DEV_INO_CHECK` の代わり)。正規化した名前に
+/// 親が無い (ドライブ `C:\`・UNC の共有 `\\server\share\` のルート) なら真。正規化できなければ
+/// 名前だけで判定する ([`is_root_name`])。
+pub fn is_root_dir(path: &Path) -> bool {
+    match std::fs::canonicalize(path) {
+        Ok(canon) => canon.parent().is_none(),
+        Err(_) => is_root_name(path),
+    }
+}
+
+/// 名前だけで見て、ルートを指しうるか (安全側に倒す): ルートから始まり、`.`・`..` のほかに
+/// 要素が無い (`\`・`C:\`・`/`・`C:\..\.` など)。
+pub fn is_root_name(path: &Path) -> bool {
+    path.has_root()
+        && path.components().all(|c| {
+            matches!(
+                c,
+                Component::Prefix(_)
+                    | Component::RootDir
+                    | Component::CurDir
+                    | Component::ParentDir
+            )
+        })
 }
 
 /// GNU の `can_write_any_file` (Windows では常に偽)。

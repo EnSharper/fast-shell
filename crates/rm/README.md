@@ -137,15 +137,24 @@ hyperfine (毎回 `--prepare` で木を作り直す。ext4 上) による GNU co
 - **macOS**: Linux と同じ処理 (`unlinkat`・`faccessat (AT_EACCESS)`・`rpmatch`)。i-node 番号の順の並べ替え
   など走査の違いは `fsh_common::fts` を参照。
 - **Windows**:
-  - 走査は `std::fs` の名前で行い、デバイス・i-node 番号が無いため `--preserve-root` の `/` の判定、
-    `--one-file-system`、`--preserve-root=all` の別デバイスの判定は行わない (`--preserve-root=all` の
-    `X/..` の `stat` だけは行う)。
+  - 走査は `std::fs` の名前で行い、デバイス・i-node 番号が無いため `--one-file-system` と
+    `--preserve-root=all` の別デバイスの判定は行わない (`--preserve-root=all` の `X/..` の `stat` だけは
+    行う)。
+  - `--preserve-root` (既定) では、コマンドラインのディレクトリを `std::fs::canonicalize` で正規化し、
+    親が無ければ (ドライブ `C:\`・UNC の共有のルート) `/` と同じく `it is dangerous to operate
+    recursively on 'X' (same as '/')` を表示して飛ばす (`rm -rf /`・`\`・`C:\`・`C:\..` など)。
+    正規化できなければ、ルートから始まり `.`・`..` 以外の要素が無い名前をルートとみなす (安全側に倒す)。
+  - **注意**: 走査は名前で行うため、走査中にディレクトリがジャンクションやシンボリックリンクへ
+    すり替えられると、その参照先の中を削除しうる (Unix の記述子からの相対名での処理のような防御が無い)。
   - 書き込み禁止の判定は、ディレクトリ以外のファイルの読み込み専用の属性で行う (ディレクトリの
     読み込み専用の属性は中身の作成・削除を妨げないため、書き込み禁止とみなさない)。root に当たる
     判定は無い。
-  - Windows は読み込み専用のファイル・ディレクトリを削除できないため、削除がアクセス拒否で失敗し、
-    読み込み専用の属性が付いていれば、属性を外して削除し直す (Unix と同じく、ファイルの権限によらず
-    削除できるようにする)。削除し直しても失敗すれば属性を戻す。
+  - Windows は読み込み専用のファイル・ディレクトリを通常の方法では削除できないため、削除がアクセス
+    拒否で失敗し、読み込み専用の属性が付いていれば、`FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE` を
+    付けた `SetFileInformationByHandle (FileDispositionInfoEx)` で削除し直す (Unix と同じく、ファイルの
+    権限によらず削除できるようにする)。属性は変えないので、残ったハードリンクの属性は変わらない。
+    ハンドルは `FILE_FLAG_OPEN_REPARSE_POINT` で開き、シンボリックリンクの参照先には触れない
+    (Windows 10 1809 より前など、この方法に対応しない環境では失敗のまま `Access is denied.` になる)。
   - ディレクトリへのシンボリックリンクとジャンクションは、リンク自体を `RemoveDirectoryW` で削除する
     (参照先には触れない)。
   - エラーコードは近い `errno` に対応させる: `ERROR_FILE_NOT_FOUND`・`ERROR_PATH_NOT_FOUND`・
@@ -153,4 +162,6 @@ hyperfine (毎回 `--prepare` で木を作り直す。ext4 上) による GNU co
     `ERROR_DIR_NOT_EMPTY` を `ENOTEMPTY`、`ERROR_ACCESS_DENIED` を `EACCES` とみなす。エラーの理由は
     Windows のメッセージになる。
   - 問い合わせの応答は C ロケールの判定 (`y`・`Y` で始まる) で行う。
-  - 名前の区切りとして `/` だけを見る (`.`・`..` の判定や `X/..` の組み立て)。
+  - 名前の区切りとして `/` と `\` を見て、ドライブの接頭辞 (`C:`) を飛ばす (gnulib の DOS 系の
+    `ISSLASH`・`FILE_SYSTEM_PREFIX_LEN` と同じ)。`..\`・`.\`・`d\..`・`C:..` も `.`・`..` として拒否する。
+    GNU と違い、ドライブの作業ディレクトリを指す `C:` (接頭辞だけ) も `.` と同じく拒否する。
