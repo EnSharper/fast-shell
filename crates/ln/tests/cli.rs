@@ -511,3 +511,27 @@ fn write_error() {
     assert!(dir.join("z").exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// 一時的な診断 (CI の Windows で確かめた後に消す)
+#[cfg(windows)]
+#[test]
+fn diag_windows_dir_symlink() {
+    use std::os::windows::fs::MetadataExt;
+    let dir = temp_dir("diag");
+    write(&dir.join("a"), "A");
+    std::fs::create_dir(dir.join("d")).unwrap();
+    let dl = dir.join("dl");
+    if std::os::windows::fs::symlink_dir("d", &dl).is_err() {
+        return;
+    }
+    let e1 = std::os::windows::fs::symlink_file("a", &dl).map_err(|e| e.raw_os_error());
+    let e1h = std::fs::hard_link(dir.join("a"), &dl).map_err(|e| e.raw_os_error());
+    write(&dir.join("t"), "T");
+    let e2 = std::fs::rename(dir.join("t"), &dl).map_err(|e| e.raw_os_error());
+    let m = std::fs::symlink_metadata(&dl).unwrap();
+    let info = (m.file_type().is_symlink(), m.is_dir(), m.file_attributes());
+    let e3 = std::fs::remove_dir(&dl).map_err(|e| e.raw_os_error());
+    let e4 = std::fs::rename(dir.join("t"), &dl).map_err(|e| e.raw_os_error());
+    let out = run_in(&dir, &["-snfv", "a", "dl"]);
+    panic!("DIAG symlink={e1:?} hardlink={e1h:?} rename={e2:?} meta={info:?} remove_dir={e3:?} rename2={e4:?} ln={out:?}");
+}
