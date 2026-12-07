@@ -58,6 +58,12 @@ fn run(dir: &Path, args: &[&str]) -> (String, String, i32) {
     result(command(dir, args).output().unwrap())
 }
 
+/// エラー番号 `code` の OS のエラー文 (本体と同じく `fsh_common::io_error_message` で作る)。
+/// 2 は Unix の ENOENT、Windows の `ERROR_FILE_NOT_FOUND`。
+fn os_error(code: i32) -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(code))
+}
+
 fn ok(stdout: &str) -> (String, String, i32) {
     (stdout.to_owned(), String::new(), 0)
 }
@@ -101,13 +107,19 @@ fn format_directives() {
     let dir = temp_dir("format");
     let fmt =
         "%s|%Y|%.3Y|%y|%X|%10.3Y|%-10.3Y|%010.3Y|%.Y|%.12Y|%a|%04a|%#a|%A|%F|%n|%N|%5n|%-5n|%.1n";
+    // Windows は時刻が 100 ナノ秒単位で、モードは属性から作る近似 (読み書きできるファイルは 0666)
+    let (ns, mode, perm) = if cfg!(windows) {
+        ("123456700", "666", "-rw-rw-rw-")
+    } else {
+        ("123456789", "644", "-rw-r--r--")
+    };
     assert_eq!(
         run(&dir, &["-c", fmt, "f"]),
-        ok(
-            "5|1700000000|1700000000.123|2023-11-14 22:13:20.123456789 +0000|1700000000|\
-            1700000000.123|1700000000.123|1700000000.123|1700000000.123456789|\
-            1700000000.123456789000|644|0644|0644|-rw-r--r--|regular file|f|'f'|    f|f    |f\n"
-        )
+        ok(&format!(
+            "5|1700000000|1700000000.123|2023-11-14 22:13:20.{ns} +0000|1700000000|\
+             1700000000.123|1700000000.123|1700000000.123|1700000000.{ns}|\
+             1700000000.{ns}000|{mode}|0{mode}|0{mode}|{perm}|regular file|f|'f'|    f|f    |f\n"
+        ))
     );
     // 指定子でない文字・修飾子の後ろに d/r が無い場合は `?`
     assert_eq!(
@@ -191,7 +203,7 @@ fn errors() {
         run(&dir, &["-c", "%n", "nonexist", "f"]),
         (
             "f\n".to_owned(),
-            format!("stat: cannot {STAT_NAME} 'nonexist': No such file or directory\n"),
+            format!("stat: cannot {STAT_NAME} 'nonexist': {}\n", os_error(2)),
             1
         )
     );
