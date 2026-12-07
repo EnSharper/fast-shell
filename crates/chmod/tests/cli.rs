@@ -70,6 +70,12 @@ fn ok(stdout: &str) -> (String, String, i32) {
     (stdout.to_owned(), String::new(), 0)
 }
 
+/// エラー番号 `code` の OS のエラー文 (本体と同じく `fsh_common::io_error_message` で作る)。
+/// 2 は Unix の ENOENT、Windows の `ERROR_FILE_NOT_FOUND`。
+fn os_error(code: i32) -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(code))
+}
+
 #[cfg(unix)]
 fn mode_of(path: &Path) -> u32 {
     use std::os::unix::fs::MetadataExt;
@@ -171,8 +177,10 @@ fn missing_files() {
         (
             "'nonexist' could not be accessed\n'' could not be accessed\n".to_owned(),
             format!(
-                "chmod: cannot access 'nonexist': {e}\nchmod: cannot access '': {e}\n",
-                e = fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2))
+                "chmod: cannot access 'nonexist': {}\nchmod: cannot access '': {}\n",
+                os_error(2),
+                // 空の名前は Unix では ENOENT、Windows では ERROR_PATH_NOT_FOUND (3)
+                os_error(if cfg!(windows) { 3 } else { 2 })
             ),
             1
         )
@@ -188,7 +196,7 @@ fn missing_files() {
             String::new(),
             format!(
                 "chmod: failed to get attributes of 'nonexist': {}\n",
-                fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2))
+                os_error(2)
             ),
             1
         )
@@ -370,30 +378,46 @@ fn deep_tree() {
     remove_tree(&dir);
 }
 
+/// `--preserve-root` の `/` の判定。
+///
+/// 判定が効かなかった場合にもシステムのファイルを変えないよう、モードは何も変えない `a+` にし、
+/// `/` そのものになることが確実な名前だけを使う (macOS の `/tmp/..` は `/private` なので使わない)。
 #[cfg(unix)]
 #[test]
 fn preserve_root() {
     let dir = temp_dir("root");
     assert_eq!(
-        result(run_in(&dir, &["-R", "--preserve-root", "u+r", "/"])),
+        result(run_in(
+            &dir,
+            &["-R", "--preserve-root", "a+", "/", "//", "///"]
+        )),
         (
             String::new(),
             "chmod: it is dangerous to operate recursively on '/'\n\
+             chmod: use --no-preserve-root to override this failsafe\n\
+             chmod: it is dangerous to operate recursively on '//' (same as '/')\n\
+             chmod: use --no-preserve-root to override this failsafe\n\
+             chmod: it is dangerous to operate recursively on '/'\n\
              chmod: use --no-preserve-root to override this failsafe\n"
                 .to_owned(),
             1
         )
     );
-    assert_eq!(
-        result(run_in(&dir, &["-Rf", "--preserve-root", "u+r", "/tmp/.."])),
-        (
-            String::new(),
-            "chmod: it is dangerous to operate recursively on '/tmp/..' (same as '/')\n\
-             chmod: use --no-preserve-root to override this failsafe\n"
-                .to_owned(),
-            1
-        )
-    );
+    // 別名の `/`。Linux では `/tmp` が `/` の直下の実在のディレクトリなので `/tmp/..` は `/`
+    // (macOS の `/tmp` は `/private/tmp` へのシンボリックリンクで、`/tmp/..` は `/private`)
+    #[cfg(target_os = "linux")]
+    if std::fs::symlink_metadata("/tmp").is_ok_and(|m| m.is_dir()) {
+        assert_eq!(
+            result(run_in(&dir, &["-R", "--preserve-root", "a+", "/tmp/.."])),
+            (
+                String::new(),
+                "chmod: it is dangerous to operate recursively on '/tmp/..' (same as '/')\n\
+                 chmod: use --no-preserve-root to override this failsafe\n"
+                    .to_owned(),
+                1
+            )
+        );
+    }
     remove_tree(&dir);
 }
 
