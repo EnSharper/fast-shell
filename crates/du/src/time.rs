@@ -4,6 +4,7 @@
 //! Windows では `TZ` を見ず、OS のタイムゾーンの設定 (`SystemTimeToTzSpecificLocalTime`) で
 //! 変換する。
 
+#[cfg(any(windows, test))]
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// 分解した時刻 (C の `struct tm` に `tm_gmtoff`・`tm_zone` を加えたもの)。
@@ -29,20 +30,14 @@ pub struct Tm {
 }
 
 /// 秒とナノ秒の時刻 (`struct timespec`)。
-#[cfg_attr(
-    all(unix, not(test)),
-    expect(dead_code, reason = "Windows と単体テストで使う")
-)]
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Timespec {
     pub sec: i64,
     pub nsec: i32,
 }
 
-#[cfg_attr(
-    all(unix, not(test)),
-    expect(dead_code, reason = "Windows と単体テストで使う")
-)]
+#[cfg(any(windows, test))]
 /// `SystemTime` を UNIX 時刻にする (1970 年より前は負の秒と正のナノ秒)。
 pub fn timespec_from(t: SystemTime) -> Timespec {
     match t.duration_since(UNIX_EPOCH) {
@@ -51,10 +46,7 @@ pub fn timespec_from(t: SystemTime) -> Timespec {
     }
 }
 
-#[cfg_attr(
-    all(unix, not(test)),
-    expect(dead_code, reason = "Windows と単体テストで使う")
-)]
+#[cfg(any(windows, test))]
 fn from_duration(d: Duration, negative: bool) -> Timespec {
     let secs = i64::try_from(d.as_secs()).unwrap_or(i64::MAX);
     let nanos = d.subsec_nanos() as i32;
