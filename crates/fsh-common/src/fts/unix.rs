@@ -153,8 +153,9 @@ pub fn lstat_at(dirfd: RawFd, name: &CStr) -> io::Result<Stat> {
     Ok(st)
 }
 
-/// [`stat_at`] (`follow` が真)・[`lstat_at`] の結果を `st` に書く (走査では項目ごとに 144 バイトほどの構造体を写さないよう、
-/// 1 つの領域を使い回す)。失敗したときの `st` の内容は不定 (有効な値のまま)。
+/// [`stat_at`] (`follow` が真)・[`lstat_at`] の結果を `st` に書く (走査では項目ごとに
+/// 144 バイトほどの構造体を写さないよう、1 つの領域を使い回す)。失敗したときの `st` の内容は
+/// 不定 (有効な値のまま)。
 fn stat_into(dirfd: RawFd, name: &CStr, follow: bool, st: &mut Stat) -> io::Result<()> {
     let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
     // SAFETY: name は NUL で終わる有効な文字列で、st.0 は stat_t の書き込み可能な領域。
@@ -355,6 +356,9 @@ struct Frame {
     read_error: Option<io::Error>,
     /// `ancestors` に入れたか (同じものが既にあれば入れず、出るときにも消さない)。
     in_ancestors: bool,
+    /// シンボリックリンクを辿って入った ([`Follow::Logical`] の木の中のディレクトリだけ)。
+    /// その `..` は親のフレームとは限らないので、親を開き直すときは名前で開く。
+    via_link: bool,
 }
 
 impl Frame {
@@ -530,6 +534,40 @@ thread_local! {
     /// 避けるため、スレッドごと)。
     pub(super) static TEST_MAX_OPEN: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
+    /// テストで数える、閉じた親を開き直した方法 ([`ReopenCounts`])。
+    pub(super) static TEST_REOPEN: std::cell::Cell<ReopenCounts> =
+        const { std::cell::Cell::new(ReopenCounts { dotdot: 0, by_name: 0, fallback: 0 }) };
+}
+
+/// 閉じた親を開き直した回数 (テスト用)。
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ReopenCounts {
+    /// 子から `..` を開いた。
+    pub dotdot: usize,
+    /// 名前で 1 段開いた。
+    pub by_name: usize,
+    /// [`Follow::Logical`] で `..` が親でなく、名前で開き直した。
+    pub fallback: usize,
+}
+
+#[cfg(test)]
+fn count_reopen(f: impl FnOnce(&mut ReopenCounts)) {
+    TEST_REOPEN.with(|c| {
+        let mut v = c.get();
+        f(&mut v);
+        c.set(v);
+    });
+}
+
+/// 開いた記述子 `fd` のデバイスと i-node 番号が `stat` と同じなら `fd` を返す (違えば `ENOENT`)。
+fn check_dev_ino(fd: OwnedFd, stat: &Stat) -> io::Result<OwnedFd> {
+    let st = stat_fd(fd.as_raw_fd())?;
+    if (st.dev(), st.ino()) == (stat.dev(), stat.ino()) {
+        Ok(fd)
+    } else {
+        Err(io::Error::from_raw_os_error(libc::ENOENT))
+    }
 }
 
 /// `d_type` を種類のビットにする (`DTTOIF`)。
@@ -671,7 +709,8 @@ impl<F: FnMut(&mut Entry<'_>) -> Action> Walker<F> {
             // restat でディレクトリになった場合も、ここで記録する
             let st = self.st;
             self.root_dev = st.dev();
-            self.enter(libc::AT_FDCWD, &cname, 0, st);
+            // コマンドラインのファイルの親はフレームではないので、via_link は使わない
+            self.enter(libc::AT_FDCWD, &cname, 0, st, false);
             self.walk_frames()?;
         }
         Ok(())
@@ -700,13 +739,19 @@ impl<F: FnMut(&mut Entry<'_>) -> Action> Walker<F> {
         false
     }
 
-    /// `path` のディレクトリ (`dirfd` からの相対名 `name`、深さ `level`) を開いて、フレームを積む。
-    /// 開けなければ [`Info::DirNotRead`] で訪れる。
-    fn enter(&mut self, dirfd: RawFd, name: &CStr, level: usize, stat: Stat) {
+    /// 同時に開いておくフレームの数の上限 (最初に呼ばれたときに決める)。
+    fn max_open(&mut self) -> usize {
         let max_open = *self.max_open.get_or_insert_with(max_open_dirs);
         #[cfg(test)]
         let max_open = TEST_MAX_OPEN.with(std::cell::Cell::get).unwrap_or(max_open);
-        if self.open_count >= max_open {
+        max_open
+    }
+
+    /// `path` のディレクトリ (`dirfd` からの相対名 `name`、深さ `level`) を開いて、フレームを積む。
+    /// `via_link` はシンボリックリンクを辿って入ったか ([`Frame::via_link`])。
+    /// 開けなければ [`Info::DirNotRead`] で訪れる。
+    fn enter(&mut self, dirfd: RawFd, name: &CStr, level: usize, stat: Stat, via_link: bool) {
+        if self.open_count >= self.max_open() {
             self.evict_one();
         }
         let nofollow = self.open_nofollow_at(level);
@@ -751,6 +796,7 @@ impl<F: FnMut(&mut Entry<'_>) -> Action> Walker<F> {
             stat,
             read_error,
             in_ancestors,
+            via_link,
         });
     }
 
@@ -816,7 +862,16 @@ impl<F: FnMut(&mut Entry<'_>) -> Action> Walker<F> {
                         self.call_post(dirfd, name, level, Info::DirPost, st);
                     }
                 } else {
-                    self.enter(dirfd, name, level, st);
+                    // Logical では、シンボリックリンクを辿って入ったかを d_type (わからなければ
+                    // lstat) で調べておく (閉じた親へ戻るときに `..` を使えるか)
+                    let via_link = opts.follow == Follow::Logical
+                        && match dtype {
+                            libc::DT_LNK => true,
+                            libc::DT_UNKNOWN => lstat_at(dirfd, name)
+                                .is_ok_and(|l| crate::filemode::s_islnk(l.mode())),
+                            _ => false,
+                        };
+                    self.enter(dirfd, name, level, st, via_link);
                 }
             }
             self.name_buf = buf;
@@ -833,6 +888,7 @@ impl<F: FnMut(&mut Entry<'_>) -> Action> Walker<F> {
             stat,
             read_error,
             in_ancestors,
+            via_link,
             ..
         } = self.frames.pop().expect("フレームがある");
         // 最も深いフレームは閉じない (evict_one の対象外) ので、開いている
@@ -847,7 +903,7 @@ impl<F: FnMut(&mut Entry<'_>) -> Action> Walker<F> {
             if matches!(parent.handle, Handle::Closed) {
                 let child_fd = handle.fd().expect("最も深いフレームは開いている");
                 let parent_path_len = parent.path_len;
-                match self.reopen_parent(child_fd) {
+                match self.reopen_parent(child_fd, via_link) {
                     Ok(fd) => {
                         self.frames[level - 1].handle = Handle::Fd(fd);
                         self.open_count += 1;
@@ -878,39 +934,75 @@ impl<F: FnMut(&mut Entry<'_>) -> Action> Walker<F> {
         Ok(())
     }
 
-    /// 閉じていた親 (最も深いフレーム) を開き直す。物理的な走査では子の記述子 `child_fd` から
-    /// `..` を開く。[`Follow::Logical`] では、シンボリックリンクを辿って入ったディレクトリの `..`
-    /// は論理的な親ではないため、開いている最も近い祖先 (無ければ作業ディレクトリ) から、閉じた
-    /// 各段の名前を 1 段ずつ開き直す (表示用の完全な名前は `PATH_MAX` を超えうるので使わない)。
-    /// 開いた各段のデバイスと i-node 番号が元と同じか確かめる (違えば `ENOENT`)。
-    fn reopen_parent(&self, child_fd: RawFd) -> io::Result<OwnedFd> {
-        let check = |fd: OwnedFd, frame: &Frame| -> io::Result<OwnedFd> {
-            let st = stat_fd(fd.as_raw_fd())?;
-            if (st.dev(), st.ino()) == (frame.stat.dev(), frame.stat.ino()) {
-                Ok(fd)
-            } else {
-                Err(io::Error::from_raw_os_error(libc::ENOENT))
-            }
-        };
+    /// 閉じていた親 (最も深いフレーム) を開き直す。子の記述子 `child_fd` から `..` を開き、
+    /// デバイスと i-node 番号が元と同じか確かめる (違えば `ENOENT`)。
+    ///
+    /// [`Follow::Logical`] で子がシンボリックリンクを辿って入ったディレクトリ (`child_via_link`)
+    /// なら、その `..` は親とは限らないので [`Walker::reopen_by_name`] で開く。`..` が親で
+    /// なかった場合 (バインドマウント等) も名前で開き直す。
+    fn reopen_parent(&mut self, child_fd: RawFd, child_via_link: bool) -> io::Result<OwnedFd> {
         let parent_index = self.frames.len() - 1;
-        if self.opts.follow != Follow::Logical {
-            let fd = open_dir(child_fd, c"..", false)?;
-            return check(fd, &self.frames[parent_index]);
+        let logical = self.opts.follow == Follow::Logical;
+        if !(logical && child_via_link) {
+            #[cfg(test)]
+            count_reopen(|c| c.dotdot += 1);
+            let r = open_dir(child_fd, c"..", false)
+                .and_then(|fd| check_dev_ino(fd, &self.frames[parent_index].stat));
+            if !logical || r.is_ok() {
+                return r;
+            }
+            #[cfg(test)]
+            count_reopen(|c| c.fallback += 1);
         }
-        // 開いている最も近い祖先 (親は閉じている)。無ければコマンドラインの名前から開く
-        let base = self.frames[..parent_index]
+        self.reopen_by_name(parent_index)
+    }
+
+    /// 閉じていたフレーム `target` を、開いている最も近い祖先 (無ければ作業ディレクトリ) から
+    /// 閉じた各段の名前 (親からの相対名) で 1 段ずつ開き直し、各段のデバイスと i-node 番号を
+    /// 確かめる (表示用の完全な名前は `PATH_MAX` を超えうるので使わない)。
+    ///
+    /// 途中の段は、開いておく数の上限の範囲 (`budget` 個) で、`target` の側から等間隔に開いたまま
+    /// 残す。全段がシンボリックリンクを辿る鎖では親へ戻るたびにここへ来るため、次に開き直すときは
+    /// 近くに残した段から始められる (親に近い側だけ、または根元に近い側だけを残すと、次の開き直しが
+    /// また遠くから始まり、回数が深さの 2 乗に近くなる)。
+    fn reopen_by_name(&mut self, target: usize) -> io::Result<OwnedFd> {
+        let base = self.frames[..target]
             .iter()
             .rposition(|f| f.handle.fd().is_some());
-        let (first, base_fd) = match base {
+        let (first, mut dirfd) = match base {
             Some(i) => (i + 1, self.frames[i].handle.fd().expect("開いている")),
             None => (0, libc::AT_FDCWD),
         };
-        let mut fd: Option<OwnedFd> = None;
-        for frame in &self.frames[first..=parent_index] {
-            let dirfd = fd.as_ref().map_or(base_fd, AsRawFd::as_raw_fd);
-            // 各段の名前は親からの相対名なので、シンボリックリンクも辿って開く (Logical)
-            fd = Some(check(open_dir(dirfd, &frame.name, false)?, frame)?);
+        // 残す段: target - 1 から step 段おきに budget 個 (開き直す親の分を空けておく)
+        let budget = self.max_open().saturating_sub(self.open_count + 1);
+        let step = ((target - first) / (budget + 1)).max(1);
+        let keep = |i: usize| {
+            let d = target - 1 - i;
+            d % step == 0 && d / step < budget
+        };
+        // 途中の段で開いたまま残さなかった記述子 (dirfd が指す)
+        let mut owned: Option<OwnedFd> = None;
+        for i in first..target {
+            #[cfg(test)]
+            count_reopen(|c| c.by_name += 1);
+            let fd = check_dev_ino(
+                open_dir(dirfd, &self.frames[i].name, false)?,
+                &self.frames[i].stat,
+            )?;
+            dirfd = fd.as_raw_fd();
+            if keep(i) {
+                self.frames[i].handle = Handle::Fd(fd);
+                self.open_count += 1;
+                self.closed_below = self.closed_below.min(i);
+                owned = None;
+            } else {
+                owned = Some(fd);
+            }
         }
-        Ok(fd.expect("閉じた親を開いた"))
+        #[cfg(test)]
+        count_reopen(|c| c.by_name += 1);
+        let fd = open_dir(dirfd, &self.frames[target].name, false)?;
+        drop(owned);
+        check_dev_ino(fd, &self.frames[target].stat)
     }
 }
