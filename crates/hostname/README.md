@@ -41,10 +41,9 @@ GNU 版は 9.4 のソースから `--enable-install-program=hostname` でビル�
 
 ## GNU との差異
 
-- **Windows**: ホスト名は `GetComputerNameExW` (`ComputerNameDnsHostname`。ドメインを含まない DNS の
-  ホスト名) で取り、UTF-8 で出力する。設定は `SetComputerNameExW` (`ComputerNamePhysicalDnsHostname`)
-  で行うため、管理者の権限が要り、反映されるのは再起動の後 (GNU は Windows では `sethostname` が無く、
-  `Operation not supported` で失敗する)。
+- **Windows**: 表示のみ。ホスト名は `GetComputerNameExW` (`ComputerNameDnsHostname`。ドメインを含まない
+  DNS のホスト名) で取り、UTF-8 で出力する。設定は GNU と同じく行わず、
+  `hostname: cannot set name to 'NAME': Operation not supported` で終了コード 1。
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
 - **不正なオプション**: `-` に続く非 ASCII のバイトは `\303` の形にエスケープして表示する (GNU は生のバイト)。
 - **プログラム名**: エラーメッセージの先頭は常に `hostname:` (GNU は起動時のパス `argv[0]`)。

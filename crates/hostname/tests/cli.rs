@@ -133,3 +133,17 @@ fn set_hostname_fails() {
         "{err}"
     );
 }
+
+/// Windows では設定せず、GNU (gnulib) と同じく `Operation not supported` で失敗する。
+#[cfg(windows)]
+#[test]
+fn set_hostname_unsupported() {
+    assert_eq!(
+        result(run(&["x"])),
+        (
+            String::new(),
+            "hostname: cannot set name to 'x': Operation not supported\n".into(),
+            1
+        )
+    );
+}

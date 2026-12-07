@@ -174,13 +174,12 @@ mod sys {
 mod sys {
     use std::ffi::{OsStr, OsString};
     use std::io;
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::os::windows::ffi::OsStringExt;
 
     use fsh_common::osstr;
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_MORE_DATA};
     use windows_sys::Win32::System::SystemInformation::{
-        ComputerNameDnsHostname, ComputerNamePhysicalDnsHostname, GetComputerNameExW,
-        SetComputerNameExW,
+        ComputerNameDnsHostname, GetComputerNameExW,
     };
 
     /// ホスト名 (`GetComputerNameExW` の `ComputerNameDnsHostname`。ドメインを含まない DNS のホスト名)。
@@ -190,9 +189,11 @@ mod sys {
         let mut buf = vec![0u16; 256];
         loop {
             let mut len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
-            // SAFETY: buf は len 要素の書き込み可能な領域。
-            if unsafe { GetComputerNameExW(ComputerNameDnsHostname, buf.as_mut_ptr(), &mut len) }
-                != 0
+            // SAFETY: buf は len 要素の書き込み可能な領域 (len は buf.len() 以下)。len は
+            // 書き込み可能な u32 で、呼び出しの間だけ使われる。
+            if unsafe {
+                GetComputerNameExW(ComputerNameDnsHostname, buf.as_mut_ptr(), &raw mut len)
+            } != 0
             {
                 // 成功時の len は終端の NUL を含まない
                 buf.truncate((len as usize).min(buf.len()));
@@ -208,16 +209,14 @@ mod sys {
         }
     }
 
-    /// ホスト名を設定する (`SetComputerNameExW` の `ComputerNamePhysicalDnsHostname`)。
+    /// ホスト名を設定しない。GNU (gnulib) と同じく `Operation not supported` で失敗する。
     ///
-    /// 管理者の権限が要り、反映されるのは再起動の後。
-    pub fn set_hostname(name: &OsStr) -> io::Result<()> {
-        let wide: Vec<u16> = name.encode_wide().chain(Some(0)).collect();
-        // SAFETY: wide は NUL で終わる UTF-16 の文字列。
-        if unsafe { SetComputerNameExW(ComputerNamePhysicalDnsHostname, wide.as_ptr()) } != 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
+    /// `SetComputerNameExW` による変更は恒久的で、反映されるのは再起動の後になり、
+    /// ドメインに参加している機械では不整合も起きるため使わない。
+    pub fn set_hostname(_name: &OsStr) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Operation not supported",
+        ))
     }
 }
