@@ -423,7 +423,6 @@ pub fn run(
             || c.indicator_style != IndicatorStyle::None
             || c.directories_first);
     let tz_name = getenv("TZ");
-    fsh_common::datetime::sys::tzset();
     let tf = TimeFormat::new(c.long_time_format.clone(), Tz::new(tz_name.as_deref()));
     let line_length = c.line_length as usize;
     let mut max_idx = line_length / MIN_COLUMN_WIDTH;
@@ -1878,7 +1877,7 @@ impl Ls<'_> {
             return w;
         }
         let mut w = 0;
-        if let Some(tm) = fsh_common::datetime::sys::localtime(0) {
+        if let Some(tm) = fsh_common::datetime::localtime(0) {
             let mut buf = Vec::new();
             if let Some(n) = self.tf.format(&mut buf, &tm, 0, false) {
                 if n != 0 {
