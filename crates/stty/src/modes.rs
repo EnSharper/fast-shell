@@ -498,8 +498,12 @@ mod tests {
         assert_eq!(visible(127), "^?");
         assert_eq!(visible(128), "M-^@");
         assert_eq!(visible(128 + 65), "M-A");
-        assert_eq!(visible(255), "M-^?");
         assert_eq!(visible(POSIX_VDISABLE), "<undef>");
+        // GNU の visible() と同じく、_POSIX_VDISABLE (Linux は 0、macOS は 0xff) を先に判定する
+        #[cfg(not(target_vendor = "apple"))]
+        assert_eq!(visible(255), "M-^?");
+        #[cfg(target_vendor = "apple")]
+        assert_eq!(visible(0), "^@");
     }
 
     #[test]
