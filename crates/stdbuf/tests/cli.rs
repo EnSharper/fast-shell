@@ -169,43 +169,67 @@ const PRELOAD_ENV: &str = "DYLD_INSERT_LIBRARIES";
 /// stdbuf と同じディレクトリの `libstdbuf.so` (macOS は `libstdbuf.dylib`)。
 ///
 /// `cargo test -p stdbuf` は依存しない cdylib をビルドしないうえ、古いものが残っていることも
-/// あるので、テストを実行している cargo で `cargo build -p libstdbuf` を 1 回だけ実行する
-/// (target ディレクトリとプロファイルは BIN の場所から導く)。`--target` を付けたテスト
-/// (BIN が `target/<triple>/<profile>/` にある) では、事前の `cargo build --workspace --target ...`
-/// に頼る (CI はそうしている)。
+/// あるので、テストを実行している cargo で `cargo build -p libstdbuf` を 1 回だけ実行する。
+/// target ディレクトリの構成は推測せず、BIN の場所から試して確かめる。
+/// 1. 親の名前が `rustc --print target-list` にあれば
+///    `--profile <BIN のディレクトリ名> --target <親の名前> --target-dir <祖父>`
+///    (BIN が `target/<triple>/<profile>/` にある場合)。
+/// 2. 1 で BIN の隣にできなければ `--profile <BIN のディレクトリ名> --target-dir <親>`
+///    (BIN が `target/<profile>/` にある場合)。
+///
+/// 逆の順にすると、`target/<triple>/<profile>/` のときに 2 がホスト向けのライブラリを BIN の隣に
+/// 作ってしまい (target ディレクトリを `target/<triple>` とみなすため)、確かめられない。
 #[cfg(unix)]
 fn lib_path() -> PathBuf {
     static BUILD: OnceLock<()> = OnceLock::new();
     let bin_dir = Path::new(BIN).parent().unwrap();
+    let lib = bin_dir.join(LIB_FILE);
     BUILD.get_or_init(|| {
-        let Some(target_dir) = bin_dir.parent() else {
-            return;
-        };
-        // target ディレクトリの直下にだけある `.rustc_info.json` で、`--target` の有無を見分ける
-        if !target_dir.join(".rustc_info.json").exists() {
-            return;
-        }
         let profile = match bin_dir.file_name().and_then(|n| n.to_str()) {
             Some("debug") => "dev",
             Some(name) => name,
             None => return,
         };
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let status = Command::new(cargo)
-            .args([
-                "build",
-                "-p",
-                "libstdbuf",
-                "--profile",
-                profile,
-                "--target-dir",
-            ])
-            .arg(target_dir)
-            .status()
-            .unwrap();
+        let build = || {
+            let mut cmd = Command::new(&cargo);
+            cmd.args(["build", "-p", "libstdbuf", "--profile", profile]);
+            cmd
+        };
+        let Some(parent) = bin_dir.parent() else {
+            return;
+        };
+        // ターゲットでない名前で cargo を試すと、失敗しても `--target-dir` にファイルを作るので、
+        // 先に rustc に尋ねる
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let is_target = |name: &std::ffi::OsStr| {
+            Command::new(&rustc)
+                .args(["--print", "target-list"])
+                .output()
+                .is_ok_and(|out| {
+                    out.stdout
+                        .split(|&b| b == b'\n')
+                        .any(|t| t == name.as_encoded_bytes())
+                })
+        };
+        if let (Some(triple), Some(grandparent)) = (parent.file_name(), parent.parent()) {
+            if is_target(triple) {
+                let status = build()
+                    .arg("--target")
+                    .arg(triple)
+                    .arg("--target-dir")
+                    .arg(grandparent)
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "cargo build -p libstdbuf に失敗した");
+                if lib.exists() {
+                    return;
+                }
+            }
+        }
+        let status = build().arg("--target-dir").arg(parent).status().unwrap();
         assert!(status.success(), "cargo build -p libstdbuf に失敗した");
     });
-    let lib = bin_dir.join(LIB_FILE);
     assert!(
         lib.exists(),
         "{} が無い (`cargo build -p libstdbuf` でビルドしてからテストする)",
@@ -214,8 +238,46 @@ fn lib_path() -> PathBuf {
     lib
 }
 
-/// 配布する版の libstdbuf の初期化関数が動くこと。テスト対象の stdbuf 自身に読み込ませるので、
-/// ターゲットと同じアーキテクチャになり (i686 でも確かめられる)、macOS でも SIP の対象にならない。
+/// テスト用のディレクトリ (`CARGO_TARGET_TMPDIR` の下。BIN と同じファイルシステム) を空で作る。
+#[cfg(unix)]
+fn test_dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    match std::fs::remove_dir_all(&dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("{}: {e}", dir.display()),
+        _ => {}
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// `src` を `dst` に置く。コピーは書き込み用の fd を開くので、その間に他のスレッドのテストが
+/// fork すると fd が子に引き継がれ、置いた実行ファイルの exec が ETXTBSY になり得る。
+/// そのためハードリンクにし、できない場合だけコピーする (実行は `output_retrying` でやり直す)。
+#[cfg(unix)]
+fn place(src: &Path, dst: &Path) {
+    if std::fs::hard_link(src, dst).is_err() {
+        std::fs::copy(src, dst).unwrap();
+    }
+}
+
+/// `cmd` を実行する。コピーした実行ファイルが ETXTBSY (上の `place` を参照) の間はやり直す。
+#[cfg(unix)]
+fn output_retrying(cmd: &mut Command) -> Output {
+    for _ in 0..500 {
+        match cmd.output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            r => return r.unwrap(),
+        }
+    }
+    panic!("ETXTBSY が続いた");
+}
+
+/// libstdbuf の初期化関数が動くこと (読み込むのはテストのプロファイルの版で、CI の debug では
+/// std にリンクした版。配布する no_std 版の読み込みは、release ワークフローの smoke テストで確かめる)。
+/// テスト対象の stdbuf 自身に読み込ませるので、ターゲットと同じアーキテクチャになり
+/// (i686 でも確かめられる)、macOS でも SIP の対象にならない。
 #[cfg(unix)]
 #[test]
 fn library_initializer_runs() {
@@ -230,12 +292,11 @@ fn library_initializer_runs() {
     );
 }
 
-/// stdbuf と libstdbuf を `dir` にコピーする。
+/// stdbuf と libstdbuf を `dir` に置く。
 #[cfg(unix)]
-fn copy_with_lib(dir: &Path) {
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::copy(BIN, dir.join("stdbuf")).unwrap();
-    std::fs::copy(lib_path(), dir.join(LIB_FILE)).unwrap();
+fn place_with_lib(dir: &Path) {
+    place(Path::new(BIN), &dir.join("stdbuf"));
+    place(&lib_path(), &dir.join(LIB_FILE));
 }
 
 /// ライブラリのパスに区切り文字があれば、読み込ませずにエラーにする。
@@ -246,15 +307,16 @@ fn library_path_with_separator() {
     let (names, reason): (&[&str], _) = (&["a b", "a:b"], "the path contains a space or ':'");
     #[cfg(target_vendor = "apple")]
     let (names, reason): (&[&str], _) = (&["a:b"], "the path contains ':'");
-    let base = std::env::temp_dir().join(format!("fsh-stdbuf-sep-{}", std::process::id()));
+    let base = test_dir("stdbuf-sep");
     for name in names {
         let dir = base.join(name);
-        copy_with_lib(&dir);
-        let out = Command::new(dir.join("stdbuf"))
-            .args(["-oL", "true"])
-            .env("LC_ALL", "C")
-            .output()
-            .unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        place_with_lib(&dir);
+        let out = output_retrying(
+            Command::new(dir.join("stdbuf"))
+                .args(["-oL", "true"])
+                .env("LC_ALL", "C"),
+        );
         let lib = dir.join(LIB_FILE);
         assert_eq!(
             (String::from_utf8(out.stderr).unwrap(), out.status.code()),
@@ -272,17 +334,17 @@ fn library_path_with_separator() {
 #[cfg(all(unix, not(target_vendor = "apple")))]
 #[test]
 fn library_path_is_absolute() {
-    let dir = std::env::temp_dir().join(format!("fsh-stdbuf-rel-{}", std::process::id()));
-    copy_with_lib(&dir);
+    let dir = test_dir("stdbuf-rel");
+    place_with_lib(&dir);
     let dir = dir.canonicalize().unwrap();
-    let out = Command::new("./stdbuf")
-        .current_dir(&dir)
-        .args(["-oL", "/usr/bin/env"])
-        .env("LC_ALL", "C")
-        .env_remove(PRELOAD_ENV)
-        .env_remove("_STDBUF_O")
-        .output()
-        .unwrap();
+    let out = output_retrying(
+        Command::new("./stdbuf")
+            .current_dir(&dir)
+            .args(["-oL", "/usr/bin/env"])
+            .env("LC_ALL", "C")
+            .env_remove(PRELOAD_ENV)
+            .env_remove("_STDBUF_O"),
+    );
     std::fs::remove_dir_all(&dir).unwrap();
     let out = String::from_utf8_lossy(&out.stdout).into_owned();
     let expected = format!("{PRELOAD_ENV}={}", dir.join(LIB_FILE).display());
@@ -373,15 +435,10 @@ mod linux {
     #[test]
     fn library_not_found() {
         // libstdbuf.so の無いディレクトリに stdbuf だけを置く
-        let dir = std::env::temp_dir().join(format!("fsh-stdbuf-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = test_dir("stdbuf-nolib");
         let bin = dir.join("stdbuf");
-        std::fs::copy(BIN, &bin).unwrap();
-        let out = Command::new(&bin)
-            .args(["-oL", "true"])
-            .env("LC_ALL", "C")
-            .output()
-            .unwrap();
+        place(Path::new(BIN), &bin);
+        let out = output_retrying(Command::new(&bin).args(["-oL", "true"]).env("LC_ALL", "C"));
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             (String::from_utf8(out.stderr).unwrap(), out.status.code()),
