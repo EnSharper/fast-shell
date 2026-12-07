@@ -17,7 +17,9 @@
   結果に権限以外のビット (set-user-ID・set-group-ID・sticky) が含まれれば
   `mkfifo: mode must specify only file permission bits` で、FIFO を作らずに終了コード 1。
 - `-m` を指定した場合は、作成後に `MODE` へ設定し直す (作成時に掛かる umask を打ち消す。
-  GNU の `lchmod`)。設定できなければ `cannot set permissions of 'NAME': 理由`。
+  GNU の `lchmod`)。gnulib の `lchmod` と同じ順に、`fchmodat(..., AT_SYMLINK_NOFOLLOW)`、
+  (Linux では) `O_PATH` の記述子と `/proc/self/fd/N`、`readlink` で確かめてからの `chmod` を試す。
+  シンボリックリンクにすり替えられていれば `Operation not supported` で失敗する。設定できなければ `cannot set permissions of 'NAME': 理由`。
 - 複数の `NAME` は順に作る。作れないものがあれば `mkfifo: cannot create fifo 'NAME': 理由` を
   表示して残りを続け、終了コード 1。オペランドが無ければ `missing operand` (モードの検査より先)。
 - `--context=CTX` は GNU で SELinux・SMACK が無効な場合と同じく
@@ -49,9 +51,6 @@ hyperfine (`-N`、2000 回。毎回 `--prepare 'rm -f f'`) による GNU coreuti
 
 - **SELinux・SMACK**: 対応しない。有効なシステムでも、GNU で無効な場合と同じく `-Z` は何もせず、
   `--context=CTX` は上記の警告を表示して無視する (GNU は `CTX` を作成時のコンテキストに設定する)。
-- **`lchmod`**: シンボリックリンクなら `Operation not supported`、そうでなければ `chmod` する
-  (gnulib の `lchmod` で `/proc` が使えない場合の処理と同じ。作成直後の FIFO にしか使わないため、
-  結果は同じ)。
 - **Windows**: FIFO が無いため、GNU を MinGW でビルドした場合 (gnulib の `mkfifo` が `ENOSYS` で
   失敗する) と同じく、各 `NAME` について `mkfifo: cannot create fifo 'NAME': Function not implemented`
   を表示して終了コード 1。`-m` の解析と検査は他のプラットフォームと同じく行う (umask は 0 とみなす)。

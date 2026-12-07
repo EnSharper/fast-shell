@@ -93,7 +93,7 @@ fn run() -> i32 {
 fn make_fifos(mode: Option<&std::ffi::OsStr>, names: &[std::ffi::OsString]) -> i32 {
     let mut new_mode = MODE_RW_UGO;
     if let Some(mode) = mode {
-        let Some(change) = modechange::compile(&osstr::to_bytes(mode)) else {
+        let Some(change) = modechange::ModeChange::compile(&osstr::to_bytes(mode)) else {
             fsh_common::report_error(PROG, "invalid mode");
             return 1;
         };
@@ -142,6 +142,9 @@ mod sys {
     }
 
     /// 現在の umask (GNU と同じく `umask (0)` で読んで戻す)。
+    ///
+    /// 読んでから戻すまでの間は umask が 0 になるため、他のスレッドがその間にファイルを作ると
+    /// 権限が広くなる。スレッドを使わない前提で使うこと (mkfifo は単一スレッド)。
     pub fn umask() -> u32 {
         // SAFETY: umask は常に成功し、直前の値を返す。すぐに元の値へ戻す。
         let old = unsafe { libc::umask(0) };
@@ -163,20 +166,103 @@ mod sys {
 
     /// シンボリックリンクを辿らずにモードを変える (gnulib の `lchmod`)。
     ///
-    /// シンボリックリンクなら EOPNOTSUPP (Linux ではリンクの権限を変えられない)、
-    /// そうでなければ `chmod` する。
+    /// gnulib の lchmod.c と同じ順に試す。
+    /// 1. `fchmodat (AT_FDCWD, name, mode, AT_SYMLINK_NOFOLLOW)` (glibc 2.32 以降の Linux・macOS
+    ///    ではこれで完結する。Linux ではシンボリックリンクなら EOPNOTSUPP)。
+    /// 2. 1 が EOPNOTSUPP・ENOSYS なら、Linux では `O_PATH | O_NOFOLLOW` で開いた記述子で
+    ///    シンボリックリンクでないことを確かめてから `/proc/self/fd/N` を `chmod` する。
+    /// 3. それも使えなければ、`readlink` でシンボリックリンクでないことを確かめてから `chmod` する
+    ///    (間にすり替えられる競合が残るが、gnulib と同じ最後の手段)。
     pub fn lchmod(name: &OsStr, mode: u32) -> io::Result<()> {
         let path = c_path(name)?;
+        let mode = mode as libc::mode_t;
+        // SAFETY: path は NUL で終わる有効な文字列。
+        let rc = unsafe {
+            libc::fchmodat(
+                libc::AT_FDCWD,
+                path.as_ptr(),
+                mode,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if rc == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        // Linux では ENOTSUP と EOPNOTSUPP は同じ値、macOS では別の値
+        let code = err.raw_os_error();
+        if code != Some(libc::EOPNOTSUPP)
+            && code != Some(libc::ENOTSUP)
+            && code != Some(libc::ENOSYS)
+        {
+            return Err(err);
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Some(result) = chmod_via_proc(&path, mode) {
+            return result;
+        }
         let mut buf = [0u8; 1];
         // SAFETY: path は NUL で終わる有効な文字列で、buf は 1 バイトの書き込み可能な領域。
         if unsafe { libc::readlink(path.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) } >= 0 {
             return Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
         }
-        // SAFETY: path は NUL で終わる有効な文字列。mode は 0o777 以下なので mode_t に収まる。
-        if unsafe { libc::chmod(path.as_ptr(), mode as libc::mode_t) } == 0 {
+        // SAFETY: path は NUL で終わる有効な文字列。
+        if unsafe { libc::chmod(path.as_ptr(), mode) } == 0 {
             Ok(())
         } else {
             Err(io::Error::last_os_error())
+        }
+    }
+
+    /// `O_PATH | O_NOFOLLOW` で開いた記述子を `/proc/self/fd/N` 経由で `chmod` する
+    /// (gnulib の `lchmod` の `O_PATH` の経路)。`/proc` が使えない (ENOENT) なら `None`。
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn chmod_via_proc(path: &CString, mode: libc::mode_t) -> Option<io::Result<()>> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+        // SAFETY: path は NUL で終わる有効な文字列。
+        let fd = unsafe {
+            libc::open(
+                path.as_ptr(),
+                libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Some(Err(io::Error::last_os_error()));
+        }
+        // SAFETY: fd は直前に開いた有効な記述子で、ほかに所有者はいない (drop で閉じる)。
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let mut buf = [0u8; 1];
+        // SAFETY: fd は有効な記述子、c"" は NUL で終わる文字列で、buf は 1 バイトの書き込み可能な領域。
+        let rc = unsafe {
+            libc::readlinkat(
+                fd.as_raw_fd(),
+                c"".as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+            )
+        };
+        if rc >= 0 {
+            // シンボリックリンク (Linux ではリンクの権限を変えられない)
+            return Some(Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP)));
+        }
+        let err = io::Error::last_os_error();
+        let err = if err.raw_os_error() == Some(libc::EINVAL) {
+            // シンボリックリンクでない
+            let proc_path = CString::new(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+                .expect("数字だけの文字列に NUL は含まれない");
+            // SAFETY: proc_path は NUL で終わる有効な文字列。
+            if unsafe { libc::chmod(proc_path.as_ptr(), mode) } == 0 {
+                return Some(Ok(()));
+            }
+            io::Error::last_os_error()
+        } else {
+            err
+        };
+        if err.raw_os_error() == Some(libc::ENOENT) {
+            None
+        } else {
+            Some(Err(err))
         }
     }
 }
