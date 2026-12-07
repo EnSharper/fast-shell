@@ -33,6 +33,8 @@
   一部でも反映されていなければ `unable to perform all requested operations` (終了コード 1)。
   隠しオプション `---debug` を付けると、そのときに `struct termios` をバイトごとに比べて表示する。
 - 標準入力が端末でなければ `stty: 'standard input': Inappropriate ioctl for device` (終了コード 1)。
+  文言は GNU と同じく `tcgetattr` の errno の OS の文言 (macOS で `/dev/null` 等なら ENODEV の
+  `Operation not supported by device`)。
 - オプションの解釈も GNU と同じ。解釈できない引数があるとその引数を残して getopt をやり直すため、
   設定の後ろの `-a` 等も解釈する (`stty intr -a` は `when specifying an output style, modes may not be set`)。
   `--` で getopt は終わり、`--` より前に設定が無ければ表示になる (`stty -- raw` は表示)。
@@ -87,5 +89,7 @@ hyperfine (`-N`、2000 回) による GNU coreutils 9.4 との比較 (Linux x86-
 - **プログラム名**: エラーメッセージの先頭は常に `stty:` (GNU は起動時のパス `argv[0]`)。
 - **ヘルプ・バージョン**: 文面は独自 (`stty (fast-shell) <バージョン>`。ヘルプの末尾の案内)。
   メッセージ (`standard input` を含む) の翻訳には対応しない。
-- **`errno` の文言**: `invalid integer argument` に付く `Value too large for defined data type`・
-  `Numerical result out of range` は glibc の文言に固定している。
+- **`errno` の文言**: 端末やファイルの操作のエラーは OS の文言をそのまま出す (GNU と同じ)。ただし
+  `invalid integer argument` に付く `Value too large for defined data type`・
+  `Numerical result out of range` は glibc の文言に固定している (macOS の GNU は OS の文言になる)。
+  Windows の端末の操作のエラーは ENOTTY の glibc の文言 (`Inappropriate ioctl for device`) に固定している。

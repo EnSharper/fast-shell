@@ -32,6 +32,20 @@ fn err(msg: &str) -> (String, String, i32) {
     (String::new(), format!("stty: {msg}\n"), 1)
 }
 
+/// 端末でないもの (`/dev/null`) に tcgetattr したときのエラーの文言。GNU と同じく OS の errno の
+/// 文言をそのまま出すので、プラットフォームによって変わる (macOS は ENODEV)。Windows は ENOTTY の
+/// glibc の文言に固定している。
+fn not_a_tty_message() -> String {
+    #[cfg(target_vendor = "apple")]
+    {
+        fsh_common::io_error_message(&std::io::Error::from_raw_os_error(libc::ENODEV))
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        "Inappropriate ioctl for device".into()
+    }
+}
+
 fn usage_err(msg: &str) -> (String, String, i32) {
     (
         String::new(),
@@ -42,7 +56,7 @@ fn usage_err(msg: &str) -> (String, String, i32) {
 
 #[test]
 fn not_a_terminal() {
-    let notty = "'standard input': Inappropriate ioctl for device";
+    let notty = format!("'standard input': {}", not_a_tty_message());
     for args in [
         &[][..],
         &["-a"],
@@ -51,7 +65,7 @@ fn not_a_terminal() {
         &["size"],
         &["rows", "x"],
     ] {
-        assert_eq!(result(run(args)), err(notty), "{args:?}");
+        assert_eq!(result(run(args)), err(&notty), "{args:?}");
     }
 }
 
@@ -91,7 +105,7 @@ fn invalid_arguments_are_checked_first() {
     // 入力と出力に別の速度を設定できる環境 (macOS・glibc 2.42 以降) では検査を通り、
     // 端末でないエラーになる
     let expected = if separate_speeds() {
-        err("'standard input': Inappropriate ioctl for device")
+        err(&format!("'standard input': {}", not_a_tty_message()))
     } else {
         err("asymmetric input (9600), output (4800) speeds not supported")
     };
@@ -137,9 +151,9 @@ fn option_errors() {
         err("only one device may be specified")
     );
     // `--` の後ろは無視して表示になる
-    let notty = "'standard input': Inappropriate ioctl for device";
-    assert_eq!(result(run(&["--", "foo"])), err(notty));
-    assert_eq!(result(run(&["-drain"])), err(notty));
+    let notty = format!("'standard input': {}", not_a_tty_message());
+    assert_eq!(result(run(&["--", "foo"])), err(&notty));
+    assert_eq!(result(run(&["-drain"])), err(&notty));
 }
 
 #[cfg(unix)]
@@ -152,7 +166,7 @@ fn device_errors() {
     );
     assert_eq!(
         result(run(&["-F", "/dev/null", "-g"])),
-        err("/dev/null: Inappropriate ioctl for device")
+        err(&format!("/dev/null: {}", not_a_tty_message()))
     );
 }
 
