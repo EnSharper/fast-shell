@@ -117,20 +117,147 @@ fn strong_probable_prime(m: &Mont128, a: u128) -> bool {
     false
 }
 
-/// 素数判定に使う Miller-Rabin の底 (最初の 20 個の素数)。
+/// 2^128 以上の数の素数判定に使う Miller-Rabin の底 (最初の 20 個の素数)。
 ///
-/// 最初の 13 個の素数で 3.3 * 10^24 (約 2^81) 未満は決定的。それ以上は確率的な判定になる
-/// (GMP の `mpz_probab_prime_p` と同じ種類の判定)。
+/// 確率的な判定になる (GMP の `mpz_probab_prime_p` と同じ種類の判定)。
 pub const BASES: [u32; 20] = [
     2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71,
 ];
 
 /// 奇数 `n` (>= 2^64、小さな素因数を持たない) が素数か。
+///
+/// Baillie-PSW 判定 (底 2 の Miller-Rabin と強い Lucas 判定) に、最初の 12 個の素数を底とする
+/// Miller-Rabin を加える (3.3 * 10^24 (約 2^81) 未満は底だけで決定的)。Baillie-PSW をすり抜ける
+/// 合成数は知られていない。
 fn is_prime_odd(n: u128) -> bool {
     let m = Mont128::new(n);
-    BASES
+    BASES[..12]
         .iter()
         .all(|&a| strong_probable_prime(&m, u128::from(a)))
+        && strong_lucas(&m)
+}
+
+/// `n` が平方数か。
+fn is_square(n: u128) -> bool {
+    let mut r = (n as f64).sqrt() as u128;
+    while r.checked_mul(r).is_none_or(|sq| sq > n) {
+        r -= 1;
+    }
+    while (r + 1).checked_mul(r + 1).is_some_and(|sq| sq <= n) {
+        r += 1;
+    }
+    r * r == n
+}
+
+/// ヤコビ記号 (a / n) (`n` は奇数)。
+fn jacobi(mut a: u128, mut n: u128) -> i32 {
+    a %= n;
+    let mut result = 1;
+    while a != 0 {
+        let tz = a.trailing_zeros();
+        a >>= tz;
+        if tz % 2 == 1 && matches!(n % 8, 3 | 5) {
+            result = -result;
+        }
+        if a % 4 == 3 && n % 4 == 3 {
+            result = -result;
+        }
+        std::mem::swap(&mut a, &mut n);
+        a %= n;
+    }
+    if n == 1 {
+        result
+    } else {
+        0
+    }
+}
+
+/// 符号付きの小さな整数のモンゴメリ表現。
+fn signed(m: &Mont128, v: i64) -> u128 {
+    let x = m.convert(u128::from(v.unsigned_abs()));
+    if v < 0 && x != 0 {
+        m.n - x
+    } else {
+        x
+    }
+}
+
+impl Mont128 {
+    fn sub(&self, a: u128, b: u128) -> u128 {
+        if a >= b {
+            a - b
+        } else {
+            a.wrapping_sub(b).wrapping_add(self.n)
+        }
+    }
+
+    /// `x / 2 mod n`。
+    fn half(&self, x: u128) -> u128 {
+        if x & 1 == 0 {
+            x >> 1
+        } else {
+            // (x + n) / 2 (x と n はどちらも奇数)
+            (x >> 1) + (self.n >> 1) + 1
+        }
+    }
+}
+
+/// 強い Lucas 判定 (Selfridge の方法で D, P = 1, Q を選ぶ)。
+fn strong_lucas(m: &Mont128) -> bool {
+    let n = m.n;
+    if is_square(n) {
+        return false;
+    }
+    // D = 5, -7, 9, -11, ... で (D / n) = -1 となるものを探す
+    let mut d: i64 = 5;
+    loop {
+        let a = if d < 0 {
+            n - (u128::from(d.unsigned_abs()) % n)
+        } else {
+            u128::from(d.unsigned_abs())
+        };
+        match jacobi(a, n) {
+            -1 => break,
+            0 if u128::from(d.unsigned_abs()) != n => return false,
+            _ => {}
+        }
+        d = if d > 0 { -(d + 2) } else { -d + 2 };
+    }
+    let q = (1 - d) / 4;
+    let dm = signed(m, d);
+    let qm = signed(m, q);
+    let k = n + 1;
+    let s = k.trailing_zeros();
+    let dd = k >> s;
+    // U_1 = 1, V_1 = P = 1, Q^1 = Q から dd の上位のビットから順に求める
+    let mut u = m.one;
+    let mut v = m.one;
+    let mut qk = qm;
+    for i in (0..127 - dd.leading_zeros()).rev() {
+        // 2 倍: U_2k = U_k V_k, V_2k = V_k^2 - 2 Q^k
+        u = m.mul(u, v);
+        v = m.sub(m.mul(v, v), m.add(qk, qk));
+        qk = m.mul(qk, qk);
+        if dd >> i & 1 == 1 {
+            // 1 増やす: U_k+1 = (U_k + V_k) / 2, V_k+1 = (D U_k + V_k) / 2
+            let nu = m.half(m.add(u, v));
+            let nv = m.half(m.add(m.mul(dm, u), v));
+            u = nu;
+            v = nv;
+            qk = m.mul(qk, qm);
+        }
+    }
+    if u == 0 || v == 0 {
+        return true;
+    }
+    for _ in 1..s {
+        v = m.sub(m.mul(v, v), m.add(qk, qk));
+        if v == 0 {
+            return true;
+        }
+        qk = m.mul(qk, qk);
+    }
+    false
 }
 
 fn gcd(mut a: u128, mut b: u128) -> u128 {
@@ -264,6 +391,33 @@ mod tests {
         let mut v = Vec::new();
         factor(n, &mut v);
         v
+    }
+
+    #[test]
+    fn lucas() {
+        // 強い Lucas 擬素数 (5459 = 53 * 103 など) は通り、底 2 の強擬素数は通らない
+        for (n, prime) in [
+            (5459u128, true),
+            (5777, true),
+            (10877, true),
+            (16109, true),
+            (18971, true),
+            (3825123056546413051, false),
+            (5, true),
+            (1000003, true),
+            (18446744073709551557, true),
+            ((1 << 127) - 1, true),
+            (u128::MAX - 158, true),
+            (u128::MAX - 2, false),
+        ] {
+            assert_eq!(strong_lucas(&Mont128::new(n)), prime, "{n}");
+        }
+        // 20000 未満で通るのは素数と 5 つの強い Lucas 擬素数だけ
+        for n in (3..20000u128).step_by(2) {
+            let prime = (3..n).take_while(|d| d * d <= n).all(|d| n % d != 0);
+            let pseudo = [5459, 5777, 10877, 16109, 18971].contains(&n);
+            assert_eq!(strong_lucas(&Mont128::new(n)), prime || pseudo, "{n}");
+        }
     }
 
     #[test]
