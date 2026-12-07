@@ -4,8 +4,6 @@ mod args;
 mod du;
 mod exclude;
 mod mounts;
-mod strftime;
-mod time;
 
 use std::ffi::OsString;
 use std::fs::File;

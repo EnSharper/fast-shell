@@ -4,10 +4,11 @@
 //! - [`parse_datetime`]: `date -d`・`touch -d` の日時の文字列の解釈。
 //! - [`posixtm`]: `date MMDDhhmm[[CC]YY][.ss]`・`touch -t [[CC]YY]MMDDhhmm[.ss]` の解釈。
 //! - [`tm`]: 分解した時刻 ([`tm::Tm`]) と、タイムゾーンを指定した変換 (`localtime_rz`・`mktime_z`)。
-//! - [`localtime`]・[`gmtime`]・[`mktime`]・[`timegm`]: libc (Windows は UCRT) の `localtime_r`・
-//!   `gmtime_r`・`mktime`・`timegm` (今の TZ 環境変数で変換する)。内部の `sys` には、ほかに `tzset`・
-//!   TZ 環境変数の設定 (TZ を変えるのは [`tm::setenv_tz`] だけにする)・libc の `strftime`
-//!   ([`crate::strftime`] が `%c` などに使う) がある。
+//! - [`localtime`]・[`gmtime`]・[`mktime`]・[`timegm`]・[`tzset`]: libc (Windows は UCRT) の
+//!   `localtime_r`・`gmtime_r`・`mktime`・`timegm`・`tzset` (今の TZ 環境変数で変換する)。
+//! - [`localtime_os`]: pr・du・stat の地方時への変換 (Windows では TZ を見ず OS の設定で変換する)。
+//! - 内部の `sys` には、ほかに TZ 環境変数の設定 (TZ を変えるのは [`tm::setenv_tz`] だけにする) と
+//!   libc の `strftime` ([`crate::strftime`] が `%c` などに使う) がある。
 //! - 書式化 (`nstrftime`・`fprintftime`) は [`crate::strftime`]。
 //!
 //! **同時に複数のスレッドから使ってはならない。** 地方時の変換は TZ 環境変数を書き換えて
@@ -15,6 +16,8 @@
 //! 別のスレッドから順に使うのはよいが、変換している間に他のスレッドが環境変数を読み書きしたり
 //! 時刻を変換したりしてはならない。
 
+#[cfg(any(windows, test))]
+mod civil;
 pub mod parse_datetime;
 pub mod posixtm;
 #[cfg(unix)]
@@ -25,15 +28,31 @@ pub(crate) mod sys;
 pub(crate) mod sys;
 pub mod tm;
 
-/// libc (Windows は UCRT) の時刻の変換。今の TZ 環境変数で変換する (TZ を変えるときは
+/// libc (Windows は UCRT) の時刻の変換と `tzset`。今の TZ 環境変数で変換する (TZ を変えるときは
 /// [`tm::setenv_tz`] を使い、`std::env::set_var` などで直接変えない)。
-pub use sys::{gmtime, localtime, mktime, timegm, TIME_T_MAX, TIME_T_MIN};
+pub use sys::{gmtime, localtime, mktime, timegm, tzset, TIME_T_MAX, TIME_T_MIN};
 
 /// 秒とナノ秒 (`struct timespec`。`nsec` は 0〜999999999)。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Timespec {
     pub sec: i64,
     pub nsec: i32,
+}
+
+/// 地方時に変換する (pr・du・stat の時刻の表示)。変換できなければ `None`。
+///
+/// Unix では [`sys::localtime`] と同じ (libc の `localtime_r`。TZ 環境変数は libc が解釈する)。
+/// Windows では TZ 環境変数を見ず、OS のタイムゾーンの設定 (`SystemTimeToTzSpecificLocalTime`) で
+/// 変換する (UCRT の変換と違い 1970 年より前も扱える)。略称 (`zone`) は OS のタイムゾーンの名前。
+pub fn localtime_os(t: i64) -> Option<tm::Tm> {
+    #[cfg(unix)]
+    {
+        sys::localtime(t)
+    }
+    #[cfg(windows)]
+    {
+        sys::localtime_os(t)
+    }
 }
 
 /// 今の時刻 (gnulib の `gettime`)。

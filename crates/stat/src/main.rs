@@ -530,6 +530,30 @@ fn push_year(out: &mut Vec<u8>, year: i64) {
 /// 地方時の `%Y-%m-%d %H:%M:%S` と ` %z` (変換できなければ `None`)。
 type LocalParts = Option<(Vec<u8>, [u8; 6])>;
 
+/// `sec` を地方時に変換する ([`fsh_common::datetime::localtime_os`])。変換できなければ `None`。
+///
+/// 32 ビットの `time_t` のターゲット (i686 の Linux) では、範囲外の時刻は変換できない。
+fn localtime(sec: i64) -> Option<Tm> {
+    // localtime_r は tzset を呼ぶとは限らないため、最初の変換の前に一度だけ呼ぶ
+    // (起動時ではなく時刻を表示するときに TZ を読む。GNU の human_time と同じ)
+    #[cfg(unix)]
+    {
+        static TZSET: std::sync::Once = std::sync::Once::new();
+        TZSET.call_once(fsh_common::datetime::tzset);
+    }
+    let tm = fsh_common::datetime::localtime_os(sec)?;
+    Some(Tm {
+        year: i64::from(tm.year) + 1900,
+        mon: (tm.mon + 1) as u32,
+        mday: tm.mday as u32,
+        hour: tm.hour as u32,
+        min: tm.min as u32,
+        sec: tm.sec as u32,
+        gmtoff: tm.gmtoff,
+        zone_minus: tm.zone.first() == Some(&b'-'),
+    })
+}
+
 /// 人が読む形式の時刻 (stat.c の `human_time`。`%Y-%m-%d %H:%M:%S.%N %z`) を作る。
 ///
 /// 同じ秒の時刻は地方時への変換をやり直さない (多くのファイルで時刻が重なるため)。
@@ -543,7 +567,7 @@ struct HumanTime {
 impl HumanTime {
     fn format(&mut self, t: Ts) -> &[u8] {
         if self.last.as_ref().is_none_or(|(sec, _)| *sec != t.sec) {
-            let parts = sys::localtime(t.sec).map(|tm| {
+            let parts = localtime(t.sec).map(|tm| {
                 let mut date = Vec::with_capacity(24);
                 push_year(&mut date, tm.year);
                 date.extend_from_slice(
