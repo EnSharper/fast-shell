@@ -7,14 +7,17 @@
 
 use std::path::PathBuf;
 
-#[expect(
-    clippy::disallowed_macros,
-    reason = "ビルドスクリプトの cargo への指示は標準出力に書く"
-)]
 fn main() {
-    let src = "src/dircolors.hin";
-    println!("cargo:rerun-if-changed={src}");
-    let hin = std::fs::read(src).expect("src/dircolors.hin を読めない");
+    #[expect(
+        clippy::disallowed_macros,
+        reason = "ビルドスクリプトの cargo への指示は標準出力に書く"
+    )]
+    {
+        println!("cargo:rerun-if-changed=src/dircolors.hin");
+    }
+    let dir =
+        PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR が無い"));
+    let hin = std::fs::read(dir.join("src/dircolors.hin")).expect("src/dircolors.hin を読めない");
     let mut db = Vec::with_capacity(hin.len());
     let mut lines: Vec<&[u8]> = hin.split(|&c| c == b'\n').collect();
     // 改行で終わるファイルの最後の空の要素は行ではない

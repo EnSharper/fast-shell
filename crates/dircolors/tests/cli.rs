@@ -185,22 +185,27 @@ fn term_matching() {
     assert_eq!(colors(&[("TERM", "")]), "di,*.c,*.d");
 }
 
+/// ファイルが見つからないときのメッセージ (ENOENT と Windows の ERROR_FILE_NOT_FOUND はどちらも 2)。
+fn not_found() -> String {
+    fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2))
+}
+
 #[test]
 fn file_errors() {
     assert_eq!(
         result(&["-b", "nonexistent"], None),
         (
             String::new(),
-            "dircolors: nonexistent: No such file or directory\n".into(),
+            format!("dircolors: nonexistent: {}\n", not_found()),
             1
         )
     );
-    let dir = env!("CARGO_MANIFEST_DIR");
+    // 結合テストの作業ディレクトリはパッケージのルート
     assert_eq!(
-        result(&["-b", dir], None),
+        result(&["-b", "src"], None),
         (
             String::new(),
-            format!("dircolors: {dir}: read error: Is a directory\n"),
+            "dircolors: src: read error: Is a directory\n".into(),
             1
         )
     );

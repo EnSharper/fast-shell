@@ -241,4 +241,6 @@ bash dist/test/smoke.sh target/dist/fast-shell-<version>-x86_64-unknown-linux-gn
 
 `.claude/hooks/japanese-guard.*` は第三者のソフトウェア ([claude-code-japanese-guard](https://github.com/minorun365/claude-code-japanese-guard)) を取り込んだもので、[Apache License 2.0](.claude/hooks/japanese-guard.LICENSE) が適用されます。
 
+`crates/dircolors/src/dircolors.hin` (dircolors の既定のデータベース。実行ファイルにも埋め込まれ、`dircolors -p` で出力される) は [GNU coreutils](https://www.gnu.org/software/coreutils/) 9.4 から取り込んだもので、FSF all-permissive の許諾 (ファイルの先頭の著作権表示と許諾文。© Free Software Foundation, Inc.) が適用されます。
+
 `.claude/skills/` の `rust-best-practices`・`rust-review` は [BeautifulRust](https://github.com/morganlinton/BeautifulRust) を取り込んだもので、[MIT License](.claude/skills/LICENSE-BeautifulRust) (© 2026 Morgan Linton) が適用されます。
