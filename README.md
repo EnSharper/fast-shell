@@ -195,6 +195,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `id` | ユーザーとグループの情報 (実 ID・実効 ID・補助グループ) を表示する | [crates/id](crates/id/README.md) |
 | `groups` | ユーザーの所属するグループを表示する (本体は id と共有) | [crates/groups](crates/groups/README.md) |
 | `ln` | ハードリンク・シンボリックリンクを作る (`-s`・`-r` で相対パス、`-f`・`-i`・`-b` で既存のファイルの置き換え) | [crates/ln](crates/ln/README.md) |
+| `dircolors` | `LS_COLORS` 環境変数を設定するシェルのコードを出力する (組み込みの既定のデータベース、`TERM`・`COLORTERM` の照合) | [crates/dircolors](crates/dircolors/README.md) |
 
 ## ビルド・テスト
 

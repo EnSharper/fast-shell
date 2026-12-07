@@ -187,6 +187,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dircolors"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "memchr",
+]
+
+[[package]]
 name = "dirname"
 version = "0.1.0-alpha.1"
 dependencies = [
