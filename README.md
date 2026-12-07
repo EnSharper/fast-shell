@@ -192,6 +192,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `du` | ファイルとディレクトリの使用量を集計する (ハードリンクの重複の除外・人が読む形式・時刻の表示にも対応) | [crates/du](crates/du/README.md) |
 | `rm` | ファイルやディレクトリを削除する (`-r` で再帰的に、`-i`・`-I` で問い合わせ) | [crates/rm](crates/rm/README.md) |
 | `date` | 日時を表示・設定する (書式、`-d` の日時の文字列の解釈、`-f` の一括変換に対応) | [crates/date](crates/date/README.md) |
+| `touch` | ファイルのアクセス時刻・更新時刻を変える (無ければ作る。`-d` の日時の文字列・`-t`・`-r` に対応) | [crates/touch](crates/touch/README.md) |
 
 ## ビルド・テスト
 
