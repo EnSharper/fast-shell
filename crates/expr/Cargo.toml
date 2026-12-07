@@ -1,0 +1,24 @@
+[package]
+name = "fsh-expr"
+description = "expr: 式を評価して結果を出力する (GNU coreutils 互換)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "expr"
+path = "src/main.rs"
+test = false
+
+[lints]
+workspace = true
+
+[dependencies]
+fsh-common = { path = "../fsh-common" }
