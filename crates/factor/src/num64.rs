@@ -217,6 +217,8 @@ pub fn factor(n: u64, out: &mut Vec<u128>) {
 /// 奇数 `n` を、`PRIMES[start..]` で試し割りしてから分解する。
 /// `PRIMES[..start]` の素因数を持たないこと。
 pub fn factor_odd_from(mut n: u64, start: usize, out: &mut Vec<u128>) {
+    // GNU と同じく 8 個ずつまとめて割り、平方根を超えたかはまとめた単位で確かめる
+    // (平方根を超えた素数で割っても結果は変わらない)
     let mut i = start;
     while i < COUNT {
         let p = u64::from(PRIMES[i]);
@@ -226,15 +228,18 @@ pub fn factor_odd_from(mut n: u64, start: usize, out: &mut Vec<u128>) {
             }
             return;
         }
-        let inv = INV64[i];
-        let lim = LIM64[i];
-        let mut q = n.wrapping_mul(inv);
-        while q <= lim {
-            out.push(u128::from(p));
-            n = q;
-            q = n.wrapping_mul(inv);
+        let end = (i + 8).min(COUNT);
+        while i < end {
+            let inv = INV64[i];
+            let lim = LIM64[i];
+            let mut q = n.wrapping_mul(inv);
+            while q <= lim {
+                out.push(u128::from(PRIMES[i]));
+                n = q;
+                q = n.wrapping_mul(inv);
+            }
+            i += 1;
         }
-        i += 1;
     }
     if n == 1 {
         return;

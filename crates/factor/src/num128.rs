@@ -3,7 +3,7 @@
 //! 2^64 未満になった部分は [`crate::num64`] で分解する。
 
 use crate::num64;
-use crate::primes::{inverse128, COUNT, PRIMES};
+use crate::primes::{inverse128, COUNT, INV64, LIM64, PRIMES};
 
 /// `a * b` の (下位, 上位) 128 ビット。
 #[inline(always)]
@@ -117,21 +117,18 @@ fn strong_probable_prime(m: &Mont128, a: u128) -> bool {
     false
 }
 
-/// 2^128 以上の数の素数判定に使う Miller-Rabin の底 (最初の 20 個の素数)。
-///
-/// 確率的な判定になる (GMP の `mpz_probab_prime_p` と同じ種類の判定)。
-pub const BASES: [u32; 20] = [
-    2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71,
-];
+/// 2^64 以上の数の素数判定に使う Miller-Rabin の底 (最初の 12 個の素数)。強い Lucas 判定と
+/// 併せて使う。
+pub const BASES: [u32; 12] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
 
 /// 奇数 `n` (>= 2^64、小さな素因数を持たない) が素数か。
 ///
 /// Baillie-PSW 判定 (底 2 の Miller-Rabin と強い Lucas 判定) に、最初の 12 個の素数を底とする
-/// Miller-Rabin を加える (3.3 * 10^24 (約 2^81) 未満は底だけで決定的)。Baillie-PSW をすり抜ける
+/// Miller-Rabin を加える (3.18 * 10^23 (約 2^78) 未満は底だけで決定的)。Baillie-PSW をすり抜ける
 /// 合成数は知られていない。
 fn is_prime_odd(n: u128) -> bool {
     let m = Mont128::new(n);
-    BASES[..12]
+    BASES
         .iter()
         .all(|&a| strong_probable_prime(&m, u128::from(a)))
         && strong_lucas(&m)
@@ -346,6 +343,28 @@ pub fn factor_large(n: u128, out: &mut Vec<u128>) {
     factor_large(n / d, out);
 }
 
+/// `n` が奇素数 `PRIMES[i]` で割り切れれば商を返す (GNU の factor.c の 2 語の試し割りと同じ方法)。
+///
+/// `n = hi * 2^64 + lo`、`p` の 2^64 を法とする逆元を `inv` とする。割り切れるなら商の下位の語は
+/// `q0 = lo * inv mod 2^64` で、`n - q0 * p = (hi - h) * 2^64` (`h` は `q0 * p` の上位の語) となる。
+/// したがって `h <= hi` かつ `hi - h` が `p` で割り切れることが条件で、商の上位の語は
+/// `(hi - h) * inv mod 2^64` になる。
+#[inline(always)]
+fn div_exact(n: u128, i: usize) -> Option<u128> {
+    let (hi, lo) = ((n >> 64) as u64, n as u64);
+    let inv = INV64[i];
+    let q0 = lo.wrapping_mul(inv);
+    let h = ((u128::from(q0) * u128::from(PRIMES[i])) >> 64) as u64;
+    if h > hi {
+        return None;
+    }
+    let q1 = (hi - h).wrapping_mul(inv);
+    if q1 > LIM64[i] {
+        return None;
+    }
+    Some((u128::from(q1) << 64) | u128::from(q0))
+}
+
 /// `n` の素因数を小さい順に `out` に加える。
 pub fn factor(n: u128, out: &mut Vec<u128>) {
     if let Ok(n) = u64::try_from(n) {
@@ -363,14 +382,9 @@ pub fn factor(n: u128, out: &mut Vec<u128>) {
             num64::factor_odd_from(small, i, out);
             return;
         }
-        let p = u128::from(PRIMES[i]);
-        let inv = inverse128(p);
-        let lim = u128::MAX / p;
-        let mut q = n.wrapping_mul(inv);
-        while q <= lim {
-            out.push(p);
+        while let Some(q) = div_exact(n, i) {
+            out.push(u128::from(PRIMES[i]));
             n = q;
-            q = n.wrapping_mul(inv);
         }
         i += 1;
     }
@@ -417,6 +431,28 @@ mod tests {
             let prime = (3..n).take_while(|d| d * d <= n).all(|d| n % d != 0);
             let pseudo = [5459, 5777, 10877, 16109, 18971].contains(&n);
             assert_eq!(strong_lucas(&Mont128::new(n)), prime || pseudo, "{n}");
+        }
+    }
+
+    #[test]
+    fn divisibility() {
+        let ns = [
+            u128::MAX,
+            u128::MAX - 1,
+            1 << 64,
+            (1 << 64) + 1,
+            3 * 4999 * 4999 * (1u128 << 90),
+            340282366920938463463374607431768211297,
+            4999u128.pow(10),
+        ];
+        for &n in &ns {
+            for (i, &p) in PRIMES.iter().enumerate().skip(1) {
+                let p = u128::from(p);
+                for m in [n, n / 3, n.wrapping_mul(7) | 1] {
+                    let expected = (m % p == 0).then_some(m / p);
+                    assert_eq!(div_exact(m, i), expected, "{m} {p}");
+                }
+            }
         }
     }
 
