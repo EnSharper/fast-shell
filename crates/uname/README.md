@@ -9,7 +9,9 @@ GNU と同じく 1 つのクレートから 2 つの実行ファイルを作る�
 | `uname` | `src/main.rs` | 下のオプションで選んだ情報を出力する |
 | `arch` | `src/bin/arch.rs` | `uname -m` と同じ。オプションは `--help`・`--version` だけ |
 
-本体は `src/lib.rs` (GNU の `uname_mode`)。配布物 (`dist/package.sh`) には `extra_bins` で `arch` も収録する。
+本体は `src/lib.rs` (GNU の `uname_mode`)。配布物 (`dist/package.sh`) には `extra_bins` で `arch` も収録する。ただし macOS では収録しない
+(Apple の `/usr/bin/arch` は `arch -x86_64 zsh` のように Rosetta でアーキテクチャを指定して起動する用途で
+使われ、`activate` で PATH の先頭に入ると上書きしてしまうため。GNU も `arch` を既定ではインストールしない)。
 
 ## 対応オプション (uname)
 
@@ -40,14 +42,11 @@ GNU と同じく 1 つのクレートから 2 つの実行ファイルを作る�
 | | Linux | macOS | Windows |
 |---|---|---|---|
 | `-s -n -r -v -m` | `uname(2)` | `uname(3)`。環境変数 `UNAME_SYSNAME`・`UNAME_NODENAME`・`UNAME_RELEASE`・`UNAME_VERSION`・`UNAME_MACHINE` があればその値 (GNU の macOS 向けの処理) | 下を参照 |
-| `-p` | `-m` と同じ (Debian・Ubuntu・Fedora の GNU) | `arm` (Apple Silicon)、`i386` (Intel) | `unknown` |
-| `-i` | `-m` と同じ (Debian・Ubuntu・Fedora の GNU) | `unknown` | `unknown` |
+| `-p` | `unknown` | `arm` (Apple Silicon)、`i386` (Intel) | `unknown` |
+| `-i` | `unknown` | `unknown` | `unknown` |
 | `-o` | `GNU/Linux` | `Darwin` | `MS/Windows` |
 
-- **Linux の `-p`・`-i`**: 上流の GNU 9.4 は Linux では `unknown` を出力する (`-a` では省く) が、比較対象の
-  Ubuntu 24.04 の `/usr/bin/uname` (Debian のパッチ `80_fedora_sysinfo.patch`。Fedora も同じ) は
-  `uname(2)` の machine を出力する。Linux の利用者の多くが使う後者に合わせた
-  (`setarch i686` のような 32 ビットのパーソナリティでも `i686` のまま。パッチ版の実際の出力で確認)。
+- **Linux の `-p`・`-i`**: 上流の GNU 9.4 と同じく `unknown` を出力する (`-a` では省く)。
 - **macOS**: GNU 9.4 の `uname.c` の `#ifdef __APPLE__` の処理に合わせた。`-p` はコンパイル時のアーキテクチャで
   決まる (`__arm64__` → `arm`、`__x86_64__` → `i386`)。`-i` は `sysctl` の処理が `__APPLE__` では無効なので
   `unknown` (`-a` では省く)。`-o` は configure がホストの名前 (`darwin*`) から作る `Darwin`。
@@ -84,7 +83,9 @@ hyperfine (`-N`、3000 回) による GNU coreutils 9.4 との比較 (Linux x86-
 
 ## GNU との差異
 
-- **Linux の `-p`・`-i`**: Debian・Ubuntu のパッチ版に合わせて machine を出力する (上流の GNU は `unknown`)。上を参照。
+- **Linux の `-p`・`-i`**: 上流の GNU 9.4 に合わせて `unknown` を出力し、`-a` では省く。Ubuntu のパッチ版
+  (`80_fedora_sysinfo.patch`。Ubuntu 独自の差分で Debian は当てていない) は `-p`・`-i` に machine を出力し
+  (i686 の AMD 機では `/proc/cpuinfo` を読んで `-p` が `athlon` などになる)、`-a` にも含めるが、本実装は上流に合わせる。
 - **Windows**: 値は独自の近似 (上を参照)。
 - **閉じられた標準エラー出力**: `2>&-` で起動してエラーを表示しようとした場合、GNU は終了時の
   `close_stdout` が標準エラー出力の `fclose` の失敗を検出し、終了コードを 1 に変える。本実装は

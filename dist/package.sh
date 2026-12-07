@@ -64,10 +64,17 @@ for main in crates/*/src/main.rs; do
 done
 # ディレクトリ名と異なる名前のコマンド (`<ビルドした bin 名>:<収録する名前>`)。
 # `arch` は crates/uname の 2 つ目の bin (GNU と同じく uname と同じソースから作る)。
+# macOS には収録しない: Apple の /usr/bin/arch は `arch -x86_64 zsh` のように Rosetta でアーキテクチャを
+# 指定して起動する用途で広く使われ、activate で bin/ が PATH の先頭に入ると上書きして壊してしまう
+# (GNU 自身も arch を既定ではインストールしない。m4/cu-progs.m4 の no_install_progs_default)。
 # `[` は crates/test の lbracket としてビルドする (Cargo の bin 名はクレート名と同じく識別子に限られる)。
 # Windows には収録しない: PowerShell では `[` が型の構文になりコマンドとして呼べず、名前がワイルドカードとして
 # 解釈されるため起動スクリプト (fast-shell.ps1 の Get-Alias -Name 等) とも衝突する。cmd.exe でも使い道が無い。
-extra_bins=('arch:arch')
+extra_bins=()
+case $target in
+    *-apple-*) ;;
+    *) extra_bins+=('arch:arch') ;;
+esac
 if [ "$windows" = 0 ]; then
     extra_bins+=('lbracket:[')
 fi
