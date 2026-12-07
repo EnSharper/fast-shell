@@ -250,14 +250,21 @@ fn write_error() {
 }
 
 /// 深い入れ子 (GNU は 8 MiB のスタックで括弧 1 万 2 千段程度で異常終了する) も評価できる。
+///
+/// Windows はコマンドライン全体が 32767 文字までなので、それに収まる深さにする (それでも主スレッドの
+/// 既定の 1 MiB のスタックでは足りない深さで、大きなスタックのスレッドで評価する経路を通る)。
 #[test]
 fn deep_nesting() {
-    let depth = 30_000;
-    let mut args = vec!["("; depth];
+    let (parens, lengths) = if cfg!(windows) {
+        (6_000, 4_000)
+    } else {
+        (30_000, 60_000)
+    };
+    let mut args = vec!["("; parens];
     args.push("1");
-    args.extend(std::iter::repeat_n(")", depth));
+    args.extend(std::iter::repeat_n(")", parens));
     assert_out(&args, "C", "1\n", 0);
-    let mut args = vec!["length"; 60_000];
+    let mut args = vec!["length"; lengths];
     args.push("abc");
     assert_out(&args, "C", "1\n", 0);
 }
