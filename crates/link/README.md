@@ -17,8 +17,8 @@ GNU coreutils 9.4 の `link` と互換。
   (`link a --` は `--` へのリンクを作る)。
 - リンクを作れなければ `link: cannot create link 'FILE2' to 'FILE1': 理由` で終了コード 1。
   ファイル名はシェルに貼り付けられる形で引用する (`'a b'`、`"it's"`、`'a'$'\n''b'`。GNU の `quoteaf`)。
-- `FILE1` がシンボリックリンクなら辿らず、シンボリックリンクそのものへのハードリンクを作る
-  (Linux の `link(2)` と同じ。`linkat(AT_FDCWD, FILE1, AT_FDCWD, FILE2, 0)` を使う)。
+- GNU と同じく `link(2)` を呼ぶ。`FILE1` がシンボリックリンクの場合、Linux では辿らずに
+  シンボリックリンクそのものへのハードリンクを作る (macOS では辿った先へのハードリンクになる)。
 - 書き込みに失敗したら `link: write error: ...` で終了コード 1 (`--help >/dev/full`、`--help >&-`)。
 - エラーメッセージの引用符はロケールに従う ('…' / ‘…’)。
 
@@ -39,8 +39,6 @@ hyperfine (`-N`、2000 回。毎回 `--prepare 'rm -f b'`) による GNU coreuti
 
 ## GNU との差異
 
-- **macOS**: GNU は `link(2)` を呼ぶ。macOS の `link(2)` はシンボリックリンクを辿るが、fast-shell は
-  `linkat(..., 0)` で辿らない (Linux と同じ動作になる)。
 - **Windows**: `CreateHardLinkW` (`std::fs::hard_link`) でハードリンクを作る (NTFS 等の対応する
   ファイルシステムだけ)。エラーの理由は Windows のメッセージになる。
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。

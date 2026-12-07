@@ -62,9 +62,7 @@ fn run() -> i32 {
             format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).into_bytes()
         }
         Ok(Command::Link { target, link_name }) => {
-            // Linux・macOS では linkat (AT_FDCWD, ..., 0): target がシンボリックリンクなら
-            // 辿らずにリンクそのものへのハードリンクを作る (Linux の link と同じ)
-            return match std::fs::hard_link(&target, &link_name) {
+            return match sys::link(&target, &link_name) {
                 Ok(()) => 0,
                 Err(e) => {
                     fsh_common::report_error(
@@ -94,5 +92,40 @@ fn run() -> i32 {
             fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
             1
         }
+    }
+}
+
+#[cfg(unix)]
+mod sys {
+    use std::ffi::{CString, OsStr};
+    use std::io;
+    use std::os::unix::ffi::OsStrExt;
+
+    fn c_path(name: &OsStr) -> io::Result<CString> {
+        CString::new(name.as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
+    }
+
+    /// GNU と同じく `link(2)` を呼ぶ。`target` がシンボリックリンクの場合、Linux では辿らずに
+    /// リンクそのものへのハードリンクを作り、macOS では辿った先へのハードリンクを作る。
+    pub fn link(target: &OsStr, link_name: &OsStr) -> io::Result<()> {
+        let target = c_path(target)?;
+        let link_name = c_path(link_name)?;
+        // SAFETY: どちらも NUL で終わる有効な文字列。
+        if unsafe { libc::link(target.as_ptr(), link_name.as_ptr()) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+}
+
+#[cfg(windows)]
+mod sys {
+    use std::ffi::OsStr;
+    use std::io;
+
+    /// `CreateHardLinkW` でハードリンクを作る。
+    pub fn link(target: &OsStr, link_name: &OsStr) -> io::Result<()> {
+        std::fs::hard_link(target, link_name)
     }
 }
