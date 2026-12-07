@@ -182,7 +182,7 @@ pub struct Options {
     /// そのディレクトリ自体は訪れる (pre-order の後、すぐ post-order)。
     pub xdev: bool,
     /// ディレクトリを post-order でも訪れる ([`Info::DirPost`]。`FTS_DP`)。偽なら省く
-    /// (chmod・chown のように `FTS_DP` を読み捨てるコマンド用)。エラーの訪問
+    /// (chmod のように `FTS_DP` を読み捨てるコマンド用。chown・chgrp は `-R` のとき真)。エラーの訪問
     /// ([`Info::DirNotRead`]・[`Info::Error`]) はこれに関わらず行う。
     pub postorder: bool,
     /// ディレクトリの中の項目で、`d_type` からディレクトリでないとわかるものは `stat` しない
