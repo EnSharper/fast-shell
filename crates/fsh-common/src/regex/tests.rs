@@ -854,6 +854,18 @@ fn captures_on_long_input_without_backrefs() {
         assert_eq!(caps.whole(), (0, hay.len()));
         assert!(caps.get(1).is_some());
     }
+    // 両方の枝が一致に届く分岐の多い長い一致 (調べ残した経路のスタックが大きくなる)
+    let re = Regex::new(b"\\(\\(a\\|\\)*\\(b\\|\\)*\\)*$", P, false).unwrap();
+    let hay = b"ab".repeat(50_000);
+    let caps = re.captures_at(&hay, 0).unwrap().unwrap();
+    assert_eq!(
+        (1..=3).map(|i| caps.get(i)).collect::<Vec<_>>(),
+        [
+            Some((99_998, 100_000)),
+            Some((99_998, 99_999)),
+            Some((99_999, 100_000))
+        ]
+    );
     // glibc で確かめた値
     let mut re = Regex::new(b"\\([ab]*\\)\\{1,5\\}$", P, false).unwrap();
     re.set_newline_anchor(false);

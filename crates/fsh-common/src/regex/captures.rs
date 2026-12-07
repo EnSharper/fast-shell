@@ -41,8 +41,10 @@ pub(super) fn find(
                     continue;
                 }
                 // 繰り返しの空の反復の扱い (`Check`) は前もって求めた結果に含まれないので、
-                // まれに行き止まりになる。調べる量が多すぎたら状態を記録する探索に切り替える
-                if let Ok(Some(caps)) = walk(re, &view, hay, s, e, constrained, Some(&alive)) {
+                // まれに行き止まりになる。行き止まりか、戻って調べ直す分岐が多すぎたら (`None`)
+                // 状態を記録する探索に切り替える。スタックが大きすぎる場合はそのままエラーにする
+                // (状態を記録する探索はさらに多くの作業領域を使うので、切り替えても成功しない)
+                if let Some(caps) = walk(re, &view, hay, s, e, constrained, Some(&alive))? {
                     return Ok(Some(caps));
                 }
             }
@@ -218,7 +220,8 @@ impl Alive {
 
 /// [`find`] の 1 回の探索。`constrained` が偽なら、最後に文字を読んだ後 (または開始位置から)
 /// 位置の条件を通らずに一致に届く経路だけを探す。`alive` があれば、一致に届かない状態には
-/// 進まず、状態を記録しない (調べる量が多すぎたら [`SearchError`])。
+/// 進まず、状態を記録しない (戻って調べ直す分岐が多すぎたら `Ok(None)`、調べ残した経路の
+/// スタックが [`MAX_BACKTRACK_BYTES`] を超えたら [`SearchError`])。
 fn walk(
     re: &Regex,
     view: &View<'_>,
@@ -245,6 +248,7 @@ fn walk(
     let limit = re.state_limit.unwrap_or_else(|| backtrack_limit(hay.len()));
     // `alive` がある場合の、戻って調べ直す分岐の数の上限
     let mut steps = 0usize;
+    let alive_bytes = alive.map_or(0, |a| a.bits.len() * 8);
     let step_limit = re.state_limit.unwrap_or_else(|| {
         backtrack_limit(hay.len()).saturating_add(prog.len().saturating_mul(e - s + 1))
     });
@@ -290,7 +294,10 @@ fn walk(
                     let f = t[2] as usize;
                     if a.get(*y, pos, f) && a.get(*x, pos, f) {
                         steps += 1;
-                        if steps > step_limit || stack.len() * 8 > MAX_BACKTRACK_BYTES {
+                        if steps > step_limit {
+                            return Ok(None);
+                        }
+                        if (alive_bytes + stack.len() * 8) > MAX_BACKTRACK_BYTES {
                             return Err(SearchError);
                         }
                         t[0] = *y as u64;
