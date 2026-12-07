@@ -474,6 +474,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mv"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "cp",
+ "fsh-common",
+ "libc",
+ "rm",
+]
+
+[[package]]
 name = "nice"
 version = "0.1.0-alpha.1"
 dependencies = [
