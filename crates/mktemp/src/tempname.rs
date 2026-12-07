@@ -125,8 +125,41 @@ fn os_random(_buf: &mut [u8; 8]) -> bool {
     false
 }
 
-/// OS の乱数を取れないときの値。標準ライブラリの `RandomState` (OS の乱数で初期化される
-/// SipHash の鍵。作るたびに鍵が変わる) で、前の値と時刻とプロセス ID をハッシュする。
+/// gnulib の `mix_random_values`: 乱数でない値どうしを混ぜる。
+#[cfg(unix)]
+fn mix_random_values(r: u64, s: u64) -> u64 {
+    r.wrapping_mul(2_862_933_555_777_941_757)
+        .wrapping_add(3_037_000_493)
+        ^ s
+}
+
+#[cfg(unix)]
+extern "C" {
+    /// C 標準の `clock`: プロセスの CPU 時間 (失敗したら -1)。
+    fn clock() -> libc::clock_t;
+}
+
+/// OS の乱数を取れないとき (seccomp で `getrandom` が拒まれた等) の値。gnulib の
+/// `random_bits` と同じく、前の値に時刻 (`CLOCK_REALTIME` の秒・ナノ秒) と `clock ()` を混ぜる。
+///
+/// 標準ライブラリの `RandomState` は鍵を作れないと (`/dev/urandom` も開けない chroot 等) panic
+/// するため使わない。
+#[cfg(unix)]
+fn fallback_bits(seed: u64) -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let v = mix_random_values(seed, now.as_secs());
+    let v = mix_random_values(v, u64::from(now.subsec_nanos()));
+    // SAFETY: C 標準の `clock` (libc クレートに宣言が無い) を、引数無しで呼ぶだけ。
+    let cpu = unsafe { clock() };
+    // C の `(random_value) clock ()` と同じく、ビットをそのまま広げる (失敗の -1 も混ぜる)
+    mix_random_values(v, cpu as u64)
+}
+
+/// Windows では OS の乱数を直接は取らず、標準ライブラリの `RandomState` (OS の乱数で
+/// 初期化される SipHash の鍵。作るたびに鍵が変わる) で、前の値と時刻とプロセス ID をハッシュする。
+#[cfg(not(unix))]
 fn fallback_bits(seed: u64) -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let nanos = std::time::SystemTime::now()
@@ -265,6 +298,13 @@ mod tests {
             seen[rng.next_digit()] = true;
         }
         assert!(seen.iter().all(|&s| s));
+    }
+
+    #[test]
+    fn fallback_changes() {
+        let a = fallback_bits(0);
+        let b = fallback_bits(a);
+        assert_ne!(a, b);
     }
 
     #[test]

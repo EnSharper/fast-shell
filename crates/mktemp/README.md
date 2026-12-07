@@ -33,6 +33,8 @@
   gnulib と同じく 62³ (238328) 回まで試し、使い切ったら `File exists` で失敗する。
 - 乱数は gnulib の `try_tempname_len` と同じ手順で、OS の乱数 (Linux は `getrandom (GRND_NONBLOCK)`、
   macOS は `getentropy`) から 64 ビットずつ取り、偏りの出ない範囲 (62¹⁰ の倍数未満) の値だけを使って 10 文字ずつ取り出す。
+  OS の乱数を取れないとき (seccomp で `getrandom` が拒まれた等) は、gnulib と同じく前の値に時刻
+  (`CLOCK_REALTIME` の秒・ナノ秒) と `clock ()` を `mix_random_values` で混ぜた値で続ける (偏りの検査はしない)。
 - 作成の失敗は `failed to create file via template 'T': <エラー>` (`-d` では `directory`)。`-q` では表示しない。
 - 名前の出力 (`>/dev/full`・`>&-` など) に失敗すると、作ったものを消して `write error: <エラー>` で失敗する
   (`-q` では表示しない)。`-u` のときは GNU の `close_stdout` と同じく `-q` でも表示する。
