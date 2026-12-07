@@ -17,17 +17,20 @@ use std::collections::HashSet;
 #[derive(Debug, Default)]
 pub struct Exclude {
     /// ワイルドカードを含むパターン。
-    patterns: Vec<Vec<u8>>,
+    patterns: Vec<Pattern>,
     /// ワイルドカードを含まないパターン (`\` を取り除いたもの)。
     literals: HashSet<Vec<u8>>,
     utf8: bool,
+    posix: bool,
 }
 
 impl Exclude {
-    /// 空の集まり。`utf8` はロケールが UTF-8 か (`fnmatch` の照合の単位)。
-    pub fn new(utf8: bool) -> Self {
+    /// 空の集まり。`utf8` はロケールが UTF-8 か (`fnmatch` の照合の単位)、`posix` は
+    /// `POSIXLY_CORRECT` が設定されているか (`[^...]` を否定としない)。
+    pub fn new(utf8: bool, posix: bool) -> Self {
         Exclude {
             utf8,
+            posix,
             ..Exclude::default()
         }
     }
@@ -42,7 +45,8 @@ impl Exclude {
     pub fn add(&mut self, pattern: &[u8]) {
         let pattern = until_nul(pattern);
         if has_wildcards(pattern) {
-            self.patterns.push(pattern.to_vec());
+            self.patterns
+                .push(Pattern::new(pattern, self.utf8, self.posix));
         } else {
             self.literals.insert(unescape(pattern));
         }
@@ -71,7 +75,7 @@ impl Exclude {
         if !self.literals.is_empty() && self.literal_matches(f) {
             return true;
         }
-        self.patterns.iter().any(|p| self.pattern_matches(p, f))
+        self.patterns.iter().any(|p| Self::pattern_matches(p, f))
     }
 
     /// ハッシュの区画の照合 (`file_name_matches`)。`/` の直後から始まる部分すべてと比べる。
@@ -89,14 +93,13 @@ impl Exclude {
 
     /// パターンの区画の照合 (`exclude_fnmatch`)。`/` の直後 (次も `/` の場合を除く) から始まる
     /// 部分とも比べる。
-    fn pattern_matches(&self, pattern: &[u8], f: &[u8]) -> bool {
-        if fnmatch(pattern, f, self.utf8) {
+    fn pattern_matches(pattern: &Pattern, f: &[u8]) -> bool {
+        if pattern.matches(f) {
             return true;
         }
         // 末尾の `/` の後の空の部分とも比べる (gnulib と同じ)
-        (0..f.len()).any(|i| {
-            f[i] == b'/' && f.get(i + 1) != Some(&b'/') && fnmatch(pattern, &f[i + 1..], self.utf8)
-        })
+        (0..f.len())
+            .any(|i| f[i] == b'/' && f.get(i + 1) != Some(&b'/') && pattern.matches(&f[i + 1..]))
     }
 }
 
@@ -144,19 +147,54 @@ fn unescape(s: &[u8]) -> Vec<u8> {
     out
 }
 
-/// フラグ無しの `fnmatch (pattern, string, 0) == 0`。
+/// フラグ無しの `fnmatch (pattern, string, 0) == 0` (テスト用。`POSIXLY_CORRECT` は無し)。
+#[cfg(test)]
 pub fn fnmatch(pattern: &[u8], string: &[u8], utf8: bool) -> bool {
-    if match_units(pattern, string) {
-        return true;
-    }
-    if utf8 && !(pattern.is_ascii() && string.is_ascii()) {
-        if let (Ok(p), Ok(s)) = (std::str::from_utf8(pattern), std::str::from_utf8(string)) {
-            let p: Vec<char> = p.chars().collect();
-            let s: Vec<char> = s.chars().collect();
-            return match_units(&p, &s);
+    Pattern::new(pattern, utf8, false).matches(string)
+}
+
+/// 1 つのパターン (バイト単位と、UTF-8 のロケールでは文字単位の写し)。
+#[derive(Debug)]
+struct Pattern {
+    bytes: Vec<u8>,
+    /// 文字単位のパターン (UTF-8 のロケールで、パターンが正しい UTF-8 の場合だけ)。
+    chars: Option<Vec<char>>,
+    /// パターンが ASCII だけか (文字単位でもバイト単位と同じ)。
+    ascii: bool,
+    utf8: bool,
+    /// `POSIXLY_CORRECT` が設定されているか (`[^...]` を否定としない)。
+    posix: bool,
+}
+
+impl Pattern {
+    fn new(p: &[u8], utf8: bool, posix: bool) -> Self {
+        let chars = utf8
+            .then(|| std::str::from_utf8(p).ok())
+            .flatten()
+            .map(|s| s.chars().collect());
+        Pattern {
+            bytes: p.to_vec(),
+            chars,
+            ascii: p.is_ascii(),
+            utf8,
+            posix,
         }
     }
-    false
+
+    /// `fnmatch (pattern, string, 0) == 0`。
+    fn matches(&self, string: &[u8]) -> bool {
+        if match_units(&self.bytes, string, self.posix) {
+            return true;
+        }
+        if !self.utf8 || (string.is_ascii() && self.ascii) {
+            return false;
+        }
+        let (Some(p), Ok(s)) = (&self.chars, std::str::from_utf8(string)) else {
+            return false;
+        };
+        let s: Vec<char> = s.chars().collect();
+        match_units(p, &s, self.posix)
+    }
 }
 
 /// 照合の単位 (バイトか文字)。
@@ -231,197 +269,312 @@ fn ascii_class(c: u8, name: &[u8]) -> Option<bool> {
     })
 }
 
-/// パターンの 1 つの要素。`*` 以外は名前の 1 単位に一致する。
-enum Token {
-    Star,
-    /// 任意の 1 単位 (`?`)。
-    Any,
-    /// その単位 (パターンの位置)。
-    Literal(usize),
-    /// 角括弧の式 (`[` の位置と `]` の次の位置)。
-    Bracket(usize, usize),
-    /// 何にも一致しない (末尾の `\`、不正な文字の種類)。
-    Never,
+/// glibc の `CHAR_CLASS_MAX_LENGTH`。
+const CHAR_CLASS_MAX_LENGTH: usize = 256;
+
+/// パターンの 1 つの要素を名前の 1 単位 `c` に当てた結果。
+enum Step {
+    /// 一致した。次の要素の位置。
+    Next(usize),
+    /// 一致しない (この位置では)。
+    Fail,
 }
 
-/// `p[i..]` の先頭の要素と、その次の位置。
-fn token<T: Unit>(p: &[T], i: usize) -> (Token, usize) {
-    let c = p[i];
-    if c == T::from_ascii(b'*') {
-        (Token::Star, i + 1)
-    } else if c == T::from_ascii(b'?') {
-        (Token::Any, i + 1)
-    } else if c == T::from_ascii(b'\\') {
-        if i + 1 < p.len() {
-            (Token::Literal(i + 1), i + 2)
-        } else {
-            (Token::Never, i + 1)
+/// glibc の `fnmatch_loop.c` (`internal_fnmatch`) の `*` 以外の要素の照合を、`p[pi]` から始まる
+/// 要素について行う。`*` の後戻りは [`match_units`] で行う。
+fn step<T: Unit>(p: &[T], pi: usize, c: T, posix: bool) -> Step {
+    let x = p[pi];
+    if x == T::from_ascii(b'?') {
+        Step::Next(pi + 1)
+    } else if x == T::from_ascii(b'\\') {
+        // 末尾の `\` は何にも一致しない
+        match p.get(pi + 1) {
+            Some(&e) if e == c => Step::Next(pi + 2),
+            _ => Step::Fail,
         }
-    } else if c == T::from_ascii(b'[') {
-        match bracket_end(p, i) {
-            Some(Ok(end)) => (Token::Bracket(i, end), end),
-            Some(Err(())) => (Token::Never, p.len()),
-            None => (Token::Literal(i), i + 1),
-        }
+    } else if x == T::from_ascii(b'[') {
+        bracket(p, pi, c, posix)
+    } else if x == c {
+        Step::Next(pi + 1)
     } else {
-        (Token::Literal(i), i + 1)
+        Step::Fail
     }
 }
 
-/// `[` で始まる角括弧の式の終わり (`]` の次の位置)。閉じていなければ `None` (`[` は
-/// 文字そのもの)。不正な文字の種類を含めば `Some(Err)`。
-fn bracket_end<T: Unit>(p: &[T], start: usize) -> Option<Result<usize, ()>> {
+/// `p[start]` の `[` から始まる角括弧の式を `c` に当てる (glibc の C ロケールと同じく、照合順序は
+/// 文字のコードの順、`[.c.]`・`[=c=]` は 1 文字だけ)。glibc と同じく式を前から読みながら照合し、
+/// 一致した後の残りは別の規則で読み飛ばす (そのため式の終わりの位置が一致した要素で変わりうる)。
+fn bracket<T: Unit>(p: &[T], start: usize, c: T, posix: bool) -> Step {
+    let ch = |i: usize| p.get(i).copied();
+    let is = |i: usize, b: u8| p.get(i) == Some(&T::from_ascii(b));
+    let code = c.code();
     let mut i = start + 1;
-    if i < p.len() && (p[i] == T::from_ascii(b'!') || p[i] == T::from_ascii(b'^')) {
+    let not = is(i, b'!') || (!posix && is(i, b'^'));
+    if not {
         i += 1;
     }
-    let mut first = true;
-    let mut bad_class = false;
+    // glibc の `c = *p++`
+    let mut cur = ch(i);
+    i += 1;
+    let mut cold: u32 = 0;
     loop {
-        if i >= p.len() {
-            return None;
-        }
-        let c = p[i];
-        if c == T::from_ascii(b']') && !first {
-            return Some(if bad_class { Err(()) } else { Ok(i + 1) });
-        }
-        first = false;
-        if c == T::from_ascii(b'\\') {
-            i += 2;
-            continue;
-        }
-        if c == T::from_ascii(b'[') {
-            if let Some((kind, name, end)) = bracket_word(p, i) {
-                if kind == b':' && T::from_ascii(b'a').is_class(&name).is_none() {
-                    bad_class = true;
-                }
-                i = end;
-                continue;
-            }
-        }
-        i += 1;
-    }
-}
-
-/// `p[i]` の `[` から始まる `[:name:]`・`[.c.]`・`[=c=]` の種類 (`:`・`.`・`=`)、名前
-/// (ASCII だけ。文字の種類の名前に使う)、次の位置。
-fn bracket_word<T: Unit>(p: &[T], i: usize) -> Option<(u8, Vec<u8>, usize)> {
-    let kind = *b":.="
-        .iter()
-        .find(|&&k| p.get(i + 1) == Some(&T::from_ascii(k)))?;
-    let delim = T::from_ascii(kind);
-    let close = T::from_ascii(b']');
-    let mut j = i + 2;
-    while j + 1 < p.len() {
-        if p[j] == delim && p[j + 1] == close {
-            let name = p[i + 2..j]
-                .iter()
-                .map(|c| u8::try_from(c.code()).unwrap_or(0xff))
-                .collect();
-            return Some((kind, name, j + 2));
-        }
-        j += 1;
-    }
-    None
-}
-
-/// 角括弧の式の中の 1 つの要素。
-enum Elem<T> {
-    Char(T),
-    /// 文字の種類 (`[:alpha:]`)。
-    Class(Vec<u8>),
-    /// 2 文字以上の `[.xx.]`・`[=xx=]` (扱わない)。
-    Other,
-}
-
-/// 角括弧の式の中の `p[i]` から始まる要素と、その次の位置。
-fn elem<T: Unit>(p: &[T], i: usize) -> (Elem<T>, usize) {
-    if p[i] == T::from_ascii(b'\\') && i + 1 < p.len() {
-        return (Elem::Char(p[i + 1]), i + 2);
-    }
-    if p[i] == T::from_ascii(b'[') {
-        if let Some((kind, name, next)) = bracket_word(p, i) {
-            if kind == b':' {
-                return (Elem::Class(name), next);
-            }
-            let inner = &p[i + 2..next - 2];
-            return match inner {
-                [c] => (Elem::Char(*c), next),
-                _ => (Elem::Other, next),
+        let Some(item) = cur else {
+            // 閉じていない `[` は文字そのもの
+            return if c == T::from_ascii(b'[') {
+                Step::Next(start + 1)
+            } else {
+                Step::Fail
             };
-        }
-    }
-    (Elem::Char(p[i]), i + 1)
-}
-
-/// 角括弧の式 `p[start..end]` が `c` に一致するか。
-fn bracket_matches<T: Unit>(p: &[T], start: usize, end: usize, c: T) -> bool {
-    let mut i = start + 1;
-    let mut negate = false;
-    if p[i] == T::from_ascii(b'!') || p[i] == T::from_ascii(b'^') {
-        negate = true;
-        i += 1;
-    }
-    let close = end - 1; // 終わりの `]` の位置
-    let mut matched = false;
-    while i < close {
-        let (e, next) = elem(p, i);
-        i = next;
-        match e {
-            Elem::Class(name) => matched |= c.is_class(&name) == Some(true),
-            Elem::Other => {}
-            Elem::Char(lo) => {
-                // 範囲 (`a-z`)。`-` の後が終わりの `]` なら `-` はそのもの
-                if i + 1 < close && p[i] == T::from_ascii(b'-') {
-                    let (hi, next) = elem(p, i + 1);
-                    i = next;
-                    if let Elem::Char(hi) = hi {
-                        matched |= lo.code() <= c.code() && c.code() <= hi.code();
-                    }
-                } else {
-                    matched |= lo == c;
+        };
+        // 範囲の始まりになりうる要素か (normal_bracket・照合要素)
+        let mut range_start = false;
+        // normal_bracket に渡す文字
+        let mut normal: Option<u32> = None;
+        if item == T::from_ascii(b'\\') {
+            match ch(i) {
+                None => return Step::Fail,
+                Some(e) => {
+                    normal = Some(e.code());
+                    i += 1;
                 }
             }
+        } else if item == T::from_ascii(b'[') && is(i, b':') {
+            // 文字の種類。名前が a〜y 以外を含めば `[` そのもの
+            let startp = i;
+            let mut j = i;
+            let mut name = Vec::new();
+            let mut valid_syntax = true;
+            loop {
+                if name.len() == CHAR_CLASS_MAX_LENGTH {
+                    return Step::Fail;
+                }
+                j += 1;
+                if is(j, b':') && is(j + 1, b']') {
+                    j += 2;
+                    break;
+                }
+                match ch(j).map(Unit::code) {
+                    Some(k) if (u32::from(b'a')..u32::from(b'z')).contains(&k) => {
+                        name.push(k as u8)
+                    }
+                    _ => {
+                        valid_syntax = false;
+                        break;
+                    }
+                }
+            }
+            if valid_syntax {
+                i = j;
+                match c.is_class(&name) {
+                    None => return Step::Fail,
+                    Some(true) => return skip_rest(p, i, not),
+                    Some(false) => {}
+                }
+                cur = ch(i);
+                i += 1;
+            } else {
+                i = startp;
+                normal = Some(u32::from(b'['));
+            }
+        } else if item == T::from_ascii(b'[') && is(i, b'=') {
+            // 等価クラス (1 文字だけ)。形が合わなければ `[` そのもの
+            match ch(i + 1) {
+                Some(e) if is(i + 2, b'=') && is(i + 3, b']') => {
+                    i += 4;
+                    if e == c {
+                        return skip_rest(p, i, not);
+                    }
+                    cur = ch(i);
+                    i += 1;
+                }
+                _ => normal = Some(u32::from(b'[')),
+            }
+        } else if item == T::from_ascii(b'[') && is(i, b'.') {
+            // 照合要素 (1 文字だけ)
+            let sym = i + 1;
+            let mut j = i;
+            let mut c1 = 0;
+            loop {
+                j += 1;
+                match ch(j) {
+                    None => return Step::Fail,
+                    Some(k) if k == T::from_ascii(b'.') && is(j + 1, b']') => {
+                        j += 2;
+                        break;
+                    }
+                    Some(_) => c1 += 1,
+                }
+            }
+            i = j;
+            if c1 != 1 {
+                return Step::Fail;
+            }
+            let is_range = is(i, b'-') && ch(i + 1).is_some();
+            if !is_range && p[sym] == c {
+                return skip_rest(p, i, not);
+            }
+            cold = p[sym].code();
+            cur = ch(i);
+            i += 1;
+            range_start = true;
+        } else {
+            normal = Some(item.code());
+        }
+        if let Some(v) = normal {
+            // normal_bracket
+            let is_range = is(i, b'-') && ch(i + 1).is_some() && !is(i + 1, b']');
+            if !is_range && v == code {
+                return skip_rest(p, i, not);
+            }
+            cold = v;
+            cur = ch(i);
+            i += 1;
+            range_start = true;
+        }
+        if range_start && cur == Some(T::from_ascii(b'-')) && !is(i, b']') {
+            // 範囲
+            let mut cend = ch(i);
+            i += 1;
+            if cend == Some(T::from_ascii(b'[')) && is(i, b'.') {
+                let sym = i + 1;
+                let mut j = i;
+                let mut c1 = 0;
+                loop {
+                    j += 1;
+                    match ch(j) {
+                        None => return Step::Fail,
+                        Some(k) if k == T::from_ascii(b'.') && is(j + 1, b']') => {
+                            j += 2;
+                            break;
+                        }
+                        Some(_) => c1 += 1,
+                    }
+                }
+                if c1 != 1 {
+                    return Step::Fail;
+                }
+                cend = Some(p[sym]);
+                i = j;
+            } else {
+                if cend == Some(T::from_ascii(b'\\')) {
+                    cend = ch(i);
+                    i += 1;
+                }
+                if cend.is_none() {
+                    return Step::Fail;
+                }
+            }
+            let hi = cend.map_or(0, Unit::code);
+            if cold <= code && code <= hi {
+                return skip_rest(p, i, not);
+            }
+            cur = ch(i);
+            i += 1;
+        }
+        if cur == Some(T::from_ascii(b']')) {
+            break;
         }
     }
-    matched != negate
-}
-
-/// 要素 `t` が単位 `c` に一致するか (`Star` 以外)。
-fn token_matches<T: Unit>(p: &[T], t: &Token, c: T) -> bool {
-    match *t {
-        Token::Any => true,
-        Token::Literal(i) => p[i] == c,
-        Token::Bracket(s, e) => bracket_matches(p, s, e, c),
-        Token::Never | Token::Star => false,
+    if not {
+        Step::Next(i)
+    } else {
+        Step::Fail
     }
 }
 
-/// `*` 以外の要素がちょうど 1 単位に一致することを使った、後戻りの少ない照合。
-fn match_units<T: Unit>(p: &[T], s: &[T]) -> bool {
+/// 一致した角括弧の式の残りを読み飛ばす (glibc の `matched:`)。`i` は読み飛ばし始める位置。
+fn skip_rest<T: Unit>(p: &[T], mut i: usize, not: bool) -> Step {
+    let ch = |i: usize| p.get(i).copied();
+    let is = |i: usize, b: u8| p.get(i) == Some(&T::from_ascii(b));
+    loop {
+        let Some(c) = ch(i) else {
+            // 閉じていない式は一致しない
+            return Step::Fail;
+        };
+        i += 1;
+        if c == T::from_ascii(b']') {
+            break;
+        }
+        if c == T::from_ascii(b'\\') {
+            if ch(i).is_none() {
+                return Step::Fail;
+            }
+            i += 1;
+        } else if c == T::from_ascii(b'[') && is(i, b':') {
+            let startp = i;
+            let mut j = i;
+            let mut c1 = 0;
+            loop {
+                j += 1;
+                c1 += 1;
+                if c1 == CHAR_CLASS_MAX_LENGTH {
+                    return Step::Fail;
+                }
+                if is(j, b':') && is(j + 1, b']') {
+                    break;
+                }
+                match ch(j).map(Unit::code) {
+                    Some(k) if (u32::from(b'a')..u32::from(b'z')).contains(&k) => {}
+                    _ => {
+                        j = startp - 2;
+                        break;
+                    }
+                }
+            }
+            i = j + 2;
+        } else if c == T::from_ascii(b'[') && is(i, b'=') {
+            if ch(i + 1).is_none() || !(is(i + 2, b'=') && is(i + 3, b']')) {
+                return Step::Fail;
+            }
+            i += 4;
+        } else if c == T::from_ascii(b'[') && is(i, b'.') {
+            let mut j = i;
+            loop {
+                j += 1;
+                match ch(j) {
+                    None => return Step::Fail,
+                    Some(k) if k == T::from_ascii(b'.') && is(j + 1, b']') => break,
+                    Some(_) => {}
+                }
+            }
+            i = j + 2;
+        }
+    }
+    if not {
+        Step::Fail
+    } else {
+        Step::Next(i)
+    }
+}
+
+/// `*` 以外の要素がちょうど 1 単位に一致することを使った、後戻りが最後の `*` だけの照合。
+/// 時間は (パターンの長さ × 名前の長さ) 程度 (角括弧の式は 1 回の照合ごとに読み直す。glibc と同じ)。
+fn match_units<T: Unit>(p: &[T], s: &[T], posix: bool) -> bool {
+    let star = T::from_ascii(b'*');
     let mut pi = 0;
     let mut si = 0;
     // 最後の `*` の次のパターンの位置と、そこで試している名前の位置
-    let mut star: Option<(usize, usize)> = None;
+    let mut backtrack: Option<(usize, usize)> = None;
     loop {
         if pi < p.len() {
-            let (t, next) = token(p, pi);
-            if let Token::Star = t {
-                star = Some((next, si));
-                pi = next;
+            if p[pi] == star {
+                pi += 1;
+                backtrack = Some((pi, si));
                 continue;
             }
-            if si < s.len() && token_matches(p, &t, s[si]) {
-                pi = next;
-                si += 1;
-                continue;
+            if si < s.len() {
+                if let Step::Next(next) = step(p, pi, s[si], posix) {
+                    pi = next;
+                    si += 1;
+                    continue;
+                }
             }
         } else if si == s.len() {
             return true;
         }
-        match star {
+        match backtrack {
             Some((sp, ss)) if ss < s.len() => {
-                star = Some((sp, ss + 1));
+                backtrack = Some((sp, ss + 1));
                 pi = sp;
                 si = ss + 1;
             }
@@ -466,6 +619,42 @@ mod tests {
     }
 
     #[test]
+    fn glibc_bracket_quirks() {
+        // 一致した後の残りは別の規則で読み飛ばすため、式の終わりが一致した要素で変わる
+        assert!(m("[b[a-[=c=]]", "b"));
+        assert!(m("[b[a-[=c=]]", "c]"));
+        assert!(!m("[b[a-[=c=]]", "b]"));
+        // 範囲の終わりの `[:` は `[` そのもの
+        assert!(m("[a-[:alpha:]]", "l]"));
+        assert!(!m("[a-[:alpha:]]", "a"));
+        // 照合要素は範囲の始まり・終わりになる
+        assert!(m("[[.a.]-c]", "b"));
+        assert!(m("[a-[.c.]]", "b"));
+        assert!(!m("[[.a.]-]", "a"));
+        assert!(m("[[.a.]-]", "-"));
+        // 不正な文字の種類は、それより前で一致すれば一致
+        assert!(m("[a[[:foo:]]", "a"));
+        assert!(!m("[b[:foo:]]", "a"));
+        // POSIXLY_CORRECT では `^` は否定ではない
+        assert!(!Pattern::new(b"[^a]", false, true).matches(b"b"));
+        assert!(Pattern::new(b"[^a]", false, true).matches(b"^"));
+    }
+
+    #[test]
+    fn pathological_pattern_is_fast() {
+        let mut p = b"*".to_vec();
+        for _ in 0..4000 {
+            p.extend_from_slice(b"[[:");
+        }
+        let pat = Pattern::new(&p, false, false);
+        let start = std::time::Instant::now();
+        for _ in 0..10 {
+            assert!(!pat.matches(b"some/file.name"));
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
     fn utf8() {
         let u = |p: &str, s: &str| fnmatch(p.as_bytes(), s.as_bytes(), true);
         assert!(u("?", "é"));
@@ -478,16 +667,16 @@ mod tests {
 
     #[test]
     fn exclude_suffixes() {
-        let mut ex = Exclude::new(false);
+        let mut ex = Exclude::new(false, false);
         ex.add(b"b*");
         assert!(ex.excluded(b"a/bc"));
         assert!(ex.excluded(b"bc/d"));
         assert!(!ex.excluded(b"a/c"));
-        let mut ex = Exclude::new(false);
+        let mut ex = Exclude::new(false, false);
         ex.add(b"c\\d");
         assert!(ex.excluded(b"x/cd"));
         assert!(!ex.excluded(b"x/c\\d"));
-        let mut ex = Exclude::new(false);
+        let mut ex = Exclude::new(false, false);
         ex.add_lines(b"  \nfoo  \n\nbar");
         assert!(ex.excluded(b"x/foo"));
         assert!(ex.excluded(b"bar"));
