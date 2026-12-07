@@ -1,7 +1,7 @@
 //! Unix (Linux・macOS) の実装。
 
 use std::ffi::{CString, OsStr};
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
@@ -105,7 +105,7 @@ pub fn read_mount_list(errno: &mut Option<io::Error>) -> io::Result<Vec<MountEnt
     use std::io::Read;
     let makedev = |maj: u32, min: u32| libc::makedev(maj, min);
     // mountinfo を開けなければ /etc/mtab (glibc の MOUNTED)。読み込みの誤りは失敗とする
-    match File::open("/proc/self/mountinfo") {
+    match std::fs::File::open("/proc/self/mountinfo") {
         Ok(mut f) => {
             // /proc のファイルは大きさが 0 と報告されるため、read_to_end の大きさの推定
             // (statx・lseek と小さな読み込みの繰り返し) を避けて大きな単位で読む
@@ -267,17 +267,45 @@ fn dir_name(file: &[u8]) -> Vec<u8> {
     }
 }
 
-/// 現在のディレクトリを開いておき、終わったら戻す (gnulib の `save_cwd`・`restore_cwd`)。
-struct SavedCwd(File);
+/// 作業ディレクトリを保存し、終わったら戻す (gnulib の `save_cwd`・`restore_cwd`)。
+///
+/// gnulib と同じく、まず `.` を検索用に開き (Linux は `O_PATH`。読めないディレクトリでも開ける)、
+/// 開けなければ `getcwd` の名前を覚えて `chdir` で戻る。
+enum SavedCwd {
+    Fd(std::os::fd::OwnedFd),
+    Name(std::path::PathBuf),
+}
 
 impl SavedCwd {
+    fn save() -> io::Result<SavedCwd> {
+        use std::os::fd::FromRawFd;
+        #[cfg(target_os = "linux")]
+        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
+        #[cfg(not(target_os = "linux"))]
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+        // SAFETY: パスは NUL で終わる有効な文字列
+        let fd = unsafe { libc::open(c".".as_ptr(), flags) };
+        if fd >= 0 {
+            // SAFETY: fd は今開いた、ほかに所有者のいない記述子
+            return Ok(SavedCwd::Fd(unsafe {
+                std::os::fd::OwnedFd::from_raw_fd(fd)
+            }));
+        }
+        std::env::current_dir().map(SavedCwd::Name)
+    }
+
     fn restore(&self) -> io::Result<()> {
         use std::os::fd::AsRawFd;
-        // SAFETY: 開いているディレクトリの記述子
-        if unsafe { libc::fchdir(self.0.as_raw_fd()) } < 0 {
-            return Err(io::Error::last_os_error());
+        match self {
+            SavedCwd::Fd(fd) => {
+                // SAFETY: fd は開いているディレクトリの記述子
+                if unsafe { libc::fchdir(fd.as_raw_fd()) } < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            }
+            SavedCwd::Name(name) => std::env::set_current_dir(name),
         }
-        Ok(())
     }
 }
 
@@ -293,8 +321,8 @@ pub fn find_mount_point(
 ) -> Option<Vec<u8>> {
     let q = |s: &[u8]| shell_quote(s, Style::Always, utf8);
     let msg = |e: &io::Error| io_error_message(e);
-    let cwd = match File::open(".") {
-        Ok(f) => SavedCwd(f),
+    let cwd = match SavedCwd::save() {
+        Ok(c) => c,
         Err(e) => {
             report(format!("cannot get current directory: {}", msg(&e)));
             return None;

@@ -99,6 +99,9 @@ true の README を参照) の差が残る。
   本実装は GNU 9.4 (gnulib) のとおりダミーとして扱わない (snap のある環境では行が増える)。
 - **ロケール**: 桁区切り (`-B "'1"` 等の `human_group_digits`) と小数点は C・C.UTF-8 ロケール (桁区切りが
   無く小数点は `.`) と同じとして扱う。`en_US.UTF-8` 等では GNU は `1,234` のように区切る。見出しは翻訳しない。
+- **long double**: 割り切れないブロックサイズの計算は、全ターゲットで x86 の 80 ビットの `long double` と
+  同じ結果にする。x86-64・i686 以外の GNU (aarch64 Linux の 128 ビット、macOS の `double`) とは、端数の
+  扱いがまれに異なり得る。
 - **文字の幅**: UTF-8 ロケールの文字の幅と表示できるか (`wcwidth`・`iswprint`) は `unicode-width` と
   Unicode の制御文字の区分で近似する (glibc の表とは、未割り当ての文字などで異なり得る)。
 - **`errno` の名残**: マウントの一覧が空のときの `cannot read table of mounted file systems: ...` の理由は、

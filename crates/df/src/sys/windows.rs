@@ -15,6 +15,7 @@ use std::path::Path;
 
 use fsh_common::io_error_message;
 use fsh_common::osstr;
+use fsh_common::quote::{shell_quote, Style};
 use windows_sys::Win32::Foundation::{ERROR_NOT_READY, MAX_PATH};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandle, GetLogicalDriveStringsW,
@@ -200,14 +201,15 @@ pub fn fs_usage(p: &[u8]) -> io::Result<FsUsage> {
 pub fn find_mount_point(
     file: &[u8],
     _file_stat: &Stat,
-    _utf8: bool,
+    utf8: bool,
     report: &mut dyn FnMut(String),
 ) -> Option<Vec<u8>> {
     match volume_path(file) {
         Ok(p) => Some(p),
         Err(e) => {
             report(format!(
-                "cannot get current directory: {}",
+                "cannot find mount point for {}: {}",
+                shell_quote(file, Style::Always, utf8),
                 io_error_message(&e)
             ));
             None

@@ -185,14 +185,17 @@ fn usage_errors() {
              df: file system type 'a' both selected and excluded\n"
                 .to_owned(),
         ),
-        (
-            &["-t", "no-such-fs-type"],
-            "df: no file systems processed\n".to_owned(),
-        ),
     ];
     for (args, want) in cases {
         assert_eq!(fails(&dir, args), *want, "{args:?}");
     }
+    // 該当する型が無い (マウントの一覧が読めない環境では、その誤りで終了する)
+    let err = fails(&dir, &["-t", "no-such-fs-type"]);
+    assert!(
+        err == "df: no file systems processed\n"
+            || err.starts_with("df: cannot read table of mounted file systems"),
+        "{err}"
+    );
     // UTF-8 ロケールでは ‘’ で引用する
     let mut cmd = command(&dir, &["--output=foo"]);
     cmd.env("LC_ALL", "C.UTF-8");
