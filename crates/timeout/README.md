@@ -65,16 +65,19 @@ GNU と同じ動作をそのまま再現しているため、次の指定では 
 
 - コマンドを子プロセスとして起動し、`--foreground` でなければ Job Object に入れる (コマンドが後で起動する
   プロセスも同じ Job に入る)。時間切れになったら `TerminateJobObject` (`--foreground` ならコマンドだけを
-  `TerminateProcess`) で終了させる。終了コードは 128 + シグナル番号 (TERM なら 143)。
+  `TerminateProcess`) で終了させる。コマンドの終了コードは 128 + シグナル番号 (TERM なら 143)。
 - `-s 0` では何もしない。`-k` は最初の終了で止まらなかった場合 (`-s 0` のとき) に、その秒数の後で
-  終了コード 137 で終了させる。
+  コマンドを終了コード 137 で終了させる。
+- timeout 自身の終了コードは、時間切れなら 124 (`--preserve-status` ならコマンドの値)。`-s 9` か `-k` で
+  強制終了してコマンドが 137 で終わった場合は、Unix と同じく 137 (ただし Windows のシグナルの表に 9 は
+  無いので、`-s 9` は `invalid signal` になる)。
 - Ctrl+C はコマンドにも届くので、timeout 自身は無視してコマンドの終了を待つ。
 - Job に入れられなかった場合 (Job の入れ子を許さない Job の中で動いているなど) は、コマンドだけを
   `TerminateProcess` で終了させる。
 - 標準エラーへの書き込みに失敗しても終了コードを 125 にしない (Unix では GNU と同じく 125)。
-- 指定できるシグナルは MSVC の表 (`INT`・`ILL`・`ABRT`・`FPE`・`SEGV`・`TERM`・`BREAK`) と番号だけ。
+- 指定できるシグナルは MSVC の表 (`INT`・`ILL`・`ABRT`・`FPE`・`SEGV`・`TERM`・`BREAK`) の名前と番号だけ。
 
-## 高速化の方法
+## 起動処理
 
 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
 コマンドの起動は GNU と同じ `fork`・`execvp` にしている。`posix_spawnp` (vfork 相当) も試したが、

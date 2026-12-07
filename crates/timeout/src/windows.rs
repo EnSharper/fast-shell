@@ -3,10 +3,12 @@
 //! - コマンドは子プロセスとして起動し、`--foreground` でなければ Job Object に入れる
 //!   (コマンドが後で起動するプロセスも同じ Job に入る)。
 //! - 時間切れになったら、Job (`--foreground` ならコマンドだけ) を `TerminateJobObject`・
-//!   `TerminateProcess` で終了させる。終了コードは Unix でシグナルで終わったときのシェルの値
-//!   (128 + シグナル番号) にする。シグナル 0 (`-s 0`) では何もしない。
+//!   `TerminateProcess` で終了させる。コマンドの終了コードは Unix でシグナルで終わったときのシェルの値
+//!   (128 + シグナル番号。TERM なら 143) にする。シグナル 0 (`-s 0`) では何もしない。
 //! - `-k` は、最初の終了で止まらなかった場合 (`-s 0`) に、その秒数の後でもう一度
 //!   (SIGKILL の 9 で) 終了させる。
+//! - timeout 自身の終了コードは、時間切れなら 124 (`--preserve-status` ならコマンドの値)。
+//!   SIGKILL で強制終了してコマンドが 137 で終わった場合は、Unix と同じく 137。
 //! - Ctrl+C はコマンドにも届くので、timeout 自身は無視してコマンドの終了を待つ。
 
 use std::os::windows::io::AsRawHandle;
@@ -80,6 +82,8 @@ pub fn run(opts: &Options, utf8: bool) -> i32 {
             crate::EXIT_CANCELED
         }
     };
+    // 終了させる前にコマンドが自分で終わっていれば、強制終了の扱いにしない
+    let killed = killed && status == 128 + SIGKILL;
     if timed_out && !opts.preserve_status && !killed {
         EXIT_TIMEDOUT
     } else {
