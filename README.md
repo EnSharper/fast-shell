@@ -171,6 +171,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `whoami` | 実効ユーザー ID に対応するユーザー名を出力する | [crates/whoami](crates/whoami/README.md) |
 | `logname` | 利用者のログイン名を出力する | [crates/logname](crates/logname/README.md) |
 | `hostid` | ホストの数値の識別子を 16 進数で出力する | [crates/hostid](crates/hostid/README.md) |
+| `pathchk` | ファイル名が有効か・移植可能かを検査する | [crates/pathchk](crates/pathchk/README.md) |
 
 ## ビルド・テスト
 
