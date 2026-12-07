@@ -158,6 +158,9 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `env` | 環境を変更してコマンドを実行する (環境の出力・`-S` の分割・シグナルの指定) | [crates/env](crates/env/README.md) |
 | `csplit` | ファイルを文脈 (行番号・正規表現) で複数のファイルに分割する | [crates/csplit](crates/csplit/README.md) |
 | `sort` | テキストファイルの行を並べ替える (キー・数値・外部マージ・並列化に対応) | [crates/sort](crates/sort/README.md) |
+| `test`, `[` | 条件式 (文字列・整数・ファイルの検査) を評価して終了コードで返す | [crates/test](crates/test/README.md) |
+| `realpath` | 解決したファイル名の絶対パス (シンボリックリンク・`.`・`..` を含まない) を出力する | [crates/realpath](crates/realpath/README.md) |
+| `readlink` | シンボリックリンクの値か、正規化したファイル名を出力する | [crates/readlink](crates/readlink/README.md) |
 | `factor` | 整数を素因数分解する (2^128 以上の任意の大きさの数にも対応) | [crates/factor](crates/factor/README.md) |
 
 ## ビルド・テスト
