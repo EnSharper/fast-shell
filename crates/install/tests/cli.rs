@@ -497,3 +497,119 @@ fn write_error() {
     );
     assert_eq!(out.status.code(), Some(1));
 }
+
+#[test]
+fn leading_directories_with_failing_first_file() {
+    let d = temp_dir("leading-fail");
+    fs::write(d.join("a"), "1").unwrap();
+    // 最初のファイルで失敗しても、作ったディレクトリに残りをインストールする
+    let (out, err, code) = run_in(&d, &["-Dv", "-t", "x/y", "nonexist", "a"]);
+    assert_eq!(
+        out,
+        "install: creating directory 'x'\n\
+         install: creating directory 'x/y'\n\
+         'a' -> 'x/y/a'\n"
+    );
+    assert!(
+        err.starts_with("install: cannot stat 'nonexist': "),
+        "{err}"
+    );
+    assert_eq!(code, 1);
+    assert_eq!(fs::read(d.join("x/y/a")).unwrap(), b"1");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn debug_output() {
+    let d = temp_dir("debug");
+    fs::write(d.join("a"), "1").unwrap();
+    let (out, err, code) = run_in(&d, &["--debug", "a", "b"]);
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some("'a' -> 'b'"));
+    assert!(lines.next().unwrap().starts_with("copy offload: "), "{out}");
+    assert_eq!((err.as_str(), code), ("", 0));
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_owner_and_group() {
+    use std::os::unix::fs::MetadataExt;
+    let d = temp_dir("dir-owner");
+    let (uid, gid) = own_ids(&d);
+    assert_eq!(
+        run_in(
+            &d,
+            &["-dv", "-o", &uid, "-g", &gid, "-m", "750", "x/y", "x"]
+        ),
+        ok("install: creating directory 'x'\ninstall: creating directory 'x/y'\n")
+    );
+    for p in ["x", "x/y"] {
+        let m = fs::metadata(d.join(p)).unwrap();
+        assert_eq!(
+            (m.uid().to_string(), m.gid().to_string()),
+            (uid.clone(), gid.clone())
+        );
+        assert_eq!(m.mode() & 0o7777, 0o750, "{p}");
+    }
+}
+
+/// 既存のディレクトリへのシンボリックリンクは辿る (GNU と同じ)。
+#[cfg(unix)]
+#[test]
+fn symlink_to_existing_directory() {
+    let d = temp_dir("dir-link");
+    fs::create_dir(d.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", d.join("l")).unwrap();
+    assert_eq!(run_in(&d, &["-d", "-m", "700", "l"]), ok(""));
+    assert_eq!(mode(&d.join("real")), 0o700);
+    assert_eq!(
+        run_in(&d, &["-dv", "l/n/m"]),
+        ok("install: creating directory 'l/n'\ninstall: creating directory 'l/n/m'\n")
+    );
+    assert!(d.join("real/n/m").is_dir());
+    fs::write(d.join("f"), "").unwrap();
+    std::os::unix::fs::symlink("f", d.join("lf")).unwrap();
+    let before = mode(&d.join("f"));
+    assert_eq!(
+        run_in(&d, &["-d", "lf"]),
+        fail("install: cannot create directory 'lf': File exists\n")
+    );
+    // 通常のファイルへのリンクの先は変えない
+    assert_eq!(mode(&d.join("f")), before);
+}
+
+/// `SIGCHLD` が無視された状態で起動しても、strip の終了を待てる (GNU と同じく既定に戻す)。
+#[cfg(unix)]
+#[test]
+fn strip_with_sigchld_ignored() {
+    use std::os::unix::process::CommandExt;
+    let d = temp_dir("sigchld");
+    fs::write(d.join("a"), "1").unwrap();
+    let mut cmd = command(&d, &["-s", "--strip-program=true", "a", "b"]);
+    // SAFETY: 子プロセスで exec の前に呼ぶ。signal は非同期シグナル安全な関数。
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let r = result(cmd.stdin(Stdio::null()).output().unwrap());
+    assert_eq!(r, ok(""));
+    assert!(d.join("b").exists());
+}
+
+/// シバンの無い strip のプログラムは /bin/sh で実行する (`execvp` と同じ)。
+#[cfg(unix)]
+#[test]
+fn strip_program_without_shebang() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = temp_dir("noshebang");
+    fs::write(d.join("a"), "1").unwrap();
+    fs::write(d.join("ns"), "echo \"ns $1\"\n").unwrap();
+    fs::set_permissions(d.join("ns"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        run_in(&d, &["-s", "--strip-program=./ns", "a", "b"]),
+        ok("ns b\n")
+    );
+    assert!(d.join("b").exists());
+}
