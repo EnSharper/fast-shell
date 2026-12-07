@@ -56,6 +56,11 @@ GNU の `chcon.c` と libselinux 3.5 (Ubuntu 24.04 の GNU 9.4 がリンクし�
 - ディレクトリの記述子からの相対名は、gnulib の `getfileconat` 等と同じく `/proc/self/fd/N/NAME` で処理し、
   `ENOENT`・`ENOTDIR`・`EPERM`・`EACCES`・`ENOSYS`・`EOPNOTSUPP` で失敗したら作業ディレクトリを一時的に移して
   やり直す。`-L` では GNU と同じくコマンドラインからの名前で処理する。
+  - 作業ディレクトリは gnulib の `save_cwd` と同じく保存する: `.` を開き (`O_PATH` で開くので読めない
+    ディレクトリでもよい)、開けなければ名前 (`getcwd`) で覚える。どちらもできなければ
+    `unable to record current working directory: 理由`、戻れなければ
+    `failed to return to initial working directory: 理由` を表示し、GNU と同じくそこで処理を止めて終了コード 1
+    (それまでの `-v` の出力は書き出す)。
 - `-R` ではディレクトリのコンテキストを**中を処理した後に**変える (GNU と同じ post-order)。
   `--preserve-root` では `/` と同じディレクトリを `it is dangerous to operate recursively on '/'` と
   `use --no-preserve-root to override this failsafe` を表示して飛ばす。

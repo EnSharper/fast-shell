@@ -180,19 +180,7 @@ fn run() -> i32 {
 /// libselinux は属性が空なら NULL を返して成功し、GNU はそれを `fputs` に渡して異常終了する。
 /// ここでは `EINVAL` の失敗として扱う (README の「GNU との差異」)。
 fn current_context() -> io::Result<Vec<u8>> {
-    selinux::getcon()?.ok_or_else(invalid_argument)
-}
-
-/// `EINVAL`。
-fn invalid_argument() -> io::Error {
-    #[cfg(unix)]
-    {
-        io::Error::from_raw_os_error(libc::EINVAL)
-    }
-    #[cfg(not(unix))]
-    {
-        io::Error::new(io::ErrorKind::InvalidInput, "Invalid argument")
-    }
+    selinux::getcon()?.ok_or_else(selinux::einval)
 }
 
 /// `-u`・`-r`・`-t`・`-l`・`-c` から新しいコンテキストを作る (GNU の main の `else` の部分)。

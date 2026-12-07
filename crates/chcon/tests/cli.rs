@@ -326,15 +326,53 @@ fn set_full_context() {
             )
         );
     }
-    // root でなければ、ほかのユーザーのファイルは変えられないので `/` の扱いを確かめる
-    // (コンテキストの無いファイルは一部の指定では変わらない)
-    if !xattr::is_root() {
-        assert_eq!(
-            result(run_in(&dir, &["-R", "--preserve-root", "-t", "x", "/"])),
-            err("chcon: it is dangerous to operate recursively on '/'\n\
-                 chcon: use --no-preserve-root to override this failsafe\n")
-        );
+    // `/` の扱いは、判定が壊れても何も書き換えない指定で確かめる: 使えない文字を含むユーザーは
+    // コンテキストの付いたファイルでも置き換えに失敗し (`failed to set user ...`)、付いていない
+    // ファイルは一部の指定では変わらない
+    assert_eq!(
+        result(run_in(&dir, &["-R", "--preserve-root", "-u", "a b", "/"])),
+        err("chcon: it is dangerous to operate recursively on '/'\n\
+             chcon: use --no-preserve-root to override this failsafe\n")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 作業ディレクトリを読めなくても (`/proc/self/fd` で処理できないときに作業ディレクトリを移す
+/// 経路で) 止まらない (gnulib の `save_cwd` と同じく `O_PATH` で開く)。root は権限を無視するので、
+/// root でないときだけ確かめる。
+#[cfg(target_os = "linux")]
+#[test]
+fn unreadable_cwd() {
+    use std::os::unix::fs::PermissionsExt;
+    if selinux_present() || xattr::is_root() {
+        return;
     }
+    let dir = temp_dir("cwd");
+    std::fs::create_dir_all(dir.join("cwd")).unwrap();
+    std::fs::create_dir_all(dir.join("d/s")).unwrap();
+    std::fs::write(dir.join("d/s/b"), b"").unwrap();
+    let mode = |p: &str, m: u32| {
+        std::fs::set_permissions(dir.join(p), std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode("cwd", 0o311);
+    mode("d/s", 0o444);
+    let r = result(run_in(&dir.join("cwd"), &["-Rv", "-t", "x", "../d"]));
+    mode("cwd", 0o755);
+    mode("d/s", 0o755);
+    assert_eq!(
+        r,
+        (
+            "changing security context of '../d/s/b'\n\
+             changing security context of '../d/s'\n\
+             changing security context of '../d'\n"
+                .to_owned(),
+            "chcon: failed to get security context of 'b': Permission denied\n\
+             chcon: can't apply partial context to unlabeled file 's'\n\
+             chcon: can't apply partial context to unlabeled file '../d'\n"
+                .to_owned(),
+            1
+        )
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

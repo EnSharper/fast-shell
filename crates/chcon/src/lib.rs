@@ -99,7 +99,10 @@ enum Target {
 
 /// 処理全体の状態。
 struct Chcon {
-    target: Target,
+    /// ファイルごとに借りるため `Rc` にする (`self` の可変の借用と同時に使う)。
+    target: std::rc::Rc<Target>,
+    /// 作業ディレクトリを保存・復帰できなかった (GNU はそこで終了する。以降のファイルは処理しない)。
+    stopped: bool,
     recurse: bool,
     verbose: bool,
     follow: Follow,
@@ -187,7 +190,8 @@ impl Chcon {
             Some(Err(e)) => (None, Some(e)),
         };
         Some(Chcon {
-            target,
+            target: std::rc::Rc::new(target),
+            stopped: false,
             recurse: opts.recurse,
             verbose: opts.verbose,
             follow: opts.follow,
@@ -263,6 +267,9 @@ impl Chcon {
 
     /// 1 つのファイルを処理する (GNU の `process_file`)。(成功したか, 走査の指示)。
     fn visit(&mut self, ent: &mut Entry<'_>) -> (bool, Action) {
+        if self.stopped {
+            return (false, Action::Skip);
+        }
         let path = ent.path();
         // コマンドラインのファイルの `stat` の失敗は 1 度だけ `stat` し直す (GNU の `FTS_AGAIN`)
         if matches!(ent.info(), Info::NoStat(_)) && ent.level() == 0 {
@@ -364,21 +371,24 @@ impl Chcon {
         } else {
             accpath(ent)
         };
+        let target = std::rc::Rc::clone(&self.target);
         let mut file_context = None;
-        let context = match &self.target {
-            Target::Full(c) => c.clone(),
+        let computed;
+        let context: &[u8] = match &*target {
+            Target::Full(c) => c,
             Target::Partial(components) => {
-                let components = components.clone();
                 match entry_getfilecon(ent, follow, logical) {
                     Ok(c) => file_context = Some(c),
                     Err(e) if selinux::is_enodata(&e) => {}
                     Err(e) => {
-                        let msg = format!(
-                            "failed to get security context of {}: {}",
-                            self.quote(&name),
-                            io_error_message(&e)
-                        );
-                        self.report_error(msg);
+                        if !self.stop_if_cwd_error(&e) {
+                            let msg = format!(
+                                "failed to get security context of {}: {}",
+                                self.quote(&name),
+                                io_error_message(&e)
+                            );
+                            self.report_error(msg);
+                        }
                         return false;
                     }
                 }
@@ -391,28 +401,45 @@ impl Chcon {
                     self.report_error(msg);
                     return false;
                 };
-                match self.compute_context_from_mask(current, &components) {
-                    Some(c) => c,
+                match self.compute_context_from_mask(current, components) {
+                    Some(c) => {
+                        computed = c;
+                        &computed
+                    }
                     None => return false,
                 }
             }
         };
-        if file_context.as_ref() == Some(&context) {
+        if file_context.as_deref() == Some(context) {
             return true;
         }
-        match entry_setfilecon(ent, &context, follow, logical) {
+        match entry_setfilecon(ent, context, follow, logical) {
             Ok(()) => true,
             Err(e) => {
-                let msg = format!(
-                    "failed to change context of {} to {}: {}",
-                    self.quote(&name),
-                    locale_quote_bytes(&context, self.utf8),
-                    io_error_message(&e)
-                );
-                self.report_error(msg);
+                if !self.stop_if_cwd_error(&e) {
+                    let msg = format!(
+                        "failed to change context of {} to {}: {}",
+                        self.quote(&name),
+                        locale_quote_bytes(context, self.utf8),
+                        io_error_message(&e)
+                    );
+                    self.report_error(msg);
+                }
                 false
             }
         }
+    }
+
+    /// 作業ディレクトリを保存・復帰できなかったエラーなら、表示して以降の処理を止める
+    /// (GNU は表示して終了する。溜めた `-v` の出力は先に書き出し、終了は [`Chcon::finish`] の後)。
+    fn stop_if_cwd_error(&mut self, e: &io::Error) -> bool {
+        let Some(cwd) = selinux::CwdError::find(e) else {
+            return false;
+        };
+        let msg = cwd.to_string();
+        self.report_error(msg);
+        self.stopped = true;
+        true
     }
 
     /// 今のコンテキストの一部を変えたもの (GNU の `compute_context_from_mask`)。
