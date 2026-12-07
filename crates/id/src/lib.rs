@@ -17,7 +17,7 @@ use std::io::{self, Write};
 
 use args::{Command, IdOptions, ParseError};
 use fsh_common::quote::locale_quote_bytes;
-use fsh_common::xstrtol::{xstrtoumax, Status};
+use fsh_common::xstrtol::{xstrtoumax, Status, ERANGE_MESSAGE};
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
 
 /// 変えない・無い ID (C の `(uid_t) -1`)。
@@ -155,12 +155,17 @@ impl Stdout {
 }
 
 /// `msg` の後ろに、`errno` が 0 でなければ `: 理由` を付ける (GNU の `error (0, errno, ...)`)。
-fn with_errno(mut msg: Vec<u8>, errno: i32) -> Vec<u8> {
-    if errno != 0 {
+fn with_errno(mut msg: Vec<u8>, errno: Option<&str>) -> Vec<u8> {
+    if let Some(e) = errno {
         msg.extend_from_slice(b": ");
-        msg.extend_from_slice(io_error_message(&io::Error::from_raw_os_error(errno)).as_bytes());
+        msg.extend_from_slice(e.as_bytes());
     }
     msg
+}
+
+/// エラー番号の文言 (0 なら `None`)。
+fn errno_message(errno: i32) -> Option<String> {
+    (errno != 0).then(|| io_error_message(&io::Error::from_raw_os_error(errno)))
 }
 
 /// `getpwuid` (エラー番号は捨てる)。
@@ -288,25 +293,38 @@ fn dedup_groups(g: &mut Vec<u32>) {
     g.truncate(w + 1);
 }
 
-/// gnulib の `parse_user_spec` (グループを受け取らない形)。名前で引けたらその情報、
-/// 数字なら ID を返す。どちらでもなければ `None`。
+/// gnulib の `parse_user_spec` (グループを受け取らない形) の結果。
+#[derive(Debug, PartialEq, Eq)]
 enum UserSpec {
+    /// 名前で引けた。
     Name(Passwd),
+    /// 数字の UID。
     Number(u32),
+    /// どちらでもない。`errno` は直後の `errno` の文言 (`strtoul` があふれたら `ERANGE`)。
+    Invalid { errno: Option<String> },
 }
 
-fn parse_user_spec(spec: &[u8]) -> Option<UserSpec> {
+fn parse_user_spec(spec: &[u8]) -> UserSpec {
     // `+` で始まれば名前を引かない
     if spec[0] != b'+' {
         if let Ok(Some(pw)) = sys::getpwnam(spec) {
-            return Some(UserSpec::Name(pw));
+            return UserSpec::Name(pw);
         }
     }
     // gnulib の `xstrtoul (u, NULL, 10, &tmp, "") == LONGINT_OK && tmp <= MAXUID &&
     // tmp != -1`。先頭の空白と `+` を許す
     let r = xstrtoumax(spec, Some(""));
-    (r.status == Status::Ok && r.value < u64::from(NO_ID))
-        .then_some(UserSpec::Number(r.value as u32))
+    if r.status == Status::Ok && r.value < u64::from(NO_ID) {
+        return UserSpec::Number(r.value as u32);
+    }
+    // xstrtoul は errno を 0 にしてから strtoul を呼ぶので、`unsigned long` の幅で数字列が
+    // あふれたときだけ ERANGE が残る (負の数は strtoul の前に拒むので 0 のまま)
+    let overflow = r.status != Status::Invalid
+        && (r.digits_overflow
+            || (std::mem::size_of::<std::ffi::c_ulong>() == 4 && r.value > u64::from(u32::MAX)));
+    UserSpec::Invalid {
+        errno: overflow.then(|| ERANGE_MESSAGE.to_owned()),
+    }
 }
 
 /// id の処理。
@@ -447,27 +465,29 @@ impl Id {
         }
         self.multiple_users = users.len() > 1;
         // 空の指定ではそれまでの errno が残る (最初は起動時のもの)
-        let mut errno = sys::startup_errno();
+        let mut errno = errno_message(sys::startup_errno());
         for spec in &users {
             let spec = osstr::to_bytes(spec);
             let mut found = None;
             if !spec.is_empty() {
-                errno = 0;
+                errno = None;
                 match parse_user_spec(&spec) {
                     // 名前で指定したら指定したとおりの名前を使う
-                    Some(UserSpec::Name(pw)) => found = Some((spec.to_vec(), pw)),
-                    Some(UserSpec::Number(uid)) => match sys::getpwuid(uid) {
+                    UserSpec::Name(pw) => found = Some((spec.to_vec(), pw)),
+                    UserSpec::Number(uid) => match sys::getpwuid(uid) {
                         Ok(Some(pw)) => found = Some((pw.name.clone(), pw)),
                         Ok(None) => {}
-                        Err(e) => errno = e,
+                        Err(e) => errno = errno_message(e),
                     },
-                    None => {}
+                    UserSpec::Invalid { errno: e } => errno = e,
                 }
             }
             match found {
                 None => {
                     let msg = format!("{}: no such user", locale_quote_bytes(&spec, self.p.utf8));
-                    self.p.out.error(&with_errno(msg.into_bytes(), errno));
+                    self.p
+                        .out
+                        .error(&with_errno(msg.into_bytes(), errno.as_deref()));
                     self.p.ok = false;
                 }
                 Some((pw_name, pw)) => {
@@ -599,6 +619,36 @@ pub fn run_groups() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_spec_overflow() {
+        let erange = || UserSpec::Invalid {
+            errno: Some(ERANGE_MESSAGE.to_owned()),
+        };
+        let none = || UserSpec::Invalid { errno: None };
+        for s in [
+            "99999999999999999999",
+            "18446744073709551616",
+            "99999999999999999999x",
+            " 99999999999999999999",
+            "+99999999999999999999",
+        ] {
+            assert_eq!(parse_user_spec(s.as_bytes()), erange(), "{s}");
+        }
+        for s in ["-99999999999999999999", "+", "+x", "4294967295"] {
+            assert_eq!(parse_user_spec(s.as_bytes()), none(), "{s}");
+        }
+        // unsigned long が 64 ビットなら収まる (UID としては範囲外)
+        let wide = if std::mem::size_of::<std::ffi::c_ulong>() == 8 {
+            none()
+        } else {
+            erange()
+        };
+        for s in ["18446744073709551615", "4294967296", "4294967296x"] {
+            assert_eq!(parse_user_spec(s.as_bytes()), wide, "{s}");
+        }
+        assert_eq!(parse_user_spec(b"+7"), UserSpec::Number(7));
+    }
 
     #[test]
     fn dedup() {

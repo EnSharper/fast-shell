@@ -34,6 +34,13 @@ fn result(out: Output) -> (String, String, i32) {
     )
 }
 
+/// SELinux が無効と判定されるか (`id -Z` が `works only on an SELinux-enabled kernel` で失敗する)。
+fn selinux_disabled() -> bool {
+    result(run(&["-Z"]))
+        .1
+        .contains("works only on an SELinux-enabled kernel")
+}
+
 fn fail(msg: &str) -> (String, String, i32) {
     (String::new(), format!("id: {msg}\n"), 1)
 }
@@ -89,7 +96,7 @@ fn option_conflicts() {
 /// SELinux が無効なシステムでは `-Z` を現れた時点で拒む。
 #[test]
 fn context_without_selinux() {
-    if std::path::Path::new("/sys/fs/selinux/enforce").exists() {
+    if !selinux_disabled() {
         return;
     }
     let msg = "--context (-Z) works only on an SELinux-enabled kernel";
@@ -124,14 +131,7 @@ fn no_such_user() {
         fail("'fsh-no-such-user': no such user")
     );
     // 名前でも数字でもない指定・UID の範囲外・-1
-    for spec in [
-        "+fsh-no-such-user",
-        "-1",
-        "4294967295",
-        "4294967296",
-        "0x10",
-        "+",
-    ] {
+    for spec in ["+fsh-no-such-user", "-1", "4294967295", "0x10", "+"] {
         assert_eq!(
             result(run(&["-u", "--", spec])),
             fail(&format!("'{spec}': no such user")),
@@ -152,7 +152,7 @@ fn no_such_user() {
 #[cfg(target_os = "linux")]
 #[test]
 fn empty_user() {
-    if std::path::Path::new("/sys/fs/selinux").exists() {
+    if !selinux_disabled() {
         return;
     }
     assert_eq!(
@@ -165,6 +165,43 @@ fn empty_user() {
         (out.as_str(), err.as_str(), code),
         ("0\n", "id: '': no such user\n", 1)
     );
+}
+
+/// 数字が `unsigned long` の幅であふれたら `ERANGE` が付き、次の空の指定にも残る (GNU と同じ)。
+#[cfg(unix)]
+#[test]
+fn numeric_overflow() {
+    let erange = ": Numerical result out of range";
+    for spec in [
+        "99999999999999999999",
+        "18446744073709551616",
+        "99999999999999999999x",
+        " 99999999999999999999",
+        "+99999999999999999999",
+    ] {
+        assert_eq!(
+            result(run(&["-u", "--", spec, ""])),
+            (
+                String::new(),
+                format!("id: '{spec}': no such user{erange}\nid: '': no such user{erange}\n"),
+                1
+            ),
+            "{spec}"
+        );
+    }
+    // 64 ビットの unsigned long には収まる (UID の範囲外なので no such user だけ)
+    let wide = if cfg!(target_pointer_width = "64") {
+        ""
+    } else {
+        erange
+    };
+    for spec in ["18446744073709551615", "4294967296", "4294967296x"] {
+        assert_eq!(
+            result(run(&["-u", spec, ""])).1,
+            format!("id: '{spec}': no such user{wide}\nid: '': no such user{wide}\n"),
+            "{spec}"
+        );
+    }
 }
 
 /// 数字の指定 (先頭の空白と `+` を許す) と、名前の表示。

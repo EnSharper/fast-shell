@@ -28,8 +28,9 @@ GNU と同じく、グループの一覧の表示 (GNU の `group-list.c`) を [
   同じく先頭と同じもの・隣り合う重複を除く)、指定したら `getgrouplist` で調べる (重複は除かない)。
 - ユーザーは複数指定できる。名前で引けなければ 10 進数の UID として引く (先頭の空白と `+` を許す。
   `+` で始まれば名前としては引かない)。見つからなければ `id: 'X': no such user` を表示して次に進み、
-  終了コード 1。空の指定 (`id ''`) は GNU と同じく直前の `errno` を付ける (最初は
-  `: No such file or directory`)。
+  終了コード 1。数字が `unsigned long` の幅であふれたら (64 ビットの Linux では `18446744073709551616`
+  以上) `: Numerical result out of range` を付ける。空の指定 (`id ''`) は GNU と同じく直前の `errno` を
+  付ける (最初は `: No such file or directory`、あふれた指定の後は `: Numerical result out of range`)。
 - `-n` で名前を引けなければ `cannot find name for user ID N`・`cannot find name for group ID N` を表示して
   数字を出力し、終了コード 1。
 - `-z -G` で複数のユーザーを指定したら、各ユーザーの記録を NUL 2 つで終える。
@@ -46,8 +47,8 @@ GNU と同じく、グループの一覧の表示 (GNU の `group-list.c`) を [
 ## 高速化の方法
 
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
-- GNU は SELinux の判定のため `libselinux` (と `libpcre2-8`) を読み込む。fast-shell は selinuxfs の
-  `statfs` だけで判定し (libselinux の `is_selinux_enabled` と同じ)、コンテキストは
+- GNU は SELinux の判定のため `libselinux` (と `libpcre2-8`) を読み込む。fast-shell は libselinux の
+  `is_selinux_enabled` の主な判定 (下の「GNU との差異」) だけを自前で行い、コンテキストは
   `/proc/thread-self/attr/current` から読む (代わりに Rust の `libgcc_s` を読み込むので、読み込む
   共有ライブラリは 1 つ少ないだけ)。
 
@@ -69,12 +70,20 @@ NSS の読み込みで、処理そのものは GNU と同じ回数の検索に�
 
 - **`getpwnam_r` 等**: GNU は `getpwnam`・`getpwuid`・`getgrgid` を使う。結果は同じ (エラー番号は戻り値で
   受け取る)。名前で指定したユーザーは 1 回だけ引く (GNU は `parse_user_spec` と `id.c` で 2 回引く)。
-- **SELinux**: libselinux を使わない。有効かどうかは selinuxfs (`/sys/fs/selinux`・`/selinux`) の
-  `statfs` で、コンテキストは `/proc/thread-self/attr/current` (無ければ `/proc/self/attr/current`) で
-  調べる。SMACK には対応しない (Ubuntu などの GNU と同じく `-Z` のメッセージは SELinux だけを挙げる)。
-  SELinux が有効なシステムでは確かめていない。
-- **空のユーザーの指定**: GNU は直前の `errno` を付ける。fast-shell は、それまでの指定がすべて空なら
-  (Linux で SELinux が無効な場合) `ENOENT`、そうでなければ付けない (GNU で観察した結果に合わせた近似)。
+- **SELinux**: libselinux を使わない。libselinux 3.5 の `is_selinux_enabled` にならい、`/sys/fs/selinux`
+  か `/selinux` が selinuxfs (`statfs` の `f_type`) で、読み取り専用 (`statvfs` の `ST_RDONLY`) でなく、
+  `/etc/selinux/config` があるときだけ有効とする。libselinux がこれらで見つからないときに読む
+  `/proc/mounts` (別の場所にマウントした selinuxfs) は調べない。コンテキストは
+  `/proc/thread-self/attr/current` (無ければ `/proc/self/attr/current`) を読み、libselinux の
+  `getcon` と違って mcstrans (`setrans.conf`) による MLS/MCS の表記の変換はしない。SMACK には対応しない
+  (Ubuntu などの GNU と同じく `-Z` のメッセージは SELinux だけを挙げる)。SELinux が有効なシステムでは
+  確かめていない。
+- **空のユーザーの指定**: GNU は直前の `errno` を付ける。最初の指定では libselinux の初期化が残した
+  `errno` (SELinux が無効な Linux では最後の `access ("/etc/selinux/config")` の `ENOENT`) になる。
+  fast-shell は、それまでの指定がすべて空なら、Linux で SELinux が無効と判定したとき (上の判定と同じ)
+  `ENOENT`、それ以外は付けない。前の指定の後は、その指定が残した `errno` (数字のあふれの `ERANGE`
+  など。それ以外は 0) を付ける。GNU で観察した結果に合わせた近似で、翻訳のカタログがあるロケール
+  (`LANG=ja_JP.UTF-8` 等。カタログの読み込みでも `errno` が変わり得る) では確かめていない。
 - **macOS**: `getgrouplist` (`int` の配列を取る) と `getgroups` を使う。挙動は GNU を macOS でビルドした
   場合と同じ (確かめたのはビルドだけ)。
 - **Windows**: POSIX のユーザー ID・グループ ID が無いため、プロセスのアクセストークンで近似する。

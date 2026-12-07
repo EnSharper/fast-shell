@@ -16,10 +16,10 @@ use std::os::windows::ffi::OsStringExt;
 use std::sync::OnceLock;
 
 use fsh_common::osstr;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE};
 use windows_sys::Win32::Security::{
-    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, LookupAccountSidW,
-    TokenGroups, TokenPrimaryGroup, TokenUser, PSID, SID_NAME_USE, TOKEN_GROUPS,
+    GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
+    LookupAccountSidW, TokenGroups, TokenPrimaryGroup, TokenUser, PSID, SID_NAME_USE, TOKEN_GROUPS,
     TOKEN_INFORMATION_CLASS, TOKEN_PRIMARY_GROUP, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -29,12 +29,46 @@ use crate::{Ids, Passwd};
 /// `SE_GROUP_LOGON_ID` (ログオンセッションの SID。グループとしては表示しない)。
 const SE_GROUP_LOGON_ID: u32 = 0xC000_0000;
 
-/// トークンから読んだ ID と名前。
+/// トークンの SID の 1 つ。名前は必要になった時点で引く ([`Account::name`])。
+struct Account {
+    /// SID の RID。
+    rid: u32,
+    /// SID のコピー (u64 単位で確保して境界を揃える)。
+    sid: Vec<u64>,
+    name: OnceLock<Option<Vec<u8>>>,
+}
+
+impl Account {
+    /// # Safety
+    ///
+    /// `sid` は有効な SID を指すこと。
+    unsafe fn new(sid: PSID) -> Account {
+        // SAFETY: 呼び出し側が sid の有効性を保証する。
+        let len = unsafe { GetLengthSid(sid) } as usize;
+        let mut copy = vec![0u64; len.div_ceil(8)];
+        // SAFETY: sid は len バイトの SID で、copy は len バイト以上の書き込み可能な領域。
+        unsafe { std::ptr::copy_nonoverlapping(sid.cast::<u8>(), copy.as_mut_ptr().cast(), len) };
+        Account {
+            // SAFETY: 呼び出し側が sid の有効性を保証する。
+            rid: unsafe { rid(sid) },
+            sid: copy,
+            name: OnceLock::new(),
+        }
+    }
+
+    fn name(&self) -> Option<&[u8]> {
+        self.name
+            // SAFETY: self.sid は new でコピーした有効な SID。
+            .get_or_init(|| unsafe { sid_name(self.sid.as_ptr() as PSID) })
+            .as_deref()
+    }
+}
+
+/// トークンから読んだ ID。
 struct Token {
-    /// (RID, 名前)。
-    user: (u32, Option<Vec<u8>>),
-    primary_group: (u32, Option<Vec<u8>>),
-    groups: Vec<(u32, Option<Vec<u8>>)>,
+    user: Account,
+    primary_group: Account,
+    groups: Vec<Account>,
 }
 
 fn token() -> Option<&'static Token> {
@@ -79,29 +113,39 @@ unsafe fn rid(sid: PSID) -> u32 {
 ///
 /// `sid` は有効な SID を指すこと。
 unsafe fn sid_name(sid: PSID) -> Option<Vec<u8>> {
-    let mut name = [0u16; 256];
-    let mut domain = [0u16; 256];
-    let mut name_len = name.len() as u32;
-    let mut domain_len = domain.len() as u32;
-    let mut sid_use: SID_NAME_USE = 0;
-    // SAFETY: 呼び出し側が sid の有効性を保証し、name・domain は *_len 要素の書き込み可能な領域。
-    let ok = unsafe {
-        LookupAccountSidW(
-            std::ptr::null(),
-            sid,
-            name.as_mut_ptr(),
-            &mut name_len,
-            domain.as_mut_ptr(),
-            &mut domain_len,
-            &mut sid_use,
-        )
-    };
-    if ok == 0 {
-        return None;
+    let mut name = vec![0u16; 256];
+    let mut domain = vec![0u16; 256];
+    loop {
+        let mut name_len = name.len() as u32;
+        let mut domain_len = domain.len() as u32;
+        let mut sid_use: SID_NAME_USE = 0;
+        // SAFETY: 呼び出し側が sid の有効性を保証し、name・domain は *_len 要素の書き込み可能な領域。
+        let ok = unsafe {
+            LookupAccountSidW(
+                std::ptr::null(),
+                sid,
+                name.as_mut_ptr(),
+                &mut name_len,
+                domain.as_mut_ptr(),
+                &mut domain_len,
+                &mut sid_use,
+            )
+        };
+        if ok == 0 {
+            // 足りなければ、返された長さ (終端の NUL を含む) で確保し直す
+            let err = io::Error::last_os_error();
+            let grow = name_len as usize > name.len() || domain_len as usize > domain.len();
+            if err.raw_os_error() == Some(ERROR_INSUFFICIENT_BUFFER as i32) && grow {
+                name.resize(name.len().max(name_len as usize), 0);
+                domain.resize(domain.len().max(domain_len as usize), 0);
+                continue;
+            }
+            return None;
+        }
+        let len = (name_len as usize).min(name.len());
+        let name = OsString::from_wide(&name[..len]);
+        return Some(osstr::to_bytes(&name).into_owned());
     }
-    let len = (name_len as usize).min(name.len());
-    let name = OsString::from_wide(&name[..len]);
-    Some(osstr::to_bytes(&name).into_owned())
 }
 
 fn read_token() -> Option<Token> {
@@ -132,12 +176,12 @@ fn read_token() -> Option<Token> {
                 if g.Attributes & SE_GROUP_LOGON_ID == SE_GROUP_LOGON_ID {
                     continue;
                 }
-                list.push((rid(g.Sid), sid_name(g.Sid)));
+                list.push(Account::new(g.Sid));
             }
         }
         Some(Token {
-            user: (rid(user_sid), sid_name(user_sid)),
-            primary_group: (rid(group_sid), sid_name(group_sid)),
+            user: Account::new(user_sid),
+            primary_group: Account::new(group_sid),
             groups: list,
         })
     }
@@ -146,9 +190,9 @@ fn read_token() -> Option<Token> {
 fn current_passwd() -> Option<Passwd> {
     let t = token()?;
     Some(Passwd {
-        name: t.user.1.clone()?,
-        uid: t.user.0,
-        gid: t.primary_group.0,
+        name: t.user.name()?.to_vec(),
+        uid: t.user.rid,
+        gid: t.primary_group.rid,
     })
 }
 
@@ -159,7 +203,10 @@ pub fn getpwnam(name: &[u8]) -> Result<Option<Passwd>, i32> {
 
 /// 実行中のユーザーの ID と一致すれば、その情報。
 pub fn getpwuid(uid: u32) -> Result<Option<Passwd>, i32> {
-    Ok(current_passwd().filter(|pw| pw.uid == uid))
+    if token().is_none_or(|t| t.user.rid != uid) {
+        return Ok(None);
+    }
+    Ok(current_passwd())
 }
 
 /// トークンのグループ (プライマリグループを含む) の中で ID が一致するものの名前。
@@ -167,13 +214,13 @@ pub fn group_name(gid: u32) -> Option<Vec<u8>> {
     let t = token()?;
     std::iter::once(&t.primary_group)
         .chain(&t.groups)
-        .find(|(id, _)| *id == gid)
-        .and_then(|(_, name)| name.clone())
+        .find(|a| a.rid == gid)
+        .and_then(|a| a.name().map(<[u8]>::to_vec))
 }
 
 /// 実行中のプロセスの ID (実 ID と実効 ID は同じ)。トークンを読めなければ 0。
 pub fn process_ids() -> Ids {
-    let (uid, gid) = token().map_or((0, 0), |t| (t.user.0, t.primary_group.0));
+    let (uid, gid) = token().map_or((0, 0), |t| (t.user.rid, t.primary_group.rid));
     Ids {
         ruid: uid,
         euid: uid,
@@ -191,7 +238,7 @@ pub fn getgrouplist(_name: &[u8], gid: u32) -> io::Result<Vec<u32>> {
 
 /// トークンのグループ。
 pub fn getgroups() -> io::Result<Vec<u32>> {
-    Ok(token().map_or_else(Vec::new, |t| t.groups.iter().map(|g| g.0).collect()))
+    Ok(token().map_or_else(Vec::new, |t| t.groups.iter().map(|g| g.rid).collect()))
 }
 
 pub fn selinux_enabled() -> bool {

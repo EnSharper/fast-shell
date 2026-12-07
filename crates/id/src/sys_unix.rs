@@ -11,6 +11,10 @@ use crate::{Ids, Passwd};
 /// `getpw*_r`・`getgr*_r` の初めのバッファの大きさ (足りなければ `ERANGE` で倍にする)。
 const INITIAL_BUF: usize = 1024;
 
+/// バッファの上限。これでも `ERANGE` なら諦めて `ERANGE` を返す (壊れたデータベースで
+/// メモリを使い尽くさないため)。
+const MAX_BUF: usize = 1 << 20;
+
 /// `getpwnam_r` / `getpwuid_r` を呼ぶ。`call` は `(pwd, buf, len, result)` を受け取って戻り値を返す。
 fn lookup_passwd(
     mut call: impl FnMut(*mut libc::passwd, *mut libc::c_char, usize, *mut *mut libc::passwd) -> i32,
@@ -21,7 +25,7 @@ fn lookup_passwd(
         let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
         let mut result: *mut libc::passwd = std::ptr::null_mut();
         let rc = call(&mut pwd, buf.as_mut_ptr().cast(), buf.len(), &mut result);
-        if rc == libc::ERANGE {
+        if rc == libc::ERANGE && buf.len() < MAX_BUF {
             buf.resize(buf.len() * 2, 0);
             continue;
         }
@@ -83,7 +87,7 @@ pub fn group_name(gid: u32) -> Option<Vec<u8>> {
                 &mut result,
             )
         };
-        if rc == libc::ERANGE {
+        if rc == libc::ERANGE && buf.len() < MAX_BUF {
             buf.resize(buf.len() * 2, 0);
             continue;
         }
@@ -168,19 +172,35 @@ pub fn getgroups() -> io::Result<Vec<u32>> {
     }
 }
 
-/// SELinux が有効か (libselinux の `is_selinux_enabled`: selinuxfs がマウントされているか)。
+/// SELinux が有効か (libselinux 3.5 の `is_selinux_enabled` の主な判定)。
+///
+/// `/sys/fs/selinux` か `/selinux` が selinuxfs (`statfs` の `f_type` が `SELINUX_MAGIC`) で、
+/// 読み取り専用 (`statvfs` の `ST_RDONLY`) でなく、`/etc/selinux/config` があれば有効とする。
+/// libselinux がこれらで見つからないときに読む `/proc/mounts` は調べない (README の差異)。
 #[cfg(target_os = "linux")]
 pub fn selinux_enabled() -> bool {
-    /// selinuxfs の `f_type` (`SELINUX_MAGIC`)。
-    const SELINUX_MAGIC: u64 = 0xf97c_ff8c;
-    [c"/sys/fs/selinux", c"/selinux"].iter().any(|path| {
-        // SAFETY: statfs は C の構造体で、すべて 0 のビット列は有効な値。
-        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
-        // SAFETY: path は NUL で終わる文字列で、st は有効な書き込み先。
-        let rc = unsafe { libc::statfs(path.as_ptr(), &mut st) };
-        // f_type の型はアーキテクチャによって違う (i686 では負の i32 になる)
-        let magic = st.f_type as u64 & 0xffff_ffff;
-        rc == 0 && magic == SELINUX_MAGIC
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        /// selinuxfs の `f_type` (`SELINUX_MAGIC`)。
+        const SELINUX_MAGIC: u64 = 0xf97c_ff8c;
+        let mounted = [c"/sys/fs/selinux", c"/selinux"].iter().any(|path| {
+            // SAFETY: statfs は C の構造体で、すべて 0 のビット列は有効な値。
+            let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+            // SAFETY: path は NUL で終わる文字列で、st は有効な書き込み先。
+            let rc = unsafe { libc::statfs(path.as_ptr(), &mut st) };
+            // f_type の型はアーキテクチャによって違う (i686 では負の i32 になる)
+            let magic = st.f_type as u64 & 0xffff_ffff;
+            if rc != 0 || magic != SELINUX_MAGIC {
+                return false;
+            }
+            // SAFETY: statvfs は C の構造体で、すべて 0 のビット列は有効な値。
+            let mut vfs: libc::statvfs = unsafe { std::mem::zeroed() };
+            // SAFETY: path は NUL で終わる文字列で、vfs は有効な書き込み先。
+            let rc = unsafe { libc::statvfs(path.as_ptr(), &mut vfs) };
+            rc == 0 && vfs.f_flag & libc::ST_RDONLY == 0
+        });
+        // SAFETY: 引数は NUL で終わる文字列。
+        mounted && unsafe { libc::access(c"/etc/selinux/config".as_ptr(), libc::F_OK) } == 0
     })
 }
 
@@ -209,7 +229,8 @@ pub fn getcon() -> Option<Vec<u8>> {
 /// 空のユーザーの指定 (`id ''`) で GNU が付けるエラー番号。
 ///
 /// GNU は直前の `errno` をそのまま表示する。最初の指定では libselinux の初期化が残した
-/// `ENOENT` (SELinux が無効な Linux。`statfs ("/sys/fs/selinux")` の失敗) になる。
+/// `errno` になる。SELinux が無効な Linux では、初期化の最後の `access ("/etc/selinux/config",
+/// F_OK)` の失敗の `ENOENT` (有効なら 0 とみなす。[`selinux_enabled`] と同じ判定)。
 pub fn startup_errno() -> i32 {
     if cfg!(target_os = "linux") && !selinux_enabled() {
         libc::ENOENT
