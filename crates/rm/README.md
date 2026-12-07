@@ -94,6 +94,18 @@ post-order で行う (`--one-file-system` なら `FTS_XDEV`)。
 - ファイル名はシェルに貼り付けられる形で引用する (GNU の `quoteaf`)。UTF-8 のロケールなら UTF-8 の
   文字をそのまま、C ロケールならエスケープする (`''$'\303\251'`)。
 
+## ライブラリ (mv から使う)
+
+削除の処理 (GNU の remove.c) はこのクレートのライブラリとして公開し、mv (別のファイルシステムへの
+移動で、コピーした元を消す) から使う。rm のコマンドの部分は `rm::run`。
+
+- `rm::remove_for_move(prog, files, utf8, sink)`: GNU の mv.c の `rm_option_init` の設定 (再帰的に削除し、
+  空のディレクトリも消し、問い合わせない。`--preserve-root` は有効で `all` ではない) で `files` を削除する。
+  エラーメッセージの先頭は `prog`。`/` の属性を得られなければ `Err` を返す (GNU は
+  `failed to get attributes of '/'` で終了する)。
+- `rm::Sink`: `-v` の表示 (`removed 'X'`・`removed directory 'X'`) とエラーメッセージの出力先。mv は
+  コピーの表示 (`copied 'A' -> 'B'`) と同じバッファに書いて順序を保つ。rm 自身は `rm::StdoutSink`。
+
 ## 高速化の方法
 
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
