@@ -1,0 +1,152 @@
+# ls (dir・vdir)
+
+ディレクトリの内容を一覧表示する。GNU coreutils 9.4 の `ls`・`dir`・`vdir` と互換。
+
+3 つのコマンドは GNU と同じく 1 つの実装 (このクレートのライブラリ) を共有し、既定の表示だけが異なる
+(`crates/dir`・`crates/vdir` は `ls::main` を呼ぶだけ)。
+
+| コマンド | 既定の表示形式 | 既定の引用の方式 | `-q` の既定 |
+|---|---|---|---|
+| `ls` | 端末なら複数列 (`-C`)、そうでなければ 1 列 (`-1`) | 端末なら `shell-escape`、そうでなければ `literal` | 端末なら有効 |
+| `dir` | 複数列 (`-C`) | `escape` (`-b`) | 無効 |
+| `vdir` | 詳細 (`-l`) | `escape` (`-b`) | 無効 |
+
+## 対応オプション
+
+GNU 9.4 の全オプションに対応する。
+
+| オプション | 内容 |
+|---|---|
+| `-a`, `--all` / `-A`, `--almost-all` | `.` で始まる項目も表示する / `.`・`..` を除いて表示する |
+| `--author` | `-l` で作成者 (Linux では所有者と同じ) も表示する |
+| `-b`, `--escape` / `-N`, `--literal` / `-Q`, `--quote-name` | `escape` / `literal` / `c` の引用 |
+| `--quoting-style=WORD` | `literal`・`locale`・`shell`・`shell-always`・`shell-escape`・`shell-escape-always`・`c`・`c-maybe`・`escape`・`clocale` |
+| `-q`, `--hide-control-chars` / `--show-control-chars` | 表示できない文字を `?` にする / しない |
+| `--block-size=SIZE`, `-k`, `--kibibytes` | 大きさ・ブロック数の単位 (`human_options` と同じ解釈) |
+| `-h`, `--human-readable` / `--si` | 1024 / 1000 の累乗の単位で表示する |
+| `-B`, `--ignore-backups` / `-I`, `--ignore=PATTERN` / `--hide=PATTERN` | 項目を表示しない (`fnmatch` の `FNM_PERIOD`) |
+| `-c` / `-u` / `--time=WORD` | 状態の変更時刻 / アクセス時刻 / 時刻の種類 (`atime`・`ctime`・`mtime`・`birth` と別名) |
+| `-C` / `-x` / `-m` / `-1` / `-l` / `--format=WORD` | 列 (縦に並べる) / 列 (横に並べる) / カンマ区切り / 1 列 / 詳細 |
+| `--color[=WHEN]` | 色を付ける (`LS_COLORS` の解釈と既定の色、`auto` は端末のときだけ) |
+| `-d`, `--directory` | ディレクトリの中身ではなくディレクトリ自身を表示する |
+| `-D`, `--dired` | Emacs の dired 向けの出力 (名前の位置の一覧) |
+| `-f` | `-a -U` と同じ (色・ハイパーリンク・`-s` を無効にし、`-l` を取り消す) |
+| `-F`, `--classify[=WHEN]` / `--file-type` / `-p` / `--indicator-style=WORD` | 種類を表す記号 (`*/=>@|`) を付ける |
+| `--full-time` | `-l --time-style=full-iso` と同じ |
+| `-g` / `-o` / `-G`, `--no-group` / `-n`, `--numeric-uid-gid` | 所有者・グループを表示しない / 番号で表示する (`-l` を含む) |
+| `--group-directories-first` | ディレクトリを先に並べる |
+| `-H`, `--dereference-command-line` / `--dereference-command-line-symlink-to-dir` / `-L`, `--dereference` | シンボリックリンクをたどる |
+| `--hyperlink[=WHEN]` | 名前を `file://` のハイパーリンク (OSC 8) にする |
+| `-i`, `--inode` / `-s`, `--size` | i ノード番号 / 割り当てたブロック数を表示する |
+| `-R`, `--recursive` | 再帰的に表示する (輪は `not listing already-listed directory`) |
+| `-r` / `-S` / `-t` / `-U` / `-v` / `-X` / `--sort=WORD` | 逆順 / 大きさ / 時刻 / 並べない / 版 (`filevercmp`) / 拡張子 / `width` を含む指定 |
+| `--time-style=STYLE` | `full-iso`・`long-iso`・`iso`・`locale`・`+FORMAT` (`posix-` の接頭辞、改行で古い時刻と最近の時刻を分ける) |
+| `-T`, `--tabsize=COLS` / `-w`, `--width=COLS` | タブの間隔 / 表示の幅 (0 は無制限) |
+| `-Z`, `--context` | セキュリティコンテキストを表示する (SELinux が無ければ `?`) |
+| `--zero` | 各行を NUL で終える |
+| `--help`, `--version` | ヘルプ・バージョンの表示 |
+
+環境変数 `COLUMNS`・`TABSIZE`・`QUOTING_STYLE`・`TIME_STYLE`・`LS_BLOCK_SIZE`・`BLOCK_SIZE`・`BLOCKSIZE`・
+`LS_COLORS`・`COLORTERM`・`TERM` (色の既定の判断に dircolors の既定のデータベースの `TERM` の一覧を使う)・
+`TZ`・`POSIXLY_CORRECT` (オプションの並べ替えをしない。ブロックの既定の単位を 512 にする) も GNU と同じく扱う。
+エラーの終了コード (軽い問題は 1、コマンドラインの引数に関わる問題・不正な引数は 2、`--sort` などの値の誤りは 1) も同じ。
+
+## 実装
+
+GNU の `ls.c` の構造 (ファイルの表 `cwd_file`、並べた順 `sorted_file`、後で表示するディレクトリの
+スタック `pending_dirs`、`gobble_file`・`print_dir`・`extract_dirs_from_files` など) をそのまま移している。
+
+- 引数の解釈 (`src/args.rs`) は `decode_switches`。オプションを前から順に処理し、誤りはその場で終了する。
+- ファイル名の引用 (`src/quotearg.rs`) は gnulib の `quotearg_buffer_restyled` (stat の `quotearg.rs` に
+  `set_char_quoting` で加える文字 (`quote_these_too`) を足したもの)。`-q` の `?` への置き換え、
+  `shell` 系の外側の引用符の分だけ字下げを揃える処理 (`align_variable_outer_quotes`) も GNU と同じ。
+- 色 (`src/colors.rs`) は `parse_ls_color`・`get_funky_string` と既定の色 (dircolors.hin)。拡張子の大文字・
+  小文字の扱い (`exact_match`) も同じ。
+- 時刻 (`src/timefmt.rs`) は `fsh_common::strftime` (gnulib の `nstrftime`) を使い、よく使う書式は直接書く。
+- 版の比較 (`src/vercmp.rs`) は sort の `-V` と同じ gnulib の `filevercmp`。
+- 名前の比較は GNU と同じく `strcoll` (ロケールの `LC_COLLATE` が C・POSIX・C.UTF-8 ならバイトの比較と同じなので
+  `strcoll` を呼ばない)。`setlocale (LC_ALL, "")` をして、`MB_CUR_MAX` に当たる文字コードの判断と
+  `hard_locale (LC_TIME)` (`posix-` の接頭辞の扱い) も実際のロケールで行う。
+- ACL の有無 (`+`) は gnulib の `file_has_acl` (Linux の `listxattr`。NFSv4 の ACL の自明さの判定を含む)、
+  セキュリティコンテキスト (`.`・`-Z`) は libselinux の `getfilecon` と同じく拡張属性 `security.selinux`。
+
+## 高速化の方法
+
+- 出力は 64 KiB のバッファに溜めて書き出す (GNU は stdio)。
+- 項目の情報はディレクトリの記述子からの相対で取る (`statx (dirfd, name)`。GNU は `dir/name` のパス)。
+- `-l` の拡張属性の確認を 1 回の `llistxattr` にまとめる (GNU は `lgetxattr ("security.selinux")` と
+  `listxattr` の 2 回)。一覧に `security.selinux` があるときだけ値を読む。失敗したら GNU と同じ順で個別に調べ直す
+  (エラーの扱いを変えないため)。これで `-l` のシステムコールが 1 項目あたり 3 回から 2 回になる。
+- 名前のバイト順の並べ替えは比較を直接書く (関数ポインタを通さない)。
+- 大きさ・ブロック数は、単位の変換だけで済む場合は `human_readable` を通さずに書く。
+- 所有者・グループの名前は ID ごとに覚え (GNU と同じ)、時刻の変換はタイムゾーンの略称を確保し直さない。
+- `-l` の 1 行は使い回すバッファで組み立てる。`literal` の引用 (端末でない場合の既定) は何もしないので呼ばない。
+
+### 計測結果
+
+hyperfine (`-N`、ウォームアップ 3 回・20 回) による GNU coreutils 9.4 との比較 (Linux x86-64・ext4、4 コアの VM。
+キャッシュに載った状態。他の作業と並行して計測したため、ばらつきが大きい)。`LC_ALL=C.UTF-8`、出力は
+`/dev/null`。`big` は 30,000 項目 (1 割がディレクトリ) のディレクトリ、`rtree` は 400 個のディレクトリに
+合わせて 20,000 個のファイル。単位は ms。
+
+| コマンド | GNU | fast-shell |
+|---|---|---|
+| `ls big` | 27.1 ± 4.7 | 24.3 ± 4.2 |
+| `ls -l big` | 114.5 ± 7.9 | 81.0 ± 5.4 |
+| `ls -la --color=always big` | 106.0 ± 7.1 | 85.2 ± 7.2 |
+| `ls -R rtree` | 10.5 ± 2.5 | 9.6 ± 2.3 |
+| `ls -lR rtree` | 71.2 ± 6.8 | 48.5 ± 5.9 |
+
+`-l` は時間の大半がシステムコール (`statx` と拡張属性の確認) で、拡張属性の確認を 1 回にまとめたぶんと
+ユーザー空間の処理 (割り当て・書式化) を減らしたぶん、2〜3 割速い。並べ替えて名前を出力するだけの
+`ls`・`ls -R` は同程度か少し速い。
+
+## プラットフォームごとの扱い
+
+- **Linux**: 上記のとおり。生成時刻 (`--time=birth`) は `statx` で取り、取れなければ GNU と同じく `?` を表示する。
+- **macOS**: 項目の情報は `fstatat` (生成時刻は `st_birthtime`)。ACL と SELinux は扱わない (ACL の `+` は
+  付かず、`-Z` は `?`)。
+- **Windows** (合理的な近似):
+  - ディレクトリは `std::fs::read_dir` で読み、`.`・`..` を補う。
+  - モードは gnulib の Windows 用の `stat` と同じ規則で属性から作る (読み取り専用なら書き込みの権限を落とす。
+    `.exe`・`.com`・`.bat`・`.cmd` は実行可能。リパースポイントはシンボリックリンク)。
+  - 所有者・グループは ID 0 として番号で表示する (名前は引かない)。リンク数は 1、i ノード番号は無い (`-i` は `?`)。
+    `-R` の輪の検出には `GetFileInformationByHandle` のボリュームのシリアル番号とファイルインデックスを使う。
+  - 状態の変更時刻 (`-c`) は更新時刻、生成時刻は作成日時。ブロック数は大きさを 512 バイト単位に切り上げた値。
+  - ACL・セキュリティコンテキストは扱わない。名前はバイト順で並べる (`strcoll` を使わない)。
+  - `--ignore`・`--hide` の照合は自前の `fnmatch` (バイト単位。`*`・`?`・`[...]`・`[:class:]`・`\`・`FNM_PERIOD`)。
+  - 色はエスケープシーケンスをそのまま出力する (Windows 10 以降のコンソール・Windows Terminal で表示できる)。
+    端末の幅は `GetConsoleScreenBufferInfo` で取る。ハイパーリンクのホスト名は `COMPUTERNAME`。
+  - タイムゾーンは `TZ` ではなく OS の設定に従う (`fsh_common::datetime` の Windows の実装)。
+
+## GNU との差異
+
+- **シグナル**: GNU は端末に色を付けて出力している途中で `SIGINT`・`SIGTSTP` などを受けると色を既定に戻してから
+  終了・停止するが、こちらはシグナルを捕まえない (出力の途中で止めると端末の色が残りうる)。
+- **SIGPIPE**: 出力先のパイプが閉じられたら、シグナルで終了せず、それまでの終了コードで静かに終了する。
+- **書き込みのエラー**: `write error` には常に原因 (`No space left on device` など) を付ける (GNU は stdio の
+  バッファの書き出しの時機によって付かないことがある)。
+- **ロケール**: 月の名前などは C ロケールのもの (`fsh_common::strftime`)。`--time-style=locale` は翻訳の無い
+  既定の書式 (C・C.UTF-8 の GNU と同じ)。`wcwidth`・`iswprint` は `unicode-width` と Rust の `char` の分類で
+  近似する (`-q` の `?` の置き換えと列の幅の計算)。
+- **ケーパビリティ** (`LS_COLORS` の `ca`): 調べない (libcap を使わずにビルドした GNU と同じ。この環境の GNU も同じ)。
+- **SELinux**: コンテキストは拡張属性の値をそのまま表示する (mcstrans の変換をしない。SMACK は扱わない)。
+- **`--hyperlink` の絶対パス**: gnulib の `canonicalize_filename_mode (CAN_MISSING)` と同じくシンボリックリンクを
+  たどるが、20 個を超えるリンクの輪の判定は (親のパス, 残りの名前) で行う (GNU は親の (デバイス, i ノード番号))。
+- **長いパス**: 項目の情報をディレクトリの記述子からの相対で取るため、GNU が `dir/name` のパスで
+  `File name too long` になる深さでも情報を取れる (拡張属性とハイパーリンクはパスで扱うので GNU と同じ)。
+- **不正なオプション**: `-` に続く非 ASCII のバイトはエスケープして表示する (`fsh_common::getopt`)。
+- **ヘルプ・バージョン**: 文面の末尾とバージョンの書式は独自 (`ls (fast-shell) <バージョン>`)。
+- **Windows・macOS**: 上記「プラットフォームごとの扱い」のとおり。
+
+## 差分検証
+
+`/tmp` に作った木 (空白・改行・タブ・制御文字・非 UTF-8・全角の名前、`'`・`"`・`\`・`:`・`*`・`=`・`|`・`@`・`~`
+などを含む名前、壊れた・輪になった・ディレクトリへのシンボリックリンク、ハードリンク、setuid・setgid・sticky・
+他人が書けるディレクトリ、FIFO・ソケット・デバイス、2020 年・未来・1970 年・同じ秒で異なるナノ秒の時刻、
+5 GiB の疎なファイル、読めない・検索できないディレクトリ、ACL・`security.selinux` を付けたファイル) と
+`/usr/bin`・`/dev`・`/proc/1`・`/etc`・`/` で、標準出力・標準エラー・終了コードを GNU と比べた。
+オプションの組み合わせ・`LC_ALL=C`・`C.UTF-8`・`TZ`・`COLUMNS`・`TABSIZE`・`QUOTING_STYLE`・`TIME_STYLE`・
+`LS_BLOCK_SIZE`・`BLOCK_SIZE`・`LS_COLORS`・`TERM`・`POSIXLY_CORRECT` を変えた 1,347 通り (パイプ)、擬似端末
+(幅 1・40・80・150、`COLUMNS` との組み合わせ) での 228 通り、`nobody` で実行した権限の無いディレクトリの 52 通りが
+一致した (`/proc` のリンク数など、実行のたびに変わる値を除く)。

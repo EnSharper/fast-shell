@@ -101,7 +101,7 @@ struct Output {
     written: u64,
     /// 色の指定のバイト数 (`--dired` の位置に数えない)。
     uncounted: u64,
-    error: Option<(io::Error, bool)>,
+    error: Option<io::Error>,
 }
 
 impl Output {
@@ -110,7 +110,7 @@ impl Output {
         self.written + self.buf.len() as u64 - self.uncounted
     }
 
-    fn flush_inner(&mut self, last: bool) -> Result<(), ()> {
+    fn flush_inner(&mut self) -> Result<(), ()> {
         if self.buf.is_empty() {
             return Ok(());
         }
@@ -124,7 +124,7 @@ impl Output {
                 if is_broken_pipe(&e) {
                     return Err(());
                 }
-                self.error = Some((e, last));
+                self.error = Some(e);
             }
         }
         self.written += n;
@@ -497,16 +497,12 @@ pub fn run(
         Ok(()) => {}
         Err(()) => return ls.exit_status,
     }
-    if ls.out.flush_inner(true).is_err() {
+    if ls.out.flush_inner().is_err() {
         return ls.exit_status;
     }
-    if let Some((e, last)) = ls.out.error.take() {
-        // GNU の close_stdout: 最後の書き出しで失敗すればその原因を付ける
-        if last || fsh_common::stdfds::was_closed(1) {
-            fsh_common::report_error(prog, format!("write error: {}", io_error_message(&e)));
-        } else {
-            fsh_common::report_error(prog, "write error");
-        }
+    if let Some(e) = ls.out.error.take() {
+        // GNU の close_stdout は、最後の fclose で溜まった出力を書き直して同じ原因で失敗する
+        fsh_common::report_error(prog, format!("write error: {}", io_error_message(&e)));
         return LS_FAILURE;
     }
     ls.exit_status
@@ -600,14 +596,14 @@ impl Ls<'_> {
     #[inline]
     fn maybe_flush(&mut self) -> Res {
         if self.out.buf.len() >= FLUSH_SIZE {
-            self.out.flush_inner(false)?;
+            self.out.flush_inner()?;
         }
         Ok(())
     }
 
     /// エラーを表示する (GNU の `error` と同じく先に標準出力を書き出す)。
     fn error(&mut self, msg: &[u8]) {
-        if self.out.flush_inner(false).is_err() {
+        if self.out.flush_inner().is_err() {
             std::process::exit(i32::from(self.exit_status));
         }
         report_error_bytes(self.prog, msg);
