@@ -280,7 +280,7 @@ enum Step {
     Fail,
 }
 
-/// glibc の `fnmatch_loop.c` (`internal_fnmatch`) の `*` 以外の要素の照合を、`p[pi]` から始まる
+/// glibc 2.39 の `posix/fnmatch_loop.c` (`internal_fnmatch`) の `*` 以外の要素の照合を、`p[pi]` から始まる
 /// 要素について行う。`*` の後戻りは [`match_units`] で行う。
 fn step<T: Unit>(p: &[T], pi: usize, c: T, posix: bool) -> Step {
     let x = p[pi];
@@ -367,7 +367,7 @@ fn bracket<T: Unit>(p: &[T], start: usize, c: T, posix: bool) -> Step {
                 i = j;
                 match c.is_class(&name) {
                     None => return Step::Fail,
-                    Some(true) => return skip_rest(p, i, not),
+                    Some(true) => return skip_rest(p, i, not, start, c),
                     Some(false) => {}
                 }
                 cur = ch(i);
@@ -382,7 +382,7 @@ fn bracket<T: Unit>(p: &[T], start: usize, c: T, posix: bool) -> Step {
                 Some(e) if is(i + 2, b'=') && is(i + 3, b']') => {
                     i += 4;
                     if e == c {
-                        return skip_rest(p, i, not);
+                        return skip_rest(p, i, not, start, c);
                     }
                     cur = ch(i);
                     i += 1;
@@ -411,7 +411,7 @@ fn bracket<T: Unit>(p: &[T], start: usize, c: T, posix: bool) -> Step {
             }
             let is_range = is(i, b'-') && ch(i + 1).is_some();
             if !is_range && p[sym] == c {
-                return skip_rest(p, i, not);
+                return skip_rest(p, i, not, start, c);
             }
             cold = p[sym].code();
             cur = ch(i);
@@ -424,7 +424,7 @@ fn bracket<T: Unit>(p: &[T], start: usize, c: T, posix: bool) -> Step {
             // normal_bracket
             let is_range = is(i, b'-') && ch(i + 1).is_some() && !is(i + 1, b']');
             if !is_range && v == code {
-                return skip_rest(p, i, not);
+                return skip_rest(p, i, not, start, c);
             }
             cold = v;
             cur = ch(i);
@@ -466,7 +466,7 @@ fn bracket<T: Unit>(p: &[T], start: usize, c: T, posix: bool) -> Step {
             }
             let hi = cend.map_or(0, Unit::code);
             if cold <= code && code <= hi {
-                return skip_rest(p, i, not);
+                return skip_rest(p, i, not, start, c);
             }
             cur = ch(i);
             i += 1;
@@ -483,13 +483,18 @@ fn bracket<T: Unit>(p: &[T], start: usize, c: T, posix: bool) -> Step {
 }
 
 /// 一致した角括弧の式の残りを読み飛ばす (glibc の `matched:`)。`i` は読み飛ばし始める位置。
-fn skip_rest<T: Unit>(p: &[T], mut i: usize, not: bool) -> Step {
+/// `start` は式の始まりの `[` の位置、`unit` は照合中の名前の単位。
+fn skip_rest<T: Unit>(p: &[T], mut i: usize, not: bool, start: usize, unit: T) -> Step {
     let ch = |i: usize| p.get(i).copied();
     let is = |i: usize, b: u8| p.get(i) == Some(&T::from_ascii(b));
     loop {
         let Some(c) = ch(i) else {
-            // 閉じていない式は一致しない
-            return Step::Fail;
+            // 閉じていない式は `[` そのもの (glibc 2.39。coreutils 9.4 同梱の gnulib 版は不一致にする)
+            return if unit == T::from_ascii(b'[') {
+                Step::Next(start + 1)
+            } else {
+                Step::Fail
+            };
         };
         i += 1;
         if c == T::from_ascii(b']') {
@@ -635,6 +640,11 @@ mod tests {
         // 不正な文字の種類は、それより前で一致すれば一致
         assert!(m("[a[[:foo:]]", "a"));
         assert!(!m("[b[:foo:]]", "a"));
+        // 一致した後に閉じていないとわかった式は `[` そのもの
+        assert!(m("[[", "[["));
+        assert!(m("[*[", "[]["));
+        assert!(m("[*[", "[["));
+        assert!(!m("[[", "["));
         // POSIXLY_CORRECT では `^` は否定ではない
         assert!(!Pattern::new(b"[^a]", false, true).matches(b"b"));
         assert!(Pattern::new(b"[^a]", false, true).matches(b"^"));
