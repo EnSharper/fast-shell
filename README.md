@@ -177,6 +177,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `unlink` | 1 つのファイルを削除する (`unlink(2)` を呼ぶだけ) | [crates/unlink](crates/unlink/README.md) |
 | `mkfifo` | 名前付きパイプ (FIFO) を作る | [crates/mkfifo](crates/mkfifo/README.md) |
 | `rmdir` | 空のディレクトリを削除する (`-p` で親も順に削除) | [crates/rmdir](crates/rmdir/README.md) |
+| `chmod` | ファイルのモード (権限) を変える (`-R` で再帰的に) | [crates/chmod](crates/chmod/README.md) |
 
 ## ビルド・テスト
 

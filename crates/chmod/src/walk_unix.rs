@@ -1,0 +1,495 @@
+//! ファイルの走査 (Unix)。GNU の chmod が使う gnulib の fts
+//! (`FTS_PHYSICAL | FTS_COMFOLLOW | FTS_DEFER_STAT | FTS_CWDFD`) と同じ順序・同じ扱いにする。
+//!
+//! - コマンドラインのファイルはシンボリックリンクを辿って `stat` し、`chmod` する。
+//!   参照先が無ければ `cannot operate on dangling symlink`。
+//! - `-R` では、ディレクトリを `chmod` してから開いて読む (fts の pre-order の訪問と同じ。
+//!   読み込みの権限を落とすと `cannot read directory` になるのも同じ)。中のファイルは
+//!   ディレクトリの記述子からの相対名で `fstatat (AT_SYMLINK_NOFOLLOW)`・`fchmodat` し、
+//!   シンボリックリンクは辿らない (`chmod` もしない)。サブディレクトリは `O_NOFOLLOW` で開く。
+//! - 項目の順序は `readdir` の順。fts と同じく 100000 項目ずつに区切り、10000 項目を超える区切りは
+//!   (tmpfs・NFS・CIFS 以外では) i-node 番号の順に並べ替える。
+//! - 深い階層でも記述子を使い切らないよう、開いておくディレクトリは [`MAX_OPEN_DIRS`] 個までにする。
+//!   閉じた祖先へ戻るときは子の記述子から `..` を開き、デバイスと i-node 番号が元と同じか確かめる
+//!   (違えば fts と同じく `fts_read failed` で処理全体を止める)。
+
+use std::collections::HashSet;
+use std::ffi::{CStr, CString, OsStr, OsString};
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::ptr::NonNull;
+
+use fsh_common::filemode::s_isdir;
+
+use crate::{Chmod, EntryOps, Info, Meta};
+
+// 32bit の glibc では、libc クレートの `fstatat`・`readdir` は LFS でない版に結び付き、
+// i-node 番号が 32bit に収まらない項目で `EOVERFLOW` になる。GNU と同じく 64bit 版を使う
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+use libc::{dirent, fstatat, readdir, stat as stat_t};
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+use libc::{dirent64 as dirent, fstatat64 as fstatat, readdir64 as readdir, stat64 as stat_t};
+
+/// `--preserve-root` で `/` のデバイスと i-node 番号を比べられるか。
+pub const HAS_ROOT_DEV_INO: bool = true;
+
+/// 同時に開いておくディレクトリの数の上限。
+const MAX_OPEN_DIRS: usize = 64;
+
+/// fts の `FTS_MAX_READDIR_ENTRIES` (一度に読む項目の数)。
+const MAX_READDIR_ENTRIES: usize = 100_000;
+
+/// fts の `FTS_INODE_SORT_DIR_ENTRIES_THRESHOLD` (これを超えたら i-node 番号の順に並べる)。
+const INODE_SORT_THRESHOLD: usize = 10_000;
+
+/// ディレクトリを開くときのフラグ (gnulib の `opendirat`)。
+const DIR_FLAGS: libc::c_int =
+    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_CLOEXEC;
+
+/// `name` を辿って `stat` する (`--reference`・`/`)。
+pub fn stat_follow(name: &OsStr) -> io::Result<Meta> {
+    use std::os::unix::fs::MetadataExt;
+    // std の metadata は statx・stat64 を使うため、32bit でも EOVERFLOW にならない
+    let m = std::fs::metadata(name)?;
+    Ok(Meta {
+        mode: m.mode(),
+        dev: m.dev(),
+        ino: m.ino(),
+    })
+}
+
+/// `dirfd` からの相対名 `name` を `stat` する。
+fn stat_at(dirfd: libc::c_int, name: &CStr, follow: bool) -> io::Result<Meta> {
+    let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
+    let mut st = std::mem::MaybeUninit::<stat_t>::uninit();
+    // SAFETY: name は NUL で終わる有効な文字列で、st は stat_t の大きさの書き込み可能な領域。
+    if unsafe { fstatat(dirfd, name.as_ptr(), st.as_mut_ptr(), flags) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fstatat が成功したので st は初期化されている。
+    let st = unsafe { st.assume_init() };
+    #[expect(
+        clippy::unnecessary_cast,
+        reason = "st_mode・st_dev・st_ino の型はプラットフォームで異なる"
+    )]
+    Ok(Meta {
+        mode: st.st_mode as u32,
+        dev: st.st_dev as u64,
+        ino: st.st_ino as u64,
+    })
+}
+
+/// 記述子 `fd` を `stat` する (デバイスと i-node 番号の確認用)。
+fn stat_fd(fd: libc::c_int) -> io::Result<Meta> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: fd は呼び出し側が所有する有効な記述子。ManuallyDrop で閉じないようにする。
+    let file = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+    let m = file.metadata()?;
+    Ok(Meta {
+        mode: m.mode(),
+        dev: m.dev(),
+        ino: m.ino(),
+    })
+}
+
+/// ディレクトリの記述子 `dirfd` からの相対名 `name` への操作。
+struct AtOps<'a> {
+    dirfd: libc::c_int,
+    name: &'a CStr,
+}
+
+impl EntryOps for AtOps<'_> {
+    fn chmod(&mut self, mode: u32) -> io::Result<()> {
+        // `mode_t` は Linux では u32、macOS では u16。CHMOD_MODE_BITS の範囲なのでどちらにも収まる
+        let mode = mode as libc::mode_t;
+        // SAFETY: name は NUL で終わる有効な文字列。
+        if unsafe { libc::fchmodat(self.dirfd, self.name.as_ptr(), mode, 0) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    fn stat_mode(&mut self) -> io::Result<u32> {
+        stat_at(self.dirfd, self.name, true).map(|m| m.mode)
+    }
+}
+
+/// 何もしない操作 (`stat` できなかったファイルの表示用。`chmod` は呼ばれない)。
+struct NoOps;
+
+impl EntryOps for NoOps {
+    fn chmod(&mut self, _mode: u32) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::ENOENT))
+    }
+
+    fn stat_mode(&mut self) -> io::Result<u32> {
+        Err(io::Error::from_raw_os_error(libc::ENOENT))
+    }
+}
+
+/// 開いているディレクトリ。
+enum Handle {
+    /// 読み込みに使った `DIR` (記述子は `dirfd` で得る)。
+    Stream(NonNull<libc::DIR>),
+    /// `..` から開き直した記述子。
+    Fd(OwnedFd),
+    /// 記述子の数を抑えるために閉じた。
+    Closed,
+}
+
+impl Handle {
+    fn fd(&self) -> Option<libc::c_int> {
+        match self {
+            // SAFETY: Stream の DIR は closedir するまで有効。
+            Handle::Stream(dir) => Some(unsafe { libc::dirfd(dir.as_ptr()) }),
+            Handle::Fd(fd) => Some(fd.as_raw_fd()),
+            Handle::Closed => None,
+        }
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if let Handle::Stream(dir) = self {
+            // SAFETY: dir は fdopendir が返した DIR で、ここ以外では閉じない。
+            unsafe { libc::closedir(dir.as_ptr()) };
+        }
+    }
+}
+
+/// 走査中のディレクトリ。
+struct Frame {
+    handle: Handle,
+    /// 項目の名前 (NUL で区切って連結)。
+    names: Vec<u8>,
+    /// 各項目の `names` での (開始位置, NUL を除く長さ)。処理する順に並べる。
+    entries: Vec<(usize, usize)>,
+    /// 次に処理する項目。
+    next: usize,
+    /// このディレクトリの表示用の名前の長さ (走査中の `path` の先頭がこの名前)。
+    path_len: usize,
+    dev: u64,
+    ino: u64,
+    /// 読み込みの途中で失敗した (fts の `FTS_ERR`。読めた項目を処理した後で表示する)。
+    read_error: Option<io::Error>,
+}
+
+/// 走査の中断 (fts_read の失敗)。
+struct Abort;
+
+/// 走査の状態。
+struct Walker<'c> {
+    chmod: &'c mut Chmod,
+    /// 表示用の名前 (fts の `fts_path`)。
+    path: Vec<u8>,
+    frames: Vec<Frame>,
+    /// 開いている最も浅いフレーム (これより浅いフレームの記述子は閉じている)。
+    lowest_open: usize,
+    /// 走査中のディレクトリの祖先の (デバイス, i-node)。輪の検出に使う。
+    ancestors: HashSet<(u64, u64)>,
+    /// 項目の名前 (NUL 終端) を写しておく作業領域。
+    name_buf: Vec<u8>,
+    ok: bool,
+}
+
+/// errno を 0 にする (`readdir` の終わりとエラーを区別するため)。
+fn clear_errno() {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: __errno_location はこのスレッドの errno への有効なポインタを返す。
+    unsafe {
+        *libc::__errno_location() = 0;
+    }
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: __error はこのスレッドの errno への有効なポインタを返す。
+    unsafe {
+        *libc::__error() = 0;
+    }
+}
+
+/// ディレクトリの項目を i-node 番号の順に並べると速くなりうるか (gnulib の
+/// `dirent_inode_sort_may_be_useful`。tmpfs・NFS・CIFS では並べない)。
+fn inode_sort_may_be_useful(fd: libc::c_int) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        const S_MAGIC_CIFS: u32 = 0xFF53_4D42;
+        const S_MAGIC_NFS: u32 = 0x6969;
+        const S_MAGIC_TMPFS: u32 = 0x0102_1994;
+        #[cfg(not(target_env = "gnu"))]
+        use libc::{fstatfs, statfs as statfs_t};
+        #[cfg(target_env = "gnu")]
+        use libc::{fstatfs64 as fstatfs, statfs64 as statfs_t};
+        let mut buf = std::mem::MaybeUninit::<statfs_t>::uninit();
+        // SAFETY: fd は有効な記述子で、buf は statfs_t の大きさの書き込み可能な領域。
+        if unsafe { fstatfs(fd, buf.as_mut_ptr()) } != 0 {
+            return true;
+        }
+        // SAFETY: fstatfs が成功したので buf は初期化されている。
+        let f_type = unsafe { buf.assume_init() }.f_type as u32;
+        !matches!(f_type, S_MAGIC_CIFS | S_MAGIC_NFS | S_MAGIC_TMPFS)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = fd;
+        true
+    }
+}
+
+/// 記述子 `fd` のディレクトリを読んで、処理する順の項目を返す。
+///
+/// 戻り値は (ハンドル, 名前, 項目, 途中のエラー)。1 項目も読めずに失敗したら `Err`。
+#[expect(clippy::type_complexity, reason = "内部だけで使う戻り値")]
+fn read_dir(fd: OwnedFd) -> io::Result<(Handle, Vec<u8>, Vec<(usize, usize)>, Option<io::Error>)> {
+    let raw = fd.as_raw_fd();
+    // SAFETY: raw は有効なディレクトリの記述子。成功すれば DIR が所有する。
+    let dir = unsafe { libc::fdopendir(raw) };
+    let Some(dir) = NonNull::new(dir) else {
+        return Err(io::Error::last_os_error());
+    };
+    // DIR が記述子を所有したので、OwnedFd では閉じない
+    std::mem::forget(fd);
+    let handle = Handle::Stream(dir);
+    let mut names = Vec::new();
+    // (開始位置, 長さ, i-node 番号)
+    let mut items: Vec<(usize, usize, u64)> = Vec::new();
+    let mut error = None;
+    loop {
+        clear_errno();
+        // SAFETY: dir は closedir するまで有効な DIR。
+        let ent: *mut dirent = unsafe { readdir(dir.as_ptr()) };
+        if ent.is_null() {
+            let e = io::Error::last_os_error();
+            if e.raw_os_error().is_some_and(|c| c != 0) {
+                if items.is_empty() {
+                    return Err(e);
+                }
+                error = Some(e);
+            }
+            break;
+        }
+        // SAFETY: readdir が返した項目は次の readdir・closedir まで有効で、d_name は NUL で終わる。
+        let (name, ino) = unsafe {
+            (
+                CStr::from_ptr((*ent).d_name.as_ptr()).to_bytes(),
+                (*ent).d_ino,
+            )
+        };
+        if name == b"." || name == b".." {
+            continue;
+        }
+        let start = names.len();
+        names.extend_from_slice(name);
+        names.push(0);
+        #[expect(
+            clippy::unnecessary_cast,
+            reason = "d_ino の型はプラットフォームで異なる"
+        )]
+        items.push((start, name.len(), ino as u64));
+    }
+    if items.len() > INODE_SORT_THRESHOLD && inode_sort_may_be_useful(raw) {
+        // fts は 100000 項目ずつ読み、それぞれ 10000 項目を超えたら i-node 番号の順に並べる
+        for chunk in items.chunks_mut(MAX_READDIR_ENTRIES) {
+            if chunk.len() > INODE_SORT_THRESHOLD {
+                chunk.sort_by_key(|&(_, _, ino)| ino);
+            }
+        }
+    }
+    let entries = items.into_iter().map(|(s, l, _)| (s, l)).collect();
+    Ok((handle, names, entries, error))
+}
+
+/// `dirfd` からの相対名 `name` のディレクトリを開く。
+fn open_dir(dirfd: libc::c_int, name: &CStr, nofollow: bool) -> io::Result<OwnedFd> {
+    let flags = DIR_FLAGS | if nofollow { libc::O_NOFOLLOW } else { 0 };
+    // SAFETY: name は NUL で終わる有効な文字列。
+    let fd = unsafe { libc::openat(dirfd, name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fd は直前に開いた有効な記述子で、ほかに所有者はいない。
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// コマンドラインの名前の末尾の `/` を 1 つにする (fts_open と同じく、`//` はそのまま、
+/// `///` は `/` にする)。
+fn trim_trailing_slashes(name: &[u8]) -> &[u8] {
+    let mut len = name.len();
+    if len > 2 && name[len - 1] == b'/' {
+        while len > 1 && name[len - 2] == b'/' {
+            len -= 1;
+        }
+    }
+    &name[..len]
+}
+
+/// コマンドラインの各ファイルを処理する (GNU の `process_files`)。すべて成功したら真。
+pub fn process_files(chmod: &mut Chmod, files: &[OsString]) -> bool {
+    let mut walker = Walker {
+        chmod,
+        path: Vec::new(),
+        frames: Vec::new(),
+        lowest_open: 0,
+        ancestors: HashSet::new(),
+        name_buf: Vec::new(),
+        ok: true,
+    };
+    for file in files {
+        let name = trim_trailing_slashes(file.as_bytes());
+        if walker.root(name).is_err() {
+            return false;
+        }
+    }
+    walker.ok
+}
+
+impl Walker<'_> {
+    /// コマンドラインのファイル `name` を処理する。
+    fn root(&mut self, name: &[u8]) -> Result<(), Abort> {
+        self.path.clear();
+        self.path.extend_from_slice(name);
+        // コマンドラインの引数に NUL は含まれない
+        let cname = CString::new(name).map_err(|_| Abort)?;
+        let info = match stat_at(libc::AT_FDCWD, &cname, true) {
+            Ok(m) => Info::Stat(m),
+            Err(e) => {
+                if e.raw_os_error() == Some(libc::ENOENT)
+                    && stat_at(libc::AT_FDCWD, &cname, false).is_ok()
+                {
+                    Info::DanglingSymlink
+                } else {
+                    Info::NoStat(e)
+                }
+            }
+        };
+        let meta = match info {
+            Info::Stat(m) => Some(m),
+            _ => None,
+        };
+        let mut ops = AtOps {
+            dirfd: libc::AT_FDCWD,
+            name: &cname,
+        };
+        let visit = self.chmod.visit(&self.path, info, &mut ops);
+        self.ok &= visit.ok;
+        if let (true, Some(m)) = (visit.descend, meta) {
+            self.enter(libc::AT_FDCWD, &cname, m, false);
+            self.walk()?;
+        }
+        Ok(())
+    }
+
+    /// `path` のディレクトリ (`dirfd` からの相対名 `name`) を開いて、フレームを積む。
+    /// 開けなければ `cannot read directory` を表示する。
+    fn enter(&mut self, dirfd: libc::c_int, name: &CStr, meta: Meta, nofollow: bool) {
+        let read = open_dir(dirfd, name, nofollow).and_then(read_dir);
+        let (handle, names, entries, read_error) = match read {
+            Ok(r) => r,
+            Err(e) => {
+                let visit = self
+                    .chmod
+                    .visit(&self.path, Info::DirNotRead(e), &mut NoOps);
+                self.ok &= visit.ok;
+                return;
+            }
+        };
+        // 開いているディレクトリが多すぎれば、最も浅いものを閉じる
+        if self.frames.len() - self.lowest_open >= MAX_OPEN_DIRS {
+            self.frames[self.lowest_open].handle = Handle::Closed;
+            self.lowest_open += 1;
+        }
+        self.ancestors.insert((meta.dev, meta.ino));
+        self.frames.push(Frame {
+            handle,
+            names,
+            entries,
+            next: 0,
+            path_len: self.path.len(),
+            dev: meta.dev,
+            ino: meta.ino,
+            read_error,
+        });
+    }
+
+    /// 積んだフレームが無くなるまで走査する。
+    fn walk(&mut self) -> Result<(), Abort> {
+        while let Some(top) = self.frames.last_mut() {
+            if top.next == top.entries.len() {
+                self.leave()?;
+                continue;
+            }
+            let (start, len) = top.entries[top.next];
+            top.next += 1;
+            let dirfd = top.handle.fd().expect("最も深いフレームは開いている");
+            // 表示用の名前は `ディレクトリ/名前` (ディレクトリの名前の末尾の `/` は 1 つだけ除く)
+            let base = top.path_len - usize::from(self.path[top.path_len - 1] == b'/');
+            self.path.truncate(base);
+            self.path.push(b'/');
+            self.path.extend_from_slice(&top.names[start..start + len]);
+            // フレームの名前を借りたまま self を使えないため、名前を (NUL ごと) 作業領域へ写す
+            let mut buf = std::mem::take(&mut self.name_buf);
+            buf.clear();
+            buf.extend_from_slice(&top.names[start..=start + len]);
+            let name = CStr::from_bytes_with_nul(&buf).map_err(|_| Abort)?;
+            let info = match stat_at(dirfd, name, false) {
+                Ok(m) if s_isdir(m.mode) && self.ancestors.contains(&(m.dev, m.ino)) => Info::Cycle,
+                Ok(m) => Info::Stat(m),
+                Err(e) => Info::NoStat(e),
+            };
+            let meta = match info {
+                Info::Stat(m) => Some(m),
+                _ => None,
+            };
+            let mut ops = AtOps { dirfd, name };
+            let visit = self.chmod.visit(&self.path, info, &mut ops);
+            self.ok &= visit.ok;
+            if let (true, Some(m)) = (visit.descend, meta) {
+                self.enter(dirfd, name, m, true);
+            }
+            self.name_buf = buf;
+        }
+        Ok(())
+    }
+
+    /// 最も深いフレームを処理し終えて、親へ戻る。
+    fn leave(&mut self) -> Result<(), Abort> {
+        let mut frame = self.frames.pop().expect("フレームがある");
+        self.ancestors.remove(&(frame.dev, frame.ino));
+        if let Some(e) = frame.read_error.take() {
+            self.path.truncate(frame.path_len);
+            let visit = self.chmod.visit(&self.path, Info::Error(e), &mut NoOps);
+            self.ok &= visit.ok;
+        }
+        let depth = self.frames.len();
+        if depth == 0 || depth > self.lowest_open {
+            return Ok(());
+        }
+        // 親の記述子を閉じていたので、子から `..` を開き直す
+        let child_fd = frame.handle.fd().expect("最も深いフレームは開いている");
+        let reopened = open_dir(child_fd, c"..", false).and_then(|fd| {
+            let parent = &self.frames[depth - 1];
+            let m = stat_fd(fd.as_raw_fd())?;
+            if (m.dev, m.ino) == (parent.dev, parent.ino) {
+                Ok(fd)
+            } else {
+                Err(io::Error::from_raw_os_error(libc::ENOENT))
+            }
+        });
+        drop(frame);
+        match reopened {
+            Ok(fd) => {
+                self.frames[depth - 1].handle = Handle::Fd(fd);
+                self.lowest_open = depth - 1;
+                Ok(())
+            }
+            Err(e) => {
+                self.chmod.report_unless_silent(format!(
+                    "fts_read failed: {}",
+                    fsh_common::io_error_message(&e)
+                ));
+                self.ok = false;
+                Err(Abort)
+            }
+        }
+    }
+}
