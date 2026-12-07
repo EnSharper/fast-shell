@@ -87,6 +87,18 @@ fn fail(stderr: &str) -> (String, String, i32) {
     (String::new(), stderr.to_owned(), 1)
 }
 
+/// 理由が OS のエラー文になるエラー。Unix では `prefix` と GNU の理由 (`reason`) まで比べ、
+/// それ以外 (Windows のエラー文は異なる) では `prefix` で始まることと終了コードだけ比べる。
+#[track_caller]
+fn assert_fail_os(got: (String, String, i32), prefix: &str, reason: &str) {
+    if cfg!(unix) {
+        assert_eq!(got, fail(&format!("{prefix}{reason}\n")));
+    } else {
+        assert_eq!((got.0.as_str(), got.2), ("", 1), "{got:?}");
+        assert!(got.1.starts_with(prefix), "{got:?}");
+    }
+}
+
 const TRY: &str = "Try 'mv --help' for more information.\n";
 
 fn read(p: impl AsRef<Path>) -> String {
@@ -175,30 +187,38 @@ fn target_errors() {
     let d = temp_dir("target");
     fs::write(d.join("a"), "").unwrap();
     fs::write(d.join("b"), "").unwrap();
-    assert_eq!(
+    assert_fail_os(
         run_in(&d, &["a", "b", "c"]),
-        fail("mv: target 'c': No such file or directory\n")
+        "mv: target 'c': ",
+        "No such file or directory",
     );
-    assert_eq!(
+    assert_fail_os(
         run_in(&d, &["a", "b", "b"]),
-        fail("mv: target 'b': Not a directory\n")
+        "mv: target 'b': ",
+        "Not a directory",
     );
-    assert_eq!(
+    assert_fail_os(
         run_in(&d, &["-t", "nosuch", "a"]),
-        fail("mv: target directory 'nosuch': No such file or directory\n")
+        "mv: target directory 'nosuch': ",
+        "No such file or directory",
     );
-    assert_eq!(
+    assert_fail_os(
         run_in(&d, &["-t", "a", "b"]),
-        fail("mv: target directory 'a': Not a directory\n")
+        "mv: target directory 'a': ",
+        "Not a directory",
     );
-    assert_eq!(
+    assert_fail_os(
         run_in(&d, &["nosuch", "x"]),
-        fail("mv: cannot stat 'nosuch': No such file or directory\n")
+        "mv: cannot stat 'nosuch': ",
+        "No such file or directory",
     );
-    assert_eq!(
-        run_in(&d, &["a", "b/"]),
-        fail("mv: cannot stat 'b/': Not a directory\n")
-    );
+    // 末尾の `/` の扱いは OS による
+    if cfg!(unix) {
+        assert_eq!(
+            run_in(&d, &["a", "b/"]),
+            fail("mv: cannot stat 'b/': Not a directory\n")
+        );
+    }
 }
 
 #[test]
@@ -211,9 +231,15 @@ fn directory_errors() {
         run_in(&d, &["d", "d/sub"]),
         fail("mv: cannot move 'd' to a subdirectory of itself, 'd/sub/d'\n")
     );
-    assert_eq!(
+    // Windows の MoveFileExW は空でないディレクトリを置き換えるとき別のエラーで失敗する
+    assert_fail_os(
         run_in(&d, &["d", "e"]),
-        fail("mv: cannot overwrite 'e/d': Directory not empty\n")
+        if cfg!(unix) {
+            "mv: cannot overwrite 'e/d': "
+        } else {
+            "mv: cannot "
+        },
+        "Directory not empty",
     );
     assert_eq!(
         run_in(&d, &["-T", "d", "f"]),
@@ -229,9 +255,10 @@ fn directory_errors() {
     );
     // 複数のエラーがあっても残りは処理する
     fs::write(d.join("g"), "").unwrap();
-    assert_eq!(
+    assert_fail_os(
         run_in(&d, &["nosuch", "g", "e"]),
-        fail("mv: cannot stat 'nosuch': No such file or directory\n")
+        "mv: cannot stat 'nosuch': ",
+        "No such file or directory",
     );
     assert!(d.join("e/g").exists());
 }
@@ -357,9 +384,10 @@ fn posixly_correct_operands() {
         .env("POSIXLY_CORRECT", "1")
         .output()
         .unwrap();
-    assert_eq!(
+    assert_fail_os(
         result(out),
-        fail("mv: target '-v': No such file or directory\n")
+        "mv: target '-v': ",
+        "No such file or directory",
     );
 }
 
