@@ -34,8 +34,8 @@
 //! - 単純なバックアップ (`simple`。`existing` で番号付きのものが無い場合を含む) の名前の変更が
 //!   `EEXIST` で失敗した場合 (置き換える先が空でないディレクトリ) は試し直さずに失敗とする。
 //!   gnulib は同じ名前で試し直し続ける (終わらない)。
-//! - 番号付きの名前の変更が `EEXIST` で失敗して読み直したときに、番号付きのバックアップが
-//!   1 つも見つからなければ (競合した名前が一覧に現れない: 親ディレクトリを読めない、大文字と
+//! - 番号付きの名前の変更が `EEXIST` で失敗して読み直したときに、前回の候補以上の番号のものが
+//!   見つからなければ (競合した名前が一覧に現れない: 親ディレクトリを読めない、大文字と
 //!   小文字を区別しないファイルシステムで `F.~1~` がある等)、そのエラーで失敗とする。gnulib は
 //!   同じ名前で試し直し続け (終わらない)、`existing` では単純なバックアップに切り替えてしまう。
 //! - Windows では gnulib の 8.3 形式の名前の制限 (`HAVE_DOS_FILE_NAMES`) を扱わない。
@@ -248,13 +248,16 @@ fn backupfile_inner(
             s.truncate(filelen);
             s.extend_from_slice(suffix);
         } else {
-            match numbered_backup(fs, &parent, &mut s, filelen, base_offset, &mut opened) {
-                Numbered::SameLength => {}
-                // 読み直しても競合した名前が見つからない: 同じ名前で試し続けないよう、前回の
-                // エラーで終える
-                Numbered::New if retry.is_some() => {
-                    return Err(retry.take().expect("is_some を確かめた"));
+            let result = numbered_backup(fs, &parent, &mut s, filelen, base_offset, &mut opened);
+            // 読み直しても競合した名前が見つからない: 同じ名前で試し続けないよう、前回の
+            // エラーで終える
+            if result == Numbered::New {
+                if let Some(e) = retry.take() {
+                    return Err(e);
                 }
+            }
+            match result {
+                Numbered::SameLength => {}
                 result => {
                     if result == Numbered::New && backup_type == BackupType::NumberedExisting {
                         backup_type = BackupType::Simple;
@@ -891,7 +894,8 @@ mod tests {
     fn rename_racer_not_listed() {
         use BackupType::{Numbered, NumberedExisting};
         for t in [Numbered, NumberedExisting] {
-            // 番号付きのものが無い: 1 回目は f.~1~ (existing なら単純な f~ で、競合しない)
+            // 既存の f.~1~ があるので 1 回目は (existing でも) f.~2~。競合した f.~2~ は一覧に
+            // 現れない
             let mut fs = fake(&["f.~1~"]);
             fs.hidden_racers = true;
             fs.racers = vec!["f.~2~".into()];

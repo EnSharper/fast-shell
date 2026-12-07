@@ -6,7 +6,7 @@
 use std::ffi::c_int;
 
 /// このスレッドの `errno` の位置。
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 fn location() -> *mut c_int {
     // SAFETY: __errno_location は常にこのスレッドの errno への有効なポインタを返す。
     unsafe { libc::__errno_location() }
@@ -24,7 +24,7 @@ fn location() -> *mut c_int {
 }
 
 /// このスレッドの `errno` の位置。
-#[cfg(any(target_os = "netbsd", target_os = "openbsd"))]
+#[cfg(any(target_os = "android", target_os = "netbsd", target_os = "openbsd"))]
 fn location() -> *mut c_int {
     // SAFETY: __errno は常にこのスレッドの errno への有効なポインタを返す。
     unsafe { libc::__errno() }
