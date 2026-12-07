@@ -1,7 +1,29 @@
 //! chmod 形式のモード (`644`・`u=rw,go-w`・`a+X` 等) の解析と適用。
 //!
-//! gnulib の modechange.c (`mode_compile`・`mode_adjust`) と同じ処理。モードのビットは
-//! 伝統的な 8 進の値 (`S_IRUSR` = 0o400 等) で扱う (対応するすべてのプラットフォームで同じ値)。
+//! gnulib の modechange.c と同じ処理 (chmod・mkdir・mkfifo・mknod・install の `-m` 等で使う)。
+//!
+//! | この型の関数 | gnulib |
+//! |---|---|
+//! | [`ModeChange::compile`] | `mode_compile` |
+//! | [`ModeChange::from_ref_mode`] | `mode_create_from_ref` (`stat` は呼び出し側で行う) |
+//! | [`ModeChange::adjust`] | `mode_adjust (..., nullptr)` |
+//! | [`ModeChange::adjust_with_bits`] | `mode_adjust (..., &pmode_bits)` |
+//!
+//! モードのビットは伝統的な 8 進の値 (`S_IRUSR` = 0o400 等) の `u32` で扱う (対応するすべての
+//! プラットフォームで同じ値。`libc::mode_t` への変換は呼び出し側で行う)。プラットフォームに
+//! 依存する処理は含まないため、Windows でも使える。
+//!
+//! umask は引数で受け取るだけで、読み書きしない (現在の値は [`crate::perm::umask`] で読む)。
+//!
+//! ```
+//! use fsh_common::modechange::ModeChange;
+//!
+//! // mkfifo -m: a=rw (0o666) を起点に、umask 022 で適用する
+//! let change = ModeChange::compile(b"u+x,go-w").unwrap();
+//! assert_eq!(change.adjust(0o666, false, 0o022), 0o744);
+//! // 不正なモード
+//! assert!(ModeChange::compile(b"u=ry").is_none());
+//! ```
 
 /// set-user-ID。
 pub const S_ISUID: u32 = 0o4000;
@@ -12,7 +34,7 @@ pub const S_ISVTX: u32 = 0o1000;
 const S_IRWXU: u32 = 0o700;
 const S_IRWXG: u32 = 0o070;
 const S_IRWXO: u32 = 0o007;
-/// 全員の読み書き実行 (`S_IRWXUGO`)。
+/// 全員の読み書き実行 (`S_IRWXUGO`)。mkfifo・mknod の「権限のビットだけか」の検査等に使う。
 pub const S_IRWXUGO: u32 = 0o777;
 /// chmod で変えられるすべてのビット (`CHMOD_MODE_BITS`)。
 pub const CHMOD_MODE_BITS: u32 = 0o7777;
@@ -65,7 +87,9 @@ struct Change {
     mentioned: u32,
 }
 
-/// 解析済みのモードの変更の列 (gnulib の `mode_compile` の戻り値)。
+/// 解析済みのモードの変更の列 (gnulib の `mode_compile` の戻り値の `struct mode_change` の配列)。
+///
+/// 一度解析すれば、[`ModeChange::adjust`] で何度でも (ファイルごとに) 適用できる。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModeChange(Vec<Change>);
 
@@ -89,7 +113,11 @@ impl ModeChange {
     /// モードの文字列を解析する (gnulib の `mode_compile`)。不正なら `None`。
     ///
     /// 8 進数 (`0`〜`7777`) か、`[ugoa]*([-+=]([rwxXst]*|[ugo]))+|[-+=][0-7]+` を `,` で
-    /// 区切って並べた記号形式を受け付ける。
+    /// 区切って並べた記号形式を受け付ける。gnulib と同じく、`None` の理由 (構文の誤り・
+    /// 8 進数が 07777 を超える) は区別しない (呼び出し側が `invalid mode` 等を表示する)。
+    ///
+    /// 4 桁以下の 8 進数 (`755` 等) は、ディレクトリに適用したときに set-user-ID・set-group-ID を
+    /// 保つ (`dir` が真の [`ModeChange::adjust`] を参照)。5 桁以上 (`00755`) なら消す。
     pub fn compile(s: &[u8]) -> Option<ModeChange> {
         if is_octal(s.first()) {
             let mut octal = 0u32;
@@ -217,32 +245,42 @@ impl ModeChange {
 
     /// 参照するファイルのモード `mode` と同じにする変更 (gnulib の `mode_create_from_ref`)。
     ///
-    /// `mode` は `stat` の `st_mode` (種類のビットを含んでもよい)。chmod の `--reference` 用。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "chmod 等と共通化するときのための API (mkfifo では使わない)"
-        )
-    )]
+    /// `mode` は参照するファイルの `stat` の `st_mode` (種類のビットを含んでもよい。適用時に
+    /// [`CHMOD_MODE_BITS`] の範囲だけが使われる)。gnulib は名前を受け取って `stat` するが、
+    /// ここでは `stat` の結果を受け取る (エラーの表示は呼び出し側で行う)。chmod の `--reference` 用。
+    ///
+    /// 適用の結果は `dir`・`umask` によらず `mode & CHMOD_MODE_BITS` になる。
+    #[must_use]
     pub fn from_ref_mode(mode: u32) -> ModeChange {
         op_equals(mode, CHMOD_MODE_BITS)
     }
 
-    /// `old_mode` に変更を適用したモードを返す (gnulib の `mode_adjust`)。
+    /// `old_mode` に変更を適用したモードを返す (gnulib の `mode_adjust` で `pmode_bits` が
+    /// `NULL` の場合)。
     ///
-    /// - `dir`: 対象がディレクトリかどうか。真なら `X` は既存の実行ビットが無くても実行ビットを
-    ///   変え、変更で明示していない set-user-ID・set-group-ID は保つ (`chmod 755 dir` は
-    ///   set-group-ID を消さない。`chmod 00755 dir` は消す)。
-    /// - `umask`: 対象 (`ugoa`) を省いた変更 (`+x`・`=rw` 等) に適用する。
+    /// - `old_mode`: 変更前のモード。種類のビット (`S_IFDIR` 等) を含んでもよい (無視する)。
+    ///   chmod では対象の `st_mode`、mkdir・mkfifo のように新しく作る場合は起点のモード
+    ///   (mkdir は `S_IRWXUGO`、mkfifo は `0o666`、install は 0)。
+    /// - `dir`: 対象がディレクトリかどうか (gnulib の `dir`)。真なら `X` は既存の実行ビットが
+    ///   無くても実行ビットを変え、変更で明示していない set-user-ID・set-group-ID は保つ
+    ///   (`chmod 755 dir` は set-group-ID を消さない。`chmod 00755 dir` は消す)。
+    /// - `umask`: 対象 (`ugoa`) を省いた変更 (`+x`・`=rw` 等) にだけ適用するマスク
+    ///   (gnulib の `umask_value`)。この関数は umask を読まない。chmod・mkdir は
+    ///   [`crate::perm::umask`] で読んだ値を、install は 0 を渡す。
     ///
-    /// 戻り値はモードのビット (`CHMOD_MODE_BITS` の範囲) だけを含む。
+    /// 戻り値はモードのビット ([`CHMOD_MODE_BITS`] の範囲) だけを含む。
+    #[must_use]
     pub fn adjust(&self, old_mode: u32, dir: bool, umask: u32) -> u32 {
         self.adjust_with_bits(old_mode, dir, umask).0
     }
 
-    /// [`ModeChange::adjust`] に加えて、変更が影響するビットの集合 (gnulib の `pmode_bits`)
-    /// も返す。chmod が「指定どおりにならなかったビット」を診断するのに使う。
+    /// [`ModeChange::adjust`] に加えて、変更が影響するビットの集合 (gnulib の `mode_adjust` の
+    /// `*pmode_bits`) も返す。戻り値は `(新しいモード, pmode_bits)`。引数は
+    /// [`ModeChange::adjust`] と同じ。
+    ///
+    /// chmod が「指定どおりにならなかったビット」を診断する (umask で落ちたビットの警告) のと、
+    /// mkdir・install がディレクトリの作成後に chmod し直す必要があるかを判断するのに使う。
+    #[must_use]
     pub fn adjust_with_bits(&self, old_mode: u32, dir: bool, umask: u32) -> (u32, u32) {
         let mut new_mode = old_mode & CHMOD_MODE_BITS;
         let mut mode_bits = 0;
