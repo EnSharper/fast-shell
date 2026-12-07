@@ -25,7 +25,7 @@ mod xattr_linux;
 use std::ffi::OsString;
 
 use args::{Command, ParseError};
-use copy::{Copier, Reporter};
+use copy::{Copier, DstState, Reporter};
 use fsh_common::backup::{self, BackupType};
 use fsh_common::filemode::{
     s_isdir, s_isreg, S_IRWXG, S_IRWXO, S_IRWXU, S_IRWXUGO, S_IWGRP, S_IWOTH,
@@ -288,17 +288,12 @@ fn do_copy(cp: &mut Copier, mut files: Vec<Vec<u8>>, o: &args::Options) -> Resul
                 while dst_name.get(rel) == Some(&b'/') {
                     rel += 1;
                 }
-                let mut copy_into_self = false;
-                let mut unused = false;
-                ok &= cp.copy(
-                    &arg,
-                    &dst_name,
-                    &target_dir,
-                    rel,
-                    i32::from(new_dst),
-                    &mut copy_into_self,
-                    &mut unused,
-                );
+                let dst = if new_dst {
+                    DstState::Missing
+                } else {
+                    DstState::Unknown
+                };
+                ok &= cp.copy(&arg, &dst_name, &target_dir, rel, dst).ok;
                 if o.parents {
                     ok &= re_protect(cp, &dst_name, arg_in_concat, &target_dir, rel, &attr_list);
                 }
@@ -329,17 +324,12 @@ fn do_copy(cp: &mut Copier, mut files: Vec<Vec<u8>>, o: &args::Options) -> Resul
             );
             cp.x.backup_type = BackupType::None;
         }
-        let mut unused = false;
-        let mut copy_into_self = false;
-        ok = cp.copy(
-            &source,
-            &dest,
-            &Dir::cwd(),
-            0,
-            -i32::from(new_dst),
-            &mut copy_into_self,
-            &mut unused,
-        );
+        let dst = if new_dst {
+            DstState::MissingOrDanglingSymlink
+        } else {
+            DstState::Unknown
+        };
+        ok = cp.copy(&source, &dest, &Dir::cwd(), 0, dst).ok;
     }
     Ok(ok)
 }

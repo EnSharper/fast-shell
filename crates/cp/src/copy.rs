@@ -23,7 +23,7 @@ use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
 use fsh_common::{io_error_message, is_broken_pipe};
 
 use crate::options::{CpOptions, Dereference, Interactive, ReflinkType, SparseType};
-use crate::sys::{self, Dir, Stat, Timespec};
+use crate::sys::{self, Dir, Stat};
 
 /// `S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH` (GNU の `MODE_RW_UGO`)。
 const MODE_RW_UGO: u32 = 0o666;
@@ -32,7 +32,11 @@ const CHMOD_MODE_BITS: u32 = 0o7777;
 
 /// `--debug` の表示の値 (GNU の `enum copy_debug_val`)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DebugVal {
+#[cfg_attr(
+    windows,
+    expect(dead_code, reason = "穴の探索の値は Windows では使わない")
+)]
+pub(crate) enum DebugVal {
     Unknown,
     No,
     Yes,
@@ -66,7 +70,7 @@ impl DebugVal {
 
 /// 最後にコピーしたファイルの `--debug` の情報 (GNU の `struct copy_debug`)。
 #[derive(Clone, Copy, Debug)]
-pub struct CopyDebug {
+pub(crate) struct CopyDebug {
     pub offload: DebugVal,
     pub reflink: DebugVal,
     pub sparse_detection: DebugVal,
@@ -74,7 +78,11 @@ pub struct CopyDebug {
 
 /// 内容のコピーのエラー (表示する文面の種類)。
 #[derive(Debug)]
-pub enum DataError {
+#[cfg_attr(
+    windows,
+    expect(dead_code, reason = "Windows の内容のコピーは読み書きのエラーだけ返す")
+)]
+pub(crate) enum DataError {
     /// `error reading SRC`。
     Read(io::Error),
     /// `error writing DST`。
@@ -97,7 +105,11 @@ pub enum DataError {
 
 /// 拡張属性のコピーのエラー (libattr の `error_context` に渡すもの)。
 #[derive(Debug)]
-pub enum AttrError {
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "拡張属性は Linux でだけコピーする")
+)]
+pub(crate) enum AttrError {
     /// `listing attributes of SRC`。
     List(io::Error),
     /// `getting attribute NAME of SRC`。
@@ -132,7 +144,8 @@ pub struct Reporter {
 }
 
 impl Reporter {
-    /// `use_stdout` が偽なら標準出力を使わない (`-v` が無ければ何も表示しない)。
+    /// `use_stdout` が偽なら標準出力を使わない。その場合、標準出力への表示 (`-v`・`--debug`・
+    /// `removed 'X'` 等) はすべて捨てる (`--debug` は `-v` を含むので、`x.verbose` を渡せばよい)。
     pub fn new(prog: &'static str, utf8: bool, use_stdout: bool) -> Reporter {
         let (out, write_error, line_buffered) = match use_stdout.then(fsh_common::stdout_file) {
             None => (None, None, false),
@@ -290,6 +303,29 @@ fn subst_suffix(s: &[u8], off: usize, new: &[u8]) -> Vec<u8> {
     r
 }
 
+/// 作る先の有無についてわかっていること (GNU の `copy` の `nonexistent_dst`)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DstState {
+    /// 不明 (`0`)。調べる。
+    Unknown,
+    /// ぶら下がったシンボリックリンクとしても無い (正の値)。
+    Missing,
+    /// 無いか、ぶら下がったシンボリックリンクとしてだけありうる (負の値)。
+    MissingOrDanglingSymlink,
+}
+
+/// [`Copier::copy`] の結果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyResult {
+    /// 成功した。
+    pub ok: bool,
+    /// ディレクトリを自分自身の中へコピー (移動) しようとした (GNU の `copy_into_self`)。
+    pub copy_into_self: bool,
+    /// (mv) 名前の変更だけで済んだ、または移動しなかったが元を消してはいけない
+    /// (GNU の `rename_succeeded`)。
+    pub rename_succeeded: bool,
+}
+
 /// コピーの本体の状態。
 pub struct Copier {
     /// コピーの設定。
@@ -313,10 +349,28 @@ pub struct Copier {
     debug: CopyDebug,
     rng: u64,
     /// クローンに対応していないとわかったコピー元と作る先のデバイスの組と、その `errno`
-    /// (ファイルシステムの性質で決まるエラーだけ覚え、同じ組では `FICLONE` を呼ばずに同じ失敗とする)。
+    /// (`--reflink=auto` のときだけ使う。作る先のファイルシステムの性質で決まる `EOPNOTSUPP`・
+    /// `ENOTTY` だけ覚え、同じ組では `FICLONE` を呼ばずに同じ失敗とする。`EXDEV` は bind mount
+    /// (Linux 5.18 未満)・overlayfs などで同じデバイスの組でも結果が変わりうるので覚えない)。
     clone_unsupported: Option<(u64, u64, i32)>,
     /// `copy_reg` でコピー元を開けたか (`--debug` の表示の有無)。
     source_opened: bool,
+}
+
+impl std::fmt::Debug for Copier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // データのバッファは表示しない
+        f.debug_struct("Copier")
+            .field("x", &self.x)
+            .field("rep", &self.rep)
+            .field("src_to_dest", &self.src_to_dest)
+            .field("dest_info", &self.dest_info)
+            .field("src_info", &self.src_info)
+            .field("umask", &self.umask)
+            .field("ancestors", &self.ancestors)
+            .field("clone_unsupported", &self.clone_unsupported)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Copier {
@@ -363,6 +417,38 @@ impl Copier {
         self.rep.q(s)
     }
 
+    /// `PRE'NAME'POST` (と `: 理由`) を表示する (エラーの経路の書式をここに集め、再帰する
+    /// `copy_internal` のスタックを小さくする)。
+    #[cold]
+    #[inline(never)]
+    fn fail_q(&mut self, pre: &str, name: &[u8], post: &str, e: Option<&io::Error>) {
+        let msg = format!("{pre}{}{post}", self.q(name));
+        match e {
+            Some(e) => self.err_io(msg, e),
+            None => self.err(msg),
+        }
+    }
+
+    /// `PRE'A'MID'B'POST` (と `: 理由`) を表示する。
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments, reason = "書式の部品")]
+    fn fail_qq(
+        &mut self,
+        pre: &str,
+        a: &[u8],
+        mid: &str,
+        b: &[u8],
+        post: &str,
+        e: Option<&io::Error>,
+    ) {
+        let msg = format!("{pre}{}{mid}{}{post}", self.q(a), self.q(b));
+        match e {
+            Some(e) => self.err_io(msg, e),
+            None => self.err(msg),
+        }
+    }
+
     fn err(&mut self, msg: impl std::fmt::Display) {
         self.rep.error(msg);
     }
@@ -372,6 +458,7 @@ impl Copier {
     }
 
     /// GNU の `remember_copied`: 既に表にあればその名前を返す。
+    #[inline(never)]
     fn remember_copied(&mut self, name: &[u8], ino: u64, dev: u64) -> Option<Vec<u8>> {
         match self.src_to_dest.entry((dev, ino)) {
             std::collections::hash_map::Entry::Occupied(e) => Some(e.get().clone()),
@@ -405,6 +492,7 @@ impl Copier {
     }
 
     /// GNU の `emit_verbose`: `'SRC' -> 'DST'` (バックアップすれば ` (backup: 'B')`)。
+    #[inline(never)]
     fn emit_verbose(&mut self, src: &[u8], dst: &[u8], backup: Option<&[u8]>) {
         let mut line = format!("{} -> {}", self.q(src), self.q(dst));
         if let Some(b) = backup {
@@ -415,6 +503,7 @@ impl Copier {
     }
 
     /// GNU の `emit_debug`。
+    #[inline(never)]
     fn emit_debug(&mut self) {
         if !self.x.hard_link && !self.x.symbolic_link && self.x.data_copy_required {
             let line = format!(
@@ -430,21 +519,18 @@ impl Copier {
     /// GNU の `copy`: コマンドラインの `src_name` を `dst_name` (`dst_dir` からの
     /// `dst_name[rel_off..]`) にコピーする。
     ///
-    /// `nonexistent_dst` が正なら作る先は (ぶら下がったシンボリックリンクとしても) 無い、負なら
-    /// ぶら下がったシンボリックリンクとしてだけありうる、0 なら不明。`copy_into_self` には
-    /// ディレクトリを自分自身の中へコピーしようとしたかを、`rename_succeeded` には (mv で)
-    /// 名前の変更だけで済んだかを設定する。成功なら真。
-    #[allow(clippy::too_many_arguments, reason = "GNU の関数と同じ引数")]
+    /// `dst_name[rel_off..]` は `dst_dir` からの相対名 (`dst_dir` が現在のディレクトリなら通常は
+    /// `rel_off == 0`)。`rel_off` は `dst_name.len()` 以下でなければならない (超えると panic する)。
+    /// `dst` は作る先の有無についてわかっていること。
     pub fn copy(
         &mut self,
         src_name: &[u8],
         dst_name: &[u8],
         dst_dir: &Dir,
         rel_off: usize,
-        nonexistent_dst: i32,
-        copy_into_self: &mut bool,
-        rename_succeeded: &mut bool,
-    ) -> bool {
+        dst: DstState,
+    ) -> CopyResult {
+        debug_assert!(rel_off <= dst_name.len());
         debug_assert!(!(self.x.hard_link && self.x.symbolic_link));
         debug_assert!(
             !(self.x.reflink_mode == ReflinkType::Always && self.x.sparse_mode != SparseType::Auto)
@@ -453,7 +539,14 @@ impl Copier {
         self.top_level_dst_name = dst_name.to_vec();
         self.ancestors.clear();
         let mut first_dir_created = false;
-        self.copy_internal(
+        let mut copy_into_self = false;
+        let mut rename_succeeded = false;
+        let nonexistent_dst = match dst {
+            DstState::Unknown => 0,
+            DstState::Missing => 1,
+            DstState::MissingOrDanglingSymlink => -1,
+        };
+        let ok = self.copy_internal(
             src_name,
             dst_name,
             dst_dir,
@@ -462,9 +555,14 @@ impl Copier {
             None,
             true,
             &mut first_dir_created,
+            &mut copy_into_self,
+            &mut rename_succeeded,
+        );
+        CopyResult {
+            ok,
             copy_into_self,
             rename_succeeded,
-        )
+        }
     }
 
     /// GNU の `should_dereference`。
@@ -548,8 +646,7 @@ impl Copier {
             match r {
                 Ok(st) => src_sb = st,
                 Err(e) => {
-                    let msg = format!("cannot stat {}", self.q(name));
-                    self.err_io(msg, &e);
+                    self.fail_q("cannot stat ", name, "", Some(&e));
                     return false;
                 }
             }
@@ -573,11 +670,12 @@ impl Copier {
                     .as_ref()
                     .is_some_and(|s| s.seen(src_name, &src_sb));
             if seen {
-                let msg = format!(
-                    "warning: source file {} specified more than once",
-                    self.q(src_name)
+                self.fail_q(
+                    "warning: source file ",
+                    src_name,
+                    " specified more than once",
+                    None,
                 );
-                self.err(msg);
                 return true;
             }
             if let Some(s) = &mut self.src_info {
@@ -610,8 +708,7 @@ impl Copier {
                             if code == sys::ELOOP && self.x.unlink_dest_after_failed_open {
                                 // 後で削除する
                             } else if code != sys::ENOENT {
-                                let msg = format!("cannot stat {}", self.q(dst_name));
-                                self.err_io(msg, &e);
+                                self.fail_q("cannot stat ", dst_name, "", Some(&e));
                                 return false;
                             } else {
                                 new_dst = true;
@@ -636,12 +733,7 @@ impl Copier {
                         &mut return_now,
                     )
                 {
-                    let msg = format!(
-                        "{} and {} are the same file",
-                        self.q(src_name),
-                        self.q(dst_name)
-                    );
-                    self.err(msg);
+                    self.fail_qq("", src_name, " and ", dst_name, " are the same file", None);
                     return false;
                 }
 
@@ -690,8 +782,7 @@ impl Copier {
 
                 if skipped {
                     if interactive == Interactive::AlwaysNo {
-                        let msg = format!("not replacing {}", self.q(dst_name));
-                        self.err(msg);
+                        self.fail_q("not replacing ", dst_name, "", None);
                     } else if self.x.debug {
                         let line = format!("skipped {}\n", self.q(dst_name));
                         self.rep.print(line.as_bytes());
@@ -706,12 +797,14 @@ impl Copier {
                     if s_isdir(src_mode)
                         && !(self.x.move_mode && self.x.backup_type != BackupType::None)
                     {
-                        let msg = format!(
-                            "cannot overwrite non-directory {} with directory {}",
-                            self.q(dst_name),
-                            self.q(src_name)
+                        self.fail_qq(
+                            "cannot overwrite non-directory ",
+                            dst_name,
+                            " with directory ",
+                            src_name,
+                            "",
+                            None,
                         );
-                        self.err(msg);
                         return false;
                     }
                     if command_line_arg
@@ -721,12 +814,14 @@ impl Copier {
                             .as_ref()
                             .is_some_and(|d| d.seen(dst_relname, &dst_sb))
                     {
-                        let msg = format!(
-                            "will not overwrite just-created {} with {}",
-                            self.q(dst_name),
-                            self.q(src_name)
+                        self.fail_qq(
+                            "will not overwrite just-created ",
+                            dst_name,
+                            " with ",
+                            src_name,
+                            "",
+                            None,
                         );
-                        self.err(msg);
                         return false;
                     }
                 }
@@ -735,11 +830,12 @@ impl Copier {
                     && s_isdir(dst_sb.mode)
                     && !(self.x.move_mode && self.x.backup_type != BackupType::None)
                 {
-                    let msg = format!(
-                        "cannot overwrite directory {} with non-directory",
-                        self.q(dst_name)
+                    self.fail_q(
+                        "cannot overwrite directory ",
+                        dst_name,
+                        " with non-directory",
+                        None,
                     );
-                    self.err(msg);
                     return false;
                 }
 
@@ -784,8 +880,7 @@ impl Copier {
                         Ok(tmp) => dst_backup = Some(subst_suffix(dst_name, rel_off, &tmp)),
                         Err(e) if sys::errno(&e) == sys::ENOENT => {}
                         Err(e) => {
-                            let msg = format!("cannot backup {}", self.q(dst_name));
-                            self.err_io(msg, &e);
+                            self.fail_q("cannot backup ", dst_name, "", Some(&e));
                             return false;
                         }
                     }
@@ -800,8 +895,7 @@ impl Copier {
                 {
                     if let Err(e) = sys::unlinkat(dst_dir, dst_relname, false) {
                         if sys::errno(&e) != sys::ENOENT {
-                            let msg = format!("cannot remove {}", self.q(dst_name));
-                            self.err_io(msg, &e);
+                            self.fail_q("cannot remove ", dst_name, "", Some(&e));
                             return false;
                         }
                     }
@@ -832,12 +926,14 @@ impl Copier {
                         .as_ref()
                         .is_some_and(|d| d.seen(dst_relname, &st))
                 {
-                    let msg = format!(
-                        "will not copy {} through just-created symlink {}",
-                        self.q(src_name),
-                        self.q(dst_name)
+                    self.fail_qq(
+                        "will not copy ",
+                        src_name,
+                        " through just-created symlink ",
+                        dst_name,
+                        "",
+                        None,
                     );
-                    self.err(msg);
                     return false;
                 }
             }
@@ -872,20 +968,23 @@ impl Copier {
             if let Some(earlier) = earlier_file.clone() {
                 if s_isdir(src_mode) {
                     if same_nameat(&Dir::cwd(), src_name, dst_dir, &earlier) {
-                        let msg = format!(
-                            "cannot copy a directory, {}, into itself, {}",
-                            self.q(&self.top_level_src_name),
-                            self.q(&self.top_level_dst_name)
+                        self.fail_qq(
+                            "cannot copy a directory, ",
+                            &self.top_level_src_name.clone(),
+                            ", into itself, ",
+                            &self.top_level_dst_name.clone(),
+                            "",
+                            None,
                         );
-                        self.err(msg);
                         *copy_into_self = true;
                         break 'body Err(());
                     } else if same_nameat(dst_dir, dst_relname, dst_dir, &earlier) {
-                        let msg = format!(
-                            "warning: source directory {} specified more than once",
-                            self.q(&self.top_level_src_name)
+                        self.fail_q(
+                            "warning: source directory ",
+                            &self.top_level_src_name.clone(),
+                            " specified more than once",
+                            None,
                         );
-                        self.err(msg);
                         if self.x.move_mode {
                             *rename_succeeded = true;
                         }
@@ -897,12 +996,14 @@ impl Copier {
                         // -L で同じディレクトリに 2 回以上出会った: そのままコピーする
                     } else {
                         let e = subst_suffix(dst_name, rel_off, &earlier);
-                        let msg = format!(
-                            "will not create hard link {} to directory {}",
-                            self.q(dst_name),
-                            self.q(&e)
+                        self.fail_qq(
+                            "will not create hard link ",
+                            dst_name,
+                            " to directory ",
+                            &e,
+                            "",
+                            None,
                         );
-                        self.err(msg);
                         break 'body Err(());
                     }
                 } else {
@@ -944,12 +1045,14 @@ impl Copier {
                     return true;
                 }
                 if rename_errno == sys::EINVAL {
-                    let msg = format!(
-                        "cannot move {} to a subdirectory of itself, {}",
-                        self.q(&self.top_level_src_name),
-                        self.q(&self.top_level_dst_name)
+                    self.fail_qq(
+                        "cannot move ",
+                        &self.top_level_src_name.clone(),
+                        " to a subdirectory of itself, ",
+                        &self.top_level_dst_name.clone(),
+                        "",
+                        None,
                     );
-                    self.err(msg);
                     *copy_into_self = true;
                     return true;
                 }
@@ -976,12 +1079,14 @@ impl Copier {
                 }
                 if let Err(e) = sys::unlinkat(dst_dir, drelname, s_isdir(src_mode)) {
                     if sys::errno(&e) != sys::ENOENT {
-                        let msg = format!(
-                            "inter-device move failed: {} to {}; unable to remove target",
-                            self.q(src_name),
-                            self.q(dst_name)
+                        self.fail_qq(
+                            "inter-device move failed: ",
+                            src_name,
+                            " to ",
+                            dst_name,
+                            "; unable to remove target",
+                            Some(&e),
                         );
-                        self.err_io(msg, &e);
                         self.forget_created(src_sb.ino, src_sb.dev);
                         return false;
                     }
@@ -1010,21 +1115,18 @@ impl Copier {
 
             if s_isdir(src_mode) {
                 if self.ancestors.contains(&(src_sb.dev, src_sb.ino)) {
-                    let msg = format!("cannot copy cyclic symbolic link {}", self.q(src_name));
-                    self.err(msg);
+                    self.fail_q("cannot copy cyclic symbolic link ", src_name, "", None);
                     break 'body Err(());
                 }
                 if new_dst || !s_isdir(dst_sb.mode) {
                     let mode = dst_mode_bits & !omitted_permissions;
                     if let Err(e) = sys::mkdirat(dst_dir, drelname, mode) {
-                        let msg = format!("cannot create directory {}", self.q(dst_name));
-                        self.err_io(msg, &e);
+                        self.fail_q("cannot create directory ", dst_name, "", Some(&e));
                         break 'body Err(());
                     }
                     match sys::fstatat(dst_dir, drelname, false) {
                         Err(e) => {
-                            let msg = format!("cannot stat {}", self.q(dst_name));
-                            self.err_io(msg, &e);
+                            self.fail_q("cannot stat ", dst_name, "", Some(&e));
                             break 'body Err(());
                         }
                         Ok(st) => {
@@ -1101,12 +1203,14 @@ impl Copier {
                     self.x.unlink_dest_after_failed_open,
                     None,
                 ) {
-                    let msg = format!(
-                        "cannot create symbolic link {} to {}",
-                        self.q(dst_name),
-                        self.q(src_name)
+                    self.fail_qq(
+                        "cannot create symbolic link ",
+                        dst_name,
+                        " to ",
+                        src_name,
+                        "",
+                        Some(&e),
                     );
-                    self.err_io(msg, &e);
                     break 'body Err(());
                 }
             } else if self.x.hard_link
@@ -1149,8 +1253,7 @@ impl Copier {
                     if let Err(e) =
                         sys::mkfifoat(dst_dir, dst_relname, mode & !fsh_common::filemode::S_IFIFO)
                     {
-                        let msg = format!("cannot create fifo {}", self.q(dst_name));
-                        self.err_io(msg, &e);
+                        self.fail_q("cannot create fifo ", dst_name, "", Some(&e));
                         break 'body Err(());
                     }
                 }
@@ -1160,8 +1263,7 @@ impl Copier {
             {
                 let mode = src_mode & !omitted_permissions;
                 if let Err(e) = sys::mknodat(dst_dir, dst_relname, mode, src_sb.rdev) {
-                    let msg = format!("cannot create special file {}", self.q(dst_name));
-                    self.err_io(msg, &e);
+                    self.fail_q("cannot create special file ", dst_name, "", Some(&e));
                     break 'body Err(());
                 }
             } else if s_islnk(src_mode) {
@@ -1169,8 +1271,7 @@ impl Copier {
                 let src_link_val = match sys::readlinkat(&Dir::cwd(), src_name, src_sb.size) {
                     Ok(v) => v,
                     Err(e) => {
-                        let msg = format!("cannot read symbolic link {}", self.q(src_name));
-                        self.err_io(msg, &e);
+                        self.fail_q("cannot read symbolic link ", src_name, "", Some(&e));
                         break 'body Err(());
                     }
                 };
@@ -1195,8 +1296,7 @@ impl Copier {
                     }
                 }
                 if let Err(e) = r {
-                    let msg = format!("cannot create symbolic link {}", self.q(dst_name));
-                    self.err_io(msg, &e);
+                    self.fail_q("cannot create symbolic link ", dst_name, "", Some(&e));
                     break 'body Err(());
                 }
                 if self.x.preserve_ownership && sys::HAVE_LCHOWN {
@@ -1215,8 +1315,7 @@ impl Copier {
                     }
                 }
             } else {
-                let msg = format!("{} has unknown file type", self.q(src_name));
-                self.err(msg);
+                self.fail_q("", src_name, " has unknown file type", None);
                 break 'body Err(());
             }
 
@@ -1243,8 +1342,7 @@ impl Copier {
             if self.x.preserve_timestamps {
                 let times = [src_sb.atime, src_sb.mtime];
                 if let Err(e) = sys::utimensat(dst_dir, drelname, Some(times), dest_is_symlink) {
-                    let msg = format!("preserving times for {}", self.q(dst_name));
-                    self.err_io(msg, &e);
+                    self.fail_q("preserving times for ", dst_name, "", Some(&e));
                     if self.x.require_preserve {
                         return false;
                     }
@@ -1301,8 +1399,7 @@ impl Copier {
                             match sys::fstatat(dst_dir, drelname, false) {
                                 Ok(st) => dst_sb = st,
                                 Err(e) => {
-                                    let msg = format!("cannot stat {}", self.q(dst_name));
-                                    self.err_io(msg, &e);
+                                    self.fail_q("cannot stat ", dst_name, "", Some(&e));
                                     return false;
                                 }
                             }
@@ -1316,8 +1413,7 @@ impl Copier {
                 if restore_dst_mode {
                     if let Err(e) = sys::lchmodat(dst_dir, drelname, dst_mode | omitted_permissions)
                     {
-                        let msg = format!("preserving permissions for {}", self.q(dst_name));
-                        self.err_io(msg, &e);
+                        self.fail_q("preserving permissions for ", dst_name, "", Some(&e));
                         if self.x.require_preserve {
                             return false;
                         }
@@ -1338,8 +1434,7 @@ impl Copier {
                     let relbackup = &backup[rel_off..];
                     match sys::renameat(dst_dir, relbackup, dst_dir, drelname) {
                         Err(e) => {
-                            let msg = format!("cannot un-backup {}", self.q(dst_name));
-                            self.err_io(msg, &e);
+                            self.fail_q("cannot un-backup ", dst_name, "", Some(&e));
                         }
                         Ok(()) => {
                             if self.x.verbose {
@@ -1374,8 +1469,7 @@ impl Copier {
         let names = match sys::savedir(src_name_in) {
             Ok(n) => n,
             Err(e) => {
-                let msg = format!("cannot access {}", self.q(src_name_in));
-                self.err_io(msg, &e);
+                self.fail_q("cannot access ", src_name_in, "", Some(&e));
                 return false;
             }
         };
@@ -1416,6 +1510,7 @@ impl Copier {
     }
 
     /// GNU の `same_file_ok`。
+    #[inline(never)]
     fn same_file_ok(
         &mut self,
         src_name: &[u8],
@@ -1553,6 +1648,7 @@ impl Copier {
     }
 
     /// GNU の `overwrite_ok`: 置き換えてよいか問い合わせる。
+    #[inline(never)]
     fn overwrite_ok(
         &mut self,
         dst_name: &[u8],
@@ -1587,6 +1683,7 @@ impl Copier {
     }
 
     /// GNU の `abandon_move`。
+    #[inline(never)]
     fn abandon_move(
         &mut self,
         dst_name: &[u8],
@@ -1605,6 +1702,7 @@ impl Copier {
     }
 
     /// GNU の `source_is_dst_backup`。
+    #[inline(never)]
     fn source_is_dst_backup(
         &self,
         srcbase: &[u8],
@@ -1627,6 +1725,7 @@ impl Copier {
 
     /// GNU の `create_hard_link`。`src_name` が `None` なら、表示用の名前を `dst_name` の
     /// 相対名の部分を `src_relname` に置き換えて作る。
+    #[inline(never)]
     #[allow(clippy::too_many_arguments, reason = "GNU の関数と同じ引数")]
     fn create_hard_link(
         &mut self,
@@ -1654,12 +1753,14 @@ impl Copier {
                     Some(s) => s.to_vec(),
                     None => subst_suffix(dst_name, rel_off, src_relname),
                 };
-                let msg = format!(
-                    "cannot create hard link {} to {}",
-                    self.q(dst_name),
-                    self.q(&src)
+                self.fail_qq(
+                    "cannot create hard link ",
+                    dst_name,
+                    " to ",
+                    &src,
+                    "",
+                    Some(&e),
                 );
-                self.err_io(msg, &e);
                 false
             }
             Ok(existed) => {
@@ -1711,6 +1812,7 @@ impl Copier {
     }
 
     /// gnulib の `force_linkat`。成功したら、作る先が既にあった (置き換えた) かを返す。
+    #[inline(never)]
     fn force_linkat(
         &mut self,
         src_dir: &Dir,
@@ -1732,6 +1834,7 @@ impl Copier {
     }
 
     /// gnulib の `force_symlinkat`。`errno` が `Some` なら既に試した結果。
+    #[inline(never)]
     fn force_symlinkat(
         &mut self,
         src: &[u8],
@@ -1758,6 +1861,7 @@ impl Copier {
     }
 
     /// GNU の `set_owner`。1: 成功、0: 失敗したが構わない、-1: 失敗。
+    #[inline(never)]
     #[allow(clippy::too_many_arguments, reason = "GNU の関数と同じ引数")]
     fn set_owner(
         &mut self,
@@ -1783,8 +1887,7 @@ impl Copier {
             if needed {
                 if let Err(e) = sys::qset_acl(dst_name, dest_desc, restrictive_temp_mode) {
                     if !self.owner_failure_ok(&e) {
-                        let msg = format!("clearing permissions for {}", self.q(dst_name));
-                        self.err_io(msg, &e);
+                        self.fail_q("clearing permissions for ", dst_name, "", Some(&e));
                     }
                     return -i32::from(self.x.require_preserve);
                 }
@@ -1816,8 +1919,7 @@ impl Copier {
             return 1;
         };
         if !self.chown_failure_ok(&e) {
-            let msg = format!("failed to preserve ownership for {}", self.q(dst_name));
-            self.err_io(msg, &e);
+            self.fail_q("failed to preserve ownership for ", dst_name, "", Some(&e));
             if self.x.require_preserve {
                 return -1;
             }
@@ -1826,6 +1928,7 @@ impl Copier {
     }
 
     /// GNU の `copy_attr`: 拡張属性をコピーする。
+    #[inline(never)]
     fn copy_attr(
         &mut self,
         src_name: &[u8],
@@ -1863,6 +1966,7 @@ impl Copier {
     }
 
     /// gnulib の `copy_acl`: モードと ACL をコピーする。失敗すれば表示して偽を返す。
+    #[inline(never)]
     fn copy_acl(
         &mut self,
         src_name: &[u8],
@@ -1882,6 +1986,7 @@ impl Copier {
     }
 
     /// gnulib の `set_acl`。
+    #[inline(never)]
     fn set_acl(&mut self, name: &[u8], f: Option<&File>, mode: u32) -> bool {
         match sys::qset_acl(name, f, mode) {
             Ok(()) => true,
@@ -1909,12 +2014,14 @@ impl Copier {
         let report_failure = is_terminal_error(code);
         let always = self.x.reflink_mode == ReflinkType::Always;
         if always || report_failure {
-            let msg = format!(
-                "failed to clone {} from {}",
-                self.q(dst_name),
-                self.q(src_name)
+            self.fail_qq(
+                "failed to clone ",
+                dst_name,
+                " from ",
+                src_name,
+                "",
+                Some(e),
             );
-            self.err_io(msg, e);
         }
         if new_dst
             && always
@@ -1922,8 +2029,7 @@ impl Copier {
         {
             if let Err(e) = sys::unlinkat(dst_dir, dst_relname, false) {
                 if sys::errno(&e) != sys::ENOENT {
-                    let msg = format!("cannot remove {}", self.q(dst_name));
-                    self.err_io(msg, &e);
+                    self.fail_q("cannot remove ", dst_name, "", Some(&e));
                 }
             }
         }
@@ -1934,6 +2040,7 @@ impl Copier {
     }
 
     /// GNU の `copy_reg`: 通常のファイルをコピーする。
+    #[inline(never)]
     #[allow(clippy::too_many_arguments, reason = "GNU の関数と同じ引数")]
     fn copy_reg(
         &mut self,
@@ -1996,8 +2103,7 @@ impl Copier {
                 f
             }
             Err(e) => {
-                let msg = format!("cannot open {} for reading", self.q(src_name));
-                self.err_io(msg, &e);
+                self.fail_q("cannot open ", src_name, " for reading", Some(&e));
                 return false;
             }
         };
@@ -2005,17 +2111,17 @@ impl Copier {
         let src_open_sb = match sys::fstat(&source) {
             Ok(s) => s,
             Err(e) => {
-                let msg = format!("cannot fstat {}", self.q(src_name));
-                self.err_io(msg, &e);
+                self.fail_q("cannot fstat ", src_name, "", Some(&e));
                 return self.close_src(source, src_name, false);
             }
         };
         if !src_sb.same_inode(&src_open_sb) {
-            let msg = format!(
-                "skipping file {}, as it was replaced while being copied",
-                self.q(src_name)
+            self.fail_q(
+                "skipping file ",
+                src_name,
+                ", as it was replaced while being copied",
+                None,
             );
-            self.err(msg);
             return self.close_src(source, src_name, false);
         }
 
@@ -2041,8 +2147,7 @@ impl Copier {
                             }
                         }
                         Err(e) if sys::errno(&e) != sys::ENOENT => {
-                            let msg = format!("cannot remove {}", self.q(dst_name));
-                            self.err_io(msg, &e);
+                            self.fail_q("cannot remove ", dst_name, "", Some(&e));
                             return self.close_src(source, src_name, false);
                         }
                         Err(_) => {}
@@ -2112,8 +2217,7 @@ impl Copier {
 
         let Some(dest) = dest else {
             let e = dest_err.unwrap_or_else(|| sys::from_errno(sys::ENOENT));
-            let msg = format!("cannot create regular file {}", self.q(dst_name));
-            self.err_io(msg, &e);
+            self.fail_q("cannot create regular file ", dst_name, "", Some(&e));
             return self.close_src(source, src_name, false);
         };
 
@@ -2126,22 +2230,24 @@ impl Copier {
                 let dst_sb = match sys::fstat(&dest) {
                     Ok(s) => s,
                     Err(e) => {
-                        let msg = format!("cannot fstat {}", self.q(dst_name));
-                        self.err_io(msg, &e);
+                        self.fail_q("cannot fstat ", dst_name, "", Some(&e));
                         break 'body false;
                     }
                 };
                 early_sb = Some(dst_sb);
                 let devs = (src_open_sb.dev, dst_sb.dev);
+                let use_cache = self.x.reflink_mode == ReflinkType::Auto;
                 let cached = match self.clone_unsupported {
-                    Some((s, d, code)) if (s, d) == devs => Some(Err(sys::from_errno(code))),
+                    Some((s, d, code)) if use_cache && (s, d) == devs => {
+                        Some(Err(sys::from_errno(code)))
+                    }
                     _ => None,
                 };
                 let r = cached.unwrap_or_else(|| {
                     let r = sys::clone_file(&dest, &source);
                     if let Err(e) = &r {
                         let code = sys::errno(e);
-                        if code == sys::EXDEV || code == sys::ENOTTY || sys::is_enotsup(code) {
+                        if use_cache && (code == sys::ENOTTY || sys::is_enotsup(code)) {
                             self.clone_unsupported = Some((devs.0, devs.1, code));
                         }
                     }
@@ -2177,8 +2283,7 @@ impl Copier {
                 match sys::fstat(&dest) {
                     Ok(s) => s,
                     Err(e) => {
-                        let msg = format!("cannot fstat {}", self.q(dst_name));
-                        self.err_io(msg, &e);
+                        self.fail_q("cannot fstat ", dst_name, "", Some(&e));
                         break 'body false;
                     }
                 }
@@ -2214,8 +2319,7 @@ impl Copier {
             if self.x.preserve_timestamps {
                 let times = [src_sb.atime, src_sb.mtime];
                 if let Err(e) = sys::futimens(&dest, times) {
-                    let msg = format!("preserving times for {}", self.q(dst_name));
-                    self.err_io(msg, &e);
+                    self.fail_q("preserving times for ", dst_name, "", Some(&e));
                     if self.x.require_preserve {
                         break 'body false;
                     }
@@ -2266,8 +2370,7 @@ impl Copier {
                 if omitted_permissions | extra_permissions != 0 {
                     let m = dst_mode & !self.cached_umask();
                     if let Err(e) = sys::fchmod(&dest, m) {
-                        let msg = format!("preserving permissions for {}", self.q(dst_name));
-                        self.err_io(msg, &e);
+                        self.fail_q("preserving permissions for ", dst_name, "", Some(&e));
                         if self.x.require_preserve {
                             rv = false;
                         }
@@ -2278,8 +2381,7 @@ impl Copier {
         };
         return_val &= r;
         if let Err(e) = sys::close(dest) {
-            let msg = format!("failed to close {}", self.q(dst_name));
-            self.err_io(msg, &e);
+            self.fail_q("failed to close ", dst_name, "", Some(&e));
             return_val = false;
         }
         self.close_src(source, src_name, return_val)
@@ -2289,13 +2391,13 @@ impl Copier {
         match sys::close(source) {
             Ok(()) => ok,
             Err(e) => {
-                let msg = format!("failed to close {}", self.q(src_name));
-                self.err_io(msg, &e);
+                self.fail_q("failed to close ", src_name, "", Some(&e));
                 false
             }
         }
     }
 
+    #[inline(never)]
     fn report_data_error(&mut self, e: &DataError, src_name: &[u8], dst_name: &[u8]) {
         let (s, d) = (self.q(src_name), self.q(dst_name));
         match e {
@@ -2328,6 +2430,3 @@ fn random_seed() -> u64 {
         .map_or(0, |d| d.as_nanos());
     std::collections::hash_map::RandomState::new().hash_one((t, std::process::id()))
 }
-
-/// 時刻の組 (atime, mtime)。
-pub type Times = [Timespec; 2];

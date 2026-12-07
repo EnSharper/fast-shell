@@ -262,6 +262,15 @@ fn info(f: &File) -> Option<BY_HANDLE_FILE_INFORMATION> {
     (ok != 0).then_some(i)
 }
 
+/// i ノード番号が分からないファイルのデバイス番号 (実際のボリュームのシリアル番号は 32 ビット)。
+const UNKNOWN_DEV: u64 = u64::MAX;
+
+fn unique_ino() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 fn meta_to_stat(m: &std::fs::Metadata, f: Option<&File>) -> Stat {
     let ft = m.file_type();
     let ro = m.permissions().readonly();
@@ -278,7 +287,9 @@ fn meta_to_stat(m: &std::fs::Metadata, f: Option<&File>) -> Stat {
             (u64::from(i.nFileIndexHigh) << 32) | u64::from(i.nFileIndexLow),
             u64::from(i.nNumberOfLinks),
         ),
-        None => (0, 0, 1),
+        // i ノード番号が分からなければ、プロセスの中で一意な値にする (別のファイルを同じファイルと
+        // みなしたり、`-a` で無関係なファイルどうしをハードリンクにしたりしない)
+        None => (UNKNOWN_DEV, unique_ino(), 1),
     };
     let size = m.len() as i64;
     Stat {
@@ -397,7 +408,7 @@ pub fn readlinkat(dir: &Dir, name: &[u8], _size_hint: i64) -> io::Result<Vec<u8>
     Ok(fsh_common::osstr::to_bytes(t.as_os_str()).into_owned())
 }
 
-pub fn is_symlink_at(dir: &Dir, name: &[u8]) -> bool {
+pub(crate) fn is_symlink_at(dir: &Dir, name: &[u8]) -> bool {
     std::fs::symlink_metadata(dir.join(name)).is_ok_and(|m| m.file_type().is_symlink())
 }
 
@@ -432,7 +443,7 @@ pub fn fchmod(f: &File, mode: u32) -> io::Result<()> {
     f.set_permissions(p)
 }
 
-pub fn chmod_name(name: &[u8], mode: u32) -> io::Result<()> {
+pub(crate) fn chmod_name(name: &[u8], mode: u32) -> io::Result<()> {
     set_readonly(Path::new(&os(name)), mode)
 }
 
@@ -470,11 +481,11 @@ pub fn futimens(f: &File, times: [Timespec; 2]) -> io::Result<()> {
     f.set_times(file_times(Some(times)))
 }
 
-pub fn writable(dir: &Dir, name: &[u8]) -> bool {
+pub(crate) fn writable(dir: &Dir, name: &[u8]) -> bool {
     std::fs::metadata(dir.join(name)).is_ok_and(|m| !m.permissions().readonly())
 }
 
-pub fn can_write_any_file() -> bool {
+pub(crate) fn can_write_any_file() -> bool {
     false
 }
 
@@ -483,7 +494,7 @@ pub fn privileged() -> bool {
 }
 
 /// ディレクトリの項目の名前 (読んだ順。GNU の `d_ino` の無い環境と同じ)。
-pub fn savedir(name: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+pub(crate) fn savedir(name: &[u8]) -> io::Result<Vec<Vec<u8>>> {
     let mut v = Vec::new();
     for e in std::fs::read_dir(PathBuf::from(os(name)))? {
         let e = e?;
@@ -492,19 +503,19 @@ pub fn savedir(name: &[u8]) -> io::Result<Vec<Vec<u8>>> {
     Ok(v)
 }
 
-pub fn open_read(name: &[u8], _nofollow: bool) -> io::Result<File> {
+pub(crate) fn open_read(name: &[u8], _nofollow: bool) -> io::Result<File> {
     File::open(PathBuf::from(os(name)))
 }
 
 /// 書き込みの `open` の指定。
 #[derive(Clone, Copy, Debug)]
-pub struct WriteOpen {
+pub(crate) struct WriteOpen {
     pub truncate: bool,
     pub create: bool,
     pub exclusive: bool,
 }
 
-pub fn open_write(dir: &Dir, name: &[u8], how: WriteOpen, mode: u32) -> io::Result<File> {
+pub(crate) fn open_write(dir: &Dir, name: &[u8], how: WriteOpen, mode: u32) -> io::Result<File> {
     let mut o = OpenOptions::new();
     o.write(true).truncate(how.truncate);
     if how.exclusive {
@@ -520,20 +531,18 @@ pub fn open_write(dir: &Dir, name: &[u8], how: WriteOpen, mode: u32) -> io::Resu
     Ok(f)
 }
 
-pub fn close(f: File) -> io::Result<()> {
+pub(crate) fn close(f: File) -> io::Result<()> {
     drop(f);
     Ok(())
 }
 
-pub fn clone_file(_dst: &File, _src: &File) -> io::Result<()> {
+pub(crate) fn clone_file(_dst: &File, _src: &File) -> io::Result<()> {
     Err(from_errno(ENOTSUP))
 }
 
-pub fn seek_end(mut f: &File) -> io::Result<i64> {
+pub(crate) fn seek_end(mut f: &File) -> io::Result<i64> {
     f.seek(SeekFrom::End(0)).map(|p| p as i64)
 }
-
-pub fn fadvise_sequential(_f: &File) {}
 
 pub fn umask() -> u32 {
     0
@@ -544,7 +553,7 @@ pub const HAVE_LCHOWN: bool = false;
 pub const USE_ACL: bool = false;
 pub const HAVE_XATTR: bool = false;
 
-pub fn canonicalize(name: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn canonicalize(name: &[u8]) -> Option<Vec<u8>> {
     std::fs::canonicalize(PathBuf::from(os(name)))
         .ok()
         .map(|p| fsh_common::osstr::to_bytes(p.as_os_str()).into_owned())
@@ -557,11 +566,11 @@ fn chmod_or_fchmod(name: &[u8], f: Option<&File>, mode: u32) -> io::Result<()> {
     }
 }
 
-pub fn qset_acl(name: &[u8], f: Option<&File>, mode: u32) -> io::Result<()> {
+pub(crate) fn qset_acl(name: &[u8], f: Option<&File>, mode: u32) -> io::Result<()> {
     chmod_or_fchmod(name, f, mode)
 }
 
-pub fn qcopy_acl(
+pub(crate) fn qcopy_acl(
     _src_name: &[u8],
     _src: Option<&File>,
     dst_name: &[u8],
@@ -571,7 +580,7 @@ pub fn qcopy_acl(
     chmod_or_fchmod(dst_name, dst, mode)
 }
 
-pub fn copy_xattrs(
+pub(crate) fn copy_xattrs(
     _src_name: &[u8],
     _src: Option<&File>,
     _dst_name: &[u8],

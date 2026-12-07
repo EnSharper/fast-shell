@@ -50,7 +50,7 @@ GNU の `copy_internal`・`copy_reg`・`copy_dir`・`same_file_ok`・`do_copy`�
 - **作る先の決め方**: `-t DIR`、または最後のオペランドがディレクトリとして開ければ (`O_PATH | O_DIRECTORY`)
   その中に作る。3 つ以上のオペランドで最後がディレクトリでなければ `target 'X': Not a directory`。
   コピー元の最後の要素の `..` は `.` にする (`cp -R src/.. dst` は `dst` へ)。作る先のディレクトリは
-  記述子で開き、その中の名前は `*at` のシステムコールで扱う。
+  記述子で開き (macOS は `O_SEARCH`。読み取りの権限の無いディレクトリも開ける)、その中の名前は `*at` のシステムコールで扱う。
 - **既存の作る先**: `'A' and 'B' are the same file` (GNU の `same_file_ok` の判定をすべて移植)、
   `cannot overwrite directory`・`cannot overwrite non-directory`、`-i` の問い合わせ (`overwrite 'X'? `、
   書き込めないファイルでは `unwritable 'X' (mode 0444, r--r--r--); try anyway? `・`-f` 等では
@@ -101,9 +101,12 @@ GNU の `copy_internal`・`copy_reg`・`copy_dir`・`same_file_ok`・`do_copy`�
   `cp_options_default`、`CpOptions::cp_default(posixly_correct)` が cp の `cp_option_init`。
   `move_mode`・`no_copy`・`install_mode`・`set_mode`・`mode`・`stdin_tty`・`last_file`・
   `rename_errno` など mv・install の項目も持つ。
-- `cp::copy::Copier`: コピーの状態。`Copier::new(options, Reporter::new(prog, utf8, verbose))` で作り、
-  `copy(src, dst_name, &dst_dir, rel_off, nonexistent_dst, &mut copy_into_self, &mut rename_succeeded)`
-  (GNU の `copy`) を呼ぶ。`dest_info_init`・`src_info_init`・`forget_created`・`cached_umask` と、
+- `cp::copy::Copier`: コピーの状態。`Copier::new(options, Reporter::new(prog, utf8, verbose))` で作り
+  (`use_stdout` が偽なら `-v`・`--debug` 等の標準出力への表示は捨てる)、
+  `copy(src, dst_name, &dst_dir, rel_off, DstState::Unknown)` (GNU の `copy`) を呼ぶ。`dst_name[rel_off..]` が
+  `dst_dir` からの相対名 (`rel_off` は `dst_name.len()` 以下)。`DstState` は GNU の `nonexistent_dst`
+  (`Unknown`・`Missing`・`MissingOrDanglingSymlink`)、結果の `CopyResult` は `ok`・`copy_into_self`・
+  `rename_succeeded`。`dest_info_init`・`src_info_init`・`forget_created`・`cached_umask` と、
   表示 (`Copier::rep`。`error`・`print`・`finish`) と問い合わせの読み手 (`Copier::input`) も公開する。
 - `cp::sys::Dir`: 作る先のディレクトリ (`Dir::cwd()`・`Dir::target_directory_operand(name)`)。
 - mv の名前の変更 (`renameatu (..., RENAME_NOREPLACE)`)・`abandon_move`・`cannot move ... to a
@@ -114,8 +117,11 @@ GNU の `copy_internal`・`copy_reg`・`copy_dir`・`same_file_ok`・`do_copy`�
 
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
   libselinux・libacl・libattr を読み込まない (拡張属性・ACL はシステムコールを直接呼ぶ)。
-- システムコールは GNU と同じ順序・回数 (`strace` で確認)。内容のコピーはカーネルの中で行う
+- システムコールの順序・回数は GNU とほぼ同じ (下の「計測結果」の 2 点を除く。`strace` で確認)。内容のコピーはカーネルの中で行う
   (`copy_file_range`。GNU と同じ)。
+- 再帰の 1 段あたりのスタックを GNU と同じ程度にする (エラーの表示の書式は別の関数に分け、
+  NUL 終端の名前のスタックのバッファはインライン展開しない関数に置く。1000 段の木のコピーに要る
+  スタックは GNU と同じ 1.25 MiB)。
 - ファイルごとのメモリの確保を減らす (システムコールに渡す NUL 終端の名前は短ければスタックに作る、
   データのバッファを使い回す)。
 
@@ -137,9 +143,10 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 書き戻しの影響で回ごとの差が大きい)。システムコールは GNU とほぼ同じで、次の 2 つだけ減らしている
 (結果と `--debug` の表示は変わらない):
 
-- `FICLONE` が `EOPNOTSUPP`・`ENOTTY`・`EXDEV` (ファイルシステムの性質で決まるエラー) で失敗したら、
-  同じコピー元・作る先のデバイスの組では呼ばずに同じ失敗とする (そのために作る先の `fstat` を
-  クローンの前に行う)。
+- `--reflink=auto` (既定) で `FICLONE` が `EOPNOTSUPP`・`ENOTTY` (作る先のファイルシステムの性質で
+  決まるエラー) で失敗したら、同じコピー元・作る先のデバイスの組では呼ばずに同じ失敗とする (そのために
+  作る先の `fstat` をクローンの前に行う)。`EXDEV` は bind mount (Linux 5.18 未満)・overlayfs などで
+  同じデバイスの組でも結果が変わりうるので覚えない。`--reflink=always` では常に呼ぶ。
 - 128 KiB 未満の通常のファイルでは `posix_fadvise (SEQUENTIAL)` を省く。
 
 1000 個のファイルの木の `strace -c` では、GNU の 12 回/ファイルに対して 10 回/ファイル。
@@ -165,6 +172,9 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 - **SIGPIPE**: `-v` の出力先のパイプが閉じられた場合、シグナルで終了せず静かに続ける。
 - **同じ名前の判定の失敗**: 親ディレクトリを `stat` できない場合 (GNU は起こらないはずとして終了する)、
   同じ名前ではないものとして続ける。
+- **32 ビットの glibc (i686 等)**: GNU (`_TIME_BITS 64`) と同じく 2038 年より後の時刻を扱う。`stat` は
+  `statx` で取り (カーネルが対応していなければ `fstatat64`)、時刻の設定は `__utimensat64`・
+  `__futimens64` を使う (glibc 2.34 以降が要る)。
 - **macOS**: クローン (`fclonefileat`)・`fcopyfile` は使わず、`read`・`write` (疎なファイルは
   `SEEK_DATA`・`SEEK_HOLE`) でコピーする (`--debug` は `reflink: unsupported`)。拡張属性・ACL は
   コピーせず (GNU を libattr 無しでビルドした場合と同じ。`--preserve=xattr` は
@@ -178,7 +188,8 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
     ディレクトリから解決した先がディレクトリならディレクトリのシンボリックリンクにする (作るには
     管理者の権限か開発者モードが要る)。`-l` でシンボリックリンク自体へのハードリンクは作らず、
     シンボリックリンクとしてコピーする (GNU の `CAN_HARDLINK_SYMLINKS` が偽の場合)。
-  - デバイスと i ノード番号はボリュームのシリアル番号とファイルのインデックスで代用する。
+  - デバイスと i ノード番号はボリュームのシリアル番号とファイルのインデックスで代用する。取得できない
+    場合は、別のファイルを同じファイルとみなさないよう、プロセスの中で一意な値にする。
   - ディレクトリの項目は読んだ順に処理する。
 
 ## 最初の PR に入れたもの・残したもの

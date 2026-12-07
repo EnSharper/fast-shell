@@ -156,7 +156,7 @@ impl Target<'_> {
     }
 }
 
-pub use crate::copy::AttrError;
+use crate::copy::AttrError;
 
 fn list(t: Target<'_>) -> io::Result<Vec<u8>> {
     loop {
