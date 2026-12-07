@@ -42,10 +42,12 @@
 //! - 深い木でも記述子を使い切らないよう、同時に開いておくディレクトリの数を `RLIMIT_NOFILE` の
 //!   4 分の 1 (2〜64) に抑え、開けなければ (`EMFILE`・`ENFILE`) 浅いものを閉じて開き直す。閉じた
 //!   祖先へ戻るときは子の記述子から `..` を開き、デバイスと i-node 番号が元と同じか確かめる。
-//!   [`Follow::Logical`] では (シンボリックリンクを辿って入ったディレクトリの `..` は論理的な親
-//!   ではないため) 開いている最も近い祖先 (無ければ作業ディレクトリ) から、閉じた各段を
-//!   親からの相対名で 1 段ずつ開き直し、各段のデバイスと i-node 番号を確かめる (表示用の完全な
-//!   名前は使わないので、`PATH_MAX` を超える深さでも開き直せる)。違えば・開けなければ走査全体を
+//!   [`Follow::Logical`] でも、シンボリックリンクを辿らずに入ったディレクトリからは `..` で戻る。
+//!   シンボリックリンクを辿って入ったディレクトリ (`d_type`、わからなければ `lstat` で調べる) の
+//!   `..` は論理的な親ではないため、その親は (`..` が親でなかった場合も) 開いている最も近い祖先
+//!   (無ければ作業ディレクトリ) から、閉じた各段を親からの相対名で 1 段ずつ開き直し、各段の
+//!   デバイスと i-node 番号を確かめる (表示用の完全な名前は使わないので、`PATH_MAX` を超える
+//!   深さでも開き直せる。途中の段は上限の範囲で開いたまま残す)。違えば・開けなければ走査全体を
 //!   止めて [`WalkError`] を返す (GNU の `fts_read failed`)。
 //! - 輪の検出は、走査中の祖先のディレクトリと同じデバイス・i-node 番号のディレクトリを
 //!   [`Info::Cycle`] にする (`FTS_TIGHT_CYCLE_CHECK`・`FTS_LOGICAL` の方法。GNU の fts は
@@ -80,8 +82,9 @@
 //! # chown・chgrp・rm・du からの使い方
 //!
 //! - chown・chgrp (`chown_files`): `-H` は [`Follow::CommandLine`]、`-L` は [`Follow::Logical`]、
-//!   `-P` (既定) は [`Follow::Physical`]。GNU は `FTS_DP` で所有者を変えない (`-R` のときは
-//!   `FTS_D` で変える) ので `postorder` は偽。`-R` でなければ [`Action::Skip`]。`FTS_NS` の
+//!   `-P` (既定) は [`Follow::Physical`]。GNU は `-R` のとき `FTS_D` では `--preserve-root` の確認
+//!   だけを行い、所有者は `FTS_DP` で変える (`-R` でなければ `FTS_D` で変える) ので、`postorder` は
+//!   `-R` のときだけ真。`-R` でなければ [`Action::Skip`]。`FTS_NS` の
 //!   コマンドラインのファイルを 1 度だけ `FTS_AGAIN` で `stat` し直す処理は [`Entry::restat`] で
 //!   書く。stat が要らないとき (`FTS_NOSTAT`) は [`Options::nostat`]。
 //! - rm: [`Follow::Physical`]・`nostat`・`postorder` を真、`--one-file-system` で `xdev`。
@@ -179,7 +182,7 @@ pub struct Options {
     /// そのディレクトリ自体は訪れる (pre-order の後、すぐ post-order)。
     pub xdev: bool,
     /// ディレクトリを post-order でも訪れる ([`Info::DirPost`]。`FTS_DP`)。偽なら省く
-    /// (chmod・chown のように `FTS_DP` を読み捨てるコマンド用)。エラーの訪問
+    /// (chmod のように `FTS_DP` を読み捨てるコマンド用。chown・chgrp は `-R` のとき真)。エラーの訪問
     /// ([`Info::DirNotRead`]・[`Info::Error`]) はこれに関わらず行う。
     pub postorder: bool,
     /// ディレクトリの中の項目で、`d_type` からディレクトリでないとわかるものは `stat` しない

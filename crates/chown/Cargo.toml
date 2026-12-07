@@ -1,0 +1,28 @@
+[package]
+name = "chown"
+description = "chown: ファイルの所有者とグループを変える (GNU coreutils 互換。chgrp と本体を共有する)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "chown"
+path = "src/main.rs"
+# `#![no_main]` の C の main を定義するため、テストのハーネスでは作らない
+test = false
+
+[lints]
+workspace = true
+
+[dependencies]
+fsh-common = { path = "../fsh-common" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
