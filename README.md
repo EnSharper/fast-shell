@@ -203,6 +203,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `dir`, `vdir` | `ls -C -b`・`ls -l -b` を既定にした ls (本体は ls と共有) | [crates/dir](crates/dir/README.md)・[crates/vdir](crates/vdir/README.md) |
 | `dircolors` | `LS_COLORS` 環境変数を設定するシェルのコードを出力する (組み込みの既定のデータベース、`TERM`・`COLORTERM` の照合) | [crates/dircolors](crates/dircolors/README.md) |
 | `stty` | 端末の設定を表示・変更する (制御文字・速度・各フラグ・組み合わせの設定・`-g` の形式の読み戻しに対応) | [crates/stty](crates/stty/README.md) |
+| `shred` | ファイルを繰り返し上書きして中身の復元を難しくする (上書き後の削除にも対応) | [crates/shred](crates/shred/README.md) |
 
 ## ビルド・テスト
 
