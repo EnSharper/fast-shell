@@ -343,39 +343,80 @@ pub fn is_enodata(e: &io::Error) -> bool {
     return e.raw_os_error() == Some(libc::ENOATTR);
 }
 
-/// 自明でない ACL があるか (gnulib の `file_has_acl` の Linux の `listxattr` による判定)。
-/// `Ok(None)` は ACL に対応しない (gnulib の 0 と `ENOTSUP`)。
+/// 拡張属性の名前の一覧 (`listxattr`・`llistxattr`。NUL で区切った並び)。
 #[cfg(target_os = "linux")]
-pub fn file_has_acl(name: &[u8], is_dir: bool) -> io::Result<bool> {
+pub fn list_xattr(name: &[u8], follow: bool) -> io::Result<Vec<u8>> {
     let path = c_path(name)?;
+    let list = |buf: &mut [u8]| {
+        let (p, n) = (buf.as_mut_ptr().cast(), buf.len());
+        // SAFETY: path は NUL で終わる有効な文字列、buf は n バイト書き込める (n が 0 なら大きさだけを問い合わせる)。
+        unsafe {
+            if follow {
+                libc::listxattr(path.as_ptr(), p, n)
+            } else {
+                libc::llistxattr(path.as_ptr(), p, n)
+            }
+        }
+    };
     let mut buf = vec![0u8; 152];
-    let n = loop {
-        // SAFETY: path は NUL で終わる有効な文字列、buf は buf.len() バイト書き込める。
-        let n = unsafe { libc::listxattr(path.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+    loop {
+        let n = list(&mut buf);
         if n >= 0 {
-            break n as usize;
+            buf.truncate(n as usize);
+            return Ok(buf);
         }
         let e = io::Error::last_os_error();
         if e.raw_os_error() != Some(libc::ERANGE) {
             return Err(e);
         }
-        // SAFETY: path は NUL で終わる有効な文字列。大きさだけを問い合わせる。
-        let size = unsafe { libc::listxattr(path.as_ptr(), std::ptr::null_mut(), 0) };
-        if size <= 0 {
-            return if size == 0 {
-                Ok(false)
-            } else {
-                Err(io::Error::last_os_error())
-            };
+        let size = list(&mut []);
+        if size < 0 {
+            return Err(io::Error::last_os_error());
         }
         buf.resize((buf.len() + buf.len() / 2).max(size as usize), 0);
-    };
-    let list = &buf[..n];
-    let has = |attr: &[u8]| list.split(|&c| c == 0).any(|a| a == attr);
-    if has(b"system.nfs4_acl") {
-        return nfs4_acl_nontrivial(&path);
     }
-    Ok(has(b"system.posix_acl_access") || (is_dir && has(b"system.posix_acl_default")))
+}
+
+/// 拡張属性の一覧は取らない (Linux 以外)。
+#[cfg(not(target_os = "linux"))]
+pub fn list_xattr(_name: &[u8], _follow: bool) -> io::Result<Vec<u8>> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+/// 拡張属性の一覧 `list` に `attr` があるか。
+pub fn xattr_listed(list: &[u8], attr: &[u8]) -> bool {
+    list.split(|&c| c == 0).any(|a| a == attr)
+}
+
+/// `getfilecon` の「属性が無い」エラー。
+pub fn enodata() -> io::Error {
+    #[cfg(target_os = "linux")]
+    return io::Error::from_raw_os_error(libc::ENODATA);
+    #[cfg(not(target_os = "linux"))]
+    return io::Error::from_raw_os_error(libc::ENOATTR);
+}
+
+/// 拡張属性の一覧から自明でない ACL があるか (gnulib の `file_has_acl` の後半)。
+#[cfg(target_os = "linux")]
+pub fn acl_from_list(list: &[u8], name: &[u8], is_dir: bool) -> io::Result<bool> {
+    if xattr_listed(list, b"system.nfs4_acl") {
+        return nfs4_acl_nontrivial(&c_path(name)?);
+    }
+    Ok(xattr_listed(list, b"system.posix_acl_access")
+        || (is_dir && xattr_listed(list, b"system.posix_acl_default")))
+}
+
+/// ACL を調べない (Linux 以外)。
+#[cfg(not(target_os = "linux"))]
+pub fn acl_from_list(_list: &[u8], _name: &[u8], _is_dir: bool) -> io::Result<bool> {
+    Ok(false)
+}
+
+/// 自明でない ACL があるか (gnulib の `file_has_acl` の Linux の `listxattr` による判定)。
+#[cfg(target_os = "linux")]
+pub fn file_has_acl(name: &[u8], is_dir: bool) -> io::Result<bool> {
+    let list = list_xattr(name, true)?;
+    acl_from_list(&list, name, is_dir)
 }
 
 /// NFSv4 の ACL が自明でないか (gnulib の `acl_nfs4_nontrivial`)。
@@ -656,4 +697,44 @@ pub fn canonicalize(name: &[u8]) -> Option<Vec<u8>> {
         rname.push(b'/');
     }
     Some(rname)
+}
+
+/// `t` を地方時に変換して `tm` に書く (`localtime_r`)。変換できなければ偽。
+///
+/// タイムゾーンの略称は前と同じなら書き換えない (ファイルごとに確保しない)。
+#[allow(
+    clippy::useless_conversion,
+    reason = "time_t・tm_gmtoff の幅がターゲットによって異なる"
+)]
+pub fn localtime_into(t: i64, tm: &mut fsh_common::datetime::tm::Tm) -> bool {
+    let Some(t): Option<libc::time_t> = t.try_into().ok() else {
+        return false;
+    };
+    // SAFETY: struct tm は整数とポインタだけなので、0 で埋めた値は有効。
+    let mut c: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: t と c は有効な領域を指す。
+    if unsafe { libc::localtime_r(&t, &mut c) }.is_null() {
+        return false;
+    }
+    tm.sec = c.tm_sec;
+    tm.min = c.tm_min;
+    tm.hour = c.tm_hour;
+    tm.mday = c.tm_mday;
+    tm.mon = c.tm_mon;
+    tm.year = c.tm_year;
+    tm.wday = c.tm_wday;
+    tm.yday = c.tm_yday;
+    tm.isdst = c.tm_isdst;
+    tm.gmtoff = i64::from(c.tm_gmtoff);
+    let zone: &[u8] = if c.tm_zone.is_null() {
+        b""
+    } else {
+        // SAFETY: tm_zone は localtime_r が設定した NUL で終わる文字列。
+        unsafe { CStr::from_ptr(c.tm_zone) }.to_bytes()
+    };
+    if tm.zone != zone {
+        tm.zone.clear();
+        tm.zone.extend_from_slice(zone);
+    }
+    true
 }

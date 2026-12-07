@@ -17,6 +17,7 @@ use fsh_common::filemode::{
     S_ISUID, S_ISVTX, S_IWOTH, S_IXUGO,
 };
 use fsh_common::human::human_readable_to;
+
 use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
 use fsh_common::width::mbswidth;
 use fsh_common::{io_error_message, is_broken_pipe, report_error_bytes};
@@ -179,6 +180,9 @@ struct Ls<'a> {
     max_idx: usize,
     tabsize: u64,
     scratch: Vec<u8>,
+    line: Vec<u8>,
+    tmp: Vec<u8>,
+    tm: fsh_common::datetime::tm::Tm,
 }
 
 #[derive(Clone, Default)]
@@ -266,6 +270,30 @@ fn attach(dirname: &[u8], name: &[u8]) -> Vec<u8> {
     out
 }
 
+/// `human_readable` の結果を `out` に加える。単位の変換だけで書ける場合 (`-h` 等が無く、単位が
+/// 互いに割り切れる) は直接書く (gnulib と同じく切り上げ)。
+#[inline]
+fn human(out: &mut Vec<u8>, n: u64, opts: u32, from: u64, to: u64) {
+    if opts == 0 {
+        if from == to {
+            push_num(out, n);
+            return;
+        }
+        if to > from && to % from == 0 {
+            let d = to / from;
+            push_num(out, n / d + u64::from(n % d != 0));
+            return;
+        }
+        if from > to && from % to == 0 {
+            if let Some(v) = n.checked_mul(from / to) {
+                push_num(out, v);
+                return;
+            }
+        }
+    }
+    human_readable_to(out, n, opts, from, to);
+}
+
 /// `unsigned_file_size`。
 fn unsigned_file_size(size: i64) -> u64 {
     size as u64
@@ -294,6 +322,15 @@ fn push_num(out: &mut Vec<u8>, n: u64) {
         }
     }
     out.extend_from_slice(&buf[i..]);
+}
+
+/// `printf ("%*ju", width, n)`。
+fn push_num_right(out: &mut Vec<u8>, n: u64, width: usize) {
+    let d = digits(n);
+    if width > d {
+        out.resize(out.len() + width - d, b' ');
+    }
+    push_num(out, n);
 }
 
 /// `printf ("%*s", width, s)`。
@@ -452,6 +489,9 @@ pub fn run(
         max_idx,
         tabsize,
         scratch: Vec::new(),
+        line: Vec::new(),
+        tmp: Vec::new(),
+        tm: fsh_common::datetime::tm::Tm::default(),
     };
     match ls.main() {
         Ok(()) => {}
@@ -742,7 +782,7 @@ impl Ls<'_> {
             self.dired_indent();
             let buf = &mut self.out.buf;
             buf.extend_from_slice(b"total ");
-            human_readable_to(
+            human(
                 buf,
                 total_blocks,
                 c.human_output_opts,
@@ -944,10 +984,21 @@ impl Ls<'_> {
                 let mut have_scontext = false;
                 let mut have_acl = false;
                 let mut err: Option<io::Error> = None;
-                let con = if self.scontext_unsupported_dev == Some(st.dev) {
-                    Err(io::Error::from(io::ErrorKind::Unsupported))
+                // 拡張属性の一覧を 1 回で取り、`security.selinux` と ACL の有無を調べる (GNU は
+                // lgetxattr と listxattr の 2 回)。取れなければ GNU と同じ順に個別に調べる
+                let list = if self.scontext_unsupported_dev == Some(st.dev)
+                    || self.acl_unsupported_dev == Some(st.dev)
+                {
+                    None
                 } else {
-                    sys::getfilecon(&full_name, do_deref)
+                    sys::list_xattr(&full_name, do_deref).ok()
+                };
+                let con = match &list {
+                    Some(l) if !sys::xattr_listed(l, b"security.selinux") => Err(sys::enodata()),
+                    _ if self.scontext_unsupported_dev == Some(st.dev) => {
+                        Err(io::Error::from(io::ErrorKind::Unsupported))
+                    }
+                    _ => sys::getfilecon(&full_name, do_deref),
                 };
                 match con {
                     Ok(con) => {
@@ -967,18 +1018,22 @@ impl Ls<'_> {
                         }
                     }
                 }
-                if err.is_none() && c.format == Format::Long && !s_islnk(st.mode) {
-                    if self.acl_unsupported_dev == Some(st.dev) {
-                        // 対応しない
-                    } else {
-                        match sys::file_has_acl(&full_name, s_isdir(st.mode)) {
-                            Ok(b) => have_acl = b,
-                            Err(e) => {
-                                if sys::errno_unsupported(&e) {
-                                    self.acl_unsupported_dev = Some(st.dev);
-                                } else {
-                                    err = Some(e);
-                                }
+                if err.is_none()
+                    && c.format == Format::Long
+                    && !s_islnk(st.mode)
+                    && self.acl_unsupported_dev != Some(st.dev)
+                {
+                    let r = match &list {
+                        Some(l) => sys::acl_from_list(l, &full_name, s_isdir(st.mode)),
+                        None => sys::file_has_acl(&full_name, s_isdir(st.mode)),
+                    };
+                    match r {
+                        Ok(b) => have_acl = b,
+                        Err(e) => {
+                            if sys::errno_unsupported(&e) {
+                                self.acl_unsupported_dev = Some(st.dev);
+                            } else {
+                                err = Some(e);
                             }
                         }
                     }
@@ -1045,7 +1100,7 @@ impl Ls<'_> {
             if c.format == Format::Long || c.print_block_size {
                 let mut b = std::mem::take(&mut self.scratch);
                 b.clear();
-                human_readable_to(
+                human(
                     &mut b,
                     blocks,
                     c.human_output_opts,
@@ -1085,7 +1140,7 @@ impl Ls<'_> {
                 } else {
                     let mut b = std::mem::take(&mut self.scratch);
                     b.clear();
-                    human_readable_to(
+                    human(
                         &mut b,
                         unsigned_file_size(st.size),
                         c.file_human_output_opts,
@@ -1217,6 +1272,17 @@ impl Ls<'_> {
         };
         let reverse = c.sort_reverse;
         let dirs_first = c.directories_first;
+        if !use_strcoll && !dirs_first && sort_type == SortType::Name {
+            // よくある場合 (名前のバイト順) は比較を直接書く
+            if reverse {
+                self.sorted
+                    .sort_by(|&ia, &ib| files[ib].name.cmp(&files[ia].name));
+            } else {
+                self.sorted
+                    .sort_by(|&ia, &ib| files[ia].name.cmp(&files[ib].name));
+            }
+            return;
+        }
         self.sorted.sort_by(|&ia, &ib| {
             let (a, b) = (&files[ia], &files[ib]);
             if dirs_first {
@@ -1271,7 +1337,8 @@ impl Ls<'_> {
         buf.clear();
         let quoted;
         let mut use_buf = false;
-        if needs_general_quoting != 0 {
+        // literal の引用は何も変えない (`quote_these_too` も使われない)
+        if needs_general_quoting != 0 && qs != QuotingStyle::Literal {
             quotearg_buffer(&mut buf, name, qs, these_too, utf8);
             quoted = buf.first() != name.first() || buf.len() != name.len();
             use_buf = true;
@@ -1684,7 +1751,7 @@ impl Ls<'_> {
 
     fn blocks_str(&self, f: &FileInfo, out: &mut Vec<u8>) {
         if f.stat_ok {
-            human_readable_to(
+            human(
                 out,
                 f.stat.blocks,
                 self.c.human_output_opts,
@@ -1853,22 +1920,22 @@ impl Ls<'_> {
 
     fn format_owner(&mut self, id: u32, width: usize, stat_ok: bool, group: bool) {
         let utf8 = self.utf8;
-        let name: Option<Vec<u8>> = if !stat_ok {
-            Some(b"?".to_vec())
+        let name: Option<&[u8]> = if !stat_ok {
+            Some(b"?")
         } else if self.c.numeric_ids {
             None
         } else if group {
-            self.group_name(id).map(<[u8]>::to_vec)
+            self.groups
+                .entry(id)
+                .or_insert_with(|| sys::group_name(id))
+                .as_deref()
         } else {
-            self.user_name(id).map(<[u8]>::to_vec)
+            self.users
+                .entry(id)
+                .or_insert_with(|| sys::user_name(id))
+                .as_deref()
         };
-        Self::format_user_or_group(
-            &mut self.out.buf,
-            name.as_deref(),
-            u64::from(id),
-            width,
-            utf8,
-        );
+        Self::format_user_or_group(&mut self.out.buf, name, u64::from(id), width, utf8);
     }
 
     /// `print_long_format`。
@@ -1905,28 +1972,30 @@ impl Ls<'_> {
             None => (Ts { sec: -1, nsec: -1 }, c.time_type != TimeType::Btime),
         };
 
-        let mut p = Vec::with_capacity(128);
+        let mut p = std::mem::take(&mut self.line);
+        let mut t = std::mem::take(&mut self.tmp);
+        p.clear();
         if c.print_inode {
-            let mut t = Vec::new();
-            Self::format_inode(f, &mut t);
-            push_right(&mut p, &t, self.inode_number_width);
+            if stat_ok && st.ino != 0 {
+                push_num_right(&mut p, st.ino, self.inode_number_width);
+            } else {
+                push_right(&mut p, b"?", self.inode_number_width);
+            }
             p.push(b' ');
         }
         if c.print_block_size {
-            let mut t = Vec::new();
+            t.clear();
             self.blocks_str(f, &mut t);
             push_right(&mut p, &t, self.block_size_width);
             p.push(b' ');
         }
         p.extend_from_slice(&modebuf[..mode_len]);
         p.push(b' ');
-        let mut t = Vec::new();
         if stat_ok {
-            push_num(&mut t, st.nlink);
+            push_num_right(&mut p, st.nlink, self.nlink_width);
         } else {
-            t.push(b'?');
+            push_right(&mut p, b"?", self.nlink_width);
         }
-        push_right(&mut p, &t, self.nlink_width);
         p.push(b' ');
 
         self.dired_indent();
@@ -1943,13 +2012,10 @@ impl Ls<'_> {
                 self.format_owner(st.uid, self.author_width, stat_ok, false);
             }
             if c.print_scontext {
-                let s = self.files[fi]
-                    .scontext
-                    .clone()
-                    .unwrap_or_else(|| b"?".to_vec());
+                let s = self.files[fi].scontext.as_deref().unwrap_or(b"?");
                 Self::format_user_or_group(
                     &mut self.out.buf,
-                    Some(&s),
+                    Some(s),
                     0,
                     self.scontext_width,
                     utf8,
@@ -1960,22 +2026,18 @@ impl Ls<'_> {
         if stat_ok && (s_ischr(st.mode) || s_isblk(st.mode)) {
             let blanks_width = self.file_size_width as isize
                 - (self.major_device_number_width + 2 + self.minor_device_number_width) as isize;
-            let mut t = Vec::new();
-            push_num(&mut t, sys::major(st.rdev));
-            push_right(
+            push_num_right(
                 &mut p,
-                &t,
+                sys::major(st.rdev),
                 self.major_device_number_width + blanks_width.max(0) as usize,
             );
             p.extend_from_slice(b", ");
-            t.clear();
-            push_num(&mut t, sys::minor(st.rdev));
-            push_right(&mut p, &t, self.minor_device_number_width);
+            push_num_right(&mut p, sys::minor(st.rdev), self.minor_device_number_width);
             p.push(b' ');
         } else {
-            let mut t = Vec::new();
+            t.clear();
             if stat_ok {
-                human_readable_to(
+                human(
                     &mut t,
                     unsigned_file_size(st.size),
                     c.file_human_output_opts,
@@ -1990,29 +2052,27 @@ impl Ls<'_> {
         }
 
         let mut done = false;
-        if stat_ok && btime_ok {
-            if let Some(tm) = fsh_common::datetime::sys::localtime(when.sec) {
-                if self.current_time < when {
-                    self.current_time = Ts::from_now();
+        if stat_ok && btime_ok && sys::localtime_into(when.sec, &mut self.tm) {
+            if self.current_time < when {
+                self.current_time = Ts::from_now();
+            }
+            let six_months_ago = Ts {
+                sec: self.current_time.sec - 31_556_952 / 2,
+                nsec: self.current_time.nsec,
+            };
+            let recent = six_months_ago < when && when < self.current_time;
+            let start = p.len();
+            match self.tf.format(&mut p, &self.tm, when.nsec, recent) {
+                Some(_) => {
+                    p.push(b' ');
+                    done = true;
                 }
-                let six_months_ago = Ts {
-                    sec: self.current_time.sec - 31_556_952 / 2,
-                    nsec: self.current_time.nsec,
-                };
-                let recent = six_months_ago < when && when < self.current_time;
-                let start = p.len();
-                match self.tf.format(&mut p, &tm, when.nsec, recent) {
-                    Some(_) => {
-                        p.push(b' ');
-                        done = true;
-                    }
-                    None => p.truncate(start),
-                }
+                None => p.truncate(start),
             }
         }
         if !done {
             let w = self.long_time_expected_width();
-            let mut t = Vec::new();
+            t.clear();
             if !stat_ok || !btime_ok {
                 t.push(b'?');
             } else {
@@ -2021,8 +2081,10 @@ impl Ls<'_> {
             push_right(&mut p, &t, w);
             p.push(b' ');
         }
+        self.tmp = t;
         self.out.buf.extend_from_slice(&p);
         let start_col = p.len();
+        self.line = p;
         let w = self.print_name_with_quoting(fi, false, Some(true), start_col);
         let f = &self.files[fi];
         if f.filetype == FileKind::SymbolicLink {

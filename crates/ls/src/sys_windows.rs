@@ -191,6 +191,22 @@ pub fn is_enodata(_e: &io::Error) -> bool {
     false
 }
 
+pub fn list_xattr(_name: &[u8], _follow: bool) -> io::Result<Vec<u8>> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+pub fn xattr_listed(_list: &[u8], _attr: &[u8]) -> bool {
+    false
+}
+
+pub fn enodata() -> io::Error {
+    io::Error::from(io::ErrorKind::Unsupported)
+}
+
+pub fn acl_from_list(_list: &[u8], _name: &[u8], _is_dir: bool) -> io::Result<bool> {
+    Ok(false)
+}
+
 /// ACL は扱わない。
 pub fn file_has_acl(_name: &[u8], _is_dir: bool) -> io::Result<bool> {
     Ok(false)
@@ -369,6 +385,17 @@ fn bracket(p: &[u8], c: Option<u8>) -> Option<(bool, usize)> {
         } else {
             matched |= lo == c;
         }
+    }
+}
+
+/// `t` を地方時に変換して `tm` に書く。変換できなければ偽。
+pub fn localtime_into(t: i64, tm: &mut fsh_common::datetime::tm::Tm) -> bool {
+    match fsh_common::datetime::sys::localtime(t) {
+        Some(x) => {
+            *tm = x;
+            true
+        }
+        None => false,
     }
 }
 
