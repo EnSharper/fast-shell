@@ -296,6 +296,9 @@ fn dst_overlap() {
 #[cfg(unix)]
 #[test]
 fn tz_in_string() {
+    if zoneinfo_missing("Asia/Tokyo") {
+        return;
+    }
     check(
         &["-d", "TZ=\"Asia/Tokyo\" 2024-01-01 09:00", "+%F %T %Z"],
         "UTC0",

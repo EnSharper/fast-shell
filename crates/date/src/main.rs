@@ -330,6 +330,10 @@ impl App {
         if self.write_err.is_none() {
             self.out.flush();
             self.take_write_error();
+            // GNU はメッセージの前の fflush で SIGPIPE を受けて終わるので、メッセージは出さない
+            if self.broken_pipe() {
+                return;
+            }
         }
         self.dirty = false;
         fsh_common::report_error(PROG, msg);
@@ -512,6 +516,11 @@ fn run_date(opts: Options, utf8: bool) -> i32 {
         tm::setenv_tz(Some(b"UTC0"));
     }
     let tzstring = tm::getenv_tz();
+    #[cfg(windows)]
+    if tzstring.as_deref() == Some(b"") {
+        // 空の TZ を UCRT の環境でも UTC にそろえる
+        tm::setenv_tz(Some(b""));
+    }
     let tz = Tz::new(tzstring.as_deref());
 
     let file = match fsh_common::stdout_file() {
