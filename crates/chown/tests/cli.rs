@@ -8,6 +8,11 @@ use std::process::{Command, Output};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chown");
 
+/// どのファイルの所有者とも一致しない `--from` (システムのパスを対象にするテストで、所有者の変更を
+/// 発行させないために付ける)。
+#[cfg(unix)]
+const NOBODY_FROM: &str = "--from=4294967294";
+
 const TRY_HELP: &str = "Try 'chown --help' for more information.\n";
 
 /// テスト用の一時ディレクトリ (テストごとに別の名前)。
@@ -335,11 +340,11 @@ fn symlinks() {
             "ownership of 'l' retained as {user}\nownership of 'dl' retained as {user}\n"
         ))
     );
-    // 参照先の無いリンクは辿れない (表示する元の所有者はリンク自体のもの。README の「GNU との差異」)
+    // 参照先の無いリンクは辿れない (元の所有者は不明として表示する。README の「GNU との差異」)
     assert_eq!(
         result(run_in(&dir, &["-v", &uid, "dl"])),
         (
-            format!("failed to change ownership of 'dl' from {user} to {uid}\n"),
+            format!("failed to change ownership of 'dl' to {uid}\n"),
             format!("chown: cannot dereference 'dl': {}\n", os_error(2)),
             1
         )
@@ -381,11 +386,13 @@ fn recursive_postorder() {
 #[test]
 fn preserve_root() {
     let dir = temp_dir("root");
-    // `:` は何も変えない指定なので、万一 `/` の中へ進んでも何も変わらない
+    // システムのファイルに所有者の変更 (`fchownat`) を発行しないよう、誰も所有しない `--from` を
+    // 付ける (`:` だけでも `fchownat (-1, -1)` は ctime を更新し、macOS の `/` では EROFS になる。
+    // 万一 --preserve-root が効かなくなっても、`/` 以下には何も発行しない)
     assert_eq!(
         result(run_in(
             &dir,
-            &["-R", "--preserve-root", ":", "/", "//", "///"]
+            &["-R", "--preserve-root", NOBODY_FROM, ":", "/", "//", "///"]
         )),
         (
             String::new(),
@@ -399,9 +406,12 @@ fn preserve_root() {
             1
         )
     );
-    // -R が無ければ `/` 自体を (変えずに) 処理する
+    // -R が無ければ `/` 自体を処理する (--from が一致しないので変えない)
     assert_eq!(
-        result(run_in(&dir, &["-v", "--preserve-root", ":", "/"])),
+        result(run_in(
+            &dir,
+            &["-v", "--preserve-root", NOBODY_FROM, ":", "/"]
+        )),
         ok("ownership of '/' retained\n")
     );
     std::fs::remove_dir_all(&dir).unwrap();
