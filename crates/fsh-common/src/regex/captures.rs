@@ -30,27 +30,205 @@ pub(super) fn find(
     // glibc は、一致の終端の状態にある終了の節点のうち番号の最も小さいものに届く経路だけを
     // 選ぶ。位置の条件 (`^` `\b` 等) を通った後の節点は条件付きの複製 (番号が大きい) になるので、
     // 最後に文字を読んだ後に位置の条件を通らない経路があれば、それが選ばれる
-    match walk(re, hay, s, e, false)? {
-        Some(caps) => Ok(Some(caps)),
-        None => walk(re, hay, s, e, true),
+    let view = View::new(re);
+    for constrained in [false, true] {
+        // 後方参照が無ければ、各位置・命令から一致の終端に届くかを先に後ろから求め
+        // (glibc の sift_states_backward)、届かない経路を調べずに済ませる。状態を記録しない
+        // ので、命令の多いパターンや長い対象でも上限に当たらない
+        if !re.has_backref {
+            if let Some(alive) = Alive::new(re, &view, hay, s, e, constrained) {
+                if !alive.get(0, s, 0) {
+                    continue;
+                }
+                // 繰り返しの空の反復の扱い (`Check`) は前もって求めた結果に含まれないので、
+                // まれに行き止まりになる。調べる量が多すぎたら状態を記録する探索に切り替える
+                if let Ok(Some(caps)) = walk(re, &view, hay, s, e, constrained, Some(&alive)) {
+                    return Ok(Some(caps));
+                }
+            }
+        }
+        if let Some(caps) = walk(re, &view, hay, s, e, constrained, None)? {
+            return Ok(Some(caps));
+        }
+    }
+    Ok(None)
+}
+
+/// グループの範囲を求めるときに使う命令列 (区間指定を glibc と同じ形に展開した命令列があれば
+/// それ)。
+struct View<'r> {
+    prog: &'r [Inst],
+    sets: &'r [ByteSet],
+    n_marks: usize,
+    opt_closes: &'r [usize],
+}
+
+impl<'r> View<'r> {
+    fn new(re: &'r Regex) -> Self {
+        match &re.cap_program {
+            Some(p) => View {
+                prog: &p.prog,
+                sets: &p.sets,
+                n_marks: p.n_marks,
+                opt_closes: &p.opt_closes,
+            },
+            None => View {
+                prog: &re.prog,
+                sets: &re.sets,
+                n_marks: re.n_marks,
+                opt_closes: &re.opt_closes,
+            },
+        }
+    }
+}
+
+/// 位置 `s..=e` と命令と「最後に文字を読んだ後に位置の条件を通ったか」の組ごとの、位置 `e` の
+/// 一致に届くか (後方参照の無いパターン用。繰り返しの空の反復の扱いは考えない)。
+struct Alive {
+    bits: Vec<u64>,
+    /// 1 つの位置の語数。
+    words: usize,
+    s: usize,
+}
+
+impl Alive {
+    /// 求める (作業領域が大きすぎる場合は `None`)。`constrained` は [`walk`] と同じ。
+    fn new(
+        re: &Regex,
+        view: &View<'_>,
+        hay: &[u8],
+        s: usize,
+        e: usize,
+        constrained: bool,
+    ) -> Option<Alive> {
+        let prog = view.prog;
+        let n = prog.len();
+        let words = (2 * n).div_ceil(64);
+        let bytes = words.checked_mul(e - s + 1)?.checked_mul(8)?;
+        if bytes > MAX_BACKTRACK_BYTES {
+            return None;
+        }
+        // 空遷移の逆向きの辺 (CSR 形式)
+        let mut count = vec![0u32; n + 1];
+        let succ = |pc: usize, out: &mut Vec<usize>| {
+            out.clear();
+            match &prog[pc] {
+                Inst::Jmp(x) => out.push(*x),
+                Inst::Split(x, y) => out.extend([*x, *y]),
+                Inst::Check(_, exit) => out.extend([pc + 1, *exit]),
+                Inst::Save(_) | Inst::Mark(_) | Inst::Unmark(_) | Inst::Look(_) => out.push(pc + 1),
+                _ => {}
+            }
+        };
+        let mut out = Vec::with_capacity(2);
+        for pc in 0..n {
+            succ(pc, &mut out);
+            for &q in &out {
+                count[q + 1] += 1;
+            }
+        }
+        for i in 0..n {
+            count[i + 1] += count[i];
+        }
+        let mut fill = count.clone();
+        let mut preds = vec![0u32; count[n] as usize];
+        for pc in 0..n {
+            succ(pc, &mut out);
+            for &q in &out {
+                preds[fill[q] as usize] = pc as u32;
+                fill[q] += 1;
+            }
+        }
+        let consuming: Vec<usize> = (0..n)
+            .filter(|&pc| {
+                matches!(
+                    prog[pc],
+                    Inst::Byte(_) | Inst::Set(_) | Inst::Any | Inst::Class(_)
+                )
+            })
+            .collect();
+        let mut alive = Alive {
+            bits: vec![0; words * (e - s + 1)],
+            words,
+            s,
+        };
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        for p in (s..=e).rev() {
+            for &pc in &consuming {
+                if let Some(k) = step(re, view.sets, &prog[pc], hay, p) {
+                    if p + k <= e && alive.get(pc + 1, p + k, 0) {
+                        for f in 0..2 {
+                            if alive.set(pc, p, f) {
+                                stack.push((pc, f));
+                            }
+                        }
+                    }
+                }
+            }
+            if p == e {
+                for (pc, inst) in prog.iter().enumerate() {
+                    if matches!(inst, Inst::Match) {
+                        for f in 0..=usize::from(constrained) {
+                            if alive.set(pc, p, f) {
+                                stack.push((pc, f));
+                            }
+                        }
+                    }
+                }
+            }
+            while let Some((q, g)) = stack.pop() {
+                for &pc in &preds[count[q] as usize..count[q + 1] as usize] {
+                    let pc = pc as usize;
+                    match &prog[pc] {
+                        Inst::Look(l) => {
+                            if g == 1 && re.look(*l, hay, p) {
+                                for f in 0..2 {
+                                    if alive.set(pc, p, f) {
+                                        stack.push((pc, f));
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            if alive.set(pc, p, g) {
+                                stack.push((pc, g));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(alive)
+    }
+
+    fn get(&self, pc: usize, pos: usize, flag: usize) -> bool {
+        let bit = 2 * pc + flag;
+        self.bits[(pos - self.s) * self.words + bit / 64] & (1 << (bit % 64)) != 0
+    }
+
+    /// 立てる (立っていなかったら真)。
+    fn set(&mut self, pc: usize, pos: usize, flag: usize) -> bool {
+        let bit = 2 * pc + flag;
+        let w = &mut self.bits[(pos - self.s) * self.words + bit / 64];
+        let old = *w;
+        *w |= 1 << (bit % 64);
+        old != *w
     }
 }
 
 /// [`find`] の 1 回の探索。`constrained` が偽なら、最後に文字を読んだ後 (または開始位置から)
-/// 位置の条件を通らずに一致に届く経路だけを探す。
+/// 位置の条件を通らずに一致に届く経路だけを探す。`alive` があれば、一致に届かない状態には
+/// 進まず、状態を記録しない (調べる量が多すぎたら [`SearchError`])。
 fn walk(
     re: &Regex,
+    view: &View<'_>,
     hay: &[u8],
     s: usize,
     e: usize,
     constrained: bool,
+    alive: Option<&Alive>,
 ) -> Result<Option<Vec<(u64, u64)>>, SearchError> {
-    // 区間指定を glibc と同じ形に展開した命令列があれば、それを使う
-    let (prog, sets, n_marks, opt_closes): (&[Inst], &[ByteSet], usize, &[usize]) =
-        match &re.cap_program {
-            Some(p) => (&p.prog, &p.sets, p.n_marks, &p.opt_closes),
-            None => (&re.prog, &re.sets, re.n_marks, &re.opt_closes),
-        };
+    let (prog, sets, n_marks, opt_closes) = (view.prog, view.sets, view.n_marks, view.opt_closes);
     let ng = re.n_groups;
     let n_words = n_marks.div_ceil(64);
     // 1 つの経路: [命令, 位置, 位置の条件を通ったか, 印, グループの値 (2 語ずつ),
@@ -65,6 +243,11 @@ fn walk(
         .collect();
     let key_len = caps_at + 4 * refs.len();
     let limit = re.state_limit.unwrap_or_else(|| backtrack_limit(hay.len()));
+    // `alive` がある場合の、戻って調べ直す分岐の数の上限
+    let mut steps = 0usize;
+    let step_limit = re.state_limit.unwrap_or_else(|| {
+        backtrack_limit(hay.len()).saturating_add(prog.len().saturating_mul(e - s + 1))
+    });
     let mut seen = StateSet::default();
     seen.reset(key_len);
     let mut key = vec![0u64; key_len];
@@ -85,6 +268,11 @@ fn walk(
             if pos > e {
                 break;
             }
+            if let Some(a) = alive {
+                if !a.get(pc, pos, t[2] as usize) {
+                    break;
+                }
+            }
             match &prog[pc] {
                 Inst::Match => {
                     if pos == e && (constrained || t[2] == 0) {
@@ -97,6 +285,23 @@ fn walk(
                     break;
                 }
                 Inst::Jmp(x) => t[0] = *x as u64,
+                Inst::Split(x, y) if alive.is_some() => {
+                    let a = alive.unwrap_or_else(|| unreachable!());
+                    let f = t[2] as usize;
+                    if a.get(*y, pos, f) && a.get(*x, pos, f) {
+                        steps += 1;
+                        if steps > step_limit || stack.len() * 8 > MAX_BACKTRACK_BYTES {
+                            return Err(SearchError);
+                        }
+                        t[0] = *y as u64;
+                        stack.extend_from_slice(&t);
+                        t[0] = *x as u64;
+                    } else if a.get(*x, pos, f) {
+                        t[0] = *x as u64;
+                    } else {
+                        t[0] = *y as u64;
+                    }
+                }
                 Inst::Split(x, y) => {
                     key[..caps_at].copy_from_slice(&t[..caps_at]);
                     for (i, &g) in refs.iter().enumerate() {

@@ -27,7 +27,7 @@ const DFA_MAX_RESETS: u32 = 1;
 const DFA_MIN_BYTES_PER_STATE: usize = 50;
 
 /// 先頭に固定した DFA で、状態が多すぎて作り直す回数の上限 (超えたら Pike VM に任せる)。
-const DFA_MAX_ANCHORED_RESETS: u32 = 8;
+pub(super) const DFA_MAX_ANCHORED_RESETS: u32 = 8;
 
 /// 遷移が未計算であることを表す値。
 const UNKNOWN: u32 = u32::MAX;
@@ -207,6 +207,12 @@ impl Dfa {
         let t = next << 2 | u32::from(end) << 1 | u32::from(mid);
         self.trans[state as usize * 256 + usize::from(b)] = t;
         t
+    }
+
+    /// 状態が多すぎて作り直した回数 (テスト用)。
+    #[cfg(test)]
+    pub(super) fn resets(&self) -> u32 {
+        self.resets
     }
 
     /// 位置 `s` から始まる一致 (先頭に固定) の最長の終端 (`Some(None)` は一致なし)。

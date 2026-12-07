@@ -559,7 +559,8 @@ impl Regex {
     /// `newline_anchor`。`re_compile_pattern` と同じく既定は真)。
     ///
     /// GNU expr は `re_compile_pattern` の後で偽にする (`^` `$` は対象の先頭・末尾にだけ一致する)。
-    /// [`Regex::is_match`] は改行を含まない 1 行を照合するので、この設定によらない。
+    /// [`Regex::match_at`]・[`Regex::search_forward`] 等と [`Regex::search_backward`] はこの設定に
+    /// 従う。[`Regex::is_match`] は改行を含まない 1 行を照合するので、この設定によらない。
     pub fn set_newline_anchor(&mut self, newline_anchor: bool) {
         self.newline_anchor = newline_anchor;
     }
@@ -580,7 +581,10 @@ impl Regex {
         if self.mode == Mode::Utf8Chars && !is_char_boundary(hay, start) {
             return Ok(None);
         }
-        match &self.fast {
+        // 文字単位の方式 (`new_toupper` の UTF-8) では、固定の文字列も文字の境界で照合するので
+        // 一般の経路に任せる
+        let fast = self.fast.as_ref().filter(|_| self.mode != Mode::Utf8Chars);
+        match fast {
             Some(Fast::Always) => return Ok(Some(start)),
             Some(Fast::Anywhere(finder)) => {
                 let lit = finder.needle();
@@ -611,10 +615,20 @@ impl Regex {
     /// 通らない経路を優先する、省略できる繰り返しの本体そのものであるグループが空の反復で
     /// 閉じたら前の反復の値に戻す (`opt_subexp`)。
     ///
-    /// glibc と異なる場合がある (glibc の癖を再現していない) のは、位置の条件を含むグループを
-    /// `\{m,n\}` や `\+` で繰り返す場合 (glibc は複製した位置の条件を正しく判定しないことが
-    /// あり、`\(\`b\)\{0,2\}` が `bbbb` の先頭で一致しない等、一致の有無や長さも異なる) と、
-    /// 後方参照を含む一部のパターン ([`Regex::search_backward`] 等と同じ)。
+    /// glibc と異なる場合がある (glibc の誤りとみられる動作を再現していない) のは次のとき。
+    /// 一致の有無・長さが異なることもある ([`Regex::match_at`] 等でも同じ)。
+    ///
+    /// - 位置の条件 (`^` `\`` `\b` 等) を含むグループを `\{m,n\}` や `\+` で繰り返す場合。glibc は
+    ///   複製した位置の条件を正しく判定しないことがある (`\(\`b\)\{0,2\}` が `bbbb` の先頭で
+    ///   一致しない、`\(.\b\B\)\{0,2\}[^a]` が長さ 2 で一致する等)。
+    /// - 後方参照を含む場合。glibc は空になりうるグループを `\{0,n\}` 等で繰り返したものへの
+    ///   後方参照で一致を見落とし (`\(\)\{0,2\}\1` が `A` に一致しない等)、繰り返したグループへの
+    ///   後方参照でグループの値が異なることがある (`\(a*\)*\1` を `aaaa` に照合すると glibc は
+    ///   グループ 1 を 0〜2、本実装は 2〜3 とする)。
+    /// - 空になりうるグループに繰り返しを重ねたもの (`\([é]?\)+*\B` 等) のごく一部。
+    ///
+    /// 調べる状態が多すぎる場合は [`SearchError`] (後方参照の無いパターンでは、一致の終端に
+    /// 届くかを位置ごとに先に求めるので、作業領域が 256 MiB を超えない限り起きない)。
     pub fn captures_at(&self, hay: &[u8], start: usize) -> Result<Option<Captures>, SearchError> {
         match self.match_at(hay, start)? {
             Some(end) => self.captures(hay, start, end).map(Some),
@@ -644,15 +658,15 @@ impl Regex {
                 return Ok(None);
             }
         }
-        match &self.fast {
+        // 文字単位の方式では文字の途中から始めないので、一般の経路に任せる
+        let fast = self.fast.as_ref().filter(|_| self.mode != Mode::Utf8Chars);
+        match fast {
             Some(Fast::Always) => return Ok(Some((start, start))),
             Some(Fast::Anywhere(finder)) => {
+                // 一致は開始位置の範囲で始まるものだけなので、その範囲だけを探す
                 let len = finder.needle().len();
-                return Ok(finder
-                    .find(rest)
-                    .map(|p| start + p)
-                    .filter(|&p| p <= last)
-                    .map(|p| (p, p + len)));
+                let window = &hay[start..last.saturating_add(len).min(hay.len())];
+                return Ok(finder.find(window).map(|p| (start + p, start + p + len)));
             }
             _ => {}
         }
@@ -677,7 +691,11 @@ impl Regex {
                     return Ok(None);
                 }
                 s += 1;
-                if read > DFA_READ_PER_BYTE * (s - start) + DFA_READ_BASE {
+                if read
+                    > DFA_READ_PER_BYTE
+                        .saturating_mul(s - start)
+                        .saturating_add(DFA_READ_BASE)
+                {
                     break;
                 }
                 match self.forward_candidate(hay, s, last) {

@@ -837,3 +837,99 @@ fn forward_state_limit() {
     assert_eq!(re.captures_at(&hay, 0), Err(SearchError));
     assert_eq!(re.match_at(&hay, 0), Ok(Some(101)));
 }
+
+#[test]
+fn captures_on_long_input_without_backrefs() {
+    // 命令の多いパターン・長い対象でも、後方参照が無ければ状態の数の上限に当たらない
+    let cases: [(&[u8], usize); 3] = [
+        (b"\\([ab]*\\)\\{1,20\\}$", 30_000),
+        (b"\\([ab]*\\)\\{1,5\\}$", 130_000),
+        (b"\\(a\\|b\\)*\\(a\\|b\\)*\\(a\\|b\\)*$", 1_000_000),
+    ];
+    for (pat, len) in cases {
+        let mut re = Regex::new(pat, P, false).unwrap();
+        re.set_newline_anchor(false);
+        let hay = b"ab".repeat(len / 2);
+        let caps = re.captures_at(&hay, 0).unwrap().unwrap();
+        assert_eq!(caps.whole(), (0, hay.len()));
+        assert!(caps.get(1).is_some());
+    }
+    // glibc で確かめた値
+    let mut re = Regex::new(b"\\([ab]*\\)\\{1,5\\}$", P, false).unwrap();
+    re.set_newline_anchor(false);
+    let hay = b"ab".repeat(1000);
+    let caps = re.captures_at(&hay, 0).unwrap().unwrap();
+    assert_eq!(caps.get(1), Some((2000, 2000)));
+    let re = Regex::new(b"\\(a\\|b\\)*\\(a\\|b\\)*$", P, false).unwrap();
+    let caps = re.captures_at(&hay, 0).unwrap().unwrap();
+    assert_eq!((caps.get(1), caps.get(2)), (Some((1999, 2000)), None));
+}
+
+#[test]
+fn toupper_utf8_does_not_start_mid_char() {
+    let re = Regex::new_toupper(b"", P, true).unwrap();
+    assert_eq!(re.search_forward("é".as_bytes(), 1, 5), Ok(Some((2, 2))));
+    assert_eq!(re.match_at("é".as_bytes(), 1), Ok(None));
+    let caps = re.search_forward_captures("é".as_bytes(), 1, 5).unwrap();
+    assert_eq!(caps.map(|c| c.whole()), Some((2, 2)));
+    let re = Regex::new_toupper(b"\xa9", P, true).unwrap();
+    assert_eq!(re.search_forward("éé".as_bytes(), 0, 5), Ok(None));
+    assert_eq!(re.search_forward_captures("éé".as_bytes(), 0, 5), Ok(None));
+}
+
+/// DFA を使わない (Pike VM だけの) 前向きの探索の結果。
+fn search_pike(pat: &[u8], hay: &[u8], start: usize, range: usize) -> Option<(usize, usize)> {
+    let mut re = Regex::new(pat, E, false).unwrap();
+    re.anchored_dfa = None;
+    re.search_forward(hay, start, range).unwrap()
+}
+
+#[test]
+fn forward_dfa_falls_back_to_pike() {
+    // 一致しない開始位置ごとに遠くまで読む: 読んだ量が上限を超えたら Pike VM に任せる
+    let pat = b"a[^x]*b";
+    let mut hay = vec![b'a'; 3000];
+    hay.extend_from_slice(b"xab");
+    let re = Regex::new(pat, E, false).unwrap();
+    assert!(re.anchored_dfa.is_some());
+    assert_eq!(
+        re.search_forward(&hay, 0, hay.len()),
+        Ok(Some((3001, 3003)))
+    );
+    assert_eq!(search_pike(pat, &hay, 0, hay.len()), Some((3001, 3003)));
+    hay.truncate(3001);
+    assert_eq!(re.search_forward(&hay, 0, hay.len()), Ok(None));
+    assert_eq!(re.search_forward(&hay, 0, 10), Ok(None));
+    // 状態が多すぎて作り直しが続いた後も同じ結果になる
+    let pat = [&b"[ab]*a"[..], &b"[ab]".repeat(20), b"c"].concat();
+    let pat = &pat[..];
+    let re = Regex::new(pat, E, false).unwrap();
+    let mut x = 12345u32;
+    for _ in 0..80 {
+        let hay: Vec<u8> = (0..10_000)
+            .map(|_| {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                match x >> 16 & 4095 {
+                    0 => b'c',
+                    1 => b'x',
+                    k if k % 2 == 0 => b'a',
+                    _ => b'b',
+                }
+            })
+            .collect();
+        assert_eq!(
+            re.search_forward(&hay, 0, hay.len()).unwrap(),
+            search_pike(pat, &hay, 0, hay.len())
+        );
+        assert_eq!(
+            re.match_at(&hay, 0).unwrap(),
+            search_pike(pat, &hay, 0, 0).map(|(_, e)| e)
+        );
+    }
+    let dfa = re.anchored_dfa.as_ref().unwrap().borrow();
+    assert!(
+        dfa.resets() >= super::dfa::DFA_MAX_ANCHORED_RESETS,
+        "{}",
+        dfa.resets()
+    );
+}
