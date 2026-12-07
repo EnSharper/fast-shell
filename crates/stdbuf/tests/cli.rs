@@ -4,9 +4,13 @@
 //! 実際に変わることの確認は、`libstdbuf.so` を読み込める Linux だけで行う (macOS は SIP が
 //! `/bin/sh` 等のシステムのプログラムから `DYLD_INSERT_LIBRARIES` を取り除くため確かめない)。
 //! `libstdbuf.so` は `cargo build --workspace` (または `cargo build -p libstdbuf`) で
-//! stdbuf と同じディレクトリに作られる (無ければテストの中でビルドする。`lib_path` を参照)。
+//! stdbuf と同じディレクトリに作られる (テストの中でもビルドする。`lib_path` を参照)。
 
+#[cfg(unix)]
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+#[cfg(unix)]
+use std::sync::OnceLock;
 
 const BIN: &str = env!("CARGO_BIN_EXE_stdbuf");
 
@@ -150,43 +154,152 @@ fn unsupported_on_windows() {
     );
 }
 
+/// 共有ライブラリのファイル名。
+#[cfg(all(unix, not(target_vendor = "apple")))]
+const LIB_FILE: &str = "libstdbuf.so";
+#[cfg(target_vendor = "apple")]
+const LIB_FILE: &str = "libstdbuf.dylib";
+
+/// 共有ライブラリを読み込ませる環境変数。
+#[cfg(all(unix, not(target_vendor = "apple")))]
+const PRELOAD_ENV: &str = "LD_PRELOAD";
+#[cfg(target_vendor = "apple")]
+const PRELOAD_ENV: &str = "DYLD_INSERT_LIBRARIES";
+
+/// stdbuf と同じディレクトリの `libstdbuf.so` (macOS は `libstdbuf.dylib`)。
+///
+/// `cargo test -p stdbuf` は依存しない cdylib をビルドしないうえ、古いものが残っていることも
+/// あるので、テストを実行している cargo で `cargo build -p libstdbuf` を 1 回だけ実行する
+/// (target ディレクトリとプロファイルは BIN の場所から導く)。`--target` を付けたテスト
+/// (BIN が `target/<triple>/<profile>/` にある) では、事前の `cargo build --workspace --target ...`
+/// に頼る (CI はそうしている)。
+#[cfg(unix)]
+fn lib_path() -> PathBuf {
+    static BUILD: OnceLock<()> = OnceLock::new();
+    let bin_dir = Path::new(BIN).parent().unwrap();
+    BUILD.get_or_init(|| {
+        let Some(target_dir) = bin_dir.parent() else {
+            return;
+        };
+        // target ディレクトリの直下にだけある `.rustc_info.json` で、`--target` の有無を見分ける
+        if !target_dir.join(".rustc_info.json").exists() {
+            return;
+        }
+        let profile = match bin_dir.file_name().and_then(|n| n.to_str()) {
+            Some("debug") => "dev",
+            Some(name) => name,
+            None => return,
+        };
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let status = Command::new(cargo)
+            .args([
+                "build",
+                "-p",
+                "libstdbuf",
+                "--profile",
+                profile,
+                "--target-dir",
+            ])
+            .arg(target_dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "cargo build -p libstdbuf に失敗した");
+    });
+    let lib = bin_dir.join(LIB_FILE);
+    assert!(
+        lib.exists(),
+        "{} が無い (`cargo build -p libstdbuf` でビルドしてからテストする)",
+        lib.display()
+    );
+    lib
+}
+
+/// 配布する版の libstdbuf の初期化関数が動くこと。テスト対象の stdbuf 自身に読み込ませるので、
+/// ターゲットと同じアーキテクチャになり (i686 でも確かめられる)、macOS でも SIP の対象にならない。
+#[cfg(unix)]
+#[test]
+fn library_initializer_runs() {
+    let lib = lib_path();
+    let out = command(&["--version"], &[("_STDBUF_O", "bad")])
+        .env(PRELOAD_ENV, &lib)
+        .output()
+        .unwrap();
+    assert_eq!(
+        (String::from_utf8(out.stderr).unwrap(), out.status.code()),
+        ("invalid buffering mode bad for stdout\n".into(), Some(0))
+    );
+}
+
+/// stdbuf と libstdbuf を `dir` にコピーする。
+#[cfg(unix)]
+fn copy_with_lib(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::copy(BIN, dir.join("stdbuf")).unwrap();
+    std::fs::copy(lib_path(), dir.join(LIB_FILE)).unwrap();
+}
+
+/// ライブラリのパスに区切り文字があれば、読み込ませずにエラーにする。
+#[cfg(unix)]
+#[test]
+fn library_path_with_separator() {
+    #[cfg(not(target_vendor = "apple"))]
+    let (names, reason): (&[&str], _) = (&["a b", "a:b"], "the path contains a space or ':'");
+    #[cfg(target_vendor = "apple")]
+    let (names, reason): (&[&str], _) = (&["a:b"], "the path contains ':'");
+    let base = std::env::temp_dir().join(format!("fsh-stdbuf-sep-{}", std::process::id()));
+    for name in names {
+        let dir = base.join(name);
+        copy_with_lib(&dir);
+        let out = Command::new(dir.join("stdbuf"))
+            .args(["-oL", "true"])
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        let lib = dir.join(LIB_FILE);
+        assert_eq!(
+            (String::from_utf8(out.stderr).unwrap(), out.status.code()),
+            (
+                format!("stdbuf: cannot preload '{}': {reason}\n", lib.display()),
+                Some(125)
+            )
+        );
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// 相対パスで見つけたライブラリは、絶対パスにして渡す (macOS は SIP が `/usr/bin/env` から
+/// `DYLD_*` を取り除くので確かめない)。
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[test]
+fn library_path_is_absolute() {
+    let dir = std::env::temp_dir().join(format!("fsh-stdbuf-rel-{}", std::process::id()));
+    copy_with_lib(&dir);
+    let dir = dir.canonicalize().unwrap();
+    let out = Command::new("./stdbuf")
+        .current_dir(&dir)
+        .args(["-oL", "/usr/bin/env"])
+        .env("LC_ALL", "C")
+        .env_remove(PRELOAD_ENV)
+        .env_remove("_STDBUF_O")
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    let expected = format!("{PRELOAD_ENV}={}", dir.join(LIB_FILE).display());
+    assert!(
+        out.lines().any(|l| l == expected),
+        "{expected} が無い: {out}"
+    );
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::io::{BufRead, BufReader, Write};
-    use std::path::{Path, PathBuf};
     use std::process::Stdio;
-    use std::sync::{mpsc, OnceLock};
+    use std::sync::mpsc;
     use std::time::Duration;
 
     use super::*;
-
-    /// stdbuf と同じディレクトリの `libstdbuf.so`。
-    ///
-    /// `cargo test -p stdbuf` は依存しない cdylib をビルドしないので、無ければ (テストを実行している
-    /// cargo で) `cargo build -p libstdbuf` を 1 回だけ実行して作る。`--target` を付けたテストでは
-    /// 作られる場所が異なるので、事前に `cargo build --workspace --target ...` しておくこと (CI はそうしている)。
-    fn lib_path() -> PathBuf {
-        static BUILD: OnceLock<()> = OnceLock::new();
-        let lib = Path::new(BIN).with_file_name("libstdbuf.so");
-        if !lib.exists() {
-            BUILD.get_or_init(|| {
-                let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-                let mut cmd = Command::new(cargo);
-                cmd.args(["build", "-p", "libstdbuf"]);
-                if Path::new(BIN).parent().and_then(Path::file_name) == Some("release".as_ref()) {
-                    cmd.arg("--release");
-                }
-                let status = cmd.status().unwrap();
-                assert!(status.success(), "cargo build -p libstdbuf に失敗した");
-            });
-        }
-        assert!(
-            lib.exists(),
-            "{} が無い (`cargo build -p libstdbuf` でビルドしてからテストする)",
-            lib.display()
-        );
-        lib
-    }
 
     /// `libstdbuf.so` をシステムの `sh` に読み込めるか。64 ビットの OS で 32 ビットのターゲット
     /// (i686) をテストする場合は、ELF のクラスが違うので読み込めない (GNU も同じ。ld.so が
