@@ -58,7 +58,7 @@ GNU の `process_file` をそのまま移している。
   `fsh_common::datetime::localtime_os` (pr・stat と共通) を使う。
 - `--exclude` の照合 (`src/exclude.rs`) は gnulib の `exclude.c` を `EXCLUDE_WILDCARDS` だけで使った
   場合と同じ。ワイルドカードを含まないパターンは `\` を除いて完全一致で、含むものはフラグ無しの
-  `fnmatch` で、名前全体と `/` の後ろから始まる部分のそれぞれと照合する。`fnmatch` は glibc 2.39 の
+  `fnmatch` で、名前全体と `/` の後ろから始まる部分のそれぞれと照合する。`fnmatch` (`fsh_common::fnmatch`) は glibc 2.39 の
   `posix/fnmatch_loop.c` (GNU du が使うもの。coreutils 9.4 同梱の gnulib 版とは、一致した後に閉じていない
   とわかった角括弧の式を `[` そのものとする点が異なる) を照合順序の無いロケール (C・C.UTF-8) の場合について移したもの: 角括弧の式は
   前から読みながら照合し、一致した後の残りは別の規則で読み飛ばす (式の終わりが一致した要素で

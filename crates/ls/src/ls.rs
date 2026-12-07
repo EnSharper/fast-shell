@@ -24,10 +24,11 @@ use fsh_common::{io_error_message, is_broken_pipe, report_error_bytes};
 
 use crate::args::{Config, Deref, Format, IgnoreMode, IndicatorStyle, SortType};
 use crate::colors::{self, Colors, Ind};
-use crate::quotearg::{quotearg_buffer, QuotingStyle, QUOTING_STYLE_ARGS};
+use crate::glob::Glob;
 use crate::sys::{self, Dir, Locale};
 use crate::timefmt::TimeFormat;
 use crate::{FileKind, Stat, TimeType, Ts};
+use fsh_common::quotearg::{quotearg_buffer, QuotingStyle, QUOTING_STYLE_ARGS};
 
 /// `LS_MINOR_PROBLEM`・`LS_FAILURE`。
 const LS_MINOR_PROBLEM: u8 = 1;
@@ -378,7 +379,9 @@ pub fn run(
     let mut print_with_color = c.print_with_color;
     let mut colors = None;
     if print_with_color {
-        match colors::parse(getenv, &|p, s| sys::fnmatch(p, s, false), utf8) {
+        let posix = getenv("POSIXLY_CORRECT").is_some();
+        let fnmatch = |p: &[u8], s: &[u8]| Glob::new(p, false, utf8, posix).matches(s);
+        match colors::parse(getenv, &fnmatch, utf8) {
             colors::Parsed::Colors(cl) => colors = Some(cl),
             colors::Parsed::NoColor { messages } => {
                 for m in messages {
@@ -816,10 +819,8 @@ impl Ls<'_> {
                     i < name.len()
                 }))
             || (c.ignore_mode == IgnoreMode::Default
-                && c.hide_patterns.iter().any(|p| sys::fnmatch(p, name, true)))
-            || c.ignore_patterns
-                .iter()
-                .any(|p| sys::fnmatch(p, name, true))
+                && c.hide_patterns.iter().any(|p| p.matches(name)))
+            || c.ignore_patterns.iter().any(|p| p.matches(name))
     }
 
     fn is_colored(&self, i: Ind) -> bool {
@@ -1276,9 +1277,8 @@ impl Ls<'_> {
                     .size
                     .cmp(&a.stat.size)
                     .then_with(|| cmp(&a.name, &b.name)),
-                SortType::Version => {
-                    crate::vercmp::filevercmp(&a.name, &b.name).then_with(|| a.name.cmp(&b.name))
-                }
+                SortType::Version => fsh_common::filevercmp::filevercmp(&a.name, &b.name)
+                    .then_with(|| a.name.cmp(&b.name)),
                 SortType::Time => b.when().cmp(&a.when()).then_with(|| cmp(&a.name, &b.name)),
                 SortType::None => Ordering::Equal,
             }

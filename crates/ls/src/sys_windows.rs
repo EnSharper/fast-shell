@@ -9,7 +9,6 @@
 //! - `-R` の循環の検出に使うディレクトリの (デバイス番号, i ノード番号) は
 //!   `GetFileInformationByHandle` のボリュームのシリアル番号とファイルインデックス。
 //! - ACL・セキュリティコンテキストは扱わない。名前の比較はバイト順 (`strcoll` を使わない)。
-//! - `fnmatch` は自前の実装 (`*`・`?`・`[...]`・`\`・`FNM_PERIOD`。バイト単位)。
 
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
@@ -312,126 +311,6 @@ pub fn canonicalize(name: &[u8]) -> Option<Vec<u8>> {
     Some(s)
 }
 
-/// `fnmatch (pattern, name, period ? FNM_PERIOD : 0) == 0` (バイト単位)。
-pub fn fnmatch(pattern: &[u8], name: &[u8], period: bool) -> bool {
-    if period && name.first() == Some(&b'.') {
-        return match pattern {
-            [b'.', rest @ ..] => glob(rest, &name[1..]),
-            [b'\\', b'.', rest @ ..] => glob(rest, &name[1..]),
-            _ => false,
-        };
-    }
-    glob(pattern, name)
-}
-
-/// パターン全体と名前全体を照合する。`*` の後戻りは最後の `*` だけで行う (時間は
-/// パターンの長さ × 名前の長さ程度)。
-fn glob(p: &[u8], s: &[u8]) -> bool {
-    let (mut pi, mut si) = (0, 0);
-    // 最後の `*` の次の位置と、その `*` が一致させた名前の終わり
-    let mut star: Option<(usize, usize)> = None;
-    loop {
-        if pi < p.len() {
-            if p[pi] == b'*' {
-                pi += 1;
-                star = Some((pi, si));
-                continue;
-            }
-            if si < s.len() {
-                if let Some(next) = match_one(p, pi, s[si]) {
-                    pi = next;
-                    si += 1;
-                    continue;
-                }
-            }
-        } else if si == s.len() {
-            return true;
-        }
-        match star {
-            Some((sp, ss)) if ss < s.len() => {
-                pi = sp;
-                si = ss + 1;
-                star = Some((sp, ss + 1));
-            }
-            _ => return false,
-        }
-    }
-}
-
-/// `p[pi..]` の先頭の 1 要素 (`?`・括弧式・`\x`・文字) が `c` に一致すれば、次の要素の位置。
-fn match_one(p: &[u8], pi: usize, c: u8) -> Option<usize> {
-    match p[pi] {
-        b'?' => Some(pi + 1),
-        b'[' => match bracket(&p[pi + 1..], Some(c)) {
-            Some((true, n)) => Some(pi + 1 + n),
-            Some((false, _)) => None,
-            None => (c == b'[').then_some(pi + 1),
-        },
-        b'\\' if pi + 1 < p.len() => (p[pi + 1] == c).then_some(pi + 2),
-        x => (x == c).then_some(pi + 1),
-    }
-}
-
-/// `[` の後ろの括弧式を `c` と照合し、(一致したか, `]` までのバイト数) を返す。閉じていなければ
-/// `None`。
-fn bracket(p: &[u8], c: Option<u8>) -> Option<(bool, usize)> {
-    let c = c.unwrap_or(0);
-    let mut i = 0;
-    let negate = matches!(p.first(), Some(b'!' | b'^'));
-    if negate {
-        i += 1;
-    }
-    let mut matched = false;
-    let mut first = true;
-    loop {
-        let ch = *p.get(i)?;
-        if ch == b']' && !first {
-            return Some((matched != negate, i + 1));
-        }
-        first = false;
-        if ch == b'[' && p.get(i + 1) == Some(&b':') {
-            let end = p[i + 2..].windows(2).position(|w| w == b":]")? + i + 2;
-            let class = &p[i + 2..end];
-            let hit = match class {
-                b"alpha" => c.is_ascii_alphabetic(),
-                b"digit" => c.is_ascii_digit(),
-                b"alnum" => c.is_ascii_alphanumeric(),
-                b"upper" => c.is_ascii_uppercase(),
-                b"lower" => c.is_ascii_lowercase(),
-                b"space" => c.is_ascii_whitespace() || c == 0x0b,
-                b"punct" => c.is_ascii_punctuation(),
-                b"xdigit" => c.is_ascii_hexdigit(),
-                b"print" => (0x20..0x7f).contains(&c),
-                b"graph" => (0x21..0x7f).contains(&c),
-                b"cntrl" => c < 0x20 || c == 0x7f,
-                b"blank" => c == b' ' || c == b'\t',
-                _ => false,
-            };
-            matched |= hit;
-            i = end + 2;
-            continue;
-        }
-        let lo = if ch == b'\\' {
-            i += 1;
-            *p.get(i)?
-        } else {
-            ch
-        };
-        i += 1;
-        if p.get(i) == Some(&b'-') && p.get(i + 1).is_some_and(|&n| n != b']') {
-            let mut hi = p[i + 1];
-            i += 2;
-            if hi == b'\\' {
-                hi = *p.get(i)?;
-                i += 1;
-            }
-            matched |= lo <= c && c <= hi;
-        } else {
-            matched |= lo == c;
-        }
-    }
-}
-
 /// `t` を地方時に変換して `tm` に書く。変換できなければ偽。
 pub fn localtime_into(t: i64, tm: &mut fsh_common::datetime::tm::Tm) -> bool {
     match fsh_common::datetime::localtime_os(t) {
@@ -446,27 +325,4 @@ pub fn localtime_into(t: i64, tm: &mut fsh_common::datetime::tm::Tm) -> bool {
 /// ロケールの月の略称は取らない (`%b` は C ロケールの名前)。
 pub fn abmon() -> Option<[Vec<u8>; 12]> {
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn globbing() {
-        assert!(fnmatch(b"*.txt", b"a.txt", true));
-        assert!(!fnmatch(b"*.txt", b".a.txt", true));
-        assert!(fnmatch(b".*~", b".a~", true));
-        assert!(fnmatch(b"[a-c]?", b"bx", false));
-        assert!(!fnmatch(b"[!a-c]?", b"bx", false));
-        assert!(fnmatch(b"con[0-9]*x[0-9]*", b"con80x25", false));
-        assert!(fnmatch(b"\\*", b"*", false));
-        assert!(fnmatch(b"a*b*c", b"axxbyyc", false));
-        assert!(!fnmatch(b"a*b*c", b"axxbyy", false));
-        assert!(fnmatch(b"*", b"", false));
-        let long = vec![b'a'; 200];
-        let mut pat = b"*a".repeat(30);
-        pat.push(b'b');
-        assert!(!fnmatch(&pat, &long, false));
-    }
 }

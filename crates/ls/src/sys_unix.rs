@@ -675,16 +675,6 @@ pub fn strcoll(a: &[u8], b: &[u8]) -> Result<std::cmp::Ordering, io::Error> {
     Ok(r.cmp(&0))
 }
 
-/// `fnmatch (pattern, name, period ? FNM_PERIOD : 0) == 0`。
-pub fn fnmatch(pattern: &[u8], name: &[u8], period: bool) -> bool {
-    let (Ok(p), Ok(n)) = (CString::new(pattern), CString::new(name)) else {
-        return false;
-    };
-    let flags = if period { libc::FNM_PERIOD } else { 0 };
-    // SAFETY: p・n は NUL で終わる有効な文字列。
-    unsafe { libc::fnmatch(p.as_ptr(), n.as_ptr(), flags) == 0 }
-}
-
 /// `EOVERFLOW` か (`readdir` の失敗で読み続けるか)。
 pub fn is_eoverflow(e: &io::Error) -> bool {
     e.raw_os_error() == Some(libc::EOVERFLOW)
