@@ -2,7 +2,7 @@
 //! `chmod`)。
 //!
 //! モードの文字列の解析と適用は [`crate::modechange`] にある (こちらはシステムコールだけ)。
-//! mkfifo・mknod・mkdir・install・chmod の `-m`・`--mode` で使う。
+//! mkfifo・mknod・mkdir・install の `-m`・`--mode` と、chmod の umask の読み取りで使う。
 
 #[cfg(unix)]
 use std::ffi::{CString, OsStr};
@@ -178,11 +178,20 @@ mod tests {
 
     #[test]
     fn umask_reads_and_sets() {
-        // umask はプロセス全体の設定なので、読み書きのテストはこの 1 つにまとめる
+        // umask はプロセス全体の設定なので、umask を変えるテストはこの 1 つだけにする
+        // (増やすならテスト用の static Mutex で直列化する)
         let before = umask();
         assert_eq!(umask(), before);
         #[cfg(unix)]
         {
+            /// assert が途中で失敗しても、後のテストが変えた umask のまま走らないよう戻す。
+            struct Restore(u32);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    set_umask(self.0);
+                }
+            }
+            let _restore = Restore(before);
             assert_eq!(set_umask(0o1027), before);
             assert_eq!(umask(), 0o027);
             assert_eq!(set_umask(before), 0o027);
