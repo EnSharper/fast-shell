@@ -342,3 +342,33 @@ fn posixly_correct_stops_at_operand() {
         format!("ptx: x: {}\n", enoent())
     );
 }
+
+/// 巨大な幅でも 1 行分の空白をまとめて確保せず、出力が流れ始める (読み手が閉じると静かに終わる)。
+#[test]
+fn huge_widths_stream_output() {
+    use std::io::Read;
+    for args in [
+        &["-w", "9223372036854775807"][..],
+        &["-g", "9223372036854775807"],
+        &["-A", "-g", "4611686018427387904"],
+        &["-A", "-R", "-F", "abcdef", "-g", "9223372036854775807"],
+    ] {
+        let mut child = Command::new(BIN)
+            .args(args)
+            .env("LC_ALL", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"abc def\n").unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let mut head = [0u8; 100];
+        stdout.read_exact(&mut head).unwrap();
+        drop(stdout);
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert!(out.stderr.is_empty(), "{args:?}: {:?}", stderr_of(&out));
+        assert!(head.iter().all(|&c| c == b' ' || c == b':' || c == b'1'));
+    }
+}

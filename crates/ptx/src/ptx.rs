@@ -296,7 +296,7 @@ impl Text<'_> {
         if let Some(map) = self.fastmap() {
             if width >= 0 && p >= 0 && limit <= self.buf.len() as i64 {
                 // 止まりうる位置のうち、`limit - width` 以上で最小のもの
-                let target = limit - width;
+                let target = limit.saturating_sub(width);
                 if target <= p {
                     return Ok(p);
                 }
@@ -307,8 +307,18 @@ impl Text<'_> {
                 return Ok(q as i64);
             }
         }
+        self.advance_within_slow(p, limit, width)
+    }
+
+    /// [`Text::advance_within`] を GNU と同じく 1 語ずつ進めて求める。
+    fn advance_within_slow(&self, p: i64, limit: i64, width: i64) -> Result<i64, MatcherError> {
         let mut p = p;
         while p.saturating_add(width) < limit {
+            if p >= limit {
+                // `limit` 以降は 1 バイトずつ進む (GNU はここで終わらなくなる。`-G` で
+                // 幅が負の場合)
+                return Ok(limit.saturating_sub(width));
+            }
             p = self.skip_something_progress(p, limit)?;
         }
         Ok(p)
@@ -332,6 +342,11 @@ impl Text<'_> {
                 return Ok(q as i64);
             }
         }
+        self.extend_within_slow(s, limit, max)
+    }
+
+    /// [`Text::extend_within`] を GNU と同じく 1 語ずつ進めて求める。
+    fn extend_within_slow(&self, s: i64, limit: i64, max: i64) -> Result<i64, MatcherError> {
         let mut end = s;
         let mut c = s;
         while c < limit && c <= max {
@@ -593,7 +608,7 @@ impl Ptx {
                 let w = decimal_width(ordinal) + name.len() as i64;
                 max = max.max(w);
             }
-            self.reference_max_width = max + 1;
+            self.reference_max_width = max.saturating_add(1);
         }
         let mut line_width = cfg.line_width;
         if (cfg.auto_reference || cfg.input_reference) && !cfg.right_reference {
@@ -602,14 +617,18 @@ impl Ptx {
         }
         line_width = line_width.max(0);
         let half_line_width = line_width / 2;
-        let mut before_max_width = half_line_width - cfg.gap_size;
+        let mut before_max_width = half_line_width.saturating_sub(cfg.gap_size);
         let mut keyafter_max_width = half_line_width;
         let truncation_len = cfg.truncation.len() as i64;
         if cfg.gnu_extensions {
-            before_max_width = (before_max_width - 2 * truncation_len).max(0);
-            keyafter_max_width -= 2 * truncation_len;
+            before_max_width = before_max_width
+                .saturating_sub(truncation_len.saturating_mul(2))
+                .max(0);
+            keyafter_max_width =
+                keyafter_max_width.saturating_sub(truncation_len.saturating_mul(2));
         } else {
-            keyafter_max_width -= 2 * truncation_len + 1;
+            keyafter_max_width = keyafter_max_width
+                .saturating_sub(truncation_len.saturating_mul(2).saturating_add(1));
         }
         let mut edited = [false; 256];
         for (c, e) in edited.iter_mut().enumerate() {
@@ -640,6 +659,8 @@ impl Ptx {
         let params = self.fix_output_parameters();
         let mut reference_buf = Vec::new();
         let mut w = Writer {
+            out,
+            err: None,
             line: Vec::new(),
             dumb: self.cfg.format == Format::Dumb,
             edited: params.edited,
@@ -682,12 +703,15 @@ impl Ptx {
             match self.cfg.format {
                 Format::Dumb => self.output_dumb(&mut w, buf, &fields, reference, &params),
                 Format::Roff => self.output_roff(&mut w, buf, &fields, reference),
-                Format::Tex => self
-                    .output_tex(&mut w, &text, &fields, reference)
-                    .map_err(|_| OutputError::Matcher)?,
+                Format::Tex => {
+                    if self.output_tex(&mut w, &text, &fields, reference).is_err() {
+                        // GNU はエラーの表示の前に、途中まで書いた行を書き出す
+                        w.end_line().map_err(OutputError::Io)?;
+                        return Err(OutputError::Matcher);
+                    }
+                }
             }
-            out.write(&w.line).map_err(OutputError::Io)?;
-            w.line.clear();
+            w.end_line().map_err(OutputError::Io)?;
         }
         Ok(())
     }
@@ -779,7 +803,7 @@ impl Ptx {
     /// GNU の `output_one_dumb_line`。
     fn output_dumb(
         &self,
-        w: &mut Writer,
+        w: &mut Writer<'_>,
         buf: &[u8],
         f: &Fields,
         (rbuf, reference): (&[u8], Block),
@@ -787,17 +811,20 @@ impl Ptx {
     ) {
         let cfg = &self.cfg;
         let trunc = &cfg.truncation[..];
-        let tl = |b: bool| if b { p.truncation_len } else { 0 };
+        // 幅の計算は、巨大な `-w` `-g` でもあふれないよう `i128` で行う (GNU はあふれうる)
+        let tl = |b: bool| if b { i128::from(p.truncation_len) } else { 0 };
+        let l = |b: Block| i128::from(b.len());
         let has_ref = cfg.auto_reference || cfg.input_reference;
-        let half = p.half_line_width;
-        let gap = cfg.gap_size;
+        let half = i128::from(p.half_line_width);
+        let gap = i128::from(cfg.gap_size);
+        let ref_width = i128::from(self.reference_max_width);
         if !cfg.right_reference {
             w.field(rbuf, reference);
             if cfg.auto_reference {
                 w.push(b':');
-                w.spaces(self.reference_max_width + gap - reference.len() - 1);
+                w.spaces(ref_width + gap - l(reference) - 1);
             } else {
-                w.spaces(self.reference_max_width + gap - reference.len());
+                w.spaces(ref_width + gap - l(reference));
             }
         }
         if f.tail.start < f.tail.end {
@@ -807,13 +834,13 @@ impl Ptx {
             }
             w.spaces(
                 half - gap
-                    - f.before.len()
+                    - l(f.before)
                     - tl(f.before_truncation)
-                    - f.tail.len()
+                    - l(f.tail)
                     - tl(f.tail_truncation),
             );
         } else {
-            w.spaces(half - gap - f.before.len() - tl(f.before_truncation));
+            w.spaces(half - gap - l(f.before) - tl(f.before_truncation));
         }
         if f.before_truncation {
             w.write(trunc);
@@ -826,9 +853,9 @@ impl Ptx {
         }
         if f.head.start < f.head.end {
             w.spaces(
-                half - f.keyafter.len()
+                half - l(f.keyafter)
                     - tl(f.keyafter_truncation)
-                    - f.head.len()
+                    - l(f.head)
                     - tl(f.head_truncation),
             );
             if f.head_truncation {
@@ -836,7 +863,7 @@ impl Ptx {
             }
             w.field(buf, f.head);
         } else if has_ref && cfg.right_reference {
-            w.spaces(half - f.keyafter.len() - tl(f.keyafter_truncation));
+            w.spaces(half - l(f.keyafter) - tl(f.keyafter_truncation));
         }
         if has_ref && cfg.right_reference {
             w.spaces(gap);
@@ -848,7 +875,7 @@ impl Ptx {
     /// GNU の `output_one_roff_line`。
     fn output_roff(
         &self,
-        w: &mut Writer,
+        w: &mut Writer<'_>,
         buf: &[u8],
         f: &Fields,
         (rbuf, reference): (&[u8], Block),
@@ -889,7 +916,7 @@ impl Ptx {
     /// GNU の `output_one_tex_line`。
     fn output_tex(
         &self,
-        w: &mut Writer,
+        w: &mut Writer<'_>,
         text: &Text<'_>,
         f: &Fields,
         (rbuf, reference): (&[u8], Block),
@@ -949,7 +976,10 @@ pub enum OutputError {
 }
 
 /// 1 行の組み立て (GNU の `print_field`・`print_spaces`)。
-struct Writer {
+struct Writer<'a> {
+    out: &'a mut Out,
+    /// 行の途中で書き出したときのエラー (行の終わりで返す)。
+    err: Option<io::Error>,
     line: Vec<u8>,
     /// 端末向けの形式 (空白を空白 1 つにするだけ)。
     dumb: bool,
@@ -957,7 +987,21 @@ struct Writer {
     edited: [bool; 256],
 }
 
-impl Writer {
+/// これより多い空白は、組み立て中の行を書き出してから直接書く (巨大な `-w` `-g` で
+/// 1 行分の空白をまとめて確保しない)。
+const LARGE_SPACES: u64 = 64 * 1024;
+
+impl Writer<'_> {
+    /// 組み立てた行を書き出す。
+    fn end_line(&mut self) -> io::Result<()> {
+        if let Some(e) = self.err.take() {
+            return Err(e);
+        }
+        let r = self.out.write(&self.line);
+        self.line.clear();
+        r
+    }
+
     fn push(&mut self, c: u8) {
         self.line.push(c);
     }
@@ -966,10 +1010,24 @@ impl Writer {
         self.line.extend_from_slice(s);
     }
 
-    fn spaces(&mut self, n: i64) {
-        if n > 0 {
-            let n = usize::try_from(n).unwrap_or(usize::MAX);
-            self.line.resize(self.line.len().saturating_add(n), b' ');
+    fn spaces(&mut self, n: impl Into<i128>) {
+        let n = n.into();
+        if n <= 0 {
+            return;
+        }
+        let n = u64::try_from(n).unwrap_or(u64::MAX);
+        if n <= LARGE_SPACES {
+            // LARGE_SPACES 以下なので usize に収まる
+            self.line.resize(self.line.len() + n as usize, b' ');
+            return;
+        }
+        if self.err.is_some() {
+            return;
+        }
+        let r = self.out.write(&self.line).and_then(|()| self.out.spaces(n));
+        self.line.clear();
+        if let Err(e) = r {
+            self.err = Some(e);
         }
     }
 
@@ -1005,5 +1063,139 @@ impl Writer {
             }
         }
         self.line.extend_from_slice(&field[run..]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// テスト用の疑似乱数 (xorshift64)。
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    fn fastmap(f: impl Fn(u8) -> bool) -> WordMatcher {
+        let mut map = Box::new([false; 256]);
+        for (c, m) in map.iter_mut().enumerate() {
+            *m = f(c as u8);
+        }
+        WordMatcher::Fastmap(map)
+    }
+
+    /// 高速経路と 1 語ずつのループの結果が一致する。
+    #[test]
+    fn fast_skips_match_slow_loops() {
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let matchers = [
+            fastmap(|c| c.is_ascii_alphabetic()),
+            fastmap(|c| !matches!(c, b' ' | b'\t' | b'\n')),
+            fastmap(|c| !matches!(c, b'a' | b'b' | b'c')),
+            fastmap(|c| c != b'.'),
+        ];
+        let alphabet = b"ab xY.\n\t\0-";
+        for _ in 0..3000 {
+            let len = rng.below(60) as usize;
+            let buf: Vec<u8> = (0..len)
+                .map(|_| alphabet[rng.below(alphabet.len() as u64) as usize])
+                .collect();
+            for word in &matchers {
+                let text = Text { buf: &buf, word };
+                let n = len as i64;
+                let p = rng.below(len as u64 + 1) as i64;
+                let limit = p + rng.below((n - p) as u64 + 1) as i64;
+                let width = rng.below(n as u64 + 3) as i64;
+                assert_eq!(
+                    text.advance_within(p, limit, width).unwrap(),
+                    text.advance_within_slow(p, limit, width).unwrap(),
+                    "advance {buf:?} {p} {limit} {width}"
+                );
+                let s = rng.below(len as u64 + 1) as i64;
+                let limit = rng.below(len as u64 + 1) as i64;
+                let max = rng.below(n as u64 + 5) as i64 - 2;
+                assert_eq!(
+                    text.extend_within(s, limit, max).unwrap(),
+                    text.extend_within_slow(s, limit, max).unwrap(),
+                    "extend {buf:?} {s} {limit} {max}"
+                );
+            }
+        }
+    }
+
+    fn config(ignore_case: bool) -> Config {
+        Config {
+            gnu_extensions: true,
+            auto_reference: false,
+            input_reference: false,
+            right_reference: false,
+            ignore_case,
+            line_width: 72,
+            gap_size: 3,
+            truncation: b"/".to_vec(),
+            macro_name: b"xx".to_vec(),
+            format: Format::Dumb,
+            context_regex: None,
+            word: fastmap(|c| c.is_ascii_alphabetic()),
+            ignore: None,
+            only: None,
+        }
+    }
+
+    /// 並べ替えが、`compare_words` と出現の順による安定な並べ替えと一致する。
+    #[test]
+    fn sort_matches_stable_compare_words() {
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        let pieces: [&[u8]; 9] = [
+            b"a",
+            b"A",
+            b"b",
+            b"\0",
+            b"abcdefgh",
+            b"ABCDEFGH",
+            b"abcdefghi",
+            b"z",
+            b"\xe9",
+        ];
+        for fold in [false, true] {
+            for _ in 0..200 {
+                let mut ptx = Ptx::new(config(fold));
+                for file in 0..3u32 {
+                    let mut text = Vec::new();
+                    for _ in 0..rng.below(40) {
+                        let start = text.len();
+                        for _ in 0..=rng.below(4) {
+                            text.extend_from_slice(pieces[rng.below(pieces.len() as u64) as usize]);
+                        }
+                        ptx.occurs.push(Occurs {
+                            start,
+                            size: text.len() - start,
+                            left: start,
+                            right: text.len(),
+                            reference: 0,
+                            file,
+                        });
+                        text.push(b' ');
+                    }
+                    ptx.texts.push(text);
+                }
+                let word = |o: &Occurs| &ptx.texts[o.file as usize][o.start..o.start + o.size];
+                let mut expected: Vec<usize> = (0..ptx.occurs.len()).collect();
+                expected.sort_by(|&a, &b| {
+                    compare_words(word(&ptx.occurs[a]), word(&ptx.occurs[b]), fold)
+                });
+                assert_eq!(ptx.sort(), expected);
+            }
+        }
     }
 }
