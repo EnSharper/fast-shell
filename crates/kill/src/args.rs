@@ -33,13 +33,13 @@ pub enum Command {
     },
 }
 
-/// 引数のエラー。メッセージ (`kill: ` の後ろ、1 つ以上) の後に `Try 'kill --help' ...` を表示する。
+/// 引数のエラー。メッセージ (`kill: ` の後ろ) の後に `Try 'kill --help' ...` を表示する。
 #[derive(Debug, PartialEq, Eq)]
-pub struct ArgError(pub Vec<Vec<u8>>);
+pub struct ArgError(pub Vec<u8>);
 
 impl ArgError {
     fn one(msg: impl Into<Vec<u8>>) -> Self {
-        ArgError(vec![msg.into()])
+        ArgError(msg.into())
     }
 }
 
@@ -338,7 +338,7 @@ where
     loop {
         let (c, optarg) = match g.next() {
             Event::End => break,
-            Event::Error(msg) => return Err(ArgError(vec![msg])),
+            Event::Error(msg) => return Err(ArgError(msg)),
             Event::Long(Long::Help, _) => return Ok(Command::Help),
             Event::Long(Long::Version, _) => return Ok(Command::Version),
             Event::Long(Long::List, _) => (b'l', None),
@@ -445,19 +445,16 @@ mod tests {
     }
 
     fn error(args: &[&str]) -> String {
-        let e = run(args).unwrap_err();
-        e.0.iter()
-            .map(|m| String::from_utf8_lossy(m).into_owned())
-            .collect::<Vec<_>>()
-            .join("\n")
+        String::from_utf8_lossy(&run(args).unwrap_err().0).into_owned()
     }
 
     #[test]
     fn signals() {
         assert_eq!(run(&["1"]), send(15, &["1"]));
-        assert_eq!(run(&["-9", "1", "2"]), send(9, &["1", "2"]));
-        assert_eq!(run(&["-HUP", "1"]), send(1, &["1"]));
-        assert_eq!(run(&["-SIGKILL", "1"]), send(9, &["1"]));
+        // INT (2)・TERM (15)・0 は全ターゲット (Windows の MSVC の表を含む) で同じ番号
+        assert_eq!(run(&["-2", "1", "2"]), send(2, &["1", "2"]));
+        assert_eq!(run(&["-INT", "1"]), send(2, &["1"]));
+        assert_eq!(run(&["-SIGTERM", "1"]), send(15, &["1"]));
         assert_eq!(run(&["-s", "int", "1"]), send(2, &["1"]));
         assert_eq!(run(&["-sINT", "1"]), send(2, &["1"]));
         assert_eq!(run(&["-n", "2", "1"]), send(2, &["1"]));
@@ -467,18 +464,32 @@ mod tests {
         assert_eq!(run(&["-130", "1"]), send(2, &["1"]));
         assert_eq!(run(&["--", "1"]), send(15, &["1"]));
         // オプションはオペランドの後ろにあってもよい
-        assert_eq!(run(&["1", "-s", "9", "2"]), send(9, &["1", "2"]));
+        assert_eq!(run(&["1", "-s", "15", "2"]), send(15, &["1", "2"]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_signals() {
+        assert_eq!(run(&["-9", "1", "2"]), send(9, &["1", "2"]));
+        assert_eq!(run(&["-HUP", "1"]), send(1, &["1"]));
+        assert_eq!(run(&["-SIGKILL", "1"]), send(9, &["1"]));
+        assert_eq!(run(&["-1", "-2"]), send(1, &["-2"]));
+        assert_eq!(error(&["-9", "-l"]), "cannot combine signal with -l or -t");
+        assert_eq!(
+            error(&["-9", "-s", "1", "2"]),
+            "'1': multiple signals specified"
+        );
     }
 
     #[test]
     fn negative_pids() {
         // 2 つ目以降の引数の `-N` からは PID
-        assert_eq!(run(&["-s", "9", "-2", "3"]), send(9, &["-2", "3"]));
-        assert_eq!(run(&["-1", "-2"]), send(1, &["-2"]));
+        assert_eq!(run(&["-s", "15", "-2", "3"]), send(15, &["-2", "3"]));
+        assert_eq!(run(&["-2", "-3"]), send(2, &["-3"]));
         assert_eq!(run(&["--", "-2"]), send(15, &["-2"]));
         // 並べ替えの途中で止めるので、前のオペランドは捨てられる (GNU と同じ)
         assert_eq!(run(&["3", "-2"]), send(15, &["-2"]));
-        assert_eq!(run(&["3", "-s", "1", "-2", "4"]), send(1, &["-2", "4"]));
+        assert_eq!(run(&["3", "-s", "2", "-2", "4"]), send(2, &["-2", "4"]));
         // POSIXLY_CORRECT では最初のオペランドで止まる
         assert_eq!(run_env(&["3", "-2"], true), send(15, &["3", "-2"]));
     }
@@ -501,16 +512,16 @@ mod tests {
     #[test]
     fn errors() {
         assert_eq!(error(&[]), "no process ID specified");
-        assert_eq!(error(&["-9"]), "no process ID specified");
+        assert_eq!(error(&["-15"]), "no process ID specified");
         assert_eq!(error(&["-l", "-t"]), "multiple -l or -t options specified");
-        assert_eq!(error(&["-9", "-l"]), "cannot combine signal with -l or -t");
+        assert_eq!(error(&["-2", "-l"]), "cannot combine signal with -l or -t");
         assert_eq!(
-            error(&["-l", "-HUP"]),
+            error(&["-l", "-INT"]),
             "cannot combine signal with -l or -t"
         );
         assert_eq!(
-            error(&["-9", "-s", "1", "2"]),
-            "'1': multiple signals specified"
+            error(&["-2", "-s", "15", "2"]),
+            "'15': multiple signals specified"
         );
         assert_eq!(error(&["-s", "FOO", "1"]), "'FOO': invalid signal");
         assert_eq!(error(&["-FOO", "1"]), "'FOO': invalid signal");

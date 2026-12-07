@@ -81,10 +81,8 @@ fn run() -> i32 {
         ),
         Ok(Command::List { table, operands }) => list_signals(table, operands.as_deref(), utf8),
         Ok(Command::Send { signum, pids }) => return send_signals(signum, &pids, utf8),
-        Err(ArgError(messages)) => {
-            for msg in &messages {
-                fsh_common::report_error_bytes(PROG, msg);
-            }
+        Err(ArgError(msg)) => {
+            fsh_common::report_error_bytes(PROG, &msg);
             let _ = writeln!(
                 std::io::stderr().lock(),
                 "Try '{PROG} --help' for more information."

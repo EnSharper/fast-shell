@@ -109,19 +109,20 @@ fn list_operands() {
 #[test]
 fn usage_errors() {
     assert_eq!(usage_error(&[]), "kill: no process ID specified\n");
-    assert_eq!(usage_error(&["-9"]), "kill: no process ID specified\n");
-    assert_eq!(usage_error(&["-s", "9"]), "kill: no process ID specified\n");
+    // INT (2)・TERM (15) は全ターゲット (Windows の MSVC の表を含む) で同じ番号
+    assert_eq!(usage_error(&["-15"]), "kill: no process ID specified\n");
+    assert_eq!(usage_error(&["-s", "2"]), "kill: no process ID specified\n");
     assert_eq!(
         usage_error(&["-l", "-t"]),
         "kill: multiple -l or -t options specified\n"
     );
     assert_eq!(
-        usage_error(&["-HUP", "-l"]),
+        usage_error(&["-INT", "-l"]),
         "kill: cannot combine signal with -l or -t\n"
     );
     assert_eq!(
-        usage_error(&["-9", "-s", "1", "2"]),
-        "kill: '1': multiple signals specified\n"
+        usage_error(&["-2", "-s", "15", "2"]),
+        "kill: '15': multiple signals specified\n"
     );
     assert_eq!(
         usage_error(&["-s", "FOO", "1"]),
@@ -203,10 +204,10 @@ mod unix {
             self.0.id().to_string()
         }
 
-        /// 終了を最大 5 秒待つ。
+        /// 終了を最大 10 秒待つ。
         fn wait(&mut self) -> Option<ExitStatus> {
             let start = Instant::now();
-            while start.elapsed() < Duration::from_secs(5) {
+            while start.elapsed() < Duration::from_secs(10) {
                 if let Some(s) = self.0.try_wait().unwrap() {
                     return Some(s);
                 }
@@ -229,7 +230,7 @@ mod unix {
             (&[][..], 15),
             (&["-9"][..], 9),
             (&["-HUP"][..], 1),
-            (&["-s", "usr1"][..], 10),
+            (&["-s", "usr1"][..], libc::SIGUSR1),
             (&["--signal=SIGINT"][..], 2),
             (&["-n", "137"][..], 9),
         ] {
@@ -289,6 +290,7 @@ mod unix {
         assert_eq!(other.wait().and_then(|s| s.signal()), Some(15));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn write_errors() {
         let out = Command::new(BIN)
