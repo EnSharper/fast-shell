@@ -179,6 +179,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `rmdir` | 空のディレクトリを削除する (`-p` で親も順に削除) | [crates/rmdir](crates/rmdir/README.md) |
 | `expr` | 式 (整数の任意精度の演算・比較・正規表現の照合・文字列の関数) を評価して結果を出力する | [crates/expr](crates/expr/README.md) |
 | `ptx` | 入力の語の順列索引 (文脈付きの KWIC 索引) を出力する | [crates/ptx](crates/ptx/README.md) |
+| `chmod` | ファイルのモード (権限) を変える (`-R` で再帰的に) | [crates/chmod](crates/chmod/README.md) |
 
 ## ビルド・テスト
 
