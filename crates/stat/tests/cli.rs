@@ -302,3 +302,38 @@ fn file_system_terse() {
     assert!(out.starts_with("f 5 "), "{out}");
     assert!(out.contains(" 1700000000 1700000000 "), "{out}");
 }
+
+/// 巨大な精度でも異常終了せず、GNU と同じバイト数 (2147483661) を出力する
+/// (埋め草をメモリに溜めないため、32 ビットのターゲットでも動く)。
+#[test]
+fn huge_precision_is_streamed() {
+    use std::io::Read;
+    let dir = temp_dir("huge");
+    let mut child = command(&dir, &["-c", "[%.99999999999999999999Y]", "f"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut total = 0u64;
+    let mut head = Vec::new();
+    loop {
+        let n = stdout.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        if head.len() < 30 {
+            head.extend_from_slice(&buf[..n.min(30)]);
+        }
+        total += n as u64;
+    }
+    assert!(child.wait().unwrap().success());
+    assert_eq!(total, 2_147_483_661);
+    // Windows は時刻が 100 ナノ秒単位
+    let expected: &[u8] = if cfg!(windows) {
+        b"[1700000000.123456700000"
+    } else {
+        b"[1700000000.123456789000"
+    };
+    assert!(head.starts_with(expected), "{head:?}");
+}

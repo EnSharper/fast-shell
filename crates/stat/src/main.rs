@@ -34,7 +34,7 @@ use args::{Command, Options};
 use fsh_common::filemode::{self, S_IFMT};
 use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
-use printf::{out_epoch_sec, out_int, out_string, out_uint, out_uint_o, out_uint_x};
+use printf::{out_epoch_sec, out_int, out_string, out_uint, out_uint_o, out_uint_x, Sink};
 use quotearg::{quotearg, QuotingStyle, QUOTING_STYLE_ARGS};
 
 const PROG: &str = "stat";
@@ -197,6 +197,8 @@ pub struct Tm {
     pub sec: u32,
     /// UTC からの差 (秒)。
     pub gmtoff: i64,
+    /// タイムゾーンの略称が `-` で始まるか (差が 0 なら `%z` を `-0000` にする。nstrftime と同じ)。
+    pub zone_minus: bool,
 }
 
 /// C の `main`。標準の起動処理を経ずに呼ばれる。
@@ -342,16 +344,50 @@ struct Output {
     error: Option<io::Error>,
     /// 直前の書き出しがエラーメッセージの前の書き出しで、その後に出力が無いか。
     clean: bool,
+    /// 読み手が終了した (以降は書かない)。
+    broken: bool,
+}
+
+impl printf::Sink for Output {
+    fn put(&mut self, s: &[u8]) {
+        if self.broken {
+            return;
+        }
+        self.clean = false;
+        self.buf.extend_from_slice(s);
+        if self.buf.len() >= fsh_common::OUT_BUF_SIZE {
+            self.drain();
+        }
+    }
+
+    fn fill(&mut self, b: u8, mut n: u64) {
+        self.clean = false;
+        // 巨大な幅でもメモリに溜めず、バッファの大きさずつ書き出す
+        while n > 0 && !self.broken {
+            let room = fsh_common::OUT_BUF_SIZE - self.buf.len().min(fsh_common::OUT_BUF_SIZE - 1);
+            let k = n.min(room as u64) as usize;
+            self.buf.resize(self.buf.len() + k, b);
+            n -= k as u64;
+            if self.buf.len() >= fsh_common::OUT_BUF_SIZE {
+                self.drain();
+            }
+        }
+    }
 }
 
 impl Output {
     /// 溜めた出力を書き出す。読み手が終了していたら `BrokenPipe`。
     fn flush(&mut self) -> Result<(), Fatal> {
+        if self.broken {
+            self.buf.clear();
+            return Err(Fatal::BrokenPipe);
+        }
         if !self.buf.is_empty() {
             if self.error.is_none() {
                 if let Err(e) = self.file.write_all(&self.buf) {
                     if is_broken_pipe(&e) {
                         self.buf.clear();
+                        self.broken = true;
                         return Err(Fatal::BrokenPipe);
                     }
                     self.error = Some(e);
@@ -360,6 +396,12 @@ impl Output {
             self.buf.clear();
         }
         Ok(())
+    }
+
+    /// バッファが一杯になったときの書き出し。読み手の終了は `broken` に記録する
+    /// (呼び出し側が [`Output::flush`] 等で `BrokenPipe` として受け取る)。
+    fn drain(&mut self) {
+        let _ = self.flush();
     }
 
     /// 書き出して、それまでの書き込みエラーを返す。
@@ -511,7 +553,11 @@ impl HumanTime {
                 let (h, m) = ((mins / 60).min(99) as u8, (mins % 60) as u8);
                 let zone = [
                     b' ',
-                    if tm.gmtoff < 0 { b'-' } else { b'+' },
+                    if tm.gmtoff < 0 || (tm.gmtoff == 0 && tm.zone_minus) {
+                        b'-'
+                    } else {
+                        b'+'
+                    },
                     b'0' + h / 10,
                     b'0' + h % 10,
                     b'0' + m / 10,
@@ -587,20 +633,17 @@ fn dir_name(f: &[u8]) -> Vec<u8> {
 
 /// ID から名前への検索結果 (見つからなければ `UNKNOWN`)。
 ///
-/// 多くのファイルは同じ所有者なので、少数の項目を線形に探す (`HashMap` の乱数の初期化を避ける)。
+/// `BTreeMap` を使う (`HashMap` の乱数の初期化を避ける。項目が多くても探索は対数時間)。
 #[derive(Default)]
-struct NameCache(Vec<(u32, Option<Vec<u8>>)>);
+struct NameCache(std::collections::BTreeMap<u32, Option<Vec<u8>>>);
 
 impl NameCache {
     fn get(&mut self, id: u32, lookup: fn(u32) -> Option<Vec<u8>>) -> &[u8] {
-        let i = match self.0.iter().position(|(k, _)| *k == id) {
-            Some(i) => i,
-            None => {
-                self.0.push((id, lookup(id)));
-                self.0.len() - 1
-            }
-        };
-        self.0[i].1.as_deref().unwrap_or(b"UNKNOWN")
+        self.0
+            .entry(id)
+            .or_insert_with(|| lookup(id))
+            .as_deref()
+            .unwrap_or(b"UNKNOWN")
     }
 }
 
@@ -633,6 +676,7 @@ impl App {
                 buf: Vec::with_capacity(fsh_common::OUT_BUF_SIZE),
                 error: None,
                 clean: false,
+                broken: false,
             },
             utf8,
             follow: opts.dereference,
@@ -781,7 +825,7 @@ impl App {
                                     locale_quote_bytes(&dest, self.utf8)
                                 )));
                             }
-                            self.out.buf.push(b'%');
+                            self.out.put(b"%");
                             if fmt_char.is_none() {
                                 break;
                             }
@@ -825,7 +869,7 @@ impl App {
                                     _ => break,
                                 }
                             }
-                            self.out.buf.push(v as u8);
+                            self.out.put(&[v as u8]);
                         }
                         Some(b'x') if format.get(i + 1).is_some_and(u8::is_ascii_hexdigit) => {
                             i += 1;
@@ -834,11 +878,11 @@ impl App {
                                 i += 1;
                                 v = v * 16 + hex_value(format[i]);
                             }
-                            self.out.buf.push(v);
+                            self.out.put(&[v]);
                         }
                         None => {
                             self.error("warning: backslash at end of format")?;
-                            self.out.buf.push(b'\\');
+                            self.out.put(b"\\");
                             break;
                         }
                         Some(c) => {
@@ -860,27 +904,26 @@ impl App {
                                     c
                                 }
                             };
-                            self.out.buf.push(e);
+                            self.out.put(&[e]);
                         }
                     }
                 }
-                c => self.out.buf.push(c),
+                c => self.out.put(&[c]),
             }
             i += 1;
         }
         if self.trailing_newline {
-            self.out.buf.push(b'\n');
+            self.out.put(b"\n");
         }
-        if self.out.buf.len() >= fsh_common::OUT_BUF_SIZE {
-            self.out.flush()?;
-            self.out.clean = false;
+        if self.out.broken {
+            return Err(Fatal::BrokenPipe);
         }
         Ok(fail)
     }
 
     /// ファイルシステムの指定子 1 つを出力する (stat.c の `print_statfs`)。
     fn print_statfs(&mut self, prefix: &[u8], m: u8, name: &OsStr, fs: &FsStat) {
-        let out = &mut self.out.buf;
+        let out = &mut self.out;
         match m {
             b'n' => out_string(out, prefix, &osstr::to_bytes(name)),
             b'i' => out_uint_x(out, prefix, fs.fsid),
@@ -892,7 +935,7 @@ impl App {
             },
             b't' => match fs.ftype {
                 Some(t) => out_uint_x(out, prefix, t),
-                None => out.push(b'?'),
+                None => out.put(b"?"),
             },
             b'T' => out_string(out, prefix, &fs.type_name),
             b'b' => {
@@ -917,7 +960,7 @@ impl App {
             b'd' => {
                 out_int(out, prefix, fs.ffree);
             }
-            _ => out.push(b'?'),
+            _ => out.put(b"?"),
         }
     }
 
@@ -933,17 +976,17 @@ impl App {
     ) -> Result<bool, Fatal> {
         let _ = stdin;
         match m {
-            b'n' => out_string(&mut self.out.buf, prefix, &osstr::to_bytes(name)),
+            b'n' => out_string(&mut self.out, prefix, &osstr::to_bytes(name)),
             b'N' => {
                 let bytes = osstr::to_bytes(name);
                 let q = quotearg(&bytes, self.quoting, self.utf8);
-                out_string(&mut self.out.buf, prefix, &q);
+                out_string(&mut self.out, prefix, &q);
                 if st.mode & S_IFMT == filemode::S_IFLNK {
                     match sys::read_link(name) {
                         Ok(target) => {
-                            self.out.buf.extend_from_slice(b" -> ");
+                            self.out.put(b" -> ");
                             let q = quotearg(&target, self.quoting, self.utf8);
-                            out_string(&mut self.out.buf, prefix, &q);
+                            out_string(&mut self.out, prefix, &q);
                             // GNU は最初の out_string で接頭辞を書き換えたまま使い回すため、
                             // 取り除いたフラグがちょうど 1 つなら変換文字の `s` が余分に残る
                             let stripped = prefix[1..]
@@ -952,7 +995,7 @@ impl App {
                                 .filter(|&&c| c != b'-')
                                 .count();
                             if stripped == 1 {
-                                self.out.buf.push(b's');
+                                self.out.put(b"s");
                             }
                         }
                         Err(e) => {
@@ -974,49 +1017,49 @@ impl App {
                     b'L' => sys::minor(dev),
                     _ => dev,
                 };
-                out_uint(&mut self.out.buf, prefix, v);
+                out_uint(&mut self.out, prefix, v);
             }
-            b'D' => out_uint_x(&mut self.out.buf, prefix, st.dev),
-            b'R' => out_uint_x(&mut self.out.buf, prefix, st.rdev),
+            b'D' => out_uint_x(&mut self.out, prefix, st.dev),
+            b'R' => out_uint_x(&mut self.out, prefix, st.rdev),
             b'i' => {
-                out_uint(&mut self.out.buf, prefix, st.ino);
+                out_uint(&mut self.out, prefix, st.ino);
             }
-            b'a' => out_uint_o(&mut self.out.buf, prefix, u64::from(st.mode & 0o7777)),
+            b'a' => out_uint_o(&mut self.out, prefix, u64::from(st.mode & 0o7777)),
             b'A' => {
                 let s = filemode::filemodestring(st.mode);
-                out_string(&mut self.out.buf, prefix, &s[..10]);
+                out_string(&mut self.out, prefix, &s[..10]);
             }
-            b'f' => out_uint_x(&mut self.out.buf, prefix, u64::from(st.mode)),
-            b'F' => out_string(&mut self.out.buf, prefix, file_type(st).as_bytes()),
+            b'f' => out_uint_x(&mut self.out, prefix, u64::from(st.mode)),
+            b'F' => out_string(&mut self.out, prefix, file_type(st).as_bytes()),
             b'h' => {
-                out_uint(&mut self.out.buf, prefix, st.nlink);
+                out_uint(&mut self.out, prefix, st.nlink);
             }
             b'u' => {
-                out_uint(&mut self.out.buf, prefix, u64::from(st.uid));
+                out_uint(&mut self.out, prefix, u64::from(st.uid));
             }
             b'U' => {
                 let s = self.users.get(st.uid, sys::user_name);
-                out_string(&mut self.out.buf, prefix, s);
+                out_string(&mut self.out, prefix, s);
             }
             b'g' => {
-                out_uint(&mut self.out.buf, prefix, u64::from(st.gid));
+                out_uint(&mut self.out, prefix, u64::from(st.gid));
             }
             b'G' => {
                 let s = self.groups.get(st.gid, sys::group_name);
-                out_string(&mut self.out.buf, prefix, s);
+                out_string(&mut self.out, prefix, s);
             }
             b'm' => return self.out_mount_point(prefix, name, st),
             b's' => {
                 // POSIX の ls と同じく、負のサイズも符号無しで表示する
-                out_uint(&mut self.out.buf, prefix, st.size as u64);
+                out_uint(&mut self.out, prefix, st.size as u64);
             }
-            b't' => out_uint_x(&mut self.out.buf, prefix, sys::major(st.rdev)),
-            b'T' => out_uint_x(&mut self.out.buf, prefix, sys::minor(st.rdev)),
+            b't' => out_uint_x(&mut self.out, prefix, sys::major(st.rdev)),
+            b'T' => out_uint_x(&mut self.out, prefix, sys::minor(st.rdev)),
             b'B' => {
-                out_uint(&mut self.out.buf, prefix, 512);
+                out_uint(&mut self.out, prefix, 512);
             }
             b'b' => {
-                out_uint(&mut self.out.buf, prefix, st.blocks);
+                out_uint(&mut self.out, prefix, st.blocks);
             }
             b'o' => {
                 // gnulib の ST_BLKSIZE (範囲外なら DEV_BSIZE)
@@ -1027,15 +1070,15 @@ impl App {
                 } else {
                     512
                 };
-                out_uint(&mut self.out.buf, prefix, v);
+                out_uint(&mut self.out, prefix, v);
             }
             b'w' => match st.btime.filter(|t| t.nsec >= 0) {
-                Some(t) => out_string(&mut self.out.buf, prefix, self.time.format(t)),
-                None => out_string(&mut self.out.buf, prefix, b"-"),
+                Some(t) => out_string(&mut self.out, prefix, self.time.format(t)),
+                None => out_string(&mut self.out, prefix, b"-"),
             },
             b'W' => {
                 let t = st.btime.filter(|t| t.nsec >= 0).unwrap_or_default();
-                out_epoch_sec(&mut self.out.buf, prefix, t.sec, t.nsec);
+                out_epoch_sec(&mut self.out, prefix, t.sec, t.nsec);
             }
             b'x' | b'y' | b'z' => {
                 let t = match m {
@@ -1043,7 +1086,7 @@ impl App {
                     b'y' => st.mtime,
                     _ => st.ctime,
                 };
-                out_string(&mut self.out.buf, prefix, self.time.format(t));
+                out_string(&mut self.out, prefix, self.time.format(t));
             }
             b'X' | b'Y' | b'Z' => {
                 let t = match m {
@@ -1051,7 +1094,7 @@ impl App {
                     b'Y' => st.mtime,
                     _ => st.ctime,
                 };
-                out_epoch_sec(&mut self.out.buf, prefix, t.sec, t.nsec);
+                out_epoch_sec(&mut self.out, prefix, t.sec, t.nsec);
             }
             b'C' => {
                 let (ctx, fail) = match sys::security_context(name, self.follow) {
@@ -1066,10 +1109,10 @@ impl App {
                         (b"?".to_vec(), true)
                     }
                 };
-                out_string(&mut self.out.buf, prefix, &ctx);
+                out_string(&mut self.out, prefix, &ctx);
                 return Ok(fail);
             }
-            _ => self.out.buf.push(b'?'),
+            _ => self.out.put(b"?"),
         }
         Ok(false)
     }
@@ -1113,7 +1156,7 @@ impl App {
             }
         }
         let s: &[u8] = bp.as_deref().or(mp.as_deref()).unwrap_or(b"?");
-        out_string(&mut self.out.buf, prefix, s);
+        out_string(&mut self.out, prefix, s);
         Ok(fail)
     }
 
@@ -1140,7 +1183,7 @@ impl App {
                 (b"?".to_vec(), true)
             }
         };
-        out_string(&mut self.out.buf, prefix, &s);
+        out_string(&mut self.out, prefix, &s);
         Ok(fail)
     }
 
