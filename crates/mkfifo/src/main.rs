@@ -166,11 +166,13 @@ mod sys {
 
     /// シンボリックリンクを辿らずにモードを変える (gnulib の `lchmod`)。
     ///
-    /// gnulib の lchmod.c と同じ順に試す。
+    /// gnulib の lchmod.c と同じ順に試す (2 のシンボリックリンクの判定だけは glibc の `fchmodat` と
+    /// 同じ `fstat`。gnulib の `readlinkat (fd, "")` は新しいカーネルでは常に 3 へ進んでしまう)。
     /// 1. `fchmodat (AT_FDCWD, name, mode, AT_SYMLINK_NOFOLLOW)` (glibc 2.32 以降の Linux・macOS
     ///    ではこれで完結する。Linux ではシンボリックリンクなら EOPNOTSUPP)。
-    /// 2. 1 が EOPNOTSUPP・ENOSYS なら、Linux では `O_PATH | O_NOFOLLOW` で開いた記述子で
-    ///    シンボリックリンクでないことを確かめてから `/proc/self/fd/N` を `chmod` する。
+    /// 2. 1 が EOPNOTSUPP・ENOSYS なら、Linux では `O_PATH | O_NOFOLLOW` で開いた記述子の `fstat` で
+    ///    シンボリックリンクでないことを確かめてから `/proc/self/fd/N` を `chmod` する
+    ///    (`/proc` が無ければ 3 へ)。
     /// 3. それも使えなければ、`readlink` でシンボリックリンクでないことを確かめてから `chmod` する
     ///    (間にすり替えられる競合が残るが、gnulib と同じ最後の手段)。
     pub fn lchmod(name: &OsStr, mode: u32) -> io::Result<()> {
@@ -214,8 +216,9 @@ mod sys {
         }
     }
 
-    /// `O_PATH | O_NOFOLLOW` で開いた記述子を `/proc/self/fd/N` 経由で `chmod` する
-    /// (gnulib の `lchmod` の `O_PATH` の経路)。`/proc` が使えない (ENOENT) なら `None`。
+    /// `O_PATH | O_NOFOLLOW` で開いた記述子を `fstat` でシンボリックリンクでないと確かめてから、
+    /// `/proc/self/fd/N` 経由で `chmod` する (gnulib の `lchmod` の `O_PATH` の経路。判定は glibc の
+    /// `fchmodat` と同じ `fstat`)。`/proc` が使えない (ENOENT) なら `None`。
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn chmod_via_proc(path: &CString, mode: libc::mode_t) -> Option<io::Result<()>> {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -232,33 +235,27 @@ mod sys {
         }
         // SAFETY: fd は直前に開いた有効な記述子で、ほかに所有者はいない (drop で閉じる)。
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        let mut buf = [0u8; 1];
-        // SAFETY: fd は有効な記述子、c"" は NUL で終わる文字列で、buf は 1 バイトの書き込み可能な領域。
-        let rc = unsafe {
-            libc::readlinkat(
-                fd.as_raw_fd(),
-                c"".as_ptr(),
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-            )
-        };
-        if rc >= 0 {
+        // シンボリックリンクかどうかは fstat で調べる (O_PATH の記述子への fstat は Linux 3.6 以降。
+        // glibc の fchmodat と同じ方法。readlinkat (fd, "") は新しいカーネルでは
+        // シンボリックリンクでなくても EINVAL ではなく ENOENT を返すため使わない)
+        // SAFETY: stat は C の構造体で、すべて 0 のビット列は有効な値。
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: fd は有効な記述子で、st は書き込み可能な stat。
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+            return Some(Err(io::Error::last_os_error()));
+        }
+        if st.st_mode & libc::S_IFMT == libc::S_IFLNK {
             // シンボリックリンク (Linux ではリンクの権限を変えられない)
             return Some(Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP)));
         }
+        let proc_path = CString::new(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+            .expect("数字だけの文字列に NUL は含まれない");
+        // SAFETY: proc_path は NUL で終わる有効な文字列。
+        if unsafe { libc::chmod(proc_path.as_ptr(), mode) } == 0 {
+            return Some(Ok(()));
+        }
         let err = io::Error::last_os_error();
-        let err = if err.raw_os_error() == Some(libc::EINVAL) {
-            // シンボリックリンクでない
-            let proc_path = CString::new(format!("/proc/self/fd/{}", fd.as_raw_fd()))
-                .expect("数字だけの文字列に NUL は含まれない");
-            // SAFETY: proc_path は NUL で終わる有効な文字列。
-            if unsafe { libc::chmod(proc_path.as_ptr(), mode) } == 0 {
-                return Some(Ok(()));
-            }
-            io::Error::last_os_error()
-        } else {
-            err
-        };
+        // /proc が使えない
         if err.raw_os_error() == Some(libc::ENOENT) {
             None
         } else {
