@@ -17,10 +17,8 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 
 mod args;
 mod df;
-mod human;
 mod mounts;
 mod sys;
-mod width;
 
 use std::ffi::OsString;
 use std::io::{self, Write};

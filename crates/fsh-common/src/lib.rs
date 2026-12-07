@@ -15,6 +15,7 @@ pub mod filemode;
 pub mod filter;
 pub mod fts;
 pub mod getopt;
+pub mod human;
 pub mod locale;
 pub mod md5;
 pub mod modechange;
@@ -29,6 +30,7 @@ pub mod signal;
 pub mod stdfds;
 pub mod sum;
 pub mod tabstops;
+pub mod width;
 pub mod xstrtod;
 pub mod xstrtol;
 

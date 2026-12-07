@@ -189,6 +189,9 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `timeout` | 時間を制限してコマンドを実行する (時間切れでシグナルを送る。`-k` で SIGKILL まで) | [crates/timeout](crates/timeout/README.md) |
 | `chown` | ファイルの所有者とグループを変える (`-R` で再帰的に、`--from` で現在の所有者を条件に) | [crates/chown](crates/chown/README.md) |
 | `chgrp` | ファイルのグループを変える (本体は chown と共有) | [crates/chgrp](crates/chgrp/README.md) |
+| `du` | ファイルとディレクトリの使用量を集計する (ハードリンクの重複の除外・人が読む形式・時刻の表示にも対応) | [crates/du](crates/du/README.md) |
+| `rm` | ファイルやディレクトリを削除する (`-r` で再帰的に、`-i`・`-I` で問い合わせ) | [crates/rm](crates/rm/README.md) |
+| `date` | 日時を表示・設定する (書式、`-d` の日時の文字列の解釈、`-f` の一括変換に対応) | [crates/date](crates/date/README.md) |
 | `id` | ユーザーとグループの情報 (実 ID・実効 ID・補助グループ) を表示する | [crates/id](crates/id/README.md) |
 | `groups` | ユーザーの所属するグループを表示する (本体は id と共有) | [crates/groups](crates/groups/README.md) |
 

@@ -43,13 +43,13 @@ GNU の df.c と gnulib の `mountlist.c`・`human.c`・`fsusage.c`・`find-moun
   `cannot access 'DEV': over-mounted by another device`) を表示する。
 - **値**: 使用量は `statvfs64` (32 ビットの glibc でも 64 ビットの値)。不明な値 (全ビットが 1) は `-`、
   負の空き (`f_bavail` の最上位ビット) は `-` 付きで表示する。使用率は `used / (used + avail)` の切り上げ
-  (計算できなければ `-`)。単位の変換は `human_readable` と同じで、割り切れない場合は x86 の
+  (計算できなければ `-`)。単位の変換は `human_readable` と同じで (`fsh_common::human`)、割り切れない場合は x86 の
   `long double` (80 ビット) で計算する (`fsh_common::f80`)。`1K-blocks` 等の見出しも GNU と同じく
   1000 と 1024 のうち割り切れる方の基数を選ぶ。
 - **ブロックサイズ**: `-B`・`-h`・`-H`・`-k` の最後の指定、無ければ `-P` なら 1024
   (`POSIXLY_CORRECT` があれば 512)、無ければ `DF_BLOCK_SIZE`・`BLOCK_SIZE`・`BLOCKSIZE` の順。
   環境変数の値の誤りは無視する (不正な接尾辞の前までの値を使う。例えば `DF_BLOCK_SIZE=10X` は 10)。
-- **表**: 列の幅は各セルの表示幅 (`mbswidth`) の最大。名前は左寄せ、数値は右寄せで、最後の列は右を
+- **表**: 列の幅は各セルの表示幅 (`mbswidth`。`fsh_common::width`) の最大。名前は左寄せ、数値は右寄せで、最後の列は右を
   埋めない。制御文字は `?` にする (端末への出力では UTF-8 として不正なバイトと表示できない文字も)。
   UTF-8 ロケールでは表示できない文字を U+FFFD にして幅で切り詰め、不正な UTF-8 を含むセルは揃えずに
   そのまま出す (gnulib の `ambsalign` が失敗した場合と同じ)。

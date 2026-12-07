@@ -70,7 +70,7 @@ GNU 9.4 のすべてのオプションに対応する。
   (`pr -m - -` や `pr - -` で GNU の `stdin` と同じ順に読む)。
 - `src/strftime.rs`: gnulib の `nstrftime` (C ロケール)。
 - `src/time.rs`: 現在時刻・更新時刻と地方時への変換。
-- `src/width.rs`: gnulib の `mbswidth`。
+- `fsh_common::width`: gnulib の `mbswidth` (df・sort と共通)。
 
 ## 高速化の方法
 

@@ -151,6 +151,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "date"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
 name = "dd"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -164,7 +172,6 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
  "libc",
- "unicode-width",
  "windows-sys",
 ]
 
@@ -184,6 +191,15 @@ name = "dirname"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+]
+
+[[package]]
+name = "du"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "windows-sys",
 ]
 
 [[package]]
@@ -237,6 +253,7 @@ dependencies = [
  "libc",
  "md-5",
  "memchr",
+ "unicode-width",
  "windows-sys",
 ]
 
@@ -468,7 +485,6 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
  "libc",
- "unicode-width",
  "windows-sys",
 ]
 
@@ -511,6 +527,14 @@ dependencies = [
 
 [[package]]
 name = "realpath"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
+name = "rm"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
@@ -626,7 +650,6 @@ dependencies = [
  "fsh-common",
  "libc",
  "memchr",
- "unicode-width",
  "windows-sys",
 ]
 
