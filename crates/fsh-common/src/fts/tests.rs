@@ -503,3 +503,43 @@ fn restat_detects_cycles() {
     assert!(visits.contains(&(up.clone(), "DC")), "{visits:?}");
     assert!(!visits.iter().any(|(p, _)| p.starts_with(&format!("{up}/"))));
 }
+
+/// `base/other` に `c` の鎖を `depth` 段作り、`base/root/l` をその 1 段目へのリンク
+/// (`../other/c`) にする。`root/l` の `..` は `other` で、root ではない。
+#[cfg(unix)]
+fn make_linked_chain(base: &Path, depth: usize) -> PathBuf {
+    let mut d = base.join("other");
+    for _ in 0..depth {
+        d.push("c");
+    }
+    std::fs::create_dir_all(&d).unwrap();
+    let root = base.join("root");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("f"), "").unwrap();
+    std::os::unix::fs::symlink("../other/c", root.join("l")).unwrap();
+    root
+}
+
+#[cfg(unix)]
+#[test]
+fn logical_reopens_with_dotdot_except_through_links() {
+    let tmp = TempDir::new("linked");
+    let root = make_linked_chain(tmp.path(), 100);
+    unix::TEST_REOPEN.with(|c| c.set(unix::ReopenCounts::default()));
+    assert_eq!(walk_deep(&root, Follow::Logical), (101, 101));
+    let counts = unix::TEST_REOPEN.with(std::cell::Cell::get);
+    // リンクを辿らずに入った段は `..` で開き直し、`..` が親でないことは無い
+    assert!(counts.dotdot >= 90, "{counts:?}");
+    assert_eq!(counts.fallback, 0, "{counts:?}");
+    // リンク経由の段 (root/l) の親 (root) だけを名前で開き直す
+    assert!(counts.by_name <= 1, "{counts:?}");
+
+    // リンクを含まない深い木では、名前で開き直さない
+    let deep = make_deep(&tmp.path().join("other"), 100, 10);
+    std::fs::remove_file(deep.join("l")).unwrap();
+    unix::TEST_REOPEN.with(|c| c.set(unix::ReopenCounts::default()));
+    assert_eq!(walk_deep(&deep, Follow::Logical), (101, 101));
+    let counts = unix::TEST_REOPEN.with(std::cell::Cell::get);
+    assert_eq!((counts.by_name, counts.fallback), (0, 0), "{counts:?}");
+    assert!(counts.dotdot >= 90, "{counts:?}");
+}

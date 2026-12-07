@@ -136,6 +136,10 @@ pub struct Entry<'a> {
     follow: bool,
     /// 走査中の祖先の正規化した名前 ([`Follow::Logical`] のときだけ。輪の検出に使う)。
     ancestors: &'a [PathBuf],
+    /// [`Follow::Logical`] か (ディレクトリの名前を正規化する)。
+    logical: bool,
+    /// このディレクトリの正規化した名前 (`logical` のときだけ。中へ進むときに使い回す)。
+    canon: Option<PathBuf>,
 }
 
 impl<'a> Entry<'a> {
@@ -185,7 +189,7 @@ impl<'a> Entry<'a> {
     /// ディレクトリになった場合は、最初の `stat` と同じく祖先と比べて輪なら [`Info::Cycle`]。
     pub fn restat(&mut self) {
         let (info, stat) = stat_entry(self.access, self.follow);
-        self.info = check_cycle(info, self.access, self.ancestors);
+        (self.info, self.canon) = check_cycle(info, self.access, self.ancestors, self.logical);
         self.stat = stat;
     }
 }
@@ -201,15 +205,22 @@ impl fmt::Debug for Entry<'_> {
     }
 }
 
-/// ディレクトリ `info` が祖先 `ancestors` (正規化した名前) のどれかと同じなら [`Info::Cycle`]
-/// にする。`ancestors` が空 ([`Follow::Logical`] 以外) なら比べない。
-fn check_cycle(info: Info, path: &Path, ancestors: &[PathBuf]) -> Info {
-    if !matches!(info, Info::Dir) || ancestors.is_empty() {
-        return info;
+/// [`Follow::Logical`] (`logical`) で `info` がディレクトリなら、`path` を正規化して祖先
+/// `ancestors` (正規化した名前) と比べ、同じなら [`Info::Cycle`] にする。正規化した名前も返す
+/// (中へ進むときに祖先として積む。正規化できなければ `None`)。
+fn check_cycle(
+    info: Info,
+    path: &Path,
+    ancestors: &[PathBuf],
+    logical: bool,
+) -> (Info, Option<PathBuf>) {
+    if !logical || !matches!(info, Info::Dir) {
+        return (info, None);
     }
     match std::fs::canonicalize(path) {
-        Ok(canon) if ancestors.contains(&canon) => Info::Cycle,
-        _ => info,
+        Ok(canon) if ancestors.contains(&canon) => (Info::Cycle, Some(canon)),
+        Ok(canon) => (info, Some(canon)),
+        Err(_) => (info, None),
     }
 }
 
@@ -247,7 +258,8 @@ where
                     level: usize,
                     info: Info,
                     stat: Option<Stat>,
-                    ancestors: &[PathBuf]| {
+                    ancestors: &[PathBuf],
+                    canon: Option<PathBuf>| {
         let mut ent = Entry {
             path,
             access,
@@ -256,32 +268,36 @@ where
             stat,
             follow: follow_at(level),
             ancestors,
+            logical,
+            canon,
         };
         let action = visit(&mut ent);
-        (action, ent.info, ent.stat)
+        (action, ent.info, ent.stat, ent.canon)
     };
     let mut path: Vec<u8> = Vec::new();
     let mut frames: Vec<Frame> = Vec::new();
     // 走査中のディレクトリの正規化した名前 (Logical のときだけ。frames と同じ深さ)
     let mut canon: Vec<PathBuf> = Vec::new();
-    // 入ったディレクトリを積む (Logical なら正規化した名前も)
-    let push = |frames: &mut Vec<Frame>, canon: &mut Vec<PathBuf>, frame: Frame| {
-        if logical {
-            // 正規化できなければ元の名前 (比べても一致しない) を積んで深さをそろえる
-            canon.push(std::fs::canonicalize(&frame.dir).unwrap_or_else(|_| frame.dir.clone()));
-        }
-        frames.push(frame);
-    };
+    // 入ったディレクトリを積む (Logical なら check_cycle で求めた正規化した名前も)
+    let push =
+        |frames: &mut Vec<Frame>, canon: &mut Vec<PathBuf>, frame: Frame, name: Option<PathBuf>| {
+            if logical {
+                // 正規化できなければ元の名前 (比べても一致しない) を積んで深さをそろえる
+                canon.push(name.unwrap_or_else(|| frame.dir.clone()));
+            }
+            frames.push(frame);
+        };
     for root in roots {
         let bytes = osstr::to_bytes(root.as_ref());
         path.clear();
         path.extend_from_slice(trim_trailing_slashes(&bytes));
         let access = PathBuf::from(osstr::from_bytes(&path));
         let (info, stat) = stat_entry(&access, follow_at(0));
-        let (action, info, stat) = call(&path, &access, 0, info, stat, &canon);
+        let (info, name) = check_cycle(info, &access, &canon, logical);
+        let (action, info, stat, name) = call(&path, &access, 0, info, stat, &canon, name);
         if let (Action::Continue, Info::Dir, Some(st)) = (action, &info, stat) {
             if let Some(frame) = enter(&mut call, &path, access, 0, st, &canon) {
-                push(&mut frames, &mut canon, frame);
+                push(&mut frames, &mut canon, frame, name);
             }
         }
         while let Some(top) = frames.last_mut() {
@@ -303,6 +319,7 @@ where
                     info,
                     Some(frame.stat),
                     &canon,
+                    None,
                 );
                 continue;
             };
@@ -313,11 +330,11 @@ where
             let child = top.dir.join(&name);
             let level = frames.len();
             let (info, stat) = stat_entry(&child, follow_at(level));
-            let info = check_cycle(info, &child, &canon);
-            let (action, info, stat) = call(&path, &child, level, info, stat, &canon);
+            let (info, name) = check_cycle(info, &child, &canon, logical);
+            let (action, info, stat, name) = call(&path, &child, level, info, stat, &canon, name);
             if let (Action::Continue, Info::Dir, Some(st)) = (action, &info, stat) {
                 if let Some(frame) = enter(&mut call, &path, child, level, st, &canon) {
-                    push(&mut frames, &mut canon, frame);
+                    push(&mut frames, &mut canon, frame, name);
                 }
             }
         }
@@ -336,7 +353,15 @@ fn enter<C>(
     ancestors: &[PathBuf],
 ) -> Option<Frame>
 where
-    C: FnMut(&[u8], &Path, usize, Info, Option<Stat>, &[PathBuf]) -> (Action, Info, Option<Stat>),
+    C: FnMut(
+        &[u8],
+        &Path,
+        usize,
+        Info,
+        Option<Stat>,
+        &[PathBuf],
+        Option<PathBuf>,
+    ) -> (Action, Info, Option<Stat>, Option<PathBuf>),
 {
     let mut names = Vec::new();
     let mut read_error = None;
@@ -363,6 +388,7 @@ where
                 Info::DirNotRead(e),
                 Some(stat),
                 ancestors,
+                None,
             );
             return None;
         }
