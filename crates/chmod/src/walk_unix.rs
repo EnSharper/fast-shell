@@ -37,6 +37,6 @@ impl EntryOps for Entry<'_> {
     }
 
     fn stat_mode(&mut self) -> io::Result<u32> {
-        fts::stat_at(self.dir_fd(), self.name(), true).map(|st| st.mode())
+        fts::stat_at(self.dir_fd(), self.name()).map(|st| st.mode())
     }
 }

@@ -321,7 +321,7 @@ fn entry_names_are_relative_to_dir_fd() {
     let mut checked = 0;
     walk([&t], &opts, |ent| {
         // 記述子からの相対名で stat でき、post-order でも (親の記述子から) 同じものを指す
-        let st = stat_at(ent.dir_fd(), ent.name(), false).unwrap();
+        let st = lstat_at(ent.dir_fd(), ent.name()).unwrap();
         assert_eq!(st.dev_ino(), ent.stat().unwrap().dev_ino());
         if ent.level() == 0 {
             assert_eq!(ent.dir_fd(), libc::AT_FDCWD);
@@ -353,4 +353,153 @@ fn xdev_root_dev() {
     .unwrap();
     // 同じデバイスの中はすべて訪れる
     assert_eq!(n, 12);
+}
+
+/// `base/deep` の下に、`name_len` 文字の名前のディレクトリを `depth` 段作る (各段にファイル `f`)。
+/// 名前の合計は `PATH_MAX` を超えうるので、記述子からの相対名で作る。`deep/l` は 1 段目への
+/// シンボリックリンク (Logical ではリンクを辿ってもう 1 度同じ鎖を訪れる)。
+#[cfg(unix)]
+fn make_deep(base: &Path, depth: usize, name_len: usize) -> PathBuf {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let root = base.join("deep");
+    std::fs::create_dir(&root).unwrap();
+    let name = std::ffi::CString::new("d".repeat(name_len)).unwrap();
+    std::os::unix::fs::symlink("d".repeat(name_len), root.join("l")).unwrap();
+    let open = |dirfd: libc::c_int, name: &std::ffi::CStr| {
+        // SAFETY: name は NUL で終わる有効な文字列。
+        let fd = unsafe { libc::openat(dirfd, name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
+        assert!(fd >= 0, "{}", io::Error::last_os_error());
+        // SAFETY: fd は直前に開いた有効な記述子で、ほかに所有者はいない。
+        unsafe { OwnedFd::from_raw_fd(fd) }
+    };
+    let croot = std::ffi::CString::new(root.as_os_str().to_str().unwrap()).unwrap();
+    let mut fd = open(libc::AT_FDCWD, &croot);
+    for _ in 0..depth {
+        // SAFETY: name は NUL で終わる有効な文字列。
+        assert_eq!(
+            unsafe { libc::mkdirat(fd.as_raw_fd(), name.as_ptr(), 0o755) },
+            0
+        );
+        // SAFETY: 同上。
+        let f = unsafe {
+            libc::openat(
+                fd.as_raw_fd(),
+                c"f".as_ptr(),
+                libc::O_CREAT | libc::O_WRONLY,
+                0o644,
+            )
+        };
+        assert!(f >= 0);
+        // SAFETY: f は直前に開いた記述子。
+        unsafe { libc::close(f) };
+        fd = open(fd.as_raw_fd(), &name);
+    }
+    root
+}
+
+/// テストの間だけ、開いておくディレクトリの数の上限を `n` にする。
+#[cfg(unix)]
+struct MaxOpen;
+
+#[cfg(unix)]
+impl MaxOpen {
+    fn set(n: usize) -> MaxOpen {
+        unix::TEST_MAX_OPEN.with(|c| c.set(Some(n)));
+        MaxOpen
+    }
+}
+
+#[cfg(unix)]
+impl Drop for MaxOpen {
+    fn drop(&mut self) {
+        unix::TEST_MAX_OPEN.with(|c| c.set(None));
+    }
+}
+
+/// 記述子を閉じて開き直す深い木を post-order 付きで走査し、post-order の訪問の
+/// (記述子, 相対名) が pre-order と同じディレクトリを指すことを確かめる。訪れた
+/// (ディレクトリ, post-order の訪問) の数を返す。
+#[cfg(unix)]
+fn walk_deep(root: &Path, follow: Follow) -> (usize, usize) {
+    let _guard = MaxOpen::set(2);
+    let opts = Options {
+        follow,
+        postorder: true,
+        ..Options::default()
+    };
+    let mut stack: Vec<DevIno> = Vec::new();
+    let (mut dirs, mut posts) = (0, 0);
+    walk([root], &opts, |ent| {
+        match ent.info() {
+            Info::Dir => {
+                dirs += 1;
+                stack.truncate(ent.level());
+                stack.push(ent.stat().unwrap().dev_ino());
+            }
+            Info::DirPost => {
+                posts += 1;
+                let st = if follow == Follow::Logical {
+                    stat_at(ent.dir_fd(), ent.name())
+                } else {
+                    lstat_at(ent.dir_fd(), ent.name())
+                }
+                .unwrap();
+                assert_eq!(st.dev_ino(), stack[ent.level()]);
+                assert_eq!(ent.stat().unwrap().dev_ino(), stack[ent.level()]);
+                stack.truncate(ent.level());
+            }
+            Info::File => {}
+            other => panic!("{other:?}: {}", String::from_utf8_lossy(ent.path())),
+        }
+        Action::Continue
+    })
+    .unwrap();
+    (dirs, posts)
+}
+
+#[cfg(unix)]
+#[test]
+fn reopens_closed_ancestors_with_postorder() {
+    let tmp = TempDir::new("deep");
+    // 100 文字 × 100 段 (表示用の名前は PATH_MAX を超える)
+    let root = make_deep(tmp.path(), 100, 100);
+    assert_eq!(walk_deep(&root, Follow::Physical), (101, 101));
+    assert_eq!(walk_deep(&root, Follow::CommandLine), (101, 101));
+    // Logical ではリンク `l` からも同じ鎖を訪れる
+    assert_eq!(walk_deep(&root, Follow::Logical), (201, 201));
+}
+
+#[cfg(unix)]
+#[test]
+fn logical_reopen_beyond_path_max() {
+    let tmp = TempDir::new("longname");
+    // 200 文字 × 40 段 (8000 バイトを超える)
+    let root = make_deep(tmp.path(), 40, 200);
+    assert_eq!(walk_deep(&root, Follow::Logical), (81, 81));
+}
+
+#[cfg(unix)]
+#[test]
+fn restat_detects_cycles() {
+    let tmp = TempDir::new("restat-cycle");
+    let t = make_tree(tmp.path());
+    std::os::unix::fs::symlink("..", t.join("d/up")).unwrap();
+    let opts = Options {
+        follow: Follow::Logical,
+        ..Options::default()
+    };
+    let mut visits = Vec::new();
+    walk([&t], &opts, |ent| {
+        // stat し直しても輪は輪のまま (中へ進んで祖先の記録を壊さない)
+        ent.restat();
+        visits.push((
+            String::from_utf8_lossy(ent.path()).into_owned(),
+            kind(ent.info()),
+        ));
+        Action::Continue
+    })
+    .unwrap();
+    let up = format!("{}/d/up", t.display());
+    assert!(visits.contains(&(up.clone(), "DC")), "{visits:?}");
+    assert!(!visits.iter().any(|(p, _)| p.starts_with(&format!("{up}/"))));
 }

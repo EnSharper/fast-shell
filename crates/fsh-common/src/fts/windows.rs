@@ -1,6 +1,8 @@
 //! 走査の Windows の実装 (`std::fs` の名前で処理する)。
 //!
-//! デバイス・i-node 番号が無いため、輪の検出・`xdev` は行わない。`nostat` は無視する。
+//! デバイス・i-node 番号が無いため、`xdev` は行わない。`nostat` は無視する。輪の検出は
+//! [`Follow::Logical`] のときだけ、`std::fs::canonicalize` した名前を祖先と比べて行う
+//! (それ以外ではシンボリックリンクとジャンクションを辿らないので輪にならない)。
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -56,10 +58,29 @@ impl Stat {
         1
     }
 
+    /// 所有者 (Windows では常に 0)。
+    #[must_use]
+    pub fn uid(&self) -> u32 {
+        0
+    }
+
+    /// グループ (Windows では常に 0)。
+    #[must_use]
+    pub fn gid(&self) -> u32 {
+        0
+    }
+
     /// 大きさ (バイト)。
     #[must_use]
     pub fn size(&self) -> i64 {
         i64::try_from(self.0.len()).unwrap_or(i64::MAX)
+    }
+
+    /// 512 バイト単位のブロック数の近似 (大きさを 512 で切り上げたもの。圧縮・疎なファイルの
+    /// 実際の割り当ては反映しない)。
+    #[must_use]
+    pub fn blocks(&self) -> u64 {
+        self.0.len().div_ceil(512)
     }
 
     /// `std::fs` の属性。
@@ -113,6 +134,8 @@ pub struct Entry<'a> {
     info: Info,
     stat: Option<Stat>,
     follow: bool,
+    /// 走査中の祖先の正規化した名前 ([`Follow::Logical`] のときだけ。輪の検出に使う)。
+    ancestors: &'a [PathBuf],
 }
 
 impl<'a> Entry<'a> {
@@ -159,9 +182,10 @@ impl<'a> Entry<'a> {
     }
 
     /// `stat` し直して [`Entry::info`]・[`Entry::stat`] を更新する (fts の `FTS_AGAIN`)。
+    /// ディレクトリになった場合は、最初の `stat` と同じく祖先と比べて輪なら [`Info::Cycle`]。
     pub fn restat(&mut self) {
         let (info, stat) = stat_entry(self.access, self.follow);
-        self.info = info;
+        self.info = check_cycle(info, self.access, self.ancestors);
         self.stat = stat;
     }
 }
@@ -174,6 +198,18 @@ impl fmt::Debug for Entry<'_> {
             .field("info", &self.info)
             .field("stat", &self.stat)
             .finish_non_exhaustive()
+    }
+}
+
+/// ディレクトリ `info` が祖先 `ancestors` (正規化した名前) のどれかと同じなら [`Info::Cycle`]
+/// にする。`ancestors` が空 ([`Follow::Logical`] 以外) なら比べない。
+fn check_cycle(info: Info, path: &Path, ancestors: &[PathBuf]) -> Info {
+    if !matches!(info, Info::Dir) || ancestors.is_empty() {
+        return info;
+    }
+    match std::fs::canonicalize(path) {
+        Ok(canon) if ancestors.contains(&canon) => Info::Cycle,
+        _ => info,
     }
 }
 
@@ -205,7 +241,13 @@ where
         Follow::CommandLine => level == 0,
         Follow::Logical => true,
     };
-    let mut call = |path: &[u8], access: &Path, level: usize, info: Info, stat: Option<Stat>| {
+    let logical = opts.follow == Follow::Logical;
+    let mut call = |path: &[u8],
+                    access: &Path,
+                    level: usize,
+                    info: Info,
+                    stat: Option<Stat>,
+                    ancestors: &[PathBuf]| {
         let mut ent = Entry {
             path,
             access,
@@ -213,34 +255,55 @@ where
             info,
             stat,
             follow: follow_at(level),
+            ancestors,
         };
         let action = visit(&mut ent);
         (action, ent.info, ent.stat)
     };
     let mut path: Vec<u8> = Vec::new();
     let mut frames: Vec<Frame> = Vec::new();
+    // 走査中のディレクトリの正規化した名前 (Logical のときだけ。frames と同じ深さ)
+    let mut canon: Vec<PathBuf> = Vec::new();
+    // 入ったディレクトリを積む (Logical なら正規化した名前も)
+    let push = |frames: &mut Vec<Frame>, canon: &mut Vec<PathBuf>, frame: Frame| {
+        if logical {
+            // 正規化できなければ元の名前 (比べても一致しない) を積んで深さをそろえる
+            canon.push(std::fs::canonicalize(&frame.dir).unwrap_or_else(|_| frame.dir.clone()));
+        }
+        frames.push(frame);
+    };
     for root in roots {
         let bytes = osstr::to_bytes(root.as_ref());
         path.clear();
         path.extend_from_slice(trim_trailing_slashes(&bytes));
         let access = PathBuf::from(osstr::from_bytes(&path));
         let (info, stat) = stat_entry(&access, follow_at(0));
-        let (action, info, stat) = call(&path, &access, 0, info, stat);
+        let (action, info, stat) = call(&path, &access, 0, info, stat, &canon);
         if let (Action::Continue, Info::Dir, Some(st)) = (action, &info, stat) {
-            if let Some(frame) = enter(&mut call, &path, access, 0, st) {
-                frames.push(frame);
+            if let Some(frame) = enter(&mut call, &path, access, 0, st, &canon) {
+                push(&mut frames, &mut canon, frame);
             }
         }
         while let Some(top) = frames.last_mut() {
             let Some(name) = top.names.next() else {
                 let frame = frames.pop().expect("フレームがある");
+                if logical {
+                    canon.pop();
+                }
                 let info = match frame.read_error {
                     Some(e) => Info::Error(e),
                     None if opts.postorder => Info::DirPost,
                     None => continue,
                 };
                 path.truncate(frame.path_len);
-                call(&path, &frame.dir, frames.len(), info, Some(frame.stat));
+                call(
+                    &path,
+                    &frame.dir,
+                    frames.len(),
+                    info,
+                    Some(frame.stat),
+                    &canon,
+                );
                 continue;
             };
             let base = top.path_len - usize::from(path[top.path_len - 1] == b'/');
@@ -250,10 +313,11 @@ where
             let child = top.dir.join(&name);
             let level = frames.len();
             let (info, stat) = stat_entry(&child, follow_at(level));
-            let (action, info, stat) = call(&path, &child, level, info, stat);
+            let info = check_cycle(info, &child, &canon);
+            let (action, info, stat) = call(&path, &child, level, info, stat, &canon);
             if let (Action::Continue, Info::Dir, Some(st)) = (action, &info, stat) {
-                if let Some(frame) = enter(&mut call, &path, child, level, st) {
-                    frames.push(frame);
+                if let Some(frame) = enter(&mut call, &path, child, level, st, &canon) {
+                    push(&mut frames, &mut canon, frame);
                 }
             }
         }
@@ -263,9 +327,16 @@ where
 
 /// ディレクトリ `dir` (表示用の名前 `path`、深さ `level`) を読んでフレームを返す。
 /// 1 件も読めなければ [`Info::DirNotRead`] で訪れて `None`。
-fn enter<C>(call: &mut C, path: &[u8], dir: PathBuf, level: usize, stat: Stat) -> Option<Frame>
+fn enter<C>(
+    call: &mut C,
+    path: &[u8],
+    dir: PathBuf,
+    level: usize,
+    stat: Stat,
+    ancestors: &[PathBuf],
+) -> Option<Frame>
 where
-    C: FnMut(&[u8], &Path, usize, Info, Option<Stat>) -> (Action, Info, Option<Stat>),
+    C: FnMut(&[u8], &Path, usize, Info, Option<Stat>, &[PathBuf]) -> (Action, Info, Option<Stat>),
 {
     let mut names = Vec::new();
     let mut read_error = None;
@@ -285,7 +356,14 @@ where
     }
     if names.is_empty() {
         if let Some(e) = read_error {
-            call(path, &dir, level, Info::DirNotRead(e), Some(stat));
+            call(
+                path,
+                &dir,
+                level,
+                Info::DirNotRead(e),
+                Some(stat),
+                ancestors,
+            );
             return None;
         }
     }

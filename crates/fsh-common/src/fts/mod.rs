@@ -20,6 +20,7 @@
 //! | `ent->fts_path` | [`Entry::path`] |
 //! | `fts->fts_cwd_fd`・`ent->fts_accpath` | `Entry::dir_fd`・`Entry::name` (Unix)、`Entry::access_path` (Windows) |
 //! | `ent->fts_level` | [`Entry::level`] |
+//! | `fstatat (fd, name, 0)`・`fstatat (fd, name, AT_SYMLINK_NOFOLLOW)` | `stat_at`・`lstat_at` (Unix) |
 //! | `ent->fts_statp` | [`Entry::stat`] ([`Stat`]) |
 //! | `fts->fts_dev` (`FTS_XDEV` の比較に使う、コマンドラインのファイルのデバイス) | [`Entry::root_dev`] |
 //! | `fts_read` が `NULL` を返して `errno` が 0 でない (`fts_read failed`) | [`walk`] の `Err` ([`WalkError`]) |
@@ -40,12 +41,17 @@
 //!   辿る場合を除く。fts の `fts_opendir` と同じ)。
 //! - 深い木でも記述子を使い切らないよう、同時に開いておくディレクトリの数を `RLIMIT_NOFILE` の
 //!   4 分の 1 (2〜64) に抑え、開けなければ (`EMFILE`・`ENFILE`) 浅いものを閉じて開き直す。閉じた
-//!   祖先へ戻るときは子の記述子から `..` を開き ([`Follow::Logical`] では祖先の名前で開き)、
-//!   デバイスと i-node 番号が元と同じか確かめる。違えば走査全体を止めて [`WalkError`] を返す
-//!   (GNU の `fts_read failed`)。
+//!   祖先へ戻るときは子の記述子から `..` を開き、デバイスと i-node 番号が元と同じか確かめる。
+//!   [`Follow::Logical`] では (シンボリックリンクを辿って入ったディレクトリの `..` は論理的な親
+//!   ではないため) 開いている最も近い祖先 (無ければ作業ディレクトリ) から、閉じた各段を
+//!   親からの相対名で 1 段ずつ開き直し、各段のデバイスと i-node 番号を確かめる (表示用の完全な
+//!   名前は使わないので、`PATH_MAX` を超える深さでも開き直せる)。違えば・開けなければ走査全体を
+//!   止めて [`WalkError`] を返す (GNU の `fts_read failed`)。
 //! - 輪の検出は、走査中の祖先のディレクトリと同じデバイス・i-node 番号のディレクトリを
 //!   [`Info::Cycle`] にする (`FTS_TIGHT_CYCLE_CHECK`・`FTS_LOGICAL` の方法。GNU の fts は
 //!   `FTS_PHYSICAL` では遅れて検出する `cycle_check` を使うため、警告するディレクトリが異なりうる)。
+//!   比べるのは `stat` (と [`Entry::restat`]) の結果で、`FTS_TIGHT_CYCLE_CHECK` の GNU が行う
+//!   「開いた後の `fstat` し直し」(走査で自動マウントが起きた場合に備えるもの) はしない。
 //! - 32bit の glibc でも、i-node 番号やサイズが 32bit を超えるファイルで `EOVERFLOW` にならないよう、
 //!   `fstatat64`・`readdir64`・`fstatfs64`・`openat64` を使う。
 //!
@@ -64,6 +70,12 @@
 //! ときの `stat` の結果を返し (`du` が読めないディレクトリの大きさも数えるのに使う)、名前は
 //! 親ディレクトリの記述子からの相対名のまま (`rm` が `unlinkat (AT_REMOVEDIR)` に使う)。
 //! post-order の訪問でクロージャが返す [`Action`] は使わない。
+//!
+//! 祖先ごとの状態 (du の大きさの合計、rm の「中身を消せなかった」印など) は、[`Entry::level`] で
+//! 添字付けした配列で持つとよい: `Dir` で (中へ進むなら) 積み、`DirPost`・`DirNotRead`・`Error`
+//! で降ろす。[`Action::Skip`] を返したディレクトリと `Cycle`、`xdev` で中へ進まない
+//! ディレクトリ (`postorder` なら `DirPost` が続く) に注意する: Skip と Cycle には post-order の
+//! 訪問が無いので積まない。
 //!
 //! # chown・chgrp・rm・du からの使い方
 //!
@@ -86,10 +98,25 @@
 //!   `FTS_NOCHDIR` になり、コマンドラインからの完全な名前で `stat`・`open` する。そのため GNU は
 //!   `PATH_MAX` を超える深さで `ENAMETOOLONG` になるが、ここではならない)。
 //! - `FTS_AGAIN` で `stat` し直したコマンドラインのファイルがディレクトリになった場合、GNU は
-//!   輪の検出の表に入れないまま中へ進むが、ここでは通常のディレクトリと同じく扱う。
-//! - Windows: [`Stat`] は `std::fs::Metadata` で、デバイス・i-node 番号が無い (0) ため、輪の
-//!   検出・`xdev`・`--preserve-root` の判定は行わない。`nostat` は無視して常に `stat` する。
-//!   走査の順序は `std::fs::read_dir` の順で、記述子の数の制限・i-node 順の並べ替えも無い。
+//!   輪の検出の表に入れないまま中へ進むが、ここでは [`Entry::restat`] も祖先と比べて
+//!   [`Info::Cycle`] を返し、通常のディレクトリと同じく扱う。
+//! - Windows: [`Stat`] は `std::fs::Metadata` で、デバイス・i-node 番号が無い (0) ため、
+//!   `xdev`・`--preserve-root` の判定は行わない。輪の検出は [`Follow::Logical`] のときだけ、
+//!   `std::fs::canonicalize` した名前を祖先と比べて行う (ほかの `Follow` ではシンボリックリンクと
+//!   ジャンクションを辿らないので輪にならない)。`nostat` は無視して常に `stat` する。走査の
+//!   順序は `std::fs::read_dir` の順で、記述子の数の制限・i-node 順の並べ替えも無い。
+//!
+//! # プラットフォームごとの API
+//!
+//! | | Unix | Windows |
+//! |---|---|---|
+//! | 処理に使う名前 | `Entry::dir_fd`・`Entry::name` (記述子からの相対名) | `Entry::access_path` (完全な名前) |
+//! | [`Stat`] の `mode` | `st_mode` | 読み込み専用の属性から近似 (`rw-rw-rw-` 等) |
+//! | `dev`・`ino`・`uid`・`gid` | `stat` の値 | 0 |
+//! | `nlink` | `st_nlink` | 1 |
+//! | `blocks` | `st_blocks` | 大きさを 512 で切り上げた近似 |
+//! | 構造体そのもの | `Stat::as_raw` (`RawStat`) | `Stat::metadata` (`std::fs::Metadata`) |
+//! | 単独の `stat` | `stat_at`・`lstat_at` | (`std::fs::metadata` を使う) |
 //!
 //! # 例
 //!
@@ -123,7 +150,7 @@ mod unix;
 #[cfg(target_os = "linux")]
 pub(crate) use unix::stat_fd;
 #[cfg(unix)]
-pub use unix::{stat_at, walk, Entry, RawStat, Stat};
+pub use unix::{lstat_at, stat_at, walk, Entry, RawStat, Stat};
 
 #[cfg(windows)]
 mod windows;

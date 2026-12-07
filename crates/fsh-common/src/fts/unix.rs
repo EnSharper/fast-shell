@@ -129,19 +129,31 @@ impl fmt::Debug for Stat {
     }
 }
 
-/// `dirfd` からの相対名 `name` を `fstatat` する (`follow` が偽なら `AT_SYMLINK_NOFOLLOW`)。
-/// `dirfd` は `libc::AT_FDCWD` でもよい。
+/// `dirfd` からの相対名 `name` をシンボリックリンクを辿って `stat` する (`fstatat (dirfd, name,
+/// 0)`)。`dirfd` は `libc::AT_FDCWD` でもよい。
 ///
 /// # Errors
 ///
 /// `fstatat` が失敗した場合 (その `errno`)。
-pub fn stat_at(dirfd: RawFd, name: &CStr, follow: bool) -> io::Result<Stat> {
+pub fn stat_at(dirfd: RawFd, name: &CStr) -> io::Result<Stat> {
     let mut st = Stat::zeroed();
-    stat_into(dirfd, name, follow, &mut st)?;
+    stat_into(dirfd, name, true, &mut st)?;
     Ok(st)
 }
 
-/// [`stat_at`] の結果を `st` に書く (走査では項目ごとに 144 バイトほどの構造体を写さないよう、
+/// `dirfd` からの相対名 `name` をシンボリックリンクを辿らずに `stat` する
+/// (`fstatat (dirfd, name, AT_SYMLINK_NOFOLLOW)`)。`dirfd` は `libc::AT_FDCWD` でもよい。
+///
+/// # Errors
+///
+/// `fstatat` が失敗した場合 (その `errno`)。
+pub fn lstat_at(dirfd: RawFd, name: &CStr) -> io::Result<Stat> {
+    let mut st = Stat::zeroed();
+    stat_into(dirfd, name, false, &mut st)?;
+    Ok(st)
+}
+
+/// [`stat_at`] (`follow` が真)・[`lstat_at`] の結果を `st` に書く (走査では項目ごとに 144 バイトほどの構造体を写さないよう、
 /// 1 つの領域を使い回す)。失敗したときの `st` の内容は不定 (有効な値のまま)。
 fn stat_into(dirfd: RawFd, name: &CStr, follow: bool, st: &mut Stat) -> io::Result<()> {
     let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
@@ -197,6 +209,8 @@ pub struct Entry<'a> {
     /// [`Entry::restat`] でシンボリックリンクを辿るか。
     follow: bool,
     root_dev: u64,
+    /// 走査中の祖先の (デバイス, i-node) ([`Entry::restat`] の輪の検出に使う)。
+    ancestors: &'a HashSet<(u64, u64)>,
 }
 
 impl<'a> Entry<'a> {
@@ -260,9 +274,14 @@ impl<'a> Entry<'a> {
 
     /// `stat` し直して [`Entry::info`]・[`Entry::stat`] を更新する (fts の `FTS_AGAIN`)。
     /// シンボリックリンクを辿るかは最初の `stat` と同じ。chown が `FTS_NS` のコマンドラインの
-    /// ファイルを、du が [`Info::NoStatNeeded`] の項目を `stat` するのに使う。輪の検出は行わない。
+    /// ファイルを、du が [`Info::NoStatNeeded`] の項目を `stat` するのに使う。ディレクトリに
+    /// なった場合は、最初の `stat` と同じく祖先と比べて輪なら [`Info::Cycle`] にする。
     pub fn restat(&mut self) {
-        let (info, has_stat) = stat_entry(self.dirfd, self.name, self.follow, self.stat);
+        let (mut info, has_stat) = stat_entry(self.dirfd, self.name, self.follow, self.stat);
+        if matches!(info, Info::Dir) && self.ancestors.contains(&(self.stat.dev(), self.stat.ino()))
+        {
+            info = Info::Cycle;
+        }
         self.info = info;
         self.has_stat = has_stat;
     }
@@ -334,6 +353,8 @@ struct Frame {
     stat: Stat,
     /// 読み込みの途中で失敗した (fts の `FTS_ERR`。読めた項目を処理した後で訪れる)。
     read_error: Option<io::Error>,
+    /// `ancestors` に入れたか (同じものが既にあれば入れず、出るときにも消さない)。
+    in_ancestors: bool,
 }
 
 impl Frame {
@@ -350,12 +371,33 @@ fn clear_errno() {
     unsafe {
         *libc::__errno_location() = 0;
     }
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "dragonfly"
+    ))]
     // SAFETY: __error はこのスレッドの errno への有効なポインタを返す。
     unsafe {
         *libc::__error() = 0;
     }
+    #[cfg(any(target_os = "android", target_os = "netbsd", target_os = "openbsd"))]
+    // SAFETY: __errno はこのスレッドの errno への有効なポインタを返す。
+    unsafe {
+        *libc::__errno() = 0;
+    }
 }
+
+// errno を 0 にする方法がわからない Unix では、readdir の終わりとエラーを区別できない
+#[cfg(not(any(
+    target_os = "linux",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "android",
+    target_os = "netbsd",
+    target_os = "openbsd"
+)))]
+compile_error!("fts: このターゲットで errno を 0 にする方法 (clear_errno) を追加すること");
 
 /// ディレクトリの項目を i-node 番号の順に並べると速くなりうるか (gnulib の
 /// `dirent_inode_sort_may_be_useful`。tmpfs・NFS・CIFS では並べない)。
@@ -482,6 +524,14 @@ fn max_open_dirs() -> usize {
     usize::try_from(soft / 4).map_or(MAX_OPEN_DIRS, |n| n.clamp(2, MAX_OPEN_DIRS))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// テストで開いておくディレクトリの数の上限を小さくする (プロセス全体の `setrlimit` を
+    /// 避けるため、スレッドごと)。
+    pub(super) static TEST_MAX_OPEN: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// `d_type` を種類のビットにする (`DTTOIF`)。
 fn dtype_mode(dtype: u8) -> u32 {
     u32::from(dtype) << 12
@@ -587,6 +637,7 @@ impl<F: FnMut(&mut Entry<'_>) -> Action> Walker<F> {
             dtype_mode,
             follow,
             root_dev: self.root_dev,
+            ancestors: &self.ancestors,
         };
         let action = (self.visit)(&mut ent);
         (action, ent.info, ent.has_stat)
@@ -653,6 +704,8 @@ impl<F: FnMut(&mut Entry<'_>) -> Action> Walker<F> {
     /// 開けなければ [`Info::DirNotRead`] で訪れる。
     fn enter(&mut self, dirfd: RawFd, name: &CStr, level: usize, stat: Stat) {
         let max_open = *self.max_open.get_or_insert_with(max_open_dirs);
+        #[cfg(test)]
+        let max_open = TEST_MAX_OPEN.with(std::cell::Cell::get).unwrap_or(max_open);
         if self.open_count >= max_open {
             self.evict_one();
         }
@@ -685,7 +738,9 @@ impl<F: FnMut(&mut Entry<'_>) -> Action> Walker<F> {
                 return;
             }
         }
-        self.ancestors.insert((stat.dev(), stat.ino()));
+        // 輪は stat・restat の時点で Cycle にしているので、通常は必ず入る。万一既にあっても
+        // (stat の後に木が変わった等)、祖先の記録を消さないよう、入れたものだけを出るときに消す
+        let in_ancestors = self.ancestors.insert((stat.dev(), stat.ino()));
         self.open_count += 1;
         self.frames.push(Frame {
             handle,
@@ -695,6 +750,7 @@ impl<F: FnMut(&mut Entry<'_>) -> Action> Walker<F> {
             name: name.to_owned(),
             stat,
             read_error,
+            in_ancestors,
         });
     }
 
@@ -776,13 +832,16 @@ impl<F: FnMut(&mut Entry<'_>) -> Action> Walker<F> {
             name,
             stat,
             read_error,
+            in_ancestors,
             ..
         } = self.frames.pop().expect("フレームがある");
         // 最も深いフレームは閉じない (evict_one の対象外) ので、開いている
         self.open_count -= 1;
         let level = self.frames.len();
         self.closed_below = self.closed_below.min(level);
-        self.ancestors.remove(&(stat.dev(), stat.ino()));
+        if in_ancestors {
+            self.ancestors.remove(&(stat.dev(), stat.ino()));
+        }
         // 親の記述子を閉じていたら開き直す (GNU と同じく、post-order の訪問より前に親へ戻る)
         if let Some(parent) = self.frames.last() {
             if matches!(parent.handle, Handle::Closed) {
@@ -820,23 +879,38 @@ impl<F: FnMut(&mut Entry<'_>) -> Action> Walker<F> {
     }
 
     /// 閉じていた親 (最も深いフレーム) を開き直す。物理的な走査では子の記述子 `child_fd` から
-    /// `..` を、[`Follow::Logical`] では親の表示用の名前で開き、デバイスと i-node 番号が元と
-    /// 同じか確かめる (違えば `ENOENT`)。
+    /// `..` を開く。[`Follow::Logical`] では、シンボリックリンクを辿って入ったディレクトリの `..`
+    /// は論理的な親ではないため、開いている最も近い祖先 (無ければ作業ディレクトリ) から、閉じた
+    /// 各段の名前を 1 段ずつ開き直す (表示用の完全な名前は `PATH_MAX` を超えうるので使わない)。
+    /// 開いた各段のデバイスと i-node 番号が元と同じか確かめる (違えば `ENOENT`)。
     fn reopen_parent(&self, child_fd: RawFd) -> io::Result<OwnedFd> {
-        let parent = self.frames.last().expect("親がある");
-        let fd = if self.opts.follow == Follow::Logical {
-            // シンボリックリンクを辿って入ったディレクトリの `..` は論理的な親ではない
-            let name = CString::new(&self.path[..parent.path_len])
-                .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
-            open_dir(libc::AT_FDCWD, &name, false)?
-        } else {
-            open_dir(child_fd, c"..", false)?
+        let check = |fd: OwnedFd, frame: &Frame| -> io::Result<OwnedFd> {
+            let st = stat_fd(fd.as_raw_fd())?;
+            if (st.dev(), st.ino()) == (frame.stat.dev(), frame.stat.ino()) {
+                Ok(fd)
+            } else {
+                Err(io::Error::from_raw_os_error(libc::ENOENT))
+            }
         };
-        let st = stat_fd(fd.as_raw_fd())?;
-        if (st.dev(), st.ino()) == (parent.stat.dev(), parent.stat.ino()) {
-            Ok(fd)
-        } else {
-            Err(io::Error::from_raw_os_error(libc::ENOENT))
+        let parent_index = self.frames.len() - 1;
+        if self.opts.follow != Follow::Logical {
+            let fd = open_dir(child_fd, c"..", false)?;
+            return check(fd, &self.frames[parent_index]);
         }
+        // 開いている最も近い祖先 (親は閉じている)。無ければコマンドラインの名前から開く
+        let base = self.frames[..parent_index]
+            .iter()
+            .rposition(|f| f.handle.fd().is_some());
+        let (first, base_fd) = match base {
+            Some(i) => (i + 1, self.frames[i].handle.fd().expect("開いている")),
+            None => (0, libc::AT_FDCWD),
+        };
+        let mut fd: Option<OwnedFd> = None;
+        for frame in &self.frames[first..=parent_index] {
+            let dirfd = fd.as_ref().map_or(base_fd, AsRawFd::as_raw_fd);
+            // 各段の名前は親からの相対名なので、シンボリックリンクも辿って開く (Logical)
+            fd = Some(check(open_dir(dirfd, &frame.name, false)?, frame)?);
+        }
+        Ok(fd.expect("閉じた親を開いた"))
     }
 }
