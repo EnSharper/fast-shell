@@ -511,6 +511,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "truncate"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
 name = "tsort"
 version = "0.1.0-alpha.1"
 dependencies = [
