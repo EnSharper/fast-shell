@@ -1,7 +1,6 @@
 # cp
 
-ファイルとディレクトリをコピーする。GNU coreutils 9.4 の `cp` と互換 (`-n` だけは Debian・Ubuntu の
-9.4 に合わせる。下の「GNU との差異」を参照)。
+ファイルとディレクトリをコピーする。GNU coreutils 9.4 (上流) の `cp` と互換。
 
 コピーの本体 (GNU の `copy.c`・`cp-hash.c`・`force-link.c` に当たる) はこのクレートのライブラリとして
 公開し、mv (別のファイルシステムへの移動) と install から使えるようにしている (下の「ライブラリ」を参照)。
@@ -23,7 +22,7 @@ cp のコマンドの部分 (GNU の `cp.c`) は `cp::run`。
 | `-H` | コマンドラインのシンボリックリンクだけ辿る |
 | `-l`, `--link` | コピーせずにハードリンクを作る |
 | `-L`, `--dereference` | シンボリックリンクを常に辿る |
-| `-n`, `--no-clobber` | 既存のファイルを置き換えない (警告を表示する。`--update=none` と同じ) |
+| `-n`, `--no-clobber` | 既存のファイルを置き換えない (`not replacing 'X'` を表示して終了コード 1。前の `-i` より優先し、`-u` を無効にする) |
 | `-P`, `--no-dereference` | シンボリックリンクを辿らない |
 | `-p` | `--preserve=mode,ownership,timestamps` と同じ |
 | `--preserve[=ATTR_LIST]` | 属性を保存する (`mode`・`ownership`・`timestamps`・`links`・`context`・`xattr`・`all`) |
@@ -55,8 +54,9 @@ GNU の `copy_internal`・`copy_reg`・`copy_dir`・`same_file_ok`・`do_copy`�
 - **既存の作る先**: `'A' and 'B' are the same file` (GNU の `same_file_ok` の判定をすべて移植)、
   `cannot overwrite directory`・`cannot overwrite non-directory`、`-i` の問い合わせ (`overwrite 'X'? `、
   書き込めないファイルでは `unwritable 'X' (mode 0444, r--r--r--); try anyway? `・`-f` 等では
-  `replace 'X', overriding mode ...`)、`--update` (作る先の更新時刻が元以上なら飛ばす)、`-n`・
-  `--update=none` (`--debug` では `skipped 'X'`)、`--remove-destination`・`-f`
+  `replace 'X', overriding mode ...`)、`--update` (作る先の更新時刻が元以上なら飛ばす)、`-n`
+  (`not replacing 'X'`。終了コード 1。`--backup` とは同時に指定できない)・`--update=none`
+  (黙って飛ばす。`--debug` では `skipped 'X'`)、`--remove-destination`・`-f`
   (開けなければ削除して `removed 'X'`)、ぶら下がったシンボリックリンクへの書き込みの拒否
   (`not writing through dangling symlink`。`POSIXLY_CORRECT` があれば辿って書く)。
 - **コマンドラインの複数のファイル**: 同じコピー元を 2 回指定したら `warning: source file 'X' specified
@@ -146,11 +146,13 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 
 ## GNU との差異
 
-- **-n**: Debian・Ubuntu の coreutils 9.4 (`cp-n.diff`) と同じく、既存のファイルを黙って飛ばし
-  (`--update=none` と同じ。終了コード 0)、`-n` が現れるたびに
-  `warning: behavior of -n is non-portable and may change in future; use --update=none instead` を表示する。
-  そのため `-n` は `--backup` と同時に指定でき、後の `--update`・`-i` で上書きされる。上流の GNU 9.4 は
-  `not replacing 'X'` を表示して終了コード 1 にする (この動作の処理は mv のために残してある)。
+- **-n (Ubuntu の /usr/bin/cp との違い)**: 上流の GNU 9.4 と同じく、既存のファイルを置き換えずに
+  `not replacing 'X'` を表示して終了コード 1 にする (`-n --backup` は
+  `options --backup and --no-clobber are mutually exclusive`、`-n` の後の `--update=...` は無視する)。
+  Debian・Ubuntu の coreutils 9.4 (`cp-n.diff` を適用した `/usr/bin/cp`) は `-n` を `--update=none` と
+  同じ扱いにして (黙って飛ばして終了コード 0。`--backup`・後の `--update` と組み合わせられる)、
+  `warning: behavior of -n is non-portable and may change in future; use --update=none instead` を
+  表示するため、`-n` の動作だけはそちらと異なる。
 - **プログラム名**: エラーメッセージ・問い合わせの先頭は常に `cp:` (GNU は起動時のパス `argv[0]`)。
 - **ヘルプ・バージョン**: 文面は独自 (`cp (fast-shell) <バージョン>`)。メッセージの翻訳には対応しない。
 - **SELinux**: 対応しない (SELinux が無効な環境の GNU と同じ動作。`--preserve=context` は

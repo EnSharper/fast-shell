@@ -341,17 +341,8 @@ where
             Arg::Opt(Opt::Interactive, _) => x.interactive = Interactive::AskUser,
             Arg::Opt(Opt::Link, _) => x.hard_link = true,
             Arg::Opt(Opt::Dereference, _) => x.dereference = Dereference::Always,
-            Arg::Opt(Opt::NoClobber, _) => {
-                // Debian・Ubuntu の coreutils 9.4 (cp-n.diff) と同じく、既存のファイルを黙って飛ばし
-                // (`--update=none` と同じ)、現れるたびに警告する。GNU 9.4 の本来の動作
-                // (`not replacing` と終了コード 1) とは異なる (README を参照)
-                x.interactive = Interactive::AlwaysSkip;
-                fsh_common::report_error(
-                    "cp",
-                    "warning: behavior of -n is non-portable and may change in future; \
-                     use --update=none instead",
-                );
-            }
+            // 上流の GNU 9.4 と同じ (Debian・Ubuntu の cp-n.diff の動作ではない。README を参照)
+            Arg::Opt(Opt::NoClobber, _) => x.interactive = Interactive::AlwaysNo,
             Arg::Opt(Opt::NoDereference, _) => x.dereference = Dereference::Never,
             Arg::Opt(Opt::NoPreserve, v) => {
                 let v = v.unwrap_or_default();
@@ -462,14 +453,12 @@ mod tests {
 
     #[test]
     fn update_and_no_clobber() {
-        let o = opts(&["-n", "a"]);
-        assert_eq!(o.x.interactive, Interactive::AlwaysSkip);
         let o = opts(&["-n", "--update=all"]);
-        assert_eq!(o.x.interactive, Interactive::Unspecified);
-        assert!(matches!(
-            run(&["-n", "--update=foo"]),
-            Err(ParseError::Usage(_))
-        ));
+        assert_eq!(o.x.interactive, Interactive::AlwaysNo);
+        // -n の後の不正な --update の値は照合しない
+        let o = opts(&["-n", "--update=foo"]);
+        assert_eq!(o.x.interactive, Interactive::AlwaysNo);
+        assert_eq!(opts(&["-n", "-i"]).x.interactive, Interactive::AskUser);
         let o = opts(&["--update=none"]);
         assert_eq!(o.x.interactive, Interactive::AlwaysSkip);
         assert!(!o.x.update);

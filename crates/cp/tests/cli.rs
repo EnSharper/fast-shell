@@ -1,6 +1,6 @@
 //! `cp` バイナリを実際に起動して確認する結合テスト。
 //!
-//! 期待値は GNU coreutils 9.4 (Debian・Ubuntu の版) の `cp` の出力に合わせている。
+//! 期待値は GNU coreutils 9.4 (上流) の `cp` の出力に合わせている。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -210,11 +210,22 @@ fn no_clobber_and_update() {
     let d = temp_dir("noclobber");
     fs::write(d.join("a"), "new").unwrap();
     fs::write(d.join("b"), "old").unwrap();
-    let warn = "cp: warning: behavior of -n is non-portable and may change in future; use --update=none instead\n";
+    // 上流の GNU 9.4 の動作 (Debian・Ubuntu の cp-n.diff の動作ではない)
     assert_eq!(
         run_in(&d, &["-n", "a", "b"]),
-        (String::new(), warn.to_owned(), 0)
+        fail("cp: not replacing 'b'\n")
     );
+    assert_eq!(
+        run_in(&d, &["-n", "--update=all", "a", "b"]),
+        fail("cp: not replacing 'b'\n")
+    );
+    assert_eq!(
+        run_in(&d, &["-nb", "a", "b"]),
+        fail(&format!(
+            "cp: options --backup and --no-clobber are mutually exclusive\n{TRY}"
+        ))
+    );
+    assert_eq!(run_in(&d, &["-n", "a", "c"]), ok(""));
     assert_eq!(fs::read(d.join("b")).unwrap(), b"old");
     assert_eq!(
         run_in(&d, &["--update=none", "--debug", "a", "b"]),
