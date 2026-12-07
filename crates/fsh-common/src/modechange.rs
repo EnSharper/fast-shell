@@ -9,7 +9,8 @@
 //! | [`ModeChange::adjust`] | `mode_adjust (..., nullptr)` |
 //! | [`ModeChange::adjust_with_bits`] | `mode_adjust (..., &pmode_bits)` |
 //!
-//! モードのビットは伝統的な 8 進の値 (`S_IRUSR` = 0o400 等) の `u32` で扱う (対応するすべての
+//! モードのビットは伝統的な 8 進の値 (`S_IRUSR` = 0o400 等。定数は [`crate::filemode`] にあり、
+//! このモジュールからも再公開している) の `u32` で扱う (対応するすべての
 //! プラットフォームで同じ値。`libc::mode_t` への変換は呼び出し側で行う)。プラットフォームに
 //! 依存する処理は含まないため、Windows でも使える。
 //!
@@ -25,22 +26,14 @@
 //! assert!(ModeChange::compile(b"u=ry").is_none());
 //! ```
 
-/// set-user-ID。
-pub const S_ISUID: u32 = 0o4000;
-/// set-group-ID。
-pub const S_ISGID: u32 = 0o2000;
-/// sticky ビット。
-pub const S_ISVTX: u32 = 0o1000;
-const S_IRWXU: u32 = 0o700;
-const S_IRWXG: u32 = 0o070;
-const S_IRWXO: u32 = 0o007;
-/// 全員の読み書き実行 (`S_IRWXUGO`)。mkfifo・mknod の「権限のビットだけか」の検査等に使う。
-pub const S_IRWXUGO: u32 = 0o777;
+// 権限のビットの定数は filemode に置き、ここからも同じ名前で使えるようにする。
+pub use crate::filemode::{
+    S_IRGRP, S_IROTH, S_IRUGO, S_IRUSR, S_IRWXG, S_IRWXO, S_IRWXU, S_IRWXUGO, S_ISGID, S_ISUID,
+    S_ISVTX, S_IWGRP, S_IWOTH, S_IWUGO, S_IWUSR, S_IXGRP, S_IXOTH, S_IXUGO, S_IXUSR,
+};
+
 /// chmod で変えられるすべてのビット (`CHMOD_MODE_BITS`)。
 pub const CHMOD_MODE_BITS: u32 = 0o7777;
-const ALL_R: u32 = 0o444;
-const ALL_W: u32 = 0o222;
-const ALL_X: u32 = 0o111;
 
 /// 変更の演算子。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,9 +193,9 @@ impl ModeChange {
                         flag = Flag::Ordinary;
                         loop {
                             match s.get(p) {
-                                Some(b'r') => v |= ALL_R,
-                                Some(b'w') => v |= ALL_W,
-                                Some(b'x') => v |= ALL_X,
+                                Some(b'r') => v |= S_IRUGO,
+                                Some(b'w') => v |= S_IWUGO,
+                                Some(b'x') => v |= S_IXUGO,
                                 Some(b'X') => flag = Flag::XIfAnyX,
                                 Some(b's') => v |= S_ISUID | S_ISGID,
                                 Some(b't') => v |= S_ISVTX,
@@ -292,13 +285,13 @@ impl ModeChange {
                 Flag::Ordinary => {}
                 Flag::CopyExisting => {
                     value &= new_mode;
-                    value |= (if value & ALL_R != 0 { ALL_R } else { 0 })
-                        | (if value & ALL_W != 0 { ALL_W } else { 0 })
-                        | (if value & ALL_X != 0 { ALL_X } else { 0 });
+                    value |= (if value & S_IRUGO != 0 { S_IRUGO } else { 0 })
+                        | (if value & S_IWUGO != 0 { S_IWUGO } else { 0 })
+                        | (if value & S_IXUGO != 0 { S_IXUGO } else { 0 });
                 }
                 Flag::XIfAnyX => {
-                    if new_mode & ALL_X != 0 || dir {
-                        value |= ALL_X;
+                    if new_mode & S_IXUGO != 0 || dir {
+                        value |= S_IXUGO;
                     }
                 }
             }
