@@ -396,11 +396,62 @@ pub fn unlinkat(dir: &Dir, name: &[u8], rmdir: bool) -> io::Result<()> {
 }
 
 pub fn renameat(sdir: &Dir, sname: &[u8], ddir: &Dir, dname: &[u8]) -> io::Result<()> {
-    std::fs::rename(sdir.join(sname), ddir.join(dname))
+    let (src, dst) = (sdir.join(sname), ddir.join(dname));
+    std::fs::rename(&src, &dst).map_err(|e| rename_error(&src, &dst, e))
 }
 
 pub fn renameat_noreplace(sdir: &Dir, sname: &[u8], ddir: &Dir, dname: &[u8]) -> io::Result<()> {
-    fsh_common::rename::rename(&sdir.join(sname), &ddir.join(dname), true)
+    let (src, dst) = (sdir.join(sname), ddir.join(dname));
+    // Linux の `RENAME_NOREPLACE` と同じく、元があって作る先も既にあれば (同じファイルでも)
+    // `EEXIST` にする (`MoveFileExW` は同じ名前への変更などで別の結果になりうるため)。ただし、
+    // 自分の下への移動は Linux と同じく `EINVAL` を優先し、大文字小文字だけが違う同じファイルの
+    // 名前への変更 (`mv readme README`) は Windows の普通の操作なので `MoveFileExW` に任せる
+    if let (Ok(s), Ok(d)) = (stat_path(&src, false), stat_path(&dst, false)) {
+        if moves_into_itself(&src, &dst) {
+            return Err(from_errno(EINVAL));
+        }
+        if !(s.dev != UNKNOWN_DEV && s.same_inode(&d) && differs_only_in_case(&src, &dst)) {
+            return Err(from_errno(EEXIST));
+        }
+    }
+    fsh_common::rename::rename(&src, &dst, true).map_err(|e| rename_error(&src, &dst, e))
+}
+
+/// 名前の変更の失敗のエラー。ディレクトリを自分の下へ移そうとした場合は、Linux の `rename` と
+/// 同じく `EINVAL` にする (`MoveFileExW` は `ERROR_ACCESS_DENIED`・`ERROR_SHARING_VIOLATION` など
+/// で失敗するため。mv はこれで `cannot move 'A' to a subdirectory of itself, 'B'` を表示する)。
+fn rename_error(src: &Path, dst: &Path, e: io::Error) -> io::Error {
+    if moves_into_itself(src, dst) {
+        from_errno(EINVAL)
+    } else {
+        e
+    }
+}
+
+/// 最後の要素が大文字小文字だけ違うか。
+fn differs_only_in_case(src: &Path, dst: &Path) -> bool {
+    match (src.file_name(), dst.file_name()) {
+        (Some(a), Some(b)) if a != b => {
+            a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        }
+        _ => false,
+    }
+}
+
+/// `src` がディレクトリ (シンボリックリンクは辿らない) で、`dst` の親が `src` 自身かその下にあるか。
+fn moves_into_itself(src: &Path, dst: &Path) -> bool {
+    if !std::fs::symlink_metadata(src).is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let Ok(src) = std::fs::canonicalize(src) else {
+        return false;
+    };
+    // 作る先はまだ無いことがあるので、親を正規化する (親が無ければ判定しない)
+    let parent = match dst.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    std::fs::canonicalize(parent).is_ok_and(|p| p.starts_with(&src))
 }
 
 pub fn readlinkat(dir: &Dir, name: &[u8], _size_hint: i64) -> io::Result<Vec<u8>> {
