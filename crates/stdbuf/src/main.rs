@@ -196,6 +196,17 @@ mod sys {
     #[cfg(target_vendor = "apple")]
     const PRELOAD_ENV: &str = "DYLD_INSERT_LIBRARIES";
 
+    /// `PRELOAD_ENV` の値の区切り文字 (glibc の ld.so は空白と `:`、dyld は `:` で区切る)。
+    #[cfg(not(target_vendor = "apple"))]
+    const PRELOAD_SEPARATORS: &[u8] = b" :";
+    #[cfg(target_vendor = "apple")]
+    const PRELOAD_SEPARATORS: &[u8] = b":";
+    /// ライブラリのパスが区切り文字を含むときのエラーの理由。
+    #[cfg(not(target_vendor = "apple"))]
+    const SEPARATOR_REASON: &str = "the path contains a space or ':'";
+    #[cfg(target_vendor = "apple")]
+    const SEPARATOR_REASON: &str = "the path contains ':'";
+
     /// MODE を渡す環境変数の名前 (fd の順)。
     const MODE_ENV: [&str; 3] = ["_STDBUF_I", "_STDBUF_O", "_STDBUF_E"];
 
@@ -211,6 +222,20 @@ mod sys {
             diag::error(PROG, msg.as_bytes());
             return EXIT_CANCELED;
         };
+        // 相対パスのままだと、COMMAND やその子孫が cd した先で別のファイルを読み込み得るので
+        // 絶対パスにする (GNU はしない)
+        let lib = absolute(lib);
+        // ld.so はこれらの文字で値を区切るので、含んでいるとライブラリを読み込めないうえ、
+        // 区切られた断片を別のライブラリとして開いてしまう (GNU は検査しない)
+        if lib.iter().any(|b| PRELOAD_SEPARATORS.contains(b)) {
+            let msg = format!(
+                "cannot preload {}: {}",
+                locale_quote_bytes(&lib, utf8),
+                SEPARATOR_REASON
+            );
+            diag::error(PROG, msg.as_bytes());
+            return EXIT_CANCELED;
+        }
         // 既に設定されていれば、その後ろに加える (GNU と同じく空の値でも `:` で区切る)
         let preload = match std::env::var_os(PRELOAD_ENV) {
             Some(old) => {
@@ -263,9 +288,12 @@ mod sys {
         if let Some(found) = argv0_dir.as_deref().and_then(lib_in) {
             return Some(found);
         }
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .map(|p| dir_name(p.as_os_str().as_bytes()));
+        let exe = std::env::current_exe();
+        // macOS の current_exe はシンボリックリンクを辿らないことがあるので、実体のパスにする
+        // (シンボリックリンクで bin/ に置いたインストールでも libexec を見つけるため)
+        #[cfg(target_vendor = "apple")]
+        let exe = exe.and_then(std::fs::canonicalize);
+        let exe_dir = exe.ok().map(|p| dir_name(p.as_os_str().as_bytes()));
         match exe_dir {
             Some(exe_dir) => {
                 if argv0_dir.as_ref() != Some(&exe_dir) {
@@ -281,6 +309,23 @@ mod sys {
             None if argv0_dir.is_none() => search_path(argv0).as_deref().and_then(lib_in),
             None => None,
         }
+    }
+
+    /// `/` で始まらなければ、作業ディレクトリを前に付けて絶対パスにする
+    /// (作業ディレクトリが分からなければそのまま)。
+    fn absolute(path: Vec<u8>) -> Vec<u8> {
+        if path.starts_with(b"/") {
+            return path;
+        }
+        let Ok(cwd) = std::env::current_dir() else {
+            return path;
+        };
+        let mut abs = cwd.into_os_string().into_vec();
+        if !abs.ends_with(b"/") {
+            abs.push(b'/');
+        }
+        abs.extend_from_slice(path.strip_prefix(b"./").unwrap_or(&path));
+        abs
     }
 
     /// `PATH` から実行できる `argv0` を探し、そのディレクトリを返す (GNU の `set_program_path` で

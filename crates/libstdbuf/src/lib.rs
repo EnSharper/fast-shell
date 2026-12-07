@@ -13,7 +13,7 @@
 //!
 //! 任意のプログラムに読み込まれるため、libc の関数だけを使い、プログラムには何も公開しない。
 //! release ビルド (`panic = "abort"`) では Rust の標準ライブラリに依存しない (`no_std`) ことで、
-//! 共有ライブラリを小さくし (std にリンクすると約 270 KB、`no_std` では十数 KB)、`libgcc_s.so` への依存も無くす。
+//! 共有ライブラリを小さくし (std にリンクすると約 270 KB、`no_std` では約 5.5 KB)、`libgcc_s.so` への依存も無くす。
 //! `no_std` は `panic = "unwind"` では作れない (安定版の Rust では unwind の処理を定義できない) ため、
 //! debug ビルドでは std にリンクする (使わない)。Unix 以外では何もしない
 //! (Windows には `LD_PRELOAD` に当たる仕組みが無く、GNU も対応していない)。
@@ -75,7 +75,7 @@ mod imp {
             }
             // `size_t` に収まらない大きさは確保できない (GNU と同じく失敗として扱う)
             if let Ok(n) = usize::try_from(n) {
-                // SAFETY: 大きさを指定して確保するだけ。解放は libc (`fclose`) に任せる。
+                // SAFETY: 大きさを指定して確保するだけ。ストリームが使い続けるので解放しない (GNU と同じ)。
                 buf = unsafe { libc::malloc(n) }.cast();
                 size = n;
             }

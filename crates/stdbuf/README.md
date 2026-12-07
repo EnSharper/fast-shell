@@ -30,10 +30,13 @@ COMMAND の中でバッファリングを変えるのは、同梱の共有ライ
 1. 指定された MODE を環境変数 `_STDBUF_I`・`_STDBUF_O`・`_STDBUF_E` に置く (値は `L` か 10 進数のバイト数)。
 2. `libstdbuf.so` を次の順に探す (GNU の `set_program_path` と `PKGLIBEXECDIR` に当たる)。
    1. `argv[0]` に `/` があればそのディレクトリ。
-   2. 実行ファイルの実体 (`/proc/self/exe`) のディレクトリ (分からず、`argv[0]` に `/` も無ければ、GNU と同じく `PATH` から `argv[0]` を探す)。
+   2. 実行ファイルの実体 (`/proc/self/exe`。macOS はシンボリックリンクを辿った実体) のディレクトリ (分からず、`argv[0]` に `/` も無ければ、GNU と同じく `PATH` から `argv[0]` を探す)。
    3. 実行ファイルの実体のディレクトリの `../libexec/fast-shell`。
 
    見つからなければ `stdbuf: failed to find 'libstdbuf.so'` で 125。
+   見つけたパスが相対パス (`./stdbuf` で起動した場合等) なら、作業ディレクトリを前に付けて絶対パスにする。
+   パスに `LD_PRELOAD` の区切り文字 (空白と `:`。macOS の `DYLD_INSERT_LIBRARIES` は `:`) があれば、
+   `stdbuf: cannot preload 'PATH': the path contains a space or ':'` (macOS は `the path contains ':'`) で 125。
 3. `LD_PRELOAD` (macOS は `DYLD_INSERT_LIBRARIES`。あわせて `DYLD_FORCE_FLAT_NAMESPACE=y`) に、見つけたパスを
    (既に値があれば `:` で区切って後ろに。空の値でも `:` を付ける) 加える。変えるのは stdbuf 自身と COMMAND の環境だけ。
 4. COMMAND を `execvp` で実行する。実行できなければ `failed to run command 'CMD': <理由>` で、見つからなければ 127、
@@ -75,10 +78,25 @@ stdbuf 本体は `true`・`nohup` と同じく、`libgcc_s.so` の読み込み�
   と表示して 125 で終了する。
 - **macOS**: ライブラリのファイル名は `libstdbuf.dylib` (GNU は macOS でも `libstdbuf.so` の名前で探す)。
   見つからないときのメッセージもこの名前になる。SIP が有効だと、システムのプログラム (`/bin`・`/usr/bin` 等) では
-  `DYLD_INSERT_LIBRARIES` が取り除かれて効果が無い (GNU も同じ)。macOS ではビルドだけを確認しており、実機で動作は確かめていない。
+  `DYLD_INSERT_LIBRARIES` が取り除かれて効果が無い (GNU も同じ)。macOS での読み込みは、CI のテストと配布物の smoke テストで
+  (stdbuf 自身と同梱の `true` に読み込ませて) 確かめている。
 - **ライブラリの探し方**: GNU はインストール先 (`PKGLIBEXECDIR`、例 `/usr/libexec/coreutils`) を固定で持つ。
   本実装は代わりに、実行ファイルの実体のディレクトリと、その `../libexec/fast-shell` を探す (上の「動作」を参照)。
 - **プログラム名**: GNU のメッセージは `argv[0]` をそのまま表示する (`/usr/bin/stdbuf: ...`)。本実装は常に `stdbuf` と表示する。
 - **SIGPIPE**: `--help` 等の出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
+- **ライブラリのパスの区切り文字**: ld.so は `LD_PRELOAD` を空白と `:` で区切る (dyld は `:`) ため、
+  これらを含むパスのライブラリは読み込めず、区切られた断片が別のライブラリ (システムのライブラリパスや相対パス) として
+  開かれてしまう。GNU は検査せずにそのまま COMMAND を実行するが、本実装は 125 でエラーにする (上の「動作」を参照)。
+  空白を含むディレクトリに展開した配布物の stdbuf は使えないので、空白の無い場所に置く。
+- **相対パス**: GNU は見つけたパスをそのまま渡すので、相対パスのとき、COMMAND やその子孫が cd した先で別のファイルを
+  読み込み得る。本実装は絶対パスにして渡す。
 - **32 ビットの COMMAND**: GNU と同じく、stdbuf と異なるアーキテクチャ (64 ビットの OS で i686 の stdbuf を使う等) の
   COMMAND には読み込めない (ld.so が `wrong ELF class` を表示して無視する)。
+
+## 既知の事項
+
+- ライブラリ名を GNU に合わせて `libstdbuf` にするため、クレート `libstdbuf` のライブラリ名は `stdbuf` で、
+  stdbuf の実行ファイルと同じ名前になる。このため cargo が次の警告を出す (ビルドとテストには影響しない。cargo#6313)。
+  - Windows: `output filename collision at .../stdbuf.pdb` (実行ファイルと空の DLL が同じ名前の pdb を作り、
+    `target/<profile>/stdbuf.pdb` にはどちらかが残る)。
+  - `cargo doc --workspace`: ライブラリと実行ファイルのドキュメントの出力先 (`target/doc/stdbuf/`) が衝突する警告。
