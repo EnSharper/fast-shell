@@ -327,6 +327,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ln"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "realpath",
+ "windows-sys",
+]
+
+[[package]]
 name = "logname"
 version = "0.1.0-alpha.1"
 dependencies = [

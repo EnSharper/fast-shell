@@ -1,0 +1,375 @@
+//! `ln` バイナリを実際に起動して確認する結合テスト。
+//!
+//! 期待値は GNU coreutils 9.4 の `ln` の出力に合わせている。
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+const BIN: &str = env!("CARGO_BIN_EXE_ln");
+
+/// テスト用の一時ディレクトリ (テストごとに別の名前)。
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fsh-ln-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(BIN);
+    cmd.args(args)
+        .current_dir(dir)
+        .env("LC_ALL", "C")
+        .env_remove("POSIXLY_CORRECT")
+        .env_remove("VERSION_CONTROL")
+        .env_remove("SIMPLE_BACKUP_SUFFIX");
+    cmd
+}
+
+fn run_in(dir: &Path, args: &[&str]) -> (String, String, i32) {
+    result(command(dir, args).stdin(Stdio::null()).output().unwrap())
+}
+
+#[cfg(unix)]
+fn run_with_input(dir: &Path, args: &[&str], input: &[u8]) -> (String, String, i32) {
+    use std::io::Write;
+    let mut child = command(dir, args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    result(child.wait_with_output().unwrap())
+}
+
+/// (標準出力, 標準エラー, 終了コード)
+fn result(out: Output) -> (String, String, i32) {
+    (
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+        out.status.code().unwrap(),
+    )
+}
+
+#[cfg(unix)]
+fn ok(stdout: &str) -> (String, String, i32) {
+    (stdout.to_owned(), String::new(), 0)
+}
+
+fn fail(stderr: &str) -> (String, String, i32) {
+    (String::new(), stderr.to_owned(), 1)
+}
+
+fn write(path: &Path, data: &str) {
+    std::fs::write(path, data).unwrap();
+}
+
+#[cfg(unix)]
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn usage_errors() {
+    let dir = temp_dir("usage");
+    write(&dir.join("a"), "A");
+    let try_help = "Try 'ln --help' for more information.\n";
+    let cases: [(&[&str], &str); 7] = [
+        (&[], "ln: missing file operand"),
+        (
+            &["-T", "a"],
+            "ln: missing destination file operand after 'a'",
+        ),
+        (&["-T", "a", "b", "c"], "ln: extra operand 'c'"),
+        (&["-x"], "ln: invalid option -- 'x'"),
+        (&["-b=x", "a"], "ln: invalid option -- '='"),
+        (&["--foo", "--help"], "ln: unrecognized option '--foo'"),
+        (&["-t"], "ln: option requires an argument -- 't'"),
+    ];
+    for (args, msg) in cases {
+        assert_eq!(
+            run_in(&dir, args),
+            fail(&format!("{msg}\n{try_help}")),
+            "{args:?}"
+        );
+    }
+    let fatal: [(&[&str], &str); 6] = [
+        (
+            &["-r", "a", "z"],
+            "ln: cannot do --relative without --symbolic\n",
+        ),
+        (
+            &["-t", ".", "-T", "a"],
+            "ln: cannot combine --target-directory and --no-target-directory\n",
+        ),
+        (
+            &["-t", "nonex", "a"],
+            "ln: failed to access 'nonex': No such file or directory\n",
+        ),
+        (&["-t", "a", "a"], "ln: target 'a' is not a directory\n"),
+        (
+            &["-t", ".", "-t", ".", "a"],
+            "ln: multiple target directories specified\n",
+        ),
+        (
+            &["a", "a", "nonex"],
+            "ln: target 'nonex': No such file or directory\n",
+        ),
+    ];
+    for (args, msg) in fatal {
+        assert_eq!(run_in(&dir, args), fail(msg), "{args:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn backup_type_errors() {
+    let dir = temp_dir("backup-type");
+    write(&dir.join("a"), "A");
+    let valid = "Valid arguments are:\n  - 'none', 'off'\n  - 'simple', 'never'\n  \
+                 - 'existing', 'nil'\n  - 'numbered', 't'\n\
+                 Try 'ln --help' for more information.\n";
+    assert_eq!(
+        run_in(&dir, &["--backup=foo", "a", "b"]),
+        fail(&format!(
+            "ln: invalid argument 'foo' for 'backup type'\n{valid}"
+        ))
+    );
+    let out = command(&dir, &["-b", "a", "c"])
+        .env("VERSION_CONTROL", "bar")
+        .output()
+        .unwrap();
+    assert_eq!(
+        result(out),
+        fail(&format!(
+            "ln: invalid argument 'bar' for '$VERSION_CONTROL'\n{valid}"
+        ))
+    );
+    // GNU と同じく、2 つのオペランドのリンクは方式の解釈より先に作る
+    assert!(dir.join("b").exists() && dir.join("c").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn help_and_version() {
+    let dir = temp_dir("help");
+    let (out, err, code) = run_in(&dir, &["a", "--help", "--foo"]);
+    assert!(out.starts_with("Usage: ln [OPTION]... [-T] TARGET LINK_NAME\n"));
+    assert!(
+        out.contains("\n  -s, --symbolic              make symbolic links instead of hard links\n")
+    );
+    assert_eq!((err.as_str(), code), ("", 0));
+    let (out, _, code) = run_in(&dir, &["--vers"]);
+    assert!(out.starts_with("ln (fast-shell) "));
+    assert_eq!(code, 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn links_and_verbose() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = temp_dir("links");
+    write(&dir.join("a"), "A");
+    write(&dir.join("b"), "B");
+    std::fs::create_dir(dir.join("d")).unwrap();
+    std::os::unix::fs::symlink("d", dir.join("sd")).unwrap();
+    assert_eq!(run_in(&dir, &["-v", "a", "z"]), ok("'z' => 'a'\n"));
+    let ino = |p: &str| std::fs::symlink_metadata(dir.join(p)).unwrap().ino();
+    assert_eq!(ino("a"), ino("z"));
+    assert_eq!(run_in(&dir, &["-sv", "a", "y"]), ok("'y' -> 'a'\n"));
+    assert_eq!(std::fs::read_link(dir.join("y")).unwrap(), Path::new("a"));
+    assert_eq!(run_in(&dir, &["-fv", "a", "b"]), ok("'b' => 'a'\n"));
+    assert_eq!(ino("a"), ino("b"));
+    assert_eq!(
+        run_in(&dir, &["-sfbv", "a", "y"]),
+        ok("'y~' ~ 'y' -> 'a'\n")
+    );
+    assert_eq!(
+        run_in(&dir, &["-t", "d", "-v", "a", "b"]),
+        ok("'d/a' => 'a'\n'd/b' => 'b'\n")
+    );
+    // ディレクトリへのシンボリックリンクはディレクトリとして扱う (-n なら置き換える)
+    assert_eq!(
+        run_in(&dir, &["-sv", "a", "sd"]),
+        fail("ln: failed to create symbolic link 'sd/a': File exists\n")
+    );
+    assert_eq!(run_in(&dir, &["-nsfv", "a", "sd"]), ok("'sd' -> 'a'\n"));
+    assert_eq!(std::fs::read_link(dir.join("sd")).unwrap(), Path::new("a"));
+    // 現在のディレクトリへの作成
+    std::fs::create_dir(dir.join("e")).unwrap();
+    assert_eq!(
+        run_in(&dir.join("e"), &["-sv", "../a"]),
+        ok("'./a' -> '../a'\n")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn link_errors() {
+    let dir = temp_dir("errors");
+    write(&dir.join("a"), "A");
+    std::fs::create_dir(dir.join("d")).unwrap();
+    let cases: [(&[&str], &str); 7] = [
+        (&["d", "q"], "ln: d: hard link not allowed for directory\n"),
+        (
+            &["-s", "a", ""],
+            "ln: failed to create symbolic link '': No such file or directory\n",
+        ),
+        (
+            &["-s", "", "e"],
+            "ln: failed to create symbolic link 'e' -> '': No such file or directory\n",
+        ),
+        (
+            &["a", "a"],
+            "ln: failed to create hard link 'a': File exists\n",
+        ),
+        (&["-f", "a", "a"], "ln: 'a' and 'a' are the same file\n"),
+        (&["-sf", "a", "a"], "ln: 'a' and 'a' are the same file\n"),
+        (
+            &["nonex", "z"],
+            "ln: failed to access 'nonex': No such file or directory\n",
+        ),
+    ];
+    for (args, msg) in cases {
+        assert_eq!(run_in(&dir, args), fail(msg), "{args:?}");
+    }
+    assert_eq!(
+        run_in(&dir, &["-fT", "a", "d"]),
+        fail("ln: d: cannot overwrite directory\n")
+    );
+    assert_eq!(
+        run_in(&dir, &["-s", "x", "nodir/y"]),
+        fail("ln: failed to create symbolic link 'nodir/y': No such file or directory\n")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn backups() {
+    let dir = temp_dir("backups");
+    write(&dir.join("a"), "A");
+    write(&dir.join("b"), "B");
+    assert_eq!(
+        run_in(&dir, &["--backup=t", "-fv", "a", "b"]),
+        ok("'b.~1~' ~ 'b' => 'a'\n")
+    );
+    assert_eq!(read(&dir.join("b.~1~")), "B");
+    write(&dir.join("b.~9~"), "9");
+    assert_eq!(
+        run_in(&dir, &["--backup=existing", "-v", "a", "b"]),
+        ok("'b.~10~' ~ 'b' => 'a'\n")
+    );
+    write(&dir.join("c"), "C");
+    assert_eq!(
+        run_in(&dir, &["-S", ".bak", "-v", "a", "c"]),
+        ok("'c.bak' ~ 'c' => 'a'\n")
+    );
+    write(&dir.join("e"), "E");
+    let out = command(&dir, &["-bv", "a", "e"])
+        .env("SIMPLE_BACKUP_SUFFIX", "+")
+        .output()
+        .unwrap();
+    assert_eq!(result(out), ok("'e+' ~ 'e' => 'a'\n"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn dest_set_protects_new_links() {
+    let dir = temp_dir("dest-set");
+    for d in ["a", "b", "c"] {
+        std::fs::create_dir(dir.join(d)).unwrap();
+    }
+    write(&dir.join("a/f"), "A");
+    write(&dir.join("b/f"), "B");
+    assert_eq!(
+        run_in(&dir, &["-f", "a/f", "b/f", "c"]),
+        fail("ln: will not overwrite just-created 'c/f' with 'b/f'\n")
+    );
+    assert_eq!(read(&dir.join("c/f")), "A");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive() {
+    let dir = temp_dir("interactive");
+    write(&dir.join("a"), "A");
+    write(&dir.join("b"), "B");
+    assert_eq!(
+        run_with_input(&dir, &["-i", "a", "b"], b"n\n"),
+        fail("ln: replace 'b'? ")
+    );
+    assert_eq!(read(&dir.join("b")), "B");
+    assert_eq!(
+        run_with_input(&dir, &["-iv", "a", "b"], b"y\n"),
+        ("'b' => 'a'\n".to_owned(), "ln: replace 'b'? ".to_owned(), 0)
+    );
+    assert_eq!(read(&dir.join("b")), "A");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn relative() {
+    let dir = temp_dir("relative");
+    std::fs::create_dir_all(dir.join("a/b")).unwrap();
+    std::fs::create_dir(dir.join("x")).unwrap();
+    write(&dir.join("a/b/f"), "F");
+    std::os::unix::fs::symlink("a/b", dir.join("la")).unwrap();
+    assert_eq!(
+        run_in(&dir, &["-rsv", "a/b/f", "x/l"]),
+        ok("'x/l' -> '../a/b/f'\n")
+    );
+    assert_eq!(read(&dir.join("x/l")), "F");
+    // シンボリックリンクを解決してから相対パスにする
+    assert_eq!(
+        run_in(&dir, &["-rsv", "la/f", "x/"]),
+        ok("'x/f' -> '../a/b/f'\n")
+    );
+    assert_eq!(
+        run_in(&dir, &["-rsv", "x", "a/b/c"]),
+        ok("'a/b/c' -> '../../x'\n")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn posixly_correct() {
+    let dir = temp_dir("posix");
+    write(&dir.join("a"), "A");
+    let out = command(&dir, &["a", "z", "-s"])
+        .env("POSIXLY_CORRECT", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        result(out),
+        fail("ln: target '-s': No such file or directory\n")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn write_error() {
+    let dir = temp_dir("write-error");
+    write(&dir.join("a"), "A");
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let out = command(&dir, &["-v", "a", "z"])
+        .stdout(full)
+        .output()
+        .unwrap();
+    assert_eq!(
+        result(out),
+        fail("ln: write error: No space left on device\n")
+    );
+    assert!(dir.join("z").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
