@@ -1,0 +1,809 @@
+//! `install`: ファイルをコピーして属性を設定する (GNU coreutils 互換)。
+//!
+//! GNU の install.c の移植。コピーの本体は cp のライブラリ ([`cp::copy::Copier`]) を
+//! `install_mode`・`set_mode` で使い、所有者・モードの設定 (`change_attributes`)、
+//! `-C` の比較 (`need_copy`)、`-s` の strip、`-d`・`-D` のディレクトリの作成
+//! (gnulib の `make_dir_parents`・`mkancesdirs`) をこのクレートで行う。
+
+mod args;
+#[cfg_attr(unix, path = "sys_unix.rs")]
+#[cfg_attr(windows, path = "sys_windows.rs")]
+mod sys;
+
+use std::ffi::OsString;
+use std::io::{self, Read};
+
+use args::{Command, ParseError};
+use cp::copy::{Copier, DstState, Reporter};
+use cp::options::{CpOptions, Dereference, Interactive, ReflinkType, SparseType};
+use cp::sys::{Dir, Stat, NO_ID};
+use fsh_common::backup::{self, BackupType};
+use fsh_common::filemode::{s_isdir, s_islnk, s_isreg, S_ISGID, S_ISUID, S_ISVTX};
+use fsh_common::filename::{file_name_concat_into, last_component};
+use fsh_common::getopt::{report_usage_error, UsageError};
+use fsh_common::modechange::{ModeChange, CHMOD_MODE_BITS};
+use fsh_common::xstrtol::{xstrtoumax_base, Status};
+use fsh_common::{io_error_message, locale, osstr};
+
+const PROG: &str = "install";
+
+const HELP: &str = include_str!("help.txt");
+
+/// 既定のモード (`rwxr-xr-x`。GNU の `DEFAULT_MODE`)。
+const DEFAULT_MODE: u32 = 0o755;
+
+/// ファイルの種類のビット (`S_IFMT`)。
+const S_IFMT: u32 = 0o170_000;
+/// すべての権限のビット (`S_IRWXUGO`)。
+const S_IRWXUGO: u32 = 0o777;
+/// グループ・その他の権限のビット (`S_IRWXG | S_IRWXO`)。
+const S_IRWXGO: u32 = 0o077;
+/// グループ・その他の書き込みのビット (`S_IWGRP | S_IWOTH`)。
+const S_IWGO: u32 = 0o022;
+/// 実行のビット (`S_IXUGO`)。
+const S_IXUGO: u32 = 0o111;
+
+fn into_bytes(s: OsString) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        std::os::unix::ffi::OsStringExt::into_vec(s)
+    }
+    #[cfg(not(unix))]
+    {
+        osstr::to_bytes(&s).into_owned()
+    }
+}
+
+fn bytes(s: &std::ffi::OsStr) -> Vec<u8> {
+    osstr::to_bytes(s).into_owned()
+}
+
+fn write_stdout(data: &[u8]) -> i32 {
+    match fsh_common::write_stdout(data) {
+        Ok(()) => 0,
+        Err(e) if fsh_common::is_broken_pipe(&e) => 0,
+        Err(e) => {
+            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            1
+        }
+    }
+}
+
+fn usage_error(msg: String) -> i32 {
+    report_usage_error(PROG, &UsageError(msg));
+    1
+}
+
+fn fatal(msg: impl std::fmt::Display) -> i32 {
+    fsh_common::report_error(PROG, msg);
+    1
+}
+
+fn is_slash(b: u8) -> bool {
+    b == b'/' || (cfg!(windows) && b == b'\\')
+}
+
+/// モードに権限以外のビット (set-user-ID 等) があるか (GNU の `extra_mode`)。
+fn extra_mode(mode: u32) -> bool {
+    mode & !(S_IRWXUGO | S_IFMT) != 0
+}
+
+/// GNU の install.c の `cp_option_init`。
+fn cp_option_init(privileged: bool) -> CpOptions {
+    CpOptions {
+        copy_as_regular: true,
+        reflink_mode: ReflinkType::Auto,
+        dereference: Dereference::Always,
+        unlink_dest_before_opening: true,
+        unlink_dest_after_failed_open: false,
+        hard_link: false,
+        interactive: Interactive::Unspecified,
+        move_mode: false,
+        install_mode: true,
+        data_copy_required: true,
+        sparse_mode: SparseType::Auto,
+        backup_type: BackupType::None,
+        // strip できるよう、作る先は最初は書き込みできるモードで作る
+        set_mode: true,
+        mode: 0o600,
+        stdin_tty: false,
+        open_dangling_dest_symlink: false,
+        update: false,
+        ..CpOptions::default_for(privileged)
+    }
+}
+
+/// 処理をすぐに終える (GNU の `error (EXIT_FAILURE, ...)`)。メッセージは表示済み。
+struct Exit;
+
+/// install の実行の状態 (GNU の install.c の静的変数と `struct cp_options`)。
+struct Install {
+    cp: Copier,
+    /// ファイルのモード (`mode`)。
+    mode: u32,
+    /// ディレクトリのモード (`dir_mode`)。
+    dir_mode: u32,
+    /// ディレクトリで指定されたビット (`dir_mode_bits`)。
+    dir_mode_bits: u32,
+    /// `-C` (`copy_only_if_needed`)。
+    compare: bool,
+    /// `-s` (`strip_files`)。
+    strip: bool,
+    /// strip のプログラム (`strip_program`)。
+    strip_program: OsString,
+    owner_id: u32,
+    group_id: u32,
+}
+
+/// install のコマンド本体 (GNU の install.c の `main`)。終了コードを返す。
+pub fn run() -> i32 {
+    fsh_common::signal::ignore_sigpipe();
+    let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
+    let utf8 = locale::ctype_is_utf8();
+    let warn = |msg: &str| fsh_common::report_error(PROG, msg);
+    let mut o = match args::parse(std::env::args_os().skip(1), posixly_correct, warn) {
+        Ok(Command::Run(o)) => *o,
+        Ok(Command::Help) => return write_stdout(HELP.as_bytes()),
+        Ok(Command::Version) => {
+            return write_stdout(
+                format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
+            )
+        }
+        Err(ParseError::Usage(e)) => {
+            report_usage_error(PROG, &e);
+            return 1;
+        }
+        Err(ParseError::Fatal(msg)) => return fatal(msg),
+    };
+    // GNU は引数の解析の前に umask (0) する (作るディレクトリ・ファイルのモードを指定どおりにする)
+    fsh_common::perm::set_umask(0);
+
+    if o.dir_arg && o.strip {
+        return fatal("the strip option may not be used when installing a directory");
+    }
+    if o.dir_arg && o.target_directory.is_some() {
+        return fatal("target directory not allowed when installing a directory");
+    }
+    let mut x = cp_option_init(cp::sys::privileged());
+    x.verbose = o.verbose;
+    x.debug = o.debug;
+    x.preserve_timestamps = o.preserve_timestamps;
+    x.backup_type = if o.make_backups {
+        let version = o.version_control.as_deref().map(bytes);
+        let env = std::env::var_os("VERSION_CONTROL").map(|v| bytes(&v));
+        match backup::xget_version("backup type", version.as_deref(), env.as_deref(), utf8) {
+            Ok(t) => t,
+            Err(e) => {
+                report_usage_error(PROG, &e);
+                return 1;
+            }
+        }
+    } else {
+        BackupType::None
+    };
+    let suffix = o.backup_suffix.as_deref().map(bytes);
+    let env = std::env::var_os("SIMPLE_BACKUP_SUFFIX").map(|v| bytes(&v));
+    x.backup_suffix = backup::simple_backup_suffix(suffix.as_deref(), env.as_deref());
+
+    let rep = Reporter::new(PROG, utf8, x.verbose);
+    let mut files: Vec<Vec<u8>> = std::mem::take(&mut o.files)
+        .into_iter()
+        .map(into_bytes)
+        .collect();
+    let mut target_directory = o.target_directory.as_deref().map(bytes);
+    let n_files = files.len();
+    if n_files <= usize::from(!(o.dir_arg || target_directory.is_some())) {
+        let msg = if n_files == 0 {
+            "missing file operand".to_owned()
+        } else {
+            format!(
+                "missing destination file operand after {}",
+                rep.q(&files[0])
+            )
+        };
+        return usage_error(msg);
+    }
+
+    // `None` は作る先のディレクトリを開けなかった (`-D` で後から作る)
+    let mut target_dir = Some(Dir::cwd());
+    if o.no_target_directory {
+        if target_directory.is_some() {
+            return fatal("cannot combine --target-directory (-t) and --no-target-directory (-T)");
+        }
+        if 2 < n_files {
+            return usage_error(format!("extra operand {}", rep.q(&files[2])));
+        }
+    } else if let Some(t) = &target_directory {
+        match Dir::target_directory_operand(t) {
+            Ok(d) => target_dir = Some(d),
+            Err(e) if o.mkdir_and_install && cp::sys::errno(&e) == cp::sys::ENOENT => {
+                target_dir = None;
+            }
+            Err(e) => {
+                return fatal(format!(
+                    "failed to access {}: {}",
+                    rep.q(t),
+                    io_error_message(&e)
+                ))
+            }
+        }
+    } else if !o.dir_arg {
+        let lastfile = &files[n_files - 1];
+        match Dir::target_directory_operand(lastfile) {
+            Ok(d) => {
+                target_dir = Some(d);
+                target_directory = files.pop();
+            }
+            Err(e) => {
+                if 2 < n_files {
+                    return fatal(format!(
+                        "target {}: {}",
+                        rep.q(lastfile),
+                        io_error_message(&e)
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut mode = DEFAULT_MODE;
+    let mut dir_mode = DEFAULT_MODE;
+    let mut dir_mode_bits = CHMOD_MODE_BITS;
+    if let Some(m) = &o.mode {
+        let m = bytes(m);
+        let Some(change) = ModeChange::compile(&m) else {
+            return fatal(format!("invalid mode {}", rep.ql(&m)));
+        };
+        mode = change.adjust(0, false, 0);
+        (dir_mode, dir_mode_bits) = change.adjust_with_bits(0, true, 0);
+    }
+
+    if o.strip_program.is_some() && !o.strip {
+        fsh_common::report_error(
+            PROG,
+            "WARNING: ignoring --strip-program option as -s option was not specified",
+        );
+    }
+    if o.compare && o.preserve_timestamps {
+        return usage_error(
+            "options --compare (-C) and --preserve-timestamps are mutually exclusive".to_owned(),
+        );
+    }
+    if o.compare && o.strip {
+        return usage_error("options --compare (-C) and --strip are mutually exclusive".to_owned());
+    }
+    if o.compare && extra_mode(mode) {
+        fsh_common::report_error(
+            PROG,
+            "the --compare (-C) option is ignored when you specify a mode with non-permission bits",
+        );
+    }
+
+    let owner_id = match &o.owner {
+        None => NO_ID,
+        Some(name) => match get_id(&bytes(name), sys::getpwnam) {
+            Some(id) => id,
+            None => return fatal(format!("invalid user {}", rep.q(&bytes(name)))),
+        },
+    };
+    let group_id = match &o.group {
+        None => NO_ID,
+        Some(name) => match get_id(&bytes(name), sys::getgrnam) {
+            Some(id) => id,
+            None => return fatal(format!("invalid group {}", rep.q(&bytes(name)))),
+        },
+    };
+
+    let mut inst = Install {
+        cp: Copier::new(x, rep),
+        mode,
+        dir_mode,
+        dir_mode_bits,
+        compare: o.compare,
+        strip: o.strip,
+        strip_program: o.strip_program.take().unwrap_or_else(|| "strip".into()),
+        owner_id,
+        group_id,
+    };
+    let result = if o.dir_arg {
+        let mut ok = true;
+        for dir in &files {
+            ok &= inst.make_dir_parents(dir);
+        }
+        Ok(ok)
+    } else if let Some(target_directory) = target_directory {
+        inst.cp.dest_info_init();
+        let mut ok = true;
+        let mut r = Ok(true);
+        for (i, file) in files.iter().enumerate() {
+            let mkdir = i == 0 && o.mkdir_and_install;
+            match inst.install_file_in_dir(file, &target_directory, mkdir, &mut target_dir) {
+                Ok(b) => ok &= b,
+                Err(e) => {
+                    r = Err(e);
+                    break;
+                }
+            }
+        }
+        r.map(|b| b && ok)
+    } else {
+        let mut it = files.into_iter();
+        let from = it.next().expect("2 個");
+        let to = it.next().expect("2 個");
+        if o.mkdir_and_install && !inst.mkancesdirs_report(&to) {
+            Ok(false)
+        } else {
+            inst.install_file_in_file(&from, &to, &Dir::cwd(), 0)
+        }
+    };
+    let written = inst.cp.rep.finish();
+    match result {
+        Ok(true) if written => 0,
+        _ => 1,
+    }
+}
+
+/// ユーザー名・グループ名を ID にする (GNU の `get_ids`)。名前で引けなければ数値として読む
+/// (`xstrtoumax` の基数 0。`0x`・先頭の `0` の 8 進数も受け付ける)。
+fn get_id(name: &[u8], lookup: fn(&[u8]) -> Option<u32>) -> Option<u32> {
+    if let Some(id) = lookup(name) {
+        return Some(id);
+    }
+    let r = xstrtoumax_base(name, 0, Some(""));
+    if r.status != Status::Ok {
+        return None;
+    }
+    u32::try_from(r.value).ok()
+}
+
+/// `mkancesdirs` の失敗 (`errno` と、エラーメッセージに出す名前の長さ)。
+struct AncestorError {
+    errno: i32,
+    len: usize,
+}
+
+impl Install {
+    fn x(&self) -> &CpOptions {
+        &self.cp.x
+    }
+
+    /// 作ったディレクトリを表示する (GNU の `announce_mkdir`)。
+    fn announce_mkdir(&mut self, dir: &[u8]) {
+        if self.x().verbose {
+            let line = format!("{PROG}: creating directory {}\n", self.cp.rep.q(dir));
+            self.cp.rep.print(line.as_bytes());
+        }
+    }
+
+    /// 途中のディレクトリを作る (GNU の `make_ancestor`)。`dir` は先頭からその
+    /// ディレクトリまでの名前。
+    fn make_ancestor(&mut self, dir: &[u8]) -> Result<(), i32> {
+        match cp::sys::mkdirat(&Dir::cwd(), dir, DEFAULT_MODE) {
+            Ok(()) => {
+                self.announce_mkdir(dir);
+                Ok(())
+            }
+            Err(e) => Err(cp::sys::errno(&e)),
+        }
+    }
+
+    /// gnulib の `mkancesdirs`: `file` の最後の要素より前のディレクトリを作る。成功なら最後の
+    /// 要素 (まだ処理していない部分) の先頭の位置を返す。
+    ///
+    /// GNU は途中のディレクトリへ `chdir` しながら作るが、ここでは先頭からの名前で作り、
+    /// `chdir` の代わりにディレクトリであることと検索の権限を確かめる (エラーは同じになる)。
+    fn mkancesdirs(&mut self, file: &[u8]) -> Result<usize, AncestorError> {
+        // 途中の要素の (先頭, 直後の区切りの位置) を集める
+        let mut components = Vec::new();
+        // 普通のバイトに続く直前の区切りの位置 (gnulib の `sep`)
+        let mut sep: Option<usize> = None;
+        // まだ処理していない最初の要素の先頭
+        let mut component = 0;
+        for (i, &c) in file.iter().enumerate() {
+            let p = i + 1;
+            let next = file.get(p).copied();
+            if next.is_some_and(is_slash) {
+                if !is_slash(c) {
+                    sep = Some(p);
+                }
+            } else if let (true, Some(_), Some(sep)) = (is_slash(c), next, sep) {
+                components.push((component, sep));
+                component = p;
+            }
+        }
+        // 高速化: 最後の途中のディレクトリに入れるなら、途中のディレクトリはすべてある。GNU の
+        // 手順でも何も作らず (mkdir はすべて EEXIST になる)、何も表示しないので省く
+        if let Some(&(_, last_sep)) = components.last() {
+            if enter_dir(&file[..last_sep], false).is_ok() {
+                return Ok(component);
+            }
+        }
+        for (start, sep) in components {
+            let name = &file[start..sep];
+            // "." は作業ディレクトリを変えないので飛ばす
+            if name == b"." {
+                continue;
+            }
+            let prefix = &file[..sep];
+            let mut make_dir_errno = 0;
+            // ".." は親があれば必ずあるので作らない
+            let made_dir = name != b".."
+                && match self.make_ancestor(prefix) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        make_dir_errno = e;
+                        false
+                    }
+                };
+            if let Err(e) = enter_dir(prefix, made_dir) {
+                let errno = if make_dir_errno != 0 && e == cp::sys::ENOENT {
+                    make_dir_errno
+                } else {
+                    e
+                };
+                return Err(AncestorError { errno, len: sep });
+            }
+        }
+        Ok(component)
+    }
+
+    /// `to` の親ディレクトリを作る (GNU の `mkancesdirs_safe_wd`)。成功なら真。
+    fn mkancesdirs_report(&mut self, to: &[u8]) -> bool {
+        match self.mkancesdirs(to) {
+            Ok(_) => true,
+            Err(e) => {
+                // GNU は失敗した要素の後ろで名前を切ったまま表示する
+                let msg = format!("cannot create directory {}", self.cp.rep.q(&to[..e.len]));
+                self.cp.rep.error_io(msg, &cp::sys::from_errno(e.errno));
+                false
+            }
+        }
+    }
+
+    /// `-d` の 1 個のオペランド (GNU の `process_dir` と gnulib の `make_dir_parents`)。
+    fn make_dir_parents(&mut self, dir: &[u8]) -> bool {
+        let mkdir_errno;
+        let mut shown = dir;
+        match self.mkancesdirs(dir) {
+            Err(e) => {
+                mkdir_errno = e.errno;
+                shown = &dir[..e.len];
+            }
+            Ok(_) => {
+                let (mode, mode_bits) = (self.dir_mode, self.dir_mode_bits);
+                let keep_owner = self.owner_id == NO_ID && self.group_id == NO_ID;
+                let keep_special_mode_bits =
+                    ((mode_bits & (S_ISUID | S_ISGID)) | (mode & S_ISVTX)) == 0;
+                let mut mkdir_mode = mode;
+                if !keep_owner {
+                    mkdir_mode &= !S_IRWXGO;
+                } else if !keep_special_mode_bits {
+                    mkdir_mode &= !S_IWGO;
+                }
+                // 途中のディレクトリは作り終えたので、先頭からの名前で作る
+                let made = match cp::sys::mkdirat(&Dir::cwd(), dir, mkdir_mode) {
+                    Ok(()) => {
+                        mkdir_errno = 0;
+                        self.announce_mkdir(dir);
+                        true
+                    }
+                    Err(e) => {
+                        mkdir_errno = cp::sys::errno(&e);
+                        false
+                    }
+                };
+                let umask_must_be_ok = (mode & mode_bits & S_IRWXUGO) == 0;
+                let preserve_existing =
+                    made && keep_owner && keep_special_mode_bits && umask_must_be_ok;
+                if preserve_existing {
+                    return true;
+                }
+                match self.dirchownmod(dir, made, mode, mode_bits) {
+                    Ok(()) => return true,
+                    Err(e) => {
+                        let errno = cp::sys::errno(&e);
+                        if mkdir_errno == 0
+                            || (mkdir_errno != cp::sys::ENOENT && errno != cp::sys::ENOTDIR)
+                        {
+                            let what = if keep_owner {
+                                "cannot change permissions of"
+                            } else {
+                                "cannot change owner and permissions of"
+                            };
+                            let msg = format!("{what} {}", self.cp.rep.ql(dir));
+                            self.cp.rep.error_io(msg, &e);
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        let msg = format!("cannot create directory {}", self.cp.rep.ql(shown));
+        self.cp.rep.error_io(msg, &cp::sys::from_errno(mkdir_errno));
+        false
+    }
+
+    /// gnulib の `dirchownmod` (記述子を使わない場合。`made` は `dir` をこの実行で作ったか
+    /// (GNU の `mkdir_mode != -1`) で、真ならシンボリックリンクを辿らずに変える)。
+    fn dirchownmod(&self, dir: &[u8], made: bool, mode: u32, mode_bits: u32) -> io::Result<()> {
+        let cwd = Dir::cwd();
+        let st = cp::sys::fstatat(&cwd, dir, true)?;
+        let dir_mode = st.mode;
+        if !s_isdir(dir_mode) {
+            return Err(cp::sys::from_errno(cp::sys::ENOTDIR));
+        }
+        let (owner, group) = (self.owner_id, self.group_id);
+        let mut indeterminate = 0;
+        if (owner != NO_ID && owner != st.uid) || (group != NO_ID && group != st.gid) {
+            if made {
+                cp::sys::lchownat(&cwd, dir, owner, group)?;
+            } else {
+                sys::chown(dir, owner, group)?;
+            }
+            if dir_mode & S_IXUGO != 0 {
+                indeterminate = dir_mode & (S_ISUID | S_ISGID);
+            }
+        }
+        if ((dir_mode ^ mode) | indeterminate) & mode_bits != 0 {
+            let chmod_mode = mode | (dir_mode & CHMOD_MODE_BITS & !mode_bits);
+            if made {
+                cp::sys::lchmodat(&cwd, dir, chmod_mode)?;
+            } else {
+                sys::chmod(dir, chmod_mode)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `from` を `to_dir` の中に同じ名前でインストールする (GNU の `install_file_in_dir`)。
+    /// `target_dir` が `None` なら (`-t` のディレクトリが無く) `mkdir_and_install` のときだけ作る。
+    fn install_file_in_dir(
+        &mut self,
+        from: &[u8],
+        to_dir: &[u8],
+        mkdir_and_install: bool,
+        target_dir: &mut Option<Dir>,
+    ) -> Result<bool, Exit> {
+        let from_base = last_component(from);
+        let mut to = Vec::new();
+        let base_off = file_name_concat_into(to_dir, from_base, &mut to);
+        if target_dir.is_none() {
+            if !mkdir_and_install || !self.mkancesdirs_report(&to) {
+                return Ok(false);
+            }
+            match Dir::target_directory_operand(to_dir) {
+                Ok(d) => *target_dir = Some(d),
+                Err(e) => {
+                    let msg = format!("cannot open {}", self.cp.rep.q(&to));
+                    self.cp.rep.error_io(msg, &e);
+                    return Ok(false);
+                }
+            }
+        }
+        let dir = target_dir.as_ref().expect("開いた");
+        let mut rel = base_off;
+        while to.get(rel).copied().is_some_and(is_slash) {
+            rel += 1;
+        }
+        self.install_file_in_file(from, &to, dir, rel)
+    }
+
+    /// `from` を `to` (`dir` からの相対名は `to[rel..]`) にコピーして属性を設定する
+    /// (GNU の `install_file_in_file`)。
+    fn install_file_in_file(
+        &mut self,
+        from: &[u8],
+        to: &[u8],
+        dir: &Dir,
+        rel: usize,
+    ) -> Result<bool, Exit> {
+        let relname = &to[rel..];
+        let mut from_sb = None;
+        if self.x().preserve_timestamps {
+            match cp::sys::stat(from, true) {
+                Ok(st) => from_sb = Some(st),
+                Err(e) => {
+                    let msg = format!("cannot stat {}", self.cp.rep.q(from));
+                    self.cp.rep.error_io(msg, &e);
+                    return Ok(false);
+                }
+            }
+        }
+        if !self.copy_file(from, to, dir, rel) {
+            return Ok(false);
+        }
+        if self.strip && !self.run_strip(to) {
+            if let Err(e) = cp::sys::unlinkat(dir, relname, false) {
+                let msg = format!("cannot unlink {}", self.cp.rep.q(to));
+                self.cp.rep.error_io(msg, &e);
+                return Err(Exit);
+            }
+            return Ok(false);
+        }
+        if let Some(st) = from_sb {
+            if (self.strip || !s_isreg(st.mode)) && !self.change_timestamps(&st, to, dir, relname) {
+                return Ok(false);
+            }
+        }
+        Ok(self.change_attributes(to, dir, relname))
+    }
+
+    /// GNU の `copy_file`。
+    fn copy_file(&mut self, from: &[u8], to: &[u8], dir: &Dir, rel: usize) -> bool {
+        if self.compare && !self.need_copy(from, to, dir, &to[rel..]) {
+            return true;
+        }
+        self.cp.copy(from, to, dir, rel, DstState::Unknown).ok
+    }
+
+    /// `-C` でコピーが要るか (GNU の `need_copy`)。
+    fn need_copy(&self, from: &[u8], to: &[u8], dir: &Dir, relname: &[u8]) -> bool {
+        if extra_mode(self.mode) {
+            return true;
+        }
+        let Ok(src) = cp::sys::stat(from, false) else {
+            return true;
+        };
+        let Ok(dst) = cp::sys::fstatat(dir, relname, false) else {
+            return true;
+        };
+        if !s_isreg(src.mode) || !s_isreg(dst.mode) || extra_mode(src.mode) || extra_mode(dst.mode)
+        {
+            return true;
+        }
+        if src.size != dst.size || (dst.mode & CHMOD_MODE_BITS) != self.mode {
+            return true;
+        }
+        let uid = if self.owner_id == NO_ID {
+            sys::getuid()
+        } else {
+            self.owner_id
+        };
+        if dst.uid != uid {
+            return true;
+        }
+        let gid = if self.group_id == NO_ID {
+            sys::getgid()
+        } else {
+            self.group_id
+        };
+        if dst.gid != gid {
+            return true;
+        }
+        let Ok(a) = std::fs::File::open(osstr::from_bytes(from)) else {
+            return true;
+        };
+        let Ok(b) = std::fs::File::open(osstr::from_bytes(to)) else {
+            return true;
+        };
+        !have_same_content(a, b)
+    }
+
+    /// strip のプログラムを実行する (GNU の `strip`)。成功なら真。
+    fn run_strip(&mut self, name: &[u8]) -> bool {
+        // `-` で始まる名前はオプションと取られないよう `./` を付ける
+        let safe_name = if name.first() == Some(&b'-') {
+            fsh_common::filename::file_name_concat(b".", name)
+        } else {
+            name.to_vec()
+        };
+        let status = std::process::Command::new(&self.strip_program)
+            .arg(osstr::from_bytes(&safe_name))
+            .status();
+        match status {
+            Ok(s) if s.success() => return true,
+            Ok(_) => {}
+            Err(e) => {
+                // GNU は子プロセスの中で exec に失敗して、このメッセージを表示して 1 で終わる
+                let msg = format!("cannot run {}", self.cp.rep.q(&bytes(&self.strip_program)));
+                self.cp.rep.error_io(msg, &e);
+            }
+        }
+        self.cp.rep.error("strip process terminated abnormally");
+        false
+    }
+
+    /// 時刻をコピー元に合わせる (GNU の `change_timestamps`)。
+    fn change_timestamps(&mut self, src: &Stat, dest: &[u8], dir: &Dir, relname: &[u8]) -> bool {
+        match cp::sys::utimensat(dir, relname, Some([src.atime, src.mtime]), false) {
+            Ok(()) => true,
+            Err(e) => {
+                let msg = format!("cannot set timestamps for {}", self.cp.rep.q(dest));
+                self.cp.rep.error_io(msg, &e);
+                false
+            }
+        }
+    }
+
+    /// 所有者とモードを設定する (GNU の `change_attributes`)。
+    fn change_attributes(&mut self, name: &[u8], dir: &Dir, relname: &[u8]) -> bool {
+        if !(self.owner_id == NO_ID && self.group_id == NO_ID) {
+            if let Err(e) = cp::sys::lchownat(dir, relname, self.owner_id, self.group_id) {
+                let msg = format!("cannot change ownership of {}", self.cp.rep.q(name));
+                self.cp.rep.error_io(msg, &e);
+                return false;
+            }
+        }
+        // GNU は chmodat (シンボリックリンクを辿る) だが、作る先はここでは常に通常のファイル
+        if let Err(e) = cp::sys::lchmodat(dir, relname, self.mode) {
+            let msg = format!("cannot change permissions of {}", self.cp.rep.q(name));
+            self.cp.rep.error_io(msg, &e);
+            return false;
+        }
+        true
+    }
+}
+
+/// `chdir` の代わりに、`dir` に入れるか確かめる (`chdir` と同じ `errno` を返す)。`nofollow` なら
+/// シンボリックリンクを辿らない (GNU の `SAVEWD_CHDIR_NOFOLLOW`)。
+fn enter_dir(dir: &[u8], nofollow: bool) -> Result<(), i32> {
+    let st = cp::sys::stat(dir, !nofollow).map_err(|e| cp::sys::errno(&e))?;
+    if nofollow && s_islnk(st.mode) {
+        return Err(cp::sys::ELOOP);
+    }
+    if !s_isdir(st.mode) {
+        return Err(cp::sys::ENOTDIR);
+    }
+    sys::can_search(dir).map_err(|e| cp::sys::errno(&e))
+}
+
+/// 2 つのファイルの内容が同じか (GNU の `have_same_content`)。読めなければ偽。
+fn have_same_content(mut a: std::fs::File, mut b: std::fs::File) -> bool {
+    const BLOCK: usize = 64 * 1024;
+    let mut abuf = vec![0u8; BLOCK];
+    let mut bbuf = vec![0u8; BLOCK];
+    loop {
+        let Ok(n) = full_read(&mut a, &mut abuf) else {
+            return false;
+        };
+        if n == 0 {
+            return true;
+        }
+        match full_read(&mut b, &mut bbuf) {
+            Ok(m) if m == n => {}
+            _ => return false,
+        }
+        if abuf[..n] != bbuf[..n] {
+            return false;
+        }
+    }
+}
+
+/// gnulib の `full_read`: 終わりかエラーまで読む。
+fn full_read(f: &mut std::fs::File, buf: &mut [u8]) -> io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match f.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if n == 0 => return Err(e),
+            Err(_) => break,
+        }
+    }
+    Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_mode_bits() {
+        assert!(!extra_mode(0o100_755));
+        assert!(extra_mode(0o4755));
+        assert!(extra_mode(0o1777));
+    }
+
+    #[test]
+    fn numeric_ids() {
+        let none = |_: &[u8]| None;
+        assert_eq!(get_id(b"0x10", none), Some(16));
+        assert_eq!(get_id(b"010", none), Some(8));
+        assert_eq!(get_id(b"4294967295", none), Some(u32::MAX));
+        assert_eq!(get_id(b"4294967296", none), None);
+        assert_eq!(get_id(b"-1", none), None);
+        assert_eq!(get_id(b"12k", none), None);
+        assert_eq!(get_id(b"", none), None);
+    }
+}
