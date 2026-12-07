@@ -1,11 +1,13 @@
-//! `who` / `users` / `pinky`: utmp を読んでログインしているユーザーを表示する (GNU coreutils 互換)。
+//! `who` / `users` / `pinky` / `uptime`: utmp を読んでログインしているユーザーを表示する
+//! (GNU coreutils 互換)。
 //!
-//! GNU と同じく、utmp の読み込み ([`utmp`]。gnulib の `readutmp.c`) を 3 つのコマンドで共有する。
-//! `users`・`pinky` は別のクレート (`crates/users`・`crates/pinky`) から [`run_users`]・
-//! [`run_pinky`] を呼ぶ。
+//! GNU と同じく、utmp の読み込み ([`utmp`]。gnulib の `readutmp.c`) を 4 つのコマンドで共有する。
+//! `users`・`pinky`・`uptime` は別のクレート (`crates/users`・`crates/pinky`・`crates/uptime`) から
+//! [`run_users`]・[`run_pinky`]・[`run_uptime`] を呼ぶ。
 
 mod pinky;
 mod sys;
+mod uptime;
 mod users;
 pub mod utmp;
 mod who;
@@ -18,6 +20,7 @@ use fsh_common::getopt::UsageError;
 use fsh_common::{io_error_message, is_broken_pipe, locale};
 
 pub use pinky::run_pinky;
+pub use uptime::run_uptime;
 pub use users::run_users;
 pub use who::run_who;
 
@@ -223,6 +226,7 @@ mod tests {
             mday: 9,
             hour: 7,
             min: 5,
+            sec: 0,
         };
         assert_eq!(format_tm(&tm, true), "2024-02-09 07:05");
         assert_eq!(format_tm(&tm, false), "Feb  9 07:05");

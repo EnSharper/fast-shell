@@ -141,14 +141,31 @@ fn have_boot_time(entries: &[Utmp<'_>]) -> bool {
 ///
 /// Linux では記録の文字列が `buf` (ファイルの中身を読み込む) を指す。読めないファイルは
 /// 0 件 (エラーにしない。glibc の `getutxent` と同じ)。
-#[cfg(target_os = "linux")]
 pub fn read_utmp<'a>(file: &OsStr, buf: &'a mut Vec<u8>, options: u32) -> Vec<Utmp<'a>> {
+    read_utmp_errno(file, buf, options).0
+}
+
+/// [`read_utmp`] と同じく読み、読み込みで最後に起きたエラーの `errno` も返す。
+///
+/// glibc の `getutxent` はエラーを返さずに 0 件として扱うが、`errno` は残る (開けなければ `open` の、
+/// 読めなければ `pread` の `errno`。最後まで読めれば変えない)。GNU の uptime はそれを表示に使う。
+/// エラーが無ければ `None`。
+#[cfg(target_os = "linux")]
+pub fn read_utmp_errno<'a>(
+    file: &OsStr,
+    buf: &'a mut Vec<u8>,
+    options: u32,
+) -> (Vec<Utmp<'a>>, Option<i32>) {
     use std::mem::{offset_of, size_of};
 
     use libc::utmpx;
 
     let file_is_utmp = file == UTMP_FILE;
-    *buf = read_file(&glibc_file_name(file));
+    let (name, access_errno) = glibc_file_name(file);
+    let (data, read_errno) = read_file(&name);
+    *buf = data;
+    // 読み込みのエラーが無ければ、ファイル名を決めるときの `access` の `errno` が残る
+    let errno = read_errno.or(access_errno);
     let size = size_of::<utmpx>();
     let field = |rec: &'a [u8], off: usize, len: usize| -> Cow<'a, [u8]> {
         Cow::Borrowed(until_nul(&rec[off..off + len]))
@@ -206,7 +223,7 @@ pub fn read_utmp<'a>(file: &OsStr, buf: &'a mut Vec<u8>, options: u32) -> Vec<Ut
             entries.push(Utmp::boot(sec, b"~"));
         }
     }
-    entries
+    (entries, errno)
 }
 
 // glibc の `struct utmpx` の大きさ (libc の設定で並びが変わったらビルドを止める)
@@ -215,32 +232,43 @@ const _: () = assert!(std::mem::size_of::<libc::utmpx>() == 384);
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const _: () = assert!(std::mem::size_of::<libc::utmpx>() == 400);
 
-/// glibc の `utmpxname` が開くファイル名 (`TRANSFORM_UTMP_FILE_NAME`)。
+/// glibc の `utmpxname` が開くファイル名 (`TRANSFORM_UTMP_FILE_NAME`) と、その判断に使った
+/// `access` が失敗した場合の `errno`。
 ///
-/// `/var/run/utmpx`・`/var/log/wtmpx` が無ければ、`x` の無い方を開く。
+/// `/var/run/utmp`・`/var/log/wtmp` は `x` の付いた方があればそちらを、`/var/run/utmpx`・
+/// `/var/log/wtmpx` は無ければ `x` の無い方を開く。
 #[cfg(target_os = "linux")]
-fn glibc_file_name(file: &OsStr) -> Cow<'_, OsStr> {
+fn glibc_file_name(file: &OsStr) -> (Cow<'_, OsStr>, Option<i32>) {
     for (x, plain) in [
         ("/var/run/utmpx", "/var/run/utmp"),
         ("/var/log/wtmpx", "/var/log/wtmp"),
     ] {
-        if file == x && std::fs::metadata(x).is_err() {
-            return Cow::Borrowed(OsStr::new(plain));
+        if file == x || file == plain {
+            // glibc は `access (x, F_OK)` で確かめる
+            let err = std::fs::metadata(x)
+                .err()
+                .map(|e| e.raw_os_error().unwrap_or(0));
+            return match (file == x, err) {
+                (true, Some(_)) => (Cow::Borrowed(OsStr::new(plain)), err),
+                (false, None) => (Cow::Borrowed(OsStr::new(x)), None),
+                _ => (Cow::Borrowed(file), err),
+            };
         }
     }
-    Cow::Borrowed(file)
+    (Cow::Borrowed(file), None)
 }
 
 /// ファイルの中身を先頭から読む (glibc と同じく `pread` で読むので、パイプ等は読めない)。
 ///
-/// 開けない・途中で読めなくなった場合は、それまでに読めた分を返す。
+/// 開けない・途中で読めなくなった場合は、それまでに読めた分とエラーの `errno` を返す。
 #[cfg(target_os = "linux")]
-fn read_file(name: &OsStr) -> Vec<u8> {
+fn read_file(name: &OsStr) -> (Vec<u8>, Option<i32>) {
     use std::os::unix::fs::FileExt;
 
     let mut data = Vec::new();
-    let Ok(f) = std::fs::File::open(name) else {
-        return data;
+    let f = match std::fs::File::open(name) {
+        Ok(f) => f,
+        Err(e) => return (data, e.raw_os_error()),
     };
     let hint = f.metadata().map_or(0, |m| m.len());
     data.reserve(usize::try_from(hint).unwrap_or(0).min(1 << 30) + 1);
@@ -254,15 +282,21 @@ fn read_file(name: &OsStr) -> Vec<u8> {
                 pos += n as u64;
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => break,
+            Err(e) => return (data, e.raw_os_error()),
         }
     }
-    data
+    (data, None)
 }
 
 /// utmp のファイル `file` を読む (gnulib の `read_utmp`。macOS は libc の `getutxent`)。
+///
+/// `errno` は分からないので常に `None`。
 #[cfg(target_vendor = "apple")]
-pub fn read_utmp<'a>(file: &OsStr, _buf: &'a mut Vec<u8>, options: u32) -> Vec<Utmp<'a>> {
+pub fn read_utmp_errno<'a>(
+    file: &OsStr,
+    _buf: &'a mut Vec<u8>,
+    options: u32,
+) -> (Vec<Utmp<'a>>, Option<i32>) {
     use std::os::unix::ffi::OsStrExt;
 
     let mut entries = Vec::new();
@@ -307,13 +341,17 @@ pub fn read_utmp<'a>(file: &OsStr, _buf: &'a mut Vec<u8>, options: u32) -> Vec<U
             entries.push(Utmp::boot(sec, b""));
         }
     }
-    entries
+    (entries, None)
 }
 
 /// utmp のファイル `file` を読む。utmp の無いプラットフォームでは常に 0 件。
 #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
-pub fn read_utmp<'a>(_file: &OsStr, _buf: &'a mut Vec<u8>, _options: u32) -> Vec<Utmp<'a>> {
-    Vec::new()
+pub fn read_utmp_errno<'a>(
+    _file: &OsStr,
+    _buf: &'a mut Vec<u8>,
+    _options: u32,
+) -> (Vec<Utmp<'a>>, Option<i32>) {
+    (Vec::new(), None)
 }
 
 #[cfg(test)]
