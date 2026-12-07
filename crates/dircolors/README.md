@@ -28,7 +28,7 @@
   - キーワードは ASCII の大文字・小文字を区別しない。`.ext` は `*.ext=`、`*glob` はそのまま、
     `DIR`・`LINK` 等は `di`・`ln` 等の 2 文字の名前にする。`OPTIONS`・`COLOR`・`EIGHTBIT` は無視する。
   - `TERM`・`COLORTERM` の行は環境変数 `TERM` (空か未設定なら `none`)・`COLORTERM` (未設定なら空) を
-    `fnmatch` (フラグ無し。glibc 2.39 の移植で、UTF-8 のロケールでは文字単位でも照合し、`POSIXLY_CORRECT` では
+    `fnmatch` (`fsh_common::fnmatch`。フラグ無し。glibc 2.39 の移植で、UTF-8 のロケールでは文字単位でも照合し、`POSIXLY_CORRECT` では
     `[^...]` を否定としない) で照合する。連続する `TERM`・`COLORTERM` の行のどれかが一致すれば、続く設定を使う。
   - 未知のキーワードは、一致した `TERM` の区間にあるときだけ `FILE:LINE: unrecognized keyword KEY` のエラーにする
     (最初の `TERM` の行より前や一致しない区間では黙って無視する。GNU と同じ)。
@@ -83,4 +83,3 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
 ## 共通化の候補
 
 - `src/dircolors.hin` (FSF の all-permissive の許諾。著作権表示と許諾文を残せば改変・配布してよい) と `build.rs` の変換は、`ls` の既定の色 (`LS_COLORS` が無い場合) でも使える。
-- `src/fnmatch.rs` は du (`crates/du/src/exclude.rs`) の `fnmatch` の写し。

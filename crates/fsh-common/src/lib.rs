@@ -18,6 +18,7 @@ pub mod fastcopy;
 pub mod filemode;
 pub mod filename;
 pub mod filter;
+pub mod fnmatch;
 pub mod fts;
 pub mod getopt;
 pub mod human;

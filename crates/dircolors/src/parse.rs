@@ -12,7 +12,7 @@
 //! - 未知のキーワードは、使う区間 (一致した `TERM` の後ろ) にあるときだけエラーにする
 //!   (最初の `TERM` の行より前や、一致しなかった区間では黙って無視する。GNU と同じ)。
 
-use crate::fnmatch::fnmatch;
+use fsh_common::fnmatch::fnmatch;
 
 /// GNU の `slack_codes` と、対応する `ls_codes`。
 const CODES: [(&[u8], &[u8]); 37] = [
@@ -182,7 +182,7 @@ impl<'a> Parser<'a> {
     }
 
     fn term_state(&self, pattern: &[u8], value: &[u8]) -> State {
-        if fnmatch(pattern, value, self.env.utf8, self.env.posix) {
+        if fnmatch(pattern, value, 0, self.env.utf8, self.env.posix) {
             State::TermSure
         } else {
             State::TermNo

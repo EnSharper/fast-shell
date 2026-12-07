@@ -5,6 +5,7 @@
 
 mod args;
 mod colors;
+mod glob;
 mod ls;
 mod quotearg;
 #[cfg(unix)]
