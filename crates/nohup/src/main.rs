@@ -533,11 +533,13 @@ mod sys {
             return failure;
         }
 
+        // 起動の前に登録する (起動の直後に Ctrl+C が来ても子を止められるように。CHILD がヌルの間は
+        // 何もせず、既定の処理で nohup が終了する)
+        // SAFETY: 登録する関数は static のハンドルを読んで TerminateProcess を呼ぶだけ。
+        unsafe { SetConsoleCtrlHandler(Some(on_ctrl), 1) };
         match cmd.spawn() {
             Ok(mut child) => {
                 CHILD.store(child.as_raw_handle(), Ordering::Release);
-                // SAFETY: 登録する関数は static のハンドルを読んで TerminateProcess を呼ぶだけ。
-                unsafe { SetConsoleCtrlHandler(Some(on_ctrl), 1) };
                 let code = match child.wait() {
                     Ok(status) => status.code().unwrap_or(1),
                     Err(_) => failure,

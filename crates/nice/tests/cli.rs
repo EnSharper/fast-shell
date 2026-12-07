@@ -35,6 +35,13 @@ fn result(args: &[&str]) -> (String, String, i32) {
     result_env(args, &[])
 }
 
+/// nice 値の上限。macOS の `setpriority` はカーネルの `PRIO_MAX` (20) に丸める (GNU も同じ経路)。
+const MAX_NICENESS: i32 = if cfg!(target_vendor = "apple") {
+    20
+} else {
+    19
+};
+
 const TRY: &str = "Try 'nice --help' for more information.\n";
 
 fn usage(msg: &str) -> (String, String, i32) {
@@ -54,7 +61,7 @@ fn current_niceness() -> i32 {
 
 #[test]
 fn print_niceness() {
-    assert!((-20..=19).contains(&current_niceness()));
+    assert!((-20..=MAX_NICENESS).contains(&current_niceness()));
 }
 
 #[test]
@@ -131,7 +138,7 @@ fn invalid_adjustment() {
 #[test]
 fn adjust_niceness() {
     let base = current_niceness();
-    let expect = |adj: i32| format!("{}\n", (base + adj).clamp(-20, 19));
+    let expect = |adj: i32| format!("{}\n", (base + adj).clamp(-20, MAX_NICENESS));
     // 権限が無くて下げられない場合は警告だけで続ける
     let lower_ok = |(out, err, code): (String, String, i32), adj: i32| {
         assert_eq!(code, 0, "{err}");

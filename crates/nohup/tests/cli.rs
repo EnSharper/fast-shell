@@ -11,8 +11,11 @@ fn run_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(BIN);
     cmd.args(args)
         .env("LC_ALL", "C")
-        .env("PATH", "/usr/bin:/bin")
         .env_remove("POSIXLY_CORRECT");
+    // PATH に読めないディレクトリ (root 以外で実行したときの /root/... 等) があると、見つからない
+    // コマンドが EACCES (126) になるため、標準的なディレクトリだけにする
+    #[cfg(unix)]
+    cmd.env("PATH", "/usr/bin:/bin");
     for (k, v) in envs {
         cmd.env(k, v);
     }
@@ -224,7 +227,28 @@ mod tty {
         }
     }
 
-    const SCRIPT: &str = "echo out; echo err >&2; cat; echo cat=$?";
+    /// 標準出力と標準エラーに書き、標準入力の開き方 (`/proc/PID/fdinfo` の flags) を出力する。
+    ///
+    /// システムの `cat` 等の外部コマンド (GNU か uutils かで文面・挙動が変わる) に頼らず、シェルの
+    /// 組み込みだけで調べる。fd 0 を付け替える `< FILE` は読む間 fd 0 を変えるので、fd 0 の複製
+    /// (同じ開き方を共有する) の fdinfo を読む。
+    const SCRIPT: &str = "echo out; echo err >&2; exec 4<&0; \
+        while read k v; do [ \"$k\" = flags: ] && echo \"flags=$v\"; done < /proc/$$/fdinfo/4; \
+        echo end";
+
+    /// [`SCRIPT`] の出力を確かめる。標準入力は書き込み専用 (`O_WRONLY`) で開いた `/dev/null`。
+    fn check_script_output(out: &str) {
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 4, "{out}");
+        assert_eq!(
+            (lines[0], lines[1], lines[3]),
+            ("out", "err", "end"),
+            "{out}"
+        );
+        let flags = lines[2].strip_prefix("flags=").expect(out);
+        let flags = u32::from_str_radix(flags, 8).unwrap();
+        assert_eq!(flags & 3, 1, "O_WRONLY でない: {out}");
+    }
 
     #[test]
     fn all_terminals() {
@@ -236,10 +260,7 @@ mod tty {
         );
         assert_eq!(r.code, 0);
         let file = dir.join("nohup.out");
-        assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            "out\nerr\ncat: -: Bad file descriptor\ncat=1\n"
-        );
+        check_script_output(&std::fs::read_to_string(&file).unwrap());
         assert_eq!(
             std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
@@ -249,7 +270,7 @@ mod tty {
         run(&dir, "echo again", true, None);
         assert!(std::fs::read_to_string(&file)
             .unwrap()
-            .ends_with("cat=1\nagain\n"));
+            .ends_with("end\nagain\n"));
         assert_eq!(
             std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o644
@@ -265,7 +286,7 @@ mod tty {
             r.tty,
             "nohup: ignoring input and redirecting stderr to stdout\n"
         );
-        assert_eq!(r.stdout, "out\nerr\ncat: -: Bad file descriptor\ncat=1\n");
+        check_script_output(&r.stdout);
         assert!(!dir.join("nohup.out").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }

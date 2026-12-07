@@ -60,6 +60,8 @@ hyperfine (`-N`、3000 回) による GNU coreutils 9.4 との比較 (Linux x86-
   nice 自身は終了を待ってその終了コードを返す (`exec` は無い)。待つ間は Ctrl+C を無視する。
   コマンドの起動に失敗したときのメッセージは Windows の文面 (見つからなければ終了コード 127、それ以外は 126)。
   `cannot set niceness` の警告は出ない。
+- **macOS**: nice 値の上限は 20 (カーネルの `PRIO_MAX`。`setpriority` がこの値に丸める)。GNU も同じ
+  `setpriority` の経路なので結果は同じだが、`--help` の範囲の表示 (-20〜19) とは食い違う。
 - **SIGPIPE**: nice 値の出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
 - **プログラム名**: GNU の `getopt` のエラーは `argv[0]` をそのまま表示する (`/usr/bin/nice: invalid option -- 'x'`)。
   本実装は常に `nice` と表示する (他のコマンドと同じ)。
