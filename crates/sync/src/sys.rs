@@ -157,6 +157,9 @@ fn syncfs(_fd: libc::c_int) -> libc::c_int {
 /// 引数なしの同期 (Windows)。`sync ()` に当たる API が無いため、固定ドライブと
 /// リムーバブルドライブのボリュームを開いて `FlushFileBuffers` する
 /// (管理者権限が無ければ開けない。`sync ()` と同じく失敗は報告しない)。
+///
+/// 媒体の入っていないリムーバブルドライブでエラーのダイアログを出さないよう、その間は
+/// `SEM_FAILCRITICALERRORS` を付ける (終わったら元のモードに戻す)。
 #[cfg(windows)]
 pub fn sync_all() {
     use windows_sys::Win32::Foundation::{
@@ -166,9 +169,16 @@ pub fn sync_all() {
         CreateFileW, FlushFileBuffers, GetDriveTypeW, GetLogicalDrives, FILE_SHARE_READ,
         FILE_SHARE_WRITE, OPEN_EXISTING,
     };
+    use windows_sys::Win32::System::Diagnostics::Debug::{SetErrorMode, SEM_FAILCRITICALERRORS};
     const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
 
+    // SAFETY: プロセスのエラーモードを変えるだけ。元のモードの他のビットは残す
+    let old_mode = unsafe {
+        let old = SetErrorMode(SEM_FAILCRITICALERRORS);
+        SetErrorMode(old | SEM_FAILCRITICALERRORS);
+        old
+    };
     // SAFETY: 引数の無い関数
     let drives = unsafe { GetLogicalDrives() };
     for i in 0..26u16 {
@@ -212,6 +222,8 @@ pub fn sync_all() {
             CloseHandle(handle);
         }
     }
+    // SAFETY: 元のエラーモードに戻すだけ
+    unsafe { SetErrorMode(old_mode) };
 }
 
 /// `name` を同期する (Windows)。`mode` によらず `FlushFileBuffers` を使う
@@ -219,13 +231,22 @@ pub fn sync_all() {
 ///
 /// GNU (gnulib) は読み込み用に開いて `FlushFileBuffers` が `ERROR_ACCESS_DENIED` で失敗すると
 /// 成功とみなすため、実際には何も書き出さない。ここでは書き出せるよう、まず読み書き用に開き、
-/// 開けなければ読み込み用、書き込み用の順に試す。
+/// 開けなければ読み込み用、書き込み用の順に試す。ディレクトリも開けるよう
+/// `FILE_FLAG_BACKUP_SEMANTICS` を付ける (std は付けない)。
 #[cfg(windows)]
 pub fn sync_file(_mode: Mode, name: &OsStr, report: &mut dyn FnMut(Stage, io::Error)) -> bool {
     use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
 
-    let open = |read: bool, write: bool| OpenOptions::new().read(read).write(write).open(name);
+    let open = |read: bool, write: bool| {
+        OpenOptions::new()
+            .read(read)
+            .write(write)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(name)
+    };
     let file = match open(true, true) {
         Ok(f) => f,
         Err(_) => match open(true, false) {

@@ -62,12 +62,15 @@ hyperfine (`-N`、5000 回) による GNU coreutils 9.4 との比較 (Linux x86-
 - **Windows**: GNU は Windows (MinGW) 向けにビルドできない (`sync ()` が無い) ため、次のように近似する。
   - 引数なし (と `-f`): 固定ドライブとリムーバブルドライブのボリューム (`\\.\C:` など) を読み書き用に開いて
     `FlushFileBuffers` する。管理者権限が無ければボリュームを開けず何もしない。`sync ()` と同じく失敗は報告しない
-    (終了コード 0)。
+    (終了コード 0)。媒体の入っていないリムーバブルドライブでエラーのダイアログが出ないよう、その間は
+    `SetErrorMode (SEM_FAILCRITICALERRORS)` にする。
   - ファイルの引数: `-d` の有無によらず `FlushFileBuffers` (gnulib の `fsync`・`fdatasync` と同じ)。gnulib は
     読み込み用に開いたハンドルの `FlushFileBuffers` が `ERROR_ACCESS_DENIED` で失敗すると成功とみなすため、
     GNU と同じ順 (読み込み用、書き込み用) では何も書き出せない。そこで読み書き用、読み込み用、書き込み用の順に
     開き、`ERROR_ACCESS_DENIED` は gnulib と同じく成功とみなす。ディレクトリも開ける
     (`FILE_FLAG_BACKUP_SEMANTICS`)。開けなければ読み込み用の `open` のエラーで `error opening` と報告する。
+    読み書き用のハンドルを短い間持つため、その間に書き込みの共有を許さずに開こうとした他のプロセスは
+    失敗する (`ERROR_SHARING_VIOLATION`) ことがある。
   - `O_NONBLOCK` の解除 (`couldn't reset non-blocking mode`) とハンドルを閉じる失敗 (`failed to close`) は無い。
     エラーメッセージの原因の文は Windows のエラーの文 (gnulib の `errno` への変換はしない)。
 - **SIGPIPE**: `--help`・`--version` の出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。

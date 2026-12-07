@@ -241,3 +241,36 @@ fn write_error() {
         )
     );
 }
+
+/// Windows の近似 (README を参照) の失敗・成功の経路。
+#[cfg(windows)]
+#[test]
+fn windows_paths() {
+    let dir = workdir("windows");
+    // 存在しないファイル (原因の文は Windows のエラーの文なので前半だけ比べる)
+    let err = fails(&dir, &["x"]);
+    assert!(err.starts_with("sync: error opening 'x': "), "{err}");
+    let err = fails(&dir, &["-d", "x"]);
+    assert!(err.starts_with("sync: error opening 'x': "), "{err}");
+    // ディレクトリ (FILE_FLAG_BACKUP_SEMANTICS で開く)
+    std::fs::create_dir(dir.join("d")).unwrap();
+    ok(&dir, &["d"]);
+    ok(&dir, &["-d", "d", "."]);
+    // 読み取り専用の属性のファイル: 読み書き用では開けず、読み込み用のハンドルの
+    // FlushFileBuffers の ERROR_ACCESS_DENIED を成功とみなす
+    let ro = dir.join("ro");
+    std::fs::write(&ro, "x").unwrap();
+    let mut perm = std::fs::metadata(&ro).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&ro, perm.clone()).unwrap();
+    let result = run(&dir, &["ro"]);
+    let result_d = run(&dir, &["-d", "ro"]);
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "後片付けのため読み取り専用の属性を外す"
+    )]
+    perm.set_readonly(false);
+    std::fs::set_permissions(&ro, perm).unwrap();
+    assert_eq!(result, (String::new(), String::new(), 0));
+    assert_eq!(result_d, (String::new(), String::new(), 0));
+}
