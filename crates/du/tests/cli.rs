@@ -104,11 +104,11 @@ fn apparent_sizes_of_directories() {
 #[test]
 fn summarize_total_and_depth() {
     let dir = sample("summarize");
-    let out = du(&dir, &["-sb", "a", "a/b"]);
-    // 2 つ目の引数は 1 つ目の中で数え済みなので表示しない
-    assert_eq!(stdout_of(&out), "2100\ta\n");
-    let out = du(&dir, &["-sbc", "a/b", "a"]);
-    assert_eq!(stdout_of(&out), "2000\ta/b\n100\ta\n2100\ttotal\n");
+    let out = du(&dir, &["-sbc", "a/f1", "a/b"]);
+    assert_eq!(
+        stdout_of(&out).replace('\\', "/"),
+        "100\ta/f1\n2000\ta/b\n2100\ttotal\n"
+    );
     let out = du(&dir, &["-b", "-d", "1", "a"]);
     assert_eq!(sorted_lines(&out), ["2000\ta/b", "2100\ta"]);
     let out = du(&dir, &["-b", "--max-depth=0", "a"]);
@@ -318,6 +318,18 @@ fn missing_files_and_unreadable() {
         stderr_of(&out),
         "du: cannot open 'nope' for reading: No such file or directory\n"
     );
+}
+
+/// 引数の間の重複 (Windows ではデバイス・i-node 番号が無いので見分けない)。
+#[cfg(unix)]
+#[test]
+fn repeated_arguments_are_counted_once() {
+    let dir = sample("repeated");
+    let out = du(&dir, &["-sb", "a", "a/b"]);
+    // 2 つ目の引数は 1 つ目の中で数え済みなので表示しない
+    assert_eq!(stdout_of(&out), "2100\ta\n");
+    let out = du(&dir, &["-sbc", "a/b", "a"]);
+    assert_eq!(stdout_of(&out), "2000\ta/b\n100\ta\n2100\ttotal\n");
 }
 
 #[cfg(unix)]
