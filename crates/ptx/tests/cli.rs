@@ -344,14 +344,18 @@ fn posixly_correct_stops_at_operand() {
 }
 
 /// 巨大な幅でも 1 行分の空白をまとめて確保せず、出力が流れ始める (読み手が閉じると静かに終わる)。
+///
+/// `-w` `-g` の上限は `PTRDIFF_MAX` なので、ターゲットの `isize::MAX` を使う。
 #[test]
 fn huge_widths_stream_output() {
     use std::io::Read;
+    let max = isize::MAX.to_string();
+    let half = (isize::MAX / 2 + 1).to_string();
     for args in [
-        &["-w", "9223372036854775807"][..],
-        &["-g", "9223372036854775807"],
-        &["-A", "-g", "4611686018427387904"],
-        &["-A", "-R", "-F", "abcdef", "-g", "9223372036854775807"],
+        &["-w", max.as_str()][..],
+        &["-g", &max],
+        &["-A", "-g", &half],
+        &["-A", "-R", "-F", "abcdef", "-g", &max],
     ] {
         let mut child = Command::new(BIN)
             .args(args)
