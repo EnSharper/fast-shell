@@ -8,7 +8,7 @@
 
 use std::cell::RefCell;
 
-use crate::sys;
+use super::sys;
 
 /// 分解した時刻。各フィールドは C の `struct tm` と同じ意味・型 (`int`) で持つ。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -62,7 +62,7 @@ pub fn getenv_tz() -> Option<Vec<u8>> {
     ENV_TZ.with(|cell| {
         cell.borrow_mut()
             .get_or_insert_with(|| {
-                std::env::var_os("TZ").map(|v| fsh_common::osstr::to_bytes(&v).into_owned())
+                std::env::var_os("TZ").map(|v| crate::osstr::to_bytes(&v).into_owned())
             })
             .clone()
     })
@@ -80,7 +80,7 @@ fn with_tz<T>(tz: &Tz, f: impl FnOnce() -> T) -> T {
     let same = ENV_TZ.with(|cell| {
         let mut cell = cell.borrow_mut();
         let cur = cell.get_or_insert_with(|| {
-            std::env::var_os("TZ").map(|v| fsh_common::osstr::to_bytes(&v).into_owned())
+            std::env::var_os("TZ").map(|v| crate::osstr::to_bytes(&v).into_owned())
         });
         *cur == tz.name
     });

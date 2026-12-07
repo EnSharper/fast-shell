@@ -4,8 +4,10 @@
 //! `+` `^` `#`)・幅・修飾子 (`E`・`O`) をすべて扱う。ロケールは C・POSIX (と、LC_TIME が同じ
 //! C.UTF-8) だけを対象にし、曜日・月の名前や `%c`・`%x`・`%X`・`%r` の書式は C ロケールの値を使う。
 //! 不正な指定は GNU と同じく `%` から指定の終わりまでをそのまま出力する。
+//!
+//! `%s` と libc に任せる指定 (`%c` 等) は [`crate::datetime`] の変換を使うため、シングルスレッド専用。
 
-use crate::tm::Tm;
+use crate::datetime::tm::Tm;
 
 /// 書式化の出力先。
 pub trait Sink {
@@ -24,6 +26,25 @@ impl Sink for Vec<u8> {
     }
 }
 
+impl Sink for crate::out::StickyOut {
+    fn put(&mut self, s: &[u8]) {
+        self.write(s);
+    }
+    fn fill(&mut self, b: u8, n: usize) {
+        if b == b' ' {
+            self.spaces(n as u64);
+        } else {
+            let chunk = [b; 512];
+            let mut n = n;
+            while n > 0 {
+                let k = n.min(chunk.len());
+                self.write(&chunk[..k]);
+                n -= k;
+            }
+        }
+    }
+}
+
 /// 書式化する時刻。
 pub struct Time<'a> {
     pub tm: &'a Tm,
@@ -32,7 +53,7 @@ pub struct Time<'a> {
     /// `%s` の秒数を求めるタイムゾーン (GNU と同じく `mktime_z (tz, tm)` で求め直す。
     /// glibc の mktime は前回の結果を覚えていて、曖昧な時刻の解釈に影響するため、呼び出しの
     /// 回数も GNU に合わせる)。`None` は UTC。
-    pub tz: Option<&'a crate::tm::Tz>,
+    pub tz: Option<&'a crate::datetime::tm::Tz>,
 }
 
 const ABDAY: [&[u8]; 7] = [b"Sun", b"Mon", b"Tue", b"Wed", b"Thu", b"Fri", b"Sat"];
@@ -151,7 +172,7 @@ fn underlying(modifier: u8, format_char: u8, tm: &Tm) -> Vec<u8> {
         if let b'a' | b'A' | b'b' | b'h' | b'B' | b'p' = format_char {
             return emulate(&ufmt, tm);
         }
-        crate::sys::strftime(&ufmt, tm)
+        crate::datetime::sys::strftime(&ufmt, tm)
     }
     #[cfg(not(unix))]
     {
@@ -515,7 +536,7 @@ fn internal(
                     yday: -1,
                     ..tp.clone()
                 };
-                let t = crate::tm::mktime_z(time.tz, &mut ltm);
+                let t = crate::datetime::tm::mktime_z(time.tz, &mut ltm);
                 if ltm.yday < 0 {
                     // EOVERFLOW: GNU はここで書式化をやめる
                     return None;
@@ -910,7 +931,7 @@ mod tests {
             32_503_680_000
         };
         while t < limit {
-            let tm = crate::sys::gmtime(t).unwrap();
+            let tm = crate::datetime::sys::gmtime(t).unwrap();
             for &(chars, mods) in combos {
                 for (&c, &m) in chars.iter().flat_map(|c| mods.iter().map(move |m| (c, m))) {
                     let mut ufmt = vec![b' ', b'%'];
@@ -920,7 +941,7 @@ mod tests {
                     ufmt.push(c);
                     assert_eq!(
                         emulate(&ufmt, &tm),
-                        crate::sys::strftime(&ufmt, &tm),
+                        crate::datetime::sys::strftime(&ufmt, &tm),
                         "{t} {}",
                         String::from_utf8_lossy(&ufmt)
                     );
