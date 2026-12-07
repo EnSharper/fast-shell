@@ -97,11 +97,12 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 | `xargs -a list chown 0:0` (10000 ファイル) | 19.3 ms ± 4.2 | 15.7 ms ± 2.5 |
 | `xargs -a list chown -v root:root > /dev/null` (10000 ファイル) | 56.8 ms ± 4.2 | 19.6 ms ± 4.2 |
 | `xargs -a list chown --from=root root:root` (10000 ファイル) | 27.2 ms ± 8.0 | 22.8 ms ± 4.9 |
-| `chown 0:0 one` (`-N`、2000 回) | STARTUP_GNU_1 | STARTUP_FSH_1 |
-| `chgrp -v root one` (`-N`、2000 回) | STARTUP_GNU_2 | STARTUP_FSH_2 |
+| `chown 0:0 one` (`-N`、3000 回) | 1.4 ms ± 1.1 | 1.3 ms ± 0.4 |
+| `chgrp -v root one` (`-N`、3000 回) | 2.2 ms ± 1.6 | 1.6 ms ± 0.8 |
 
 `-R` はほとんどがシステム時間 (`fchownat`) で、差はばらつきの範囲内 (ほかの作業と同時に計測したため
-ばらつきが大きい)。`-v` は名前を覚えておくぶん大きく速い。
+ばらつきが大きい)。`-v` は名前を覚えておくぶん大きく速い。起動時間もばらつきの範囲内
+(最小値は `chown 0:0 one` で GNU 0.9 ms、fast-shell 1.0 ms)。
 
 ## GNU との差異
 
