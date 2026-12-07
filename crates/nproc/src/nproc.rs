@@ -144,7 +144,7 @@ fn via_affinity_mask() -> u64 {
 
 /// gnulib の `num_processors_via_affinity_mask` (Windows): プロセスのアフィニティマスクの数。
 ///
-/// gnulib と同じく、現在のプロセッサグループの中だけを数える (64 個まで)。
+/// gnulib と同じく、現在のプロセッサグループの中だけを数える (64 個まで。32 ビットの Windows では 32 個まで)。
 #[cfg(windows)]
 fn via_affinity_mask() -> u64 {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask};

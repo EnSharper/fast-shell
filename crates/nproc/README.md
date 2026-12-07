@@ -55,8 +55,9 @@ hyperfine (`-N`、5000 回) による GNU coreutils 9.4 との比較 (Linux x86-
 - **macOS**: gnulib と同じく、アフィニティを問い合わせる手段が無いので `sysconf (_SC_NPROCESSORS_ONLN)`
   (`--all` は `_SC_NPROCESSORS_CONF`) を使い、取れなければ `sysctl (hw.ncpu)` を使う。
 - **Windows**: gnulib と同じく、既定は `GetProcessAffinityMask` のプロセスのマスクのビット数 (現在の
-  プロセッサグループの中だけ。64 個まで)、取れなければ `GetSystemInfo` の `dwNumberOfProcessors`。`--all` は
-  `GetSystemInfo` (現在のプロセッサグループの数)。`--ignore` の上限は `unsigned long` が 32 ビットなので
+  プロセッサグループの中だけ。64 個まで、32 ビットの Windows では 32 個まで)、取れなければ `GetSystemInfo` の
+  `dwNumberOfProcessors`。`--all` は `GetSystemInfo` の `dwNumberOfProcessors` (現在のプロセッサグループの中の
+  論理プロセッサの数)。`--ignore` の上限は `unsigned long` が 32 ビットなので
   4294967295 (GNU の mingw 版と同じ)。
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
 - **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示する (GNU は生のバイト)。
