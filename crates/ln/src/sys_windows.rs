@@ -20,8 +20,6 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
 };
 
-use crate::backup::{BackupFs, NameMax};
-
 /// ERROR_DIRECTORY (ディレクトリ名が無効。`ENOTDIR` に当たる)。
 const ERROR_DIRECTORY: i32 = 267;
 
@@ -54,6 +52,11 @@ impl Dir {
             return Err(io::Error::from_raw_os_error(ERROR_DIRECTORY));
         }
         Ok(Dir { path: Some(p) })
+    }
+
+    /// バックアップの名前を決めるための、このディレクトリからの相対名での操作。
+    pub fn backup_fs(&self) -> fsh_common::backup::DirFs<'_> {
+        fsh_common::backup::DirFs::new(self.path.as_deref())
     }
 
     fn join(&self, name: &[u8]) -> PathBuf {
@@ -205,22 +208,3 @@ pub fn exist_error() -> io::Error {
 
 /// 相対パスの長さの上限 (Windows では検査しない)。
 pub const PATH_MAX: Option<usize> = None;
-
-/// バックアップの名前を決めるための、`dir` からの相対名での操作。
-pub struct DirFs<'a>(pub &'a Dir);
-
-impl BackupFs for DirFs<'_> {
-    fn for_each_name(&mut self, dir: &[u8], f: &mut dyn FnMut(&[u8])) {
-        let Ok(it) = std::fs::read_dir(self.0.join(dir)) else {
-            return;
-        };
-        for ent in it.flatten() {
-            f(&fsh_common::osstr::to_bytes(&ent.file_name()));
-        }
-    }
-
-    fn name_max(&mut self, _dir: &[u8]) -> NameMax {
-        // NTFS・ReFS・FAT32 (長い名前) の上限
-        NameMax::Limit(255)
-    }
-}
