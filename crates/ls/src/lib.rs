@@ -14,7 +14,6 @@ mod sys;
 #[path = "sys_windows.rs"]
 mod sys;
 mod timefmt;
-mod vercmp;
 
 use std::io::Write;
 use std::process::ExitCode;

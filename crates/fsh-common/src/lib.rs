@@ -17,6 +17,7 @@ pub mod f80;
 pub mod fastcopy;
 pub mod filemode;
 pub mod filename;
+pub mod filevercmp;
 pub mod filter;
 pub mod fnmatch;
 pub mod fts;

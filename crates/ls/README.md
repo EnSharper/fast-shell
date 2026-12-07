@@ -63,7 +63,7 @@ GNU の `ls.c` の構造 (ファイルの表 `cwd_file`、並べた順 `sorted_f
 - 色 (`src/colors.rs`) は `parse_ls_color`・`get_funky_string` と既定の色 (dircolors.hin)。拡張子の大文字・
   小文字の扱い (`exact_match`) も同じ。
 - 時刻 (`src/timefmt.rs`) は `fsh_common::strftime` (gnulib の `nstrftime`) を使い、よく使う書式は直接書く。
-- 版の比較 (`src/vercmp.rs`) は sort の `-V` と同じ gnulib の `filevercmp`。
+- 版の比較は sort の `-V` と同じ gnulib の `filevercmp` (`fsh_common::filevercmp`)。
 - 名前の比較は GNU と同じく `strcoll` (ロケールの `LC_COLLATE` が C・POSIX・C.UTF-8 ならバイトの比較と同じなので
   `strcoll` を呼ばない)。`setlocale (LC_ALL, "")` をして、`MB_CUR_MAX` に当たる文字コードの判断と
   `hard_locale (LC_TIME)` (`posix-` の接頭辞の扱い) も実際のロケールで行う。

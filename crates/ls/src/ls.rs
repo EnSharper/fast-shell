@@ -1277,9 +1277,8 @@ impl Ls<'_> {
                     .size
                     .cmp(&a.stat.size)
                     .then_with(|| cmp(&a.name, &b.name)),
-                SortType::Version => {
-                    crate::vercmp::filevercmp(&a.name, &b.name).then_with(|| a.name.cmp(&b.name))
-                }
+                SortType::Version => fsh_common::filevercmp::filevercmp(&a.name, &b.name)
+                    .then_with(|| a.name.cmp(&b.name)),
                 SortType::Time => b.when().cmp(&a.when()).then_with(|| cmp(&a.name, &b.name)),
                 SortType::None => Ordering::Equal,
             }
