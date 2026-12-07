@@ -70,8 +70,9 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
 ## GNU との差異
 
 - **Windows** (Unix の動作を近似する):
-  - 時刻は `SetFileTime` (std の `File::set_times`) で変える。分解能は 100 ナノ秒で、1601 年より前の時刻は設定できない
-    (`Invalid argument` 相当のエラーになる)。今の時刻 (`UTIME_NOW` 相当) はファイルごとに `SystemTime::now()` を使う。
+  - 時刻は `SetFileTime` (std の `File::set_times`) で変える。分解能は 100 ナノ秒。扱える時刻は、`-t`・`-d` の暦の日時と
+    古い形式が 1970〜3000 年 (UCRT の `_mktime64` による。date と同じ。範囲外は `invalid date format`)、`-d @秒数` と `-r` が
+    1601 年以降 (それより前はファイルごとに `Invalid argument` 相当のエラー)。今の時刻 (`UTIME_NOW` 相当) はファイルごとに `SystemTime::now()` を使う。
   - ファイルはまず書き込み用に開いて (無ければ作る) その時刻を変える。開けなければ (読み込み専用の属性・ディレクトリ・`-c`・`-h`)、
     `FILE_WRITE_ATTRIBUTES` と `FILE_FLAG_BACKUP_SEMANTICS` (ディレクトリ用) で開き直して変える。
     `-h` では `FILE_FLAG_OPEN_REPARSE_POINT` を付けてシンボリックリンク (リパースポイント) 自体を変える。
@@ -82,10 +83,13 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
 - **macOS**: Unix と同じく `open`・`futimens`・`utimensat` を使う (macOS 10.13 以降)。`open` が末尾の `/` に返すエラーなど、
   OS ごとの errno は OS に従う (GNU も同じ)。
 - **32 ビットの Linux (i686)**: `time_t` が 32 ビットなので、2038 年以降・1901 年より前の時刻は `-d`・`-t` で
-  `invalid date format`、`-r` のファイルの時刻なら `setting times of ...: Value too large for defined data type` になる
+  `invalid date format`、`-r` のファイルの時刻なら `failed to get attributes of ...: Value too large for defined data type`
+  で何もせずに終了する
   (GNU も 32 ビットの `time_t` でビルドした場合は同じ範囲に制限される)。
-- **閉じた標準入力**: GNU と同じく fd 0 に開き直すので、`/dev/stdin` を 2 回指定したときなどの結果も同じ。
-  閉じた標準出力は `fsh_common::stdfds` で記録しておき、`-` は `Bad file descriptor` にする (GNU と同じ結果)。
+- **閉じた標準入出力**: 起動時に閉じていた fd 0〜2 は `fsh_common::stdfds` が `/dev/null` で埋めるが、ファイルを処理する
+  直前に `stdfds::reclose` で閉じ直し、GNU と同じ fd の状態にする。そのため `touch /dev/stdin <&-` は GNU と同じく
+  `No such file or directory` で失敗し (`/dev/null` の時刻を変えない)、閉じた標準出力での `-` は `Bad file descriptor`
+  (`-c` なら黙って成功) になる。GNU と同じく fd 0 に開き直すので、`/dev/stdin` を 2 回指定したときなどの結果も同じ。
 - **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示する (GNU は生のバイト)。
 - **ヘルプ・バージョン**: 文面は独自 (`touch (fast-shell) <バージョン>`)。`Usage:` の行のプログラム名は
   常に `touch` (GNU は起動時の名前)。メッセージの翻訳には対応しない。

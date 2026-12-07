@@ -52,8 +52,11 @@ pub fn open(name: &OsStr) -> io::Result<Opened> {
         return Err(last_error());
     }
     if fd != libc::STDIN_FILENO {
-        // SAFETY: fd は直前に開いた記述子。fd 0 は誰も所有していない (標準入力は使わない)。
+        // SAFETY: fd は直前に開いた記述子。このプログラムは fd 0 を所有する値 (`File` 等) を
+        // 作らない (標準入力を読まず、起動時に stdfds が埋めた /dev/null も main で閉じ直している)
+        // ので、fd 0 を置き換えても他の値の前提を壊さない。
         let fd2 = unsafe { libc::dup2(fd, libc::STDIN_FILENO) };
+        // dup2 の errno は close で上書きされる前に取っておく
         let err = last_error();
         // SAFETY: fd は直前に開いた記述子で、ここで一度だけ閉じる。
         unsafe { libc::close(fd) };
@@ -127,10 +130,7 @@ pub fn set_times_opened(_opened: &Opened, times: Option<[Time; 2]>) -> io::Resul
 
 /// 標準出力のファイルの時刻を変える (`-`)。
 pub fn set_times_stdout(times: Option<[Time; 2]>) -> io::Result<()> {
-    // 起動時に閉じていた標準出力は、fsh_common::stdfds が /dev/null で埋めている
-    if let Some(e) = fsh_common::stdfds::closed_error(libc::STDOUT_FILENO) {
-        return Err(e);
-    }
+    // 起動時に閉じていた標準出力は main で閉じ直しているので、GNU と同じく EBADF になる
     futimens(libc::STDOUT_FILENO, times)
 }
 
@@ -188,6 +188,11 @@ pub fn reference_times(name: &OsStr, no_dereference: bool) -> io::Result<[Timesp
     } else {
         std::fs::metadata(name)?
     };
+    // 32 ビットの time_t に収まらない時刻は、GNU (stat の EOVERFLOW) と同じく参照の失敗とする
+    let range = fsh_common::datetime::TIME_T_MIN..=fsh_common::datetime::TIME_T_MAX;
+    if !range.contains(&meta.atime()) || !range.contains(&meta.mtime()) {
+        return Err(io::Error::from_raw_os_error(libc::EOVERFLOW));
+    }
     // ナノ秒は 0〜999999999
     Ok([
         Timespec {

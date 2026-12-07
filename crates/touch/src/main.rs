@@ -70,6 +70,7 @@ pub enum Time {
     Now,
     /// 変えない (`UTIME_OMIT`)。
     Omit,
+    /// その時刻にする。
     At(Timespec),
 }
 
@@ -142,6 +143,17 @@ fn touch_all(mut opts: Options, posixly_correct: bool, utf8: bool) -> i32 {
     };
     if opts.files.is_empty() {
         return report_arg_error(ArgError::Usage("missing file operand".to_owned()));
+    }
+    // 起動時に閉じていた fd 0〜2 を閉じ直し、GNU と同じ fd の状態でファイルを処理する
+    // (/dev/null で埋めたままだと、`/dev/stdin` などが /dev/null に解決されてその時刻を変えてしまう)。
+    // 閉じ直した fd を open が返しても、fsys::open は fd 0 に付け替えて元の番号を閉じるので
+    // 標準出力・標準エラーにファイルが残ることは無い。
+    #[cfg(unix)]
+    // SAFETY: ここまでに fd 0〜2 を所有する値 (`stdout_file` 等の `File`) を作っていない。
+    // この後は fd 0 を fsys::open・close が直接扱い、fd 1・2 は `-` の futimens と標準エラーへの
+    // 書き込みだけに使う (閉じていれば GNU と同じく EBADF になる)。
+    unsafe {
+        fsh_common::stdfds::reclose();
     }
     let mut ok = true;
     for file in &opts.files {

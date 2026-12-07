@@ -1,7 +1,8 @@
 //! Windows でのファイル操作 (Unix の動作を近似する。差異は README を参照)。
 //!
-//! 時刻は std の `File::set_times` (`SetFileTime`) で変える。分解能は 100 ナノ秒で、
-//! 1601 年より前の時刻は設定できない。
+//! 時刻は std の `File::set_times` (`SetFileTime`) で変える。分解能は 100 ナノ秒。
+//! 扱える時刻は、`-t`・`-d` の暦の日時と古い形式が 1970〜3000 年 (UCRT の `_mktime64`。date と同じ)、
+//! `-d @秒数` と `-r` が 1601 年以降。
 
 use std::ffi::OsStr;
 use std::fs::{File, FileTimes, OpenOptions};

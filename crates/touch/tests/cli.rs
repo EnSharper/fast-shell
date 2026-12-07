@@ -201,11 +201,22 @@ fn stamp() {
     ok(&dir, &["-t", "200001020304.05", "f"]);
     assert_eq!(times(&dir, "f"), (at(946_782_245, 0), at(946_782_245, 0)));
     // 世紀を省略: 69〜99 は 19xx、00〜68 は 20xx
-    ok(&dir, &["-t", "6901010000", "f"]);
+    // Windows の mktime (UCRT の _mktime64) は 1970〜3000 年だけを扱う
+    #[cfg(not(windows))]
+    {
+        ok(&dir, &["-t", "6901010000", "f"]);
+        assert_eq!(
+            times(&dir, "f").1,
+            at(0, 0) - Duration::from_secs(365 * 86400)
+        );
+    }
+    #[cfg(windows)]
     assert_eq!(
-        times(&dir, "f").1,
-        at(0, 0) - Duration::from_secs(365 * 86400)
+        fails(&dir, &["-t", "6901010000", "f"]),
+        "touch: invalid date format '6901010000'\n"
     );
+    ok(&dir, &["-t", "7001020000", "f"]);
+    assert_eq!(times(&dir, "f").1, at(86_400, 0));
     ok(&dir, &["-t", "3712312359.59", "f"]);
     assert_eq!(times(&dir, "f").1, at(2_145_916_799, 0));
     // 60 秒は次の秒
@@ -360,6 +371,28 @@ fn symlinks_and_special_files() {
 #[cfg(target_os = "linux")]
 fn libc_enotdir() -> i32 {
     20
+}
+
+/// 起動時に閉じていた標準入力は閉じたまま扱う (GNU と同じく `/proc/self/fd/0` は無い)。
+///
+/// 閉じた fd を `/dev/null` で埋めたままだと `/dev/null` の時刻を変えてしまうため、
+/// 失敗して何も変えない形 (作成できない `/proc` の中の名前) だけを試す。
+#[cfg(target_os = "linux")]
+#[test]
+fn closed_standard_input() {
+    let dir = workdir("stdin");
+    let out = Command::new("sh")
+        .args(["-c", "exec \"$0\" \"$@\" <&-", BIN])
+        .args(["/proc/self/fd/0"])
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "touch: cannot touch '/proc/self/fd/0': No such file or directory\n"
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let _ = dir;
 }
 
 #[cfg(unix)]
