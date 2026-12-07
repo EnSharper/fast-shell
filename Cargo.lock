@@ -340,6 +340,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mknod"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+]
+
+[[package]]
 name = "mktemp"
 version = "0.1.0-alpha.1"
 dependencies = [
