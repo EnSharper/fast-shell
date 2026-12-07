@@ -192,7 +192,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `chcon` | ファイルの SELinux のセキュリティコンテキストを変える (`-u`・`-r`・`-t`・`-l` で一部だけ、`-R` で再帰的に) | [crates/chcon](crates/chcon/README.md) |
 | `runcon` | 別の SELinux のセキュリティコンテキストでコマンドを実行する (引数が無ければ現在のコンテキストを表示) | [crates/runcon](crates/runcon/README.md) |
 | `du` | ファイルとディレクトリの使用量を集計する (ハードリンクの重複の除外・人が読む形式・時刻の表示にも対応) | [crates/du](crates/du/README.md) |
-| `rm` | ファイルやディレクトリを削除する (`-r` で再帰的に、`-i`・`-I` で問い合わせ) | [crates/rm](crates/rm/README.md) |
+| `rm` | ファイルやディレクトリを削除する (`-r` で再帰的に、`-i`・`-I` で問い合わせ。削除の処理は mv と共有するライブラリ) | [crates/rm](crates/rm/README.md) |
 | `date` | 日時を表示・設定する (書式、`-d` の日時の文字列の解釈、`-f` の一括変換に対応) | [crates/date](crates/date/README.md) |
 | `id` | ユーザーとグループの情報 (実 ID・実効 ID・補助グループ) を表示する | [crates/id](crates/id/README.md) |
 | `groups` | ユーザーの所属するグループを表示する (本体は id と共有) | [crates/groups](crates/groups/README.md) |
@@ -207,6 +207,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `stty` | 端末の設定を表示・変更する (制御文字・速度・各フラグ・組み合わせの設定・`-g` の形式の読み戻しに対応) | [crates/stty](crates/stty/README.md) |
 | `shred` | ファイルを繰り返し上書きして中身の復元を難しくする (上書き後の削除にも対応) | [crates/shred](crates/shred/README.md) |
 | `cp` | ファイルとディレクトリをコピーする (`-r`・`-a`・属性・拡張属性・ACL の保存、疎なファイル、`copy_file_range`・クローン。本体は mv・install と共有するライブラリ) | [crates/cp](crates/cp/README.md) |
+| `mv` | ファイルを移動する・名前を変える (別のファイルシステムへの移動はコピーしてから元を削除。cp・rm のライブラリを使う) | [crates/mv](crates/mv/README.md) |
 
 ## ビルド・テスト
 
