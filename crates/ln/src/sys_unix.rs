@@ -148,17 +148,20 @@ pub fn symlink_at(target: &[u8], dir: &Dir, name: &[u8]) -> io::Result<()> {
 
 /// `dir` の中で名前を変える (`renameat`)。
 pub fn rename_at(dir: &Dir, from: &[u8], to: &[u8]) -> io::Result<()> {
-    let f = c_path(from)?;
-    let t = c_path(to)?;
-    // SAFETY: どちらも NUL で終わる有効な文字列。
-    check(unsafe { libc::renameat(dir.fd, f.as_ptr(), dir.fd, t.as_ptr()) })
+    with_c(from, |f| {
+        with_c(to, |t| {
+            // SAFETY: どちらも NUL で終わる有効な文字列。
+            check(unsafe { libc::renameat(dir.fd, f.as_ptr(), dir.fd, t.as_ptr()) })
+        })
+    })??
 }
 
 /// `dir` の中のファイルを削除する (`unlinkat`)。
 pub fn unlink_at(dir: &Dir, name: &[u8]) -> io::Result<()> {
-    let n = c_path(name)?;
-    // SAFETY: n は NUL で終わる有効な文字列。
-    check(unsafe { libc::unlinkat(dir.fd, n.as_ptr(), 0) })
+    with_c(name, |n| {
+        // SAFETY: n は NUL で終わる有効な文字列。
+        check(unsafe { libc::unlinkat(dir.fd, n.as_ptr(), 0) })
+    })?
 }
 
 /// ディレクトリを unlink できるかもしれないか (gnulib の `cannot_unlink_dir` の否定)。Linux では

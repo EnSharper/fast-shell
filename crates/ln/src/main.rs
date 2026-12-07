@@ -28,7 +28,7 @@ mod input;
 mod sys;
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 
@@ -326,7 +326,7 @@ fn prepare(mut opts: Options, utf8: bool) -> Result<(Ln, Plan), i32> {
     // (GNU の `dest_set`。番号付きのバックアップでは置き換えが起きない)
     if let Plan::Dir { files, .. } = &plan {
         if 2 <= files.len() && ln.force && !ln.symbolic && ln.backup_type != BackupType::Numbered {
-            ln.dest_set = Some(HashSet::new());
+            ln.dest_set = Some(DestSet::default());
         }
     }
     Ok((ln, plan))
@@ -356,8 +356,9 @@ struct Ln {
     beware_hard_dir_link: bool,
     backup_type: BackupType,
     suffix: Vec<u8>,
-    /// 作ったハードリンクの (名前, デバイス, i ノード)。
-    dest_set: Option<HashSet<(Vec<u8>, u64, u64)>>,
+    /// 作ったハードリンクの名前ごとの (デバイス, i ノード) (GNU の名前・i ノード・デバイスの組の集合。
+    /// 探すときに名前を写さずに済むよう名前で引く)。
+    dest_set: Option<DestSet>,
     /// `-v` のときの標準出力。
     out: Option<Out>,
     /// 標準出力が端末なら行ごとに書き出す (stdio の行バッファ)。
@@ -611,7 +612,10 @@ impl Ln {
         match result {
             Ok(()) => {
                 if let (Some(set), Some(ss)) = (&mut self.dest_set, source_stats) {
-                    set.insert((dest.to_vec(), ss.dev, ss.ino));
+                    let ids = set.entry(dest.to_vec()).or_default();
+                    if !ids.contains(&(ss.dev, ss.ino)) {
+                        ids.push((ss.dev, ss.ino));
+                    }
                 }
                 self.verbose(dest, base, backup_base.as_deref(), &source);
                 true
@@ -652,7 +656,8 @@ impl Ln {
     fn seen_file(&self, dest: &[u8], st: &Meta) -> bool {
         self.dest_set
             .as_ref()
-            .is_some_and(|set| set.contains(&(dest.to_vec(), st.dev, st.ino)))
+            .and_then(|set| set.get(dest))
+            .is_some_and(|ids| ids.contains(&(st.dev, st.ino)))
     }
 
     /// GNU の `convert_abs_rel`: `from` を、`target` の親ディレクトリからの相対パスにする。
@@ -662,7 +667,7 @@ impl Ln {
         let canon = self
             .canon
             .get_or_insert_with(|| Canonicalizer::new(SysFs::new()));
-        let realdest = canon.canonicalize(&targetdir, Mode::Missing, false);
+        let realdest = canon.canonicalize(targetdir, Mode::Missing, false);
         let realfrom = canon.canonicalize(from, Mode::Missing, false);
         if let (Ok(realdest), Ok(realfrom)) = (realdest, realfrom) {
             let mut rel = Vec::new();
@@ -745,7 +750,8 @@ impl Ln {
         // gnulib と同じ試行の回数 (62 の 3 乗)
         const ATTEMPTS: u32 = 62 * 62 * 62;
         let dirlen = last_component_offset(dest_base);
-        let mut tmp = dest_base[..dirlen].to_vec();
+        let mut tmp = Vec::with_capacity(dirlen + 8);
+        tmp.extend_from_slice(&dest_base[..dirlen]);
         tmp.extend_from_slice(b"CuXXXXXX");
         let x = tmp.len() - 6;
         if self.rng == 0 {
@@ -830,6 +836,26 @@ impl Ln {
     }
 }
 
+/// `dest_set` のキー (名前) 用の軽いハッシュ (FxHash と同じ方式。多数のファイルで SipHash の
+/// 費用を避ける)。
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl std::hash::Hasher for FxHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type DestSet = HashMap<Vec<u8>, Vec<(u64, u64)>, std::hash::BuildHasherDefault<FxHasher>>;
+
 /// gnulib の `ISSLASH`。
 #[inline]
 fn is_slash(c: u8) -> bool {
@@ -865,17 +891,17 @@ fn dest_name(dir: &[u8], file: &[u8], dest: &mut Vec<u8>) -> usize {
 }
 
 /// gnulib の `dir_name` (最後の要素と、その前の余分な `/` を除く。残らなければ `.`)。
-fn dir_name(file: &[u8]) -> Vec<u8> {
+fn dir_name(file: &[u8]) -> &[u8] {
     let prefix = usize::from(file.first().copied().is_some_and(is_slash));
     let mut len = last_component_offset(file);
     while prefix < len && is_slash(file[len - 1]) {
         len -= 1;
     }
-    let mut d = file[..len].to_vec();
     if len == 0 {
-        d.push(b'.');
+        b"."
+    } else {
+        &file[..len]
     }
-    d
 }
 
 /// gnulib の `same_nameat`: `source` (現在のディレクトリから) と `dir` からの `dest` が同じ
@@ -887,8 +913,8 @@ fn same_name(source: &[u8], dir: &Dir, dest: &[u8]) -> bool {
         return false;
     }
     let (Ok(s), Ok(d)) = (
-        sys::stat(&dir_name(source), false),
-        sys::lstat_at(dir, &dir_name(dest)),
+        sys::stat(dir_name(source), false),
+        sys::lstat_at(dir, dir_name(dest)),
     ) else {
         return false;
     };
@@ -937,7 +963,7 @@ mod tests {
 
     #[test]
     fn dir_names() {
-        let d = |s: &str| String::from_utf8(dir_name(s.as_bytes())).unwrap();
+        let d = |s: &str| String::from_utf8(dir_name(s.as_bytes()).to_vec()).unwrap();
         assert_eq!(d("a"), ".");
         assert_eq!(d("/a"), "/");
         assert_eq!(d("d/a"), "d");
