@@ -17,6 +17,32 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// テストで作ったディレクトリを削除する。root でない実行でも消せるよう、Unix では先に
+/// ディレクトリの権限を `u+rwx` に戻す (`-m 0` などで作ったものは読めず、中を消せないため)。
+fn remove_tree(dir: &Path) {
+    #[cfg(unix)]
+    restore_permissions(dir);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+fn restore_permissions(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    let mode = meta.permissions().mode();
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o700));
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            restore_permissions(&entry.path());
+        }
+    }
+}
+
 fn run_env(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(BIN);
     cmd.args(args)
@@ -106,7 +132,7 @@ fn usage_errors() {
             )
         )
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove_tree(&dir);
 }
 
 #[test]
@@ -128,7 +154,7 @@ fn help_and_version() {
             env!("CARGO_PKG_VERSION")
         ))
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove_tree(&dir);
 }
 
 #[test]
@@ -162,7 +188,7 @@ fn creates_directories() {
         ok("")
     );
     assert!(is_dir(&dir.join("-v")));
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove_tree(&dir);
 }
 
 #[test]
@@ -194,7 +220,7 @@ fn parents() {
             )
         )
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove_tree(&dir);
 }
 
 /// PATH_MAX を超える深さでも、途中のディレクトリへ移りながら作る。
@@ -275,7 +301,7 @@ fn modes() {
     let out = run_umask(&dir, "022", "-p -m 700 a1");
     assert_eq!(result(out), ok(""));
     assert_eq!(mode_of(&dir.join("a1")), 0o755);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove_tree(&dir);
 }
 
 /// 標準出力が閉じている・書けない場合は、作成を続けて終了コード 1。
@@ -320,5 +346,5 @@ fn write_errors() {
             )
         );
     }
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove_tree(&dir);
 }
