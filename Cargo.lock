@@ -206,6 +206,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsh-expr"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+]
+
+[[package]]
 name = "fsh-false"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -400,6 +407,14 @@ name = "printf"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+]
+
+[[package]]
+name = "ptx"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "memchr",
 ]
 
 [[package]]
