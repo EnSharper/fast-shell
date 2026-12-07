@@ -246,6 +246,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hostid"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "join"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -257,6 +266,15 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "logname"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "windows-sys",
+]
 
 [[package]]
 name = "md-5"
@@ -551,6 +569,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tty"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -598,6 +625,15 @@ dependencies = [
  "fsh-common",
  "libc",
  "unicode-width",
+]
+
+[[package]]
+name = "whoami"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "fsh-common",
+ "libc",
+ "windows-sys",
 ]
 
 [[package]]
