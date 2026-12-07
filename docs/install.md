@@ -116,8 +116,10 @@ cmd の注意点:
 - **cmd の組み込みコマンドは `PATH` より優先されます。** `echo`・`mkdir`・`type`・`copy`・`del`・`dir`・
   `set` などは、fast-shell に同名のコマンドが入っても cmd の組み込みコマンドが実行されます。
   fast-shell の方を使うには `mkdir.exe` のように拡張子を付けて実行します。
-- `C:\Windows\System32` にある同名のコマンド (`sort.exe`・`find.exe`・`more.com` 等) は、fast-shell の `bin`
-  を `PATH` の先頭に置くため、有効にしている間は fast-shell の方が優先されます。
+- `C:\Windows\System32` にある同名のコマンド (`sort.exe`・`find.exe`・`more.com`・`whoami.exe` 等) は、
+  fast-shell の `bin` を `PATH` の先頭に置くため、有効にしている間は fast-shell の方が優先されます
+  (`PATH` は子プロセスにも引き継がれます)。Windows 版のオプション (`whoami /user`・`/groups`・`/priv`・`/all`
+  等) が要るときは `C:\Windows\System32\whoami.exe` のようにフルパスで実行してください。
 - フォルダのパスに `!`・`%`・`=`・`^` を含む場所には置かないでください (cmd の制約で正しく動きません)。
   空白や `&`・`(`・`)` を含むパス (`C:\Program Files (x86)\...` 等) は使えます。
 
