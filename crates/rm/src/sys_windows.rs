@@ -75,10 +75,14 @@ impl EntryOps for Entry<'_> {
                 // 走査の後に変わっていることもあるので、属性は読み直す
                 let readonly =
                     std::fs::symlink_metadata(path).is_ok_and(|m| m.permissions().readonly());
-                if readonly && delete_ignoring_readonly(path).is_ok() {
-                    Ok(())
-                } else {
-                    Err(e)
+                if !readonly {
+                    return Err(e);
+                }
+                match delete_ignoring_readonly(path) {
+                    Ok(()) => Ok(()),
+                    // 開けない・削除できない理由がアクセス拒否以外なら、そちらを表示する
+                    Err(e2) if e2.raw_os_error() != Some(ACCESS_DENIED) => Err(e2),
+                    Err(_) => Err(e),
                 }
             }
             r => r,
@@ -137,34 +141,51 @@ fn delete_ignoring_readonly(path: &Path) -> io::Result<()> {
             Err(io::Error::last_os_error())
         }
     };
-    // POSIX の削除の意味 (すぐに名前を消す) に対応しないファイルシステム (FAT 等) では外して試す
-    set(FLAG_DELETE | FLAG_POSIX_SEMANTICS | FLAG_IGNORE_READONLY_ATTRIBUTE)
-        .or_else(|_| set(FLAG_DELETE | FLAG_IGNORE_READONLY_ATTRIBUTE))
-}
-
-/// `--preserve-root` で守るルートか (GNU の `ROOT_DEV_INO_CHECK` の代わり)。正規化した名前に
-/// 親が無い (ドライブ `C:\`・UNC の共有 `\\server\share\` のルート) なら真。正規化できなければ
-/// 名前だけで判定する ([`is_root_name`])。
-pub fn is_root_dir(path: &Path) -> bool {
-    match std::fs::canonicalize(path) {
-        Ok(canon) => canon.parent().is_none(),
-        Err(_) => is_root_name(path),
+    // POSIX の削除の意味 (すぐに名前を消す) に対応しないファイルシステム (FAT 等) では
+    // ERROR_INVALID_PARAMETER・ERROR_NOT_SUPPORTED になるので、そのときだけ外して試す
+    match set(FLAG_DELETE | FLAG_POSIX_SEMANTICS | FLAG_IGNORE_READONLY_ATTRIBUTE) {
+        Err(e) if matches!(e.raw_os_error(), Some(87 | 50)) => {
+            set(FLAG_DELETE | FLAG_IGNORE_READONLY_ATTRIBUTE)
+        }
+        r => r,
     }
 }
 
-/// 名前だけで見て、ルートを指しうるか (安全側に倒す): ルートから始まり、`.`・`..` のほかに
-/// 要素が無い (`\`・`C:\`・`/`・`C:\..\.` など)。
+/// `--preserve-root` で守るルートか (GNU の `ROOT_DEV_INO_CHECK` の代わり)。名前の上でルートを
+/// 指す ([`is_root_name`]) か、正規化した名前に親が無い (ドライブ `C:\`・UNC の共有
+/// `\\server\share\` のルート) なら真。
+///
+/// 名前による判定を先に行う: ネットワークドライブや `subst` のドライブのルート (`Z:\`) は
+/// `canonicalize` で `\\?\UNC\srv\share\dir`・`\\?\C:\work` のような親を持つ名前になるため、
+/// 正規化した名前だけでは守れない。
+pub fn is_root_dir(path: &Path) -> bool {
+    is_root_name(path) || std::fs::canonicalize(path).is_ok_and(|c| c.parent().is_none())
+}
+
+/// 名前だけで見て、ルートを指すか (安全側に倒す)。ルートから始まり、Win32 と同じく `..` を名前の
+/// 上で畳んだ後に通常の要素が残らなければ真 (`\`・`C:\`・`/`・`C:\..\.`・`\x\..`・
+/// `C:\nonexist\..` など)。Win32 は最後の要素の末尾の `.`・空白を取り除くため、`.` と空白だけで
+/// できた要素 (`...`・`. `・`.. `) は `..` とみなす (ルートとみなす側に倒す)。
 pub fn is_root_name(path: &Path) -> bool {
-    path.has_root()
-        && path.components().all(|c| {
-            matches!(
-                c,
-                Component::Prefix(_)
-                    | Component::RootDir
-                    | Component::CurDir
-                    | Component::ParentDir
-            )
-        })
+    if !path.has_root() {
+        return false;
+    }
+    let mut depth = 0usize;
+    for c in path.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => depth = depth.saturating_sub(1),
+            Component::Normal(name) => {
+                let name = name.as_encoded_bytes();
+                if name.iter().all(|&b| b == b'.' || b == b' ') {
+                    depth = depth.saturating_sub(1);
+                } else {
+                    depth += 1;
+                }
+            }
+        }
+    }
+    depth == 0
 }
 
 /// GNU の `can_write_any_file` (Windows では常に偽)。

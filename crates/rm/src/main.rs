@@ -372,9 +372,21 @@ fn dot_or_dotdot(name: &[u8]) -> bool {
 
 /// コマンドラインの名前が `.`・`..` を指すので拒否するか (GNU の
 /// `dot_or_dotdot (last_component (name))`)。Windows では、ドライブの作業ディレクトリを指す
-/// `C:` (接頭辞だけ) も拒否する (GNU には無い。`.` と同じく作業ディレクトリを丸ごと消さないため)。
+/// `C:` (接頭辞だけ) と、`.` と空白だけの名前 ([`dots_and_spaces`]) も拒否する (GNU には無い。
+/// `.` と同じく作業ディレクトリや親を丸ごと消さないため)。
 fn refuse_dot(name: &[u8]) -> bool {
-    dot_or_dotdot(last_component(name)) || (prefix_len(name) > 0 && prefix_len(name) == name.len())
+    let last = last_component(name);
+    dot_or_dotdot(last)
+        || (prefix_len(name) > 0 && prefix_len(name) == name.len())
+        || (cfg!(windows) && dots_and_spaces(last))
+}
+
+/// 最後の要素 (末尾の区切りを除く) が `.` と空白だけでできているか (`...`・`. `・`.. `)。Win32 は
+/// 最後の要素の末尾の `.`・空白を取り除くため、これらは `.`・`..` と同じく作業ディレクトリや親を
+/// 指しうる。
+fn dots_and_spaces(last: &[u8]) -> bool {
+    let end = last.iter().rposition(|&b| !is_sep(b)).map_or(0, |i| i + 1);
+    end > 0 && last[..end].iter().all(|&b| b == b'.' || b == b' ')
 }
 
 /// gnulib の `file_name_concat (dir, "..")`。
@@ -1028,13 +1040,30 @@ mod tests {
             b"C:.",
             b"C:",
             b"c:\\x\\..",
+            b"...",
+            b". ",
+            b".. ",
+            b"d\\...\\",
+            b" .",
         ] {
             assert!(refuse_dot(yes), "{yes:?}");
         }
-        for no in [&b"C:\\"[..], b"\\", b"C:x", b"..x", b"d\\..x", b"x\\"] {
+        for no in [
+            &b"C:\\"[..],
+            b"\\",
+            b"C:x",
+            b"..x",
+            b"d\\..x",
+            b"x\\",
+            b".a.",
+            b"a .",
+        ] {
             assert!(!refuse_dot(no), "{no:?}");
         }
-        assert_eq!(parent_name(b"a\\"), b"a\\..");
+        // gnulib の file_name_concat は末尾の区切りを除いた長さ (base_len) まで写し、足す区切りは
+        // 常に `/` (Unix の `a/` → `a/..` と同じ)
+        assert_eq!(parent_name(b"a\\"), b"a/..");
+        assert_eq!(parent_name(b"x\\a\\\\"), b"x\\a/..");
         assert_eq!(parent_name(b"x\\a"), b"x\\a/..");
     }
 
@@ -1043,10 +1072,20 @@ mod tests {
     #[test]
     fn windows_root_detection() {
         use std::path::Path;
-        for root in ["C:\\", "\\", "/", "C:/", "C:\\.."] {
+        for root in [
+            "C:\\",
+            "\\",
+            "/",
+            "C:/",
+            "C:\\..",
+            "\\x\\..",
+            "C:\\nonexist\\..",
+            "C:\\a\\b\\..\\..\\.",
+            "C:\\x\\...",
+        ] {
             assert!(sys::is_root_name(Path::new(root)), "{root}");
         }
-        for not in ["C:\\x", "x", "..", ".", "C:", "\\x\\.."] {
+        for not in ["C:\\x", "x", "..", ".", "C:", "\\x\\..\\y", "C:\\a\\b\\.."] {
             assert!(!sys::is_root_name(Path::new(not)), "{not}");
         }
         // 正規化してルートになる名前
@@ -1064,6 +1103,41 @@ mod tests {
             up.push("..");
         }
         assert!(sys::is_root_dir(&up), "{up:?}");
+    }
+
+    /// `subst` のドライブのルートは、正規化すると親を持つ名前になるが守る。
+    #[cfg(windows)]
+    #[test]
+    fn windows_subst_drive_root() {
+        use std::path::Path;
+        use std::process::Command;
+
+        /// テストの後に必ず `subst X: /D` で外す。
+        struct Unsubst;
+        impl Drop for Unsubst {
+            fn drop(&mut self) {
+                let _ = Command::new("subst").args(["X:", "/D"]).status();
+            }
+        }
+
+        // X: が使用中なら飛ばす
+        if Path::new("X:\\").exists() {
+            return;
+        }
+        let target = std::env::temp_dir().join(format!("fsh-rm-subst-{}", std::process::id()));
+        std::fs::create_dir_all(&target).unwrap();
+        let ok = Command::new("subst")
+            .arg("X:")
+            .arg(&target)
+            .status()
+            .is_ok_and(|s| s.success());
+        if ok {
+            let _guard = Unsubst;
+            assert!(sys::is_root_dir(Path::new("X:\\")));
+            assert!(sys::is_root_dir(Path::new("X:/")));
+            assert!(!sys::is_root_dir(Path::new("X:\\sub")));
+        }
+        let _ = std::fs::remove_dir(&target);
     }
 
     #[test]
