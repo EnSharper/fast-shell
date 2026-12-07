@@ -141,7 +141,7 @@ else
 fi
 
 # stdbuf が同梱の libstdbuf を見つけて COMMAND に読み込ませ、その初期化関数が動くこと (Unix のみ)。
-# macOS のシステムのプログラム (/bin/sh 等) は SIP で DYLD_* が取り除かれるので、同梱の bin/true で確かめる。
+# macOS のシステムのプログラム (/bin/sh 等) は SIP で DYLD_* が取り除かれるので、同梱の true・printenv で確かめる。
 case $(uname -s) in
     Linux) lib=libstdbuf.so preload=LD_PRELOAD seps=' :' ;;
     Darwin) lib=libstdbuf.dylib preload=DYLD_INSERT_LIBRARIES seps=':' ;;
@@ -170,7 +170,7 @@ if [ -n "$lib" ]; then
     plain=$(mktemp -d)
     trap 'rm -rf "$tmp" "$plain"' EXIT
     mkdir -p "$plain/bin" "$plain/libexec"
-    cp "$root/bin/stdbuf" "$root/bin/true" "$plain/bin/"
+    cp "$root/bin/stdbuf" "$root/bin/true" "$root/bin/printenv" "$plain/bin/"
     cp -R "$root/libexec/fast-shell" "$plain/libexec/"
     plain_lib=$plain/libexec/fast-shell/$lib
     # 初期化関数が _STDBUF_O を読んで、不正な値を報告する (同梱の true に直接読み込ませる)
@@ -183,18 +183,17 @@ if [ -n "$lib" ]; then
         [ "$err" != "invalid buffering mode bad for stderr" ]; then
         stdbuf_fail "via stdbuf: ${err:-}"
     fi
-    if [ "$(uname -s)" = Linux ]; then
-        # 値が設定され、読み込みでエラーが出ないこと
-        # (LD_PRELOAD は bin/../libexec/... の形になるので、同じファイルかで確かめる)
-        errfile=$plain/err
-        if out=$(env -u LD_PRELOAD "$plain/bin/stdbuf" -oL sh -c 'printf "%s\n%s" "$LD_PRELOAD" "$_STDBUF_O"' 2>"$errfile") &&
-            [ ! -s "$errfile" ] &&
-            [ "$(printf '%s\n' "$out" | sed -n 2p)" = L ] &&
-            [ "$(printf '%s\n' "$out" | sed -n 1p)" -ef "$plain_lib" ]; then
-            :
-        else
-            stdbuf_fail "environment: ${out:-} $(cat "$errfile")"
-        fi
+    # 値が設定され、読み込みでエラーが出ないこと。同じアーキテクチャで SIP の対象でもない同梱の
+    # printenv で確かめる (i686 の stdbuf がシステムの 64 ビットの sh に読み込ませると wrong ELF class になる)。
+    # LD_PRELOAD は bin/../libexec/... の形になるので、同じファイルかで確かめる
+    errfile=$plain/err
+    if out=$(env -u "$preload" "$plain/bin/stdbuf" -oL "$plain/bin/printenv" "$preload" _STDBUF_O 2>"$errfile") &&
+        [ ! -s "$errfile" ] &&
+        [ "$(printf '%s\n' "$out" | sed -n 2p)" = L ] &&
+        [ "$(printf '%s\n' "$out" | sed -n 1p)" -ef "$plain_lib" ]; then
+        :
+    else
+        stdbuf_fail "environment: ${out:-} $(cat "$errfile")"
     fi
     if [ "$stdbuf_ok" -eq 1 ]; then
         echo "ok: stdbuf"

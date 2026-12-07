@@ -78,8 +78,9 @@ stdbuf 本体は `true`・`nohup` と同じく、`libgcc_s.so` の読み込み�
   と表示して 125 で終了する。
 - **macOS**: ライブラリのファイル名は `libstdbuf.dylib` (GNU は macOS でも `libstdbuf.so` の名前で探す)。
   見つからないときのメッセージもこの名前になる。SIP が有効だと、システムのプログラム (`/bin`・`/usr/bin` 等) では
-  `DYLD_INSERT_LIBRARIES` が取り除かれて効果が無い (GNU も同じ)。macOS での読み込みは、CI のテストと配布物の smoke テストで
-  (stdbuf 自身と同梱の `true` に読み込ませて) 確かめている。
+  `DYLD_INSERT_LIBRARIES` が取り除かれて効果が無い (GNU も同じ)。macOS では、libstdbuf の初期化関数が動くことを
+  CI のテスト (stdbuf 自身に読み込ませる。debug では std にリンクした版) で、配布する no_std 版が stdbuf 経由で
+  読み込まれることを release ワークフローの smoke テスト (同梱の `true`・`printenv` に読み込ませる) で確かめている。
 - **ライブラリの探し方**: GNU はインストール先 (`PKGLIBEXECDIR`、例 `/usr/libexec/coreutils`) を固定で持つ。
   本実装は代わりに、実行ファイルの実体のディレクトリと、その `../libexec/fast-shell` を探す (上の「動作」を参照)。
 - **プログラム名**: GNU のメッセージは `argv[0]` をそのまま表示する (`/usr/bin/stdbuf: ...`)。本実装は常に `stdbuf` と表示する。
