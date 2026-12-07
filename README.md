@@ -190,6 +190,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `chown` | ファイルの所有者とグループを変える (`-R` で再帰的に、`--from` で現在の所有者を条件に) | [crates/chown](crates/chown/README.md) |
 | `chgrp` | ファイルのグループを変える (本体は chown と共有) | [crates/chgrp](crates/chgrp/README.md) |
 | `du` | ファイルとディレクトリの使用量を集計する (ハードリンクの重複の除外・人が読む形式・時刻の表示にも対応) | [crates/du](crates/du/README.md) |
+| `rm` | ファイルやディレクトリを削除する (`-r` で再帰的に、`-i`・`-I` で問い合わせ) | [crates/rm](crates/rm/README.md) |
 
 ## ビルド・テスト
 
