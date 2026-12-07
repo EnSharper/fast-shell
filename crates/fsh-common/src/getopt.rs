@@ -16,7 +16,7 @@
 //!
 //! エラーメッセージは glibc の `getopt_long` と同じ文面にする。
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 
 use crate::osstr;
@@ -87,6 +87,8 @@ pub struct Parser<'a, T, I> {
     cluster: Option<(Vec<u8>, usize)>,
     /// 直前に返したオプションの名前。
     last: Option<OptionName<'a>>,
+    /// 直前に返したオプションを含む引数の要素 ([`Parser::current_arg`])。
+    current: Option<OsString>,
 }
 
 /// 指定されたオプションの名前 ([`Parser::last_option`])。
@@ -116,6 +118,7 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
             double_dash: false,
             cluster: None,
             last: None,
+            current: None,
         }
     }
 
@@ -192,6 +195,38 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
         self.double_dash
     }
 
+    /// 直前に [`Iterator::next`] が返したオプション (またはそのエラー) を含む引数の要素。
+    /// 引数を次の要素から取った場合 (`-n 5`・`--lines 5`) はその要素 (`5`)。GNU で
+    /// `getopt_long` が返った直後の `argv[optind - 1]` に当たる。直前に返したのがオペランドの
+    /// 場合や、まだ何も返していない場合は `None`。
+    ///
+    /// chmod が `-w` のような `-` で始まるモードを、そのオプションを含む引数全体として取り出すのに
+    /// 使う。GNU と異なるのは、引数を取らないオプションが連結の途中にある場合 (`-Rc` の `R`):
+    /// GNU の `optind` はまだ進んでいないため前の要素を指すが、ここではその連結 (`-Rc`) を返す。
+    ///
+    /// ```
+    /// use std::ffi::{OsStr, OsString};
+    /// use fsh_common::getopt::{HasArg, Parser, ShortOpt};
+    ///
+    /// let shorts = [
+    ///     ShortOpt { ch: b'R', has_arg: HasArg::No, id: 'R' },
+    ///     ShortOpt { ch: b'w', has_arg: HasArg::Optional, id: 'w' },
+    ///     ShortOpt { ch: b'n', has_arg: HasArg::Required, id: 'n' },
+    /// ];
+    /// let args = ["-Rw", "file", "-n", "5"].map(OsString::from);
+    /// let mut parser = Parser::new(args, &shorts, &[], false);
+    /// parser.next(); // -R
+    /// parser.next(); // -w (値は無い)
+    /// assert_eq!(parser.current_arg(), Some(OsStr::new("-Rw")));
+    /// parser.next(); // file
+    /// assert_eq!(parser.current_arg(), None);
+    /// parser.next(); // -n 5
+    /// assert_eq!(parser.current_arg(), Some(OsStr::new("5")));
+    /// ```
+    pub fn current_arg(&self) -> Option<&OsStr> {
+        self.current.as_deref()
+    }
+
     fn next_short(&mut self) -> Option<Result<Arg<T>, UsageError>> {
         let (bytes, pos) = self.cluster.take()?;
         let c = bytes[pos];
@@ -216,7 +251,10 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
                     osstr::from_bytes(&bytes[rest..])
                 } else {
                     match self.args.next() {
-                        Some(v) => v,
+                        Some(v) => {
+                            self.current = Some(v.clone());
+                            v
+                        }
                         None => {
                             return Some(Err(UsageError(format!(
                                 "option requires an argument -- '{}'",
@@ -283,7 +321,10 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
             (HasArg::No, None) => Ok(Arg::Opt(opt.id, None)),
             (HasArg::Required, Some(v)) => Ok(Arg::Opt(opt.id, Some(osstr::from_bytes(v)))),
             (HasArg::Required, None) => match self.args.next() {
-                Some(v) => Ok(Arg::Opt(opt.id, Some(v))),
+                Some(v) => {
+                    self.current = Some(v.clone());
+                    Ok(Arg::Opt(opt.id, Some(v)))
+                }
                 None => Err(UsageError(format!(
                     "option '--{}' requires an argument",
                     opt.name
@@ -304,8 +345,12 @@ impl<T: Copy + PartialEq, I: Iterator<Item = OsString>> Iterator for Parser<'_, 
             return self.next_short();
         }
         loop {
-            let arg = self.args.next()?;
+            let Some(arg) = self.args.next() else {
+                self.current = None;
+                return None;
+            };
             if self.only_operands {
+                self.current = None;
                 return Some(Ok(Arg::Operand(arg)));
             }
             let bytes = osstr::to_bytes(&arg);
@@ -315,15 +360,21 @@ impl<T: Copy + PartialEq, I: Iterator<Item = OsString>> Iterator for Parser<'_, 
                 continue;
             }
             if let Some(long) = bytes.strip_prefix(b"--") {
-                return Some(self.parse_long(long));
+                // 引数を次の要素から取れば、parse_long が current を設定し直す
+                let long = long.to_vec();
+                self.current = Some(arg);
+                return Some(self.parse_long(&long));
             }
             if bytes.len() > 1 && bytes[0] == b'-' {
-                self.cluster = Some((bytes.into_owned(), 1));
+                let cluster = bytes.into_owned();
+                self.current = Some(arg);
+                self.cluster = Some((cluster, 1));
                 return self.next_short();
             }
             if self.posixly_correct {
                 self.only_operands = true;
             }
+            self.current = None;
             return Some(Ok(Arg::Operand(arg)));
         }
     }

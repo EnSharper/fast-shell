@@ -9,9 +9,7 @@
 //! それが現れたら**そのオプションを含む引数全体** (`argv[optind - 1]`) をモードとして使う
 //! (複数あれば `,` でつなぐ)。そのため `-Rw` は `-R` と `-w` ではなく、モード `-Rw` (不正) になる。
 
-use std::cell::RefCell;
 use std::ffi::OsString;
-use std::rc::Rc;
 
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
@@ -150,20 +148,6 @@ pub fn parse<I>(args: I, posixly_correct: bool, utf8: bool) -> Result<Command, U
 where
     I: IntoIterator<Item = OsString>,
 {
-    // getopt が最後に読んだ引数 (GNU の `argv[optind - 1]`。モードの文字を含む引数全体を
-    // 取り出すため)。
-    //
-    // この方法は `fsh_common::getopt::Parser` の次の性質に依存している: 引数は 1 つずつ必要に
-    // なった時点で読み、先読みしない。省略可能な引数 (`HasArg::Optional`) では次の要素を読まない。
-    // そのため、モードの文字が返った時点で最後に読んだ引数が、その文字を含む引数になる。
-    // Parser が先読みするように変わるとこの前提が崩れる (args::tests::mode_options で確かめている)。
-    // Parser に直前に読んだ引数を返す API があれば、それに置き換える。
-    let current: Rc<RefCell<OsString>> = Rc::default();
-    let tracked = {
-        let current = Rc::clone(&current);
-        args.into_iter()
-            .inspect(move |a| a.clone_into(&mut current.borrow_mut()))
-    };
     let mut recurse = false;
     let mut silent = false;
     let mut verbosity = Verbosity::Off;
@@ -171,12 +155,14 @@ where
     let mut reference = None;
     let mut mode: Option<Vec<u8>> = None;
     let mut operands = Vec::new();
-    for arg in Parser::new(tracked, &SHORT_OPTS, &LONG_OPTS, posixly_correct) {
+    let mut parser = Parser::new(args, &SHORT_OPTS, &LONG_OPTS, posixly_correct);
+    while let Some(arg) = parser.next() {
         match arg? {
             Arg::Operand(s) => operands.push(s),
             Arg::Opt(Opt::Mode, _) => {
-                let current = current.borrow();
-                let text = osstr::to_bytes(&current);
+                // モードの文字を含む引数全体 (GNU の `argv[optind - 1]`)
+                let current = parser.current_arg().expect("オプションを返した直後");
+                let text = osstr::to_bytes(current);
                 let m = mode.get_or_insert_with(Vec::new);
                 if !m.is_empty() {
                     m.push(b',');

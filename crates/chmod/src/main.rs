@@ -4,8 +4,9 @@
 //! C の `main` を直接定義する (`true` と同じ。理由は true の README を参照)。
 //!
 //! 1 つのファイルの処理 ([`Chmod::visit`]。GNU の `process_file`) はプラットフォームに
-//! 依存しない。ディレクトリの走査 (GNU の fts) は [`walk`] にあり、Unix ではディレクトリの
-//! 記述子を使った `fstatat`・`fchmodat`、Windows では `std::fs` で行う。
+//! 依存しない。ディレクトリの走査 (GNU の fts) は [`fsh_common::fts`] で行い、ファイルごとの
+//! モードの変更 ([`EntryOps`]) は [`walk`] にある (Unix ではディレクトリの記述子を使った
+//! `fchmodat`、Windows では `std::fs`)。
 
 #![cfg_attr(not(test), no_main)]
 
@@ -28,6 +29,7 @@ use std::io;
 
 use args::{Command, ModeSpec, Options, Verbosity};
 use fsh_common::filemode::{s_isdir, s_islnk, strmode_perms, S_ISGID, S_ISUID, S_ISVTX};
+use fsh_common::fts::{self, Action, DevIno, Entry, Follow, Info};
 use fsh_common::modechange::{ModeChange, CHMOD_MODE_BITS};
 use fsh_common::out::Out;
 use fsh_common::quote::{locale_quote_bytes, shell_quote, shell_quote_os, Style};
@@ -94,7 +96,7 @@ fn run() -> i32 {
     let Some(mut chmod) = Chmod::new(&opts, utf8) else {
         return 1;
     };
-    let ok = walk::process_files(&mut chmod, &opts.files);
+    let ok = process_files(&mut chmod, &opts.files);
     let written = chmod.finish();
     if ok && written {
         0
@@ -103,35 +105,36 @@ fn run() -> i32 {
     }
 }
 
-/// `stat` の結果のうち、処理に使うもの。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Meta {
-    /// `st_mode` (種類のビットを含む)。
-    pub mode: u32,
-    pub dev: u64,
-    pub ino: u64,
+/// コマンドラインの各ファイルを処理する (GNU の `process_files`)。すべて成功したら真。
+///
+/// GNU の chmod と同じく `FTS_COMFOLLOW | FTS_PHYSICAL` で走査する (コマンドラインの
+/// シンボリックリンクは辿り、木の中のものは辿らない)。`FTS_DP` は使わない。
+fn process_files(chmod: &mut Chmod, files: &[std::ffi::OsString]) -> bool {
+    let opts = fts::Options {
+        follow: Follow::CommandLine,
+        ..fts::Options::default()
+    };
+    let mut ok = true;
+    let result = fts::walk(files, &opts, |ent| {
+        let visit = chmod.visit(ent);
+        ok &= visit.ok;
+        if visit.descend {
+            Action::Continue
+        } else {
+            Action::Skip
+        }
+    });
+    if let Err(e) = result {
+        chmod.report_unless_silent(format!("fts_read failed: {}", io_error_message(&e.error)));
+        ok = false;
+    }
+    ok
 }
 
-/// 走査で見つけたファイルの状態 (fts の `fts_info` に当たる)。
-#[derive(Debug)]
-pub enum Info {
-    /// `stat` できた (`FTS_D`・`FTS_F`・`FTS_SL`・`FTS_DEFAULT`)。
-    Stat(Meta),
-    /// `stat` できなかった (`FTS_NS`)。
-    NoStat(io::Error),
-    /// ディレクトリを読めなかった (`FTS_DNR`)。
-    DirNotRead(io::Error),
-    /// ディレクトリの読み込みの途中で失敗した (`FTS_ERR`)。
-    Error(io::Error),
-    /// コマンドラインのシンボリックリンクの参照先が無い (`FTS_SLNONE`)。
-    DanglingSymlink,
-    /// 祖先と同じディレクトリ (`FTS_DC`。バインドマウントの輪)。
-    Cycle,
-}
-
-/// 1 つのファイルへの操作 (プラットフォームごとの実装)。
+/// 1 つのファイルへの操作 (プラットフォームごとの実装。[`walk`] で [`Entry`] に実装する)。
 pub trait EntryOps {
-    /// モードを `mode` にする (シンボリックリンクは辿る。GNU の `chmodat`)。
+    /// モードを `mode` にする (GNU の `chmodat`)。コマンドラインのファイルはシンボリックリンクを
+    /// 辿り、木の中のファイルは辿らない (走査の `stat` の後のすり替えで参照先を変えない)。
     fn chmod(&mut self, mode: u32) -> io::Result<()>;
     /// 変更後のモードを読み直す (シンボリックリンクは辿る)。
     fn stat_mode(&mut self) -> io::Result<u32>;
@@ -167,8 +170,8 @@ pub struct Chmod {
     /// モードがオプションの形 (`-w` 等) で指定されたか。umask で期待どおりにならなかった
     /// ことを警告する (GNU の `diagnose_surprises`)。
     diagnose_surprises: bool,
-    /// `-R --preserve-root` のときの `/` の (デバイス, i-node)。
-    root_dev_ino: Option<(u64, u64)>,
+    /// `-R --preserve-root` のときの `/` のデバイスと i-node 番号。
+    root_dev_ino: Option<DevIno>,
     /// `-c`・`-v` のときの標準出力。
     out: Option<Out>,
     /// 終了時の書き出しより前に起きた最初の書き込みエラー (GNU の `ferror (stdout)` に当たる)。
@@ -181,8 +184,8 @@ impl Chmod {
     /// モードを解釈して準備する。エラーを表示したら `None` (終了コード 1)。
     fn new(opts: &Options, utf8: bool) -> Option<Chmod> {
         let (change, umask, diagnose_surprises) = match &opts.spec {
-            ModeSpec::Reference(rfile) => match walk::stat_follow(rfile) {
-                Ok(meta) => (ModeChange::from_ref_mode(meta.mode), 0, false),
+            ModeSpec::Reference(rfile) => match walk::stat_mode_follow(rfile) {
+                Ok(mode) => (ModeChange::from_ref_mode(mode), 0, false),
                 Err(e) => {
                     fsh_common::report_error(
                         PROG,
@@ -210,8 +213,8 @@ impl Chmod {
             },
         };
         let root_dev_ino = if opts.recurse && opts.preserve_root {
-            match walk::stat_follow(std::ffi::OsStr::new("/")) {
-                Ok(meta) => walk::HAS_ROOT_DEV_INO.then_some((meta.dev, meta.ino)),
+            match fts::root_dev_ino() {
+                Ok(dev_ino) => dev_ino,
                 Err(e) => {
                     fsh_common::report_error(
                         PROG,
@@ -247,11 +250,6 @@ impl Chmod {
             write_error,
             utf8,
         })
-    }
-
-    /// `-R` か。
-    pub fn recurse(&self) -> bool {
-        self.recurse
     }
 
     /// GNU の `quoteaf`。
@@ -292,34 +290,42 @@ impl Chmod {
         }
     }
 
-    /// 1 つのファイルを処理する (GNU の `process_file`)。`path` は表示用の名前
-    /// (fts の `fts_path`)。
-    pub fn visit(&mut self, path: &[u8], info: Info, ops: &mut impl EntryOps) -> Visit {
+    /// 1 つのファイルを処理する (GNU の `process_file`)。
+    pub fn visit(&mut self, ent: &mut Entry<'_>) -> Visit {
         const STOP: Visit = Visit {
             ok: false,
             descend: false,
         };
+        // 表示用の名前 (fts の `fts_path`)
+        let path = ent.path();
         let mut status = Status::NoStat;
         let mut meta = None;
-        match info {
-            Info::Stat(m) => {
+        match ent.info() {
+            Info::Dir | Info::File => {
                 status = Status::NotApplied;
-                meta = Some(m);
+                meta = ent.stat().map(|st| (st.mode(), st.dev_ino()));
+            }
+            // FTS_DP・FTS_NSOK (使わないオプションでだけ返る)
+            Info::DirPost | Info::NoStatNeeded => {
+                return Visit {
+                    ok: true,
+                    descend: false,
+                }
             }
             Info::NoStat(e) => self.report_unless_silent(format!(
                 "cannot access {}: {}",
                 self.quote(path),
-                io_error_message(&e)
+                io_error_message(e)
             )),
             Info::Error(e) => self.report_unless_silent(format!(
                 "{}: {}",
                 self.quote_if_needed(path),
-                io_error_message(&e)
+                io_error_message(e)
             )),
             Info::DirNotRead(e) => self.report_unless_silent(format!(
                 "cannot read directory {}: {}",
                 self.quote(path),
-                io_error_message(&e)
+                io_error_message(e)
             )),
             Info::DanglingSymlink => self.report_unless_silent(format!(
                 "cannot operate on dangling symlink {}",
@@ -341,16 +347,16 @@ impl Chmod {
         let mut old_mode = 0;
         let mut new_mode = 0;
         let mut is_dir = false;
-        if let Some(m) = meta {
-            if self.root_dev_ino == Some((m.dev, m.ino)) {
+        if let Some((mode, dev_ino)) = meta {
+            if self.root_dev_ino == Some(dev_ino) {
                 self.warn_root(path);
                 return STOP;
             }
-            is_dir = s_isdir(m.mode);
-            if !s_islnk(m.mode) {
-                old_mode = m.mode;
+            is_dir = s_isdir(mode);
+            if !s_islnk(mode) {
+                old_mode = mode;
                 new_mode = self.change.adjust(old_mode, is_dir, self.umask);
-                match ops.chmod(new_mode) {
+                match ent.chmod(new_mode) {
                     Ok(()) => status = Status::Succeeded,
                     Err(e) => {
                         self.report_unless_silent(format!(
@@ -365,7 +371,7 @@ impl Chmod {
         }
 
         if self.verbosity != Verbosity::Off {
-            if status == Status::Succeeded && !self.mode_changed(path, ops, old_mode, new_mode) {
+            if status == Status::Succeeded && !self.mode_changed(path, ent, old_mode, new_mode) {
                 status = Status::NoChangeRequested;
             }
             if status == Status::Succeeded || self.verbosity == Verbosity::High {
@@ -396,19 +402,9 @@ impl Chmod {
 
     /// `--preserve-root` で `/` を処理しようとしたときの警告 (GNU の `ROOT_DEV_INO_WARN`)。
     fn warn_root(&mut self, path: &[u8]) {
-        if path == b"/" {
-            self.report_error(format!(
-                "it is dangerous to operate recursively on {}",
-                self.quote(path)
-            ));
-        } else {
-            self.report_error(format!(
-                "it is dangerous to operate recursively on {} (same as {})",
-                self.quote(path),
-                self.quote(b"/")
-            ));
+        for msg in fts::root_dev_ino_warning(path, self.utf8) {
+            self.report_error(msg);
         }
-        self.report_error("use --no-preserve-root to override this failsafe");
     }
 
     /// 変更でモードのビットが変わったか (GNU の `mode_changed`)。
