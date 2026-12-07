@@ -6,6 +6,10 @@
 //! 最後の相対パスより前の相対パスを処理した後に元の作業ディレクトリへ戻す
 //! (`open (".")` の記述子に `fchdir`)。作業ディレクトリが読めず保存できなければ、GNU と同じく
 //! 子プロセスを作ってその中で `chdir` する。
+//!
+//! GNU との違いは、`-p` で途中のディレクトリがすべてある場合だけ。名前全体を一度に `mkdir` し
+//! (結果は GNU の手順と同じ)、作れた・既にディレクトリがあった場合はそのまま進む。それ以外は
+//! GNU と同じ手順でやり直す (`make_dir_parents` を参照)。
 
 use std::ffi::{CString, OsString};
 use std::io;
@@ -428,30 +432,40 @@ impl Mkdir<'_> {
         // エラーメッセージに出す名前 (途中のディレクトリで失敗したらそこまで)
         let mut shown = dir;
         if mkdir_errno == 0 {
+            // 特殊なビットを設定する場合は、設定し終えるまで他のユーザーが書き込めないように作る
+            let keep_special_mode_bits =
+                ((s.mode_bits & (S_ISUID | S_ISGID)) | (s.mode & S_ISVTX)) == 0;
+            let mut mkdir_mode = s.mode;
+            if !keep_special_mode_bits {
+                mkdir_mode &= !(S_IWGRP | S_IWOTH);
+            }
             let mut prefix_len = Some(0);
+            // 最後のディレクトリの mkdir の結果 (高速化のため先に試した場合)
+            let mut made = None;
             if s.parents {
-                match self.mkancesdirs(dir) {
-                    Ancestors::Done(n) => prefix_len = Some(n),
-                    Ancestors::Delegated => return true,
-                    Ancestors::Failed { errno, len } => {
-                        mkdir_errno = errno;
-                        shown = &dir[..len];
-                        prefix_len = None;
-                    }
+                // 高速化: 途中のディレクトリがすべてあれば、GNU の手順 (途中のディレクトリごとの
+                // mkdir と chdir) と結果が同じなので、名前全体で一度に作る。作れたか、既に
+                // ディレクトリがある場合だけで、それ以外 (途中が無い・ファイル・権限が無い等) は
+                // GNU と同じ手順でやり直し、同じエラーメッセージにする
+                match mkdir(dir, mkdir_mode) {
+                    Ok(()) => made = Some(Ok(())),
+                    Err(libc::EEXIST) if stat(dir).is_ok_and(|st| st.is_dir) => return true,
+                    Err(_) => match self.mkancesdirs(dir) {
+                        Ancestors::Done(n) => prefix_len = Some(n),
+                        Ancestors::Delegated => return true,
+                        Ancestors::Failed { errno, len } => {
+                            mkdir_errno = errno;
+                            shown = &dir[..len];
+                            prefix_len = None;
+                        }
+                    },
                 }
             }
             if let Some(prefix_len) = prefix_len {
                 let name = &dir[prefix_len..];
                 let mut chdir_options = CHDIR_SKIP_READABLE;
-                // 特殊なビットを設定する場合は、設定し終えるまで他のユーザーが書き込めないように作る
-                let keep_special_mode_bits =
-                    ((s.mode_bits & (S_ISUID | S_ISGID)) | (s.mode & S_ISVTX)) == 0;
-                let mut mkdir_mode = s.mode;
-                if !keep_special_mode_bits {
-                    mkdir_mode &= !(S_IWGRP | S_IWOTH);
-                }
                 let mut preserve_existing = true;
-                match mkdir(name, mkdir_mode) {
+                match made.unwrap_or_else(|| mkdir(name, mkdir_mode)) {
                     Ok(()) => {
                         // umask で落ちたビットを気にしないなら作り直さなくてよい
                         let umask_must_be_ok = (s.mode & s.mode_bits & S_IRWXUGO) == 0;
