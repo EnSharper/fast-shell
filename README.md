@@ -176,6 +176,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `link` | 既存のファイルへのハードリンクを作る (`link(2)` を呼ぶだけ) | [crates/link](crates/link/README.md) |
 | `unlink` | 1 つのファイルを削除する (`unlink(2)` を呼ぶだけ) | [crates/unlink](crates/unlink/README.md) |
 | `mkfifo` | 名前付きパイプ (FIFO) を作る | [crates/mkfifo](crates/mkfifo/README.md) |
+| `expr` | 式 (整数の任意精度の演算・比較・正規表現の照合・文字列の関数) を評価して結果を出力する | [crates/expr](crates/expr/README.md) |
 
 ## ビルド・テスト
 

@@ -1,8 +1,10 @@
 //! expr の整数 (GNU は GMP の `mpz_t` を使う任意精度の整数)。
 //!
-//! よく使う `i64` の範囲は [`Num::Small`] で計算し、あふれたら [`Num::Big`] (符号と 32 ビットの
-//! 語の並び) に切り替える。必要な演算は 10 進数との変換、加減乗算、0 方向に切り捨てる除算と
-//! その剰余 (`mpz_tdiv_q`・`mpz_tdiv_r`) だけ。
+//! よく使う `i64` の範囲は [`Num::Small`] で計算し、あふれたら [`Num::Big`] (符号と、10^9 を
+//! 基数とする語の並び) に切り替える。基数を 10 の累乗にして、10 進数との変換を線形の時間で
+//! 行う。必要な演算は 10 進数との変換、加減乗算、0 方向に切り捨てる除算とその剰余
+//! (`mpz_tdiv_q`・`mpz_tdiv_r`) だけ。乗除算は筆算 (2 乗の時間) で、GMP より遅い
+//! (数万桁で差が出る)。
 
 use std::cmp::Ordering;
 
@@ -17,12 +19,13 @@ pub enum Num {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Big {
     neg: bool,
-    /// 絶対値の 32 ビットの語の並び (下位が先)。上位の 0 の語は持たない。
+    /// 絶対値の 10^9 を基数とする語の並び (下位が先)。上位の 0 の語は持たない。
     mag: Vec<u32>,
 }
 
-/// 1 語に収まる 10 の最大の累乗 (10^9)。
-const POW10_9: u32 = 1_000_000_000;
+/// 語の基数 (10^9)。
+const BASE: u32 = 1_000_000_000;
+const BASE64: u64 = BASE as u64;
 
 impl Num {
     /// `-?[0-9]+` の形の文字列 (GNU の `looks_like_integer` を満たすもの) から作る。
@@ -43,29 +46,22 @@ impl Num {
                 .fold(0i64, |acc, &d| acc * 10 + i64::from(d - b'0'));
             return Num::Small(if neg { -v } else { v });
         }
-        let mut mag = Vec::with_capacity(digits.len() / 9 + 1);
-        let head = digits.len() % 9;
-        let (first, rest) = digits.split_at(head);
-        if !first.is_empty() {
-            mul_add_small(&mut mag, 1, parse_chunk(first));
-        }
-        for chunk in rest.chunks(9) {
-            mul_add_small(&mut mag, POW10_9, parse_chunk(chunk));
-        }
+        // 下位から 9 桁ずつ
+        let mag = digits.rchunks(9).map(parse_chunk).collect();
         Num::from_big(neg, mag)
     }
 
     /// 符号と絶対値から作る (`i64` に収まれば [`Num::Small`] にする)。
     fn from_big(neg: bool, mut mag: Vec<u32>) -> Num {
         trim(&mut mag);
-        if mag.len() <= 2 {
+        if mag.len() <= 3 {
             let v = mag
                 .iter()
                 .rev()
-                .fold(0u64, |acc, &w| (acc << 32) | u64::from(w));
+                .fold(0u128, |acc, &w| acc * u128::from(BASE) + u128::from(w));
             if neg {
-                if v <= i64::MIN.unsigned_abs() {
-                    return Num::Small(0i64.wrapping_sub_unsigned(v));
+                if v <= u128::from(i64::MIN.unsigned_abs()) {
+                    return Num::Small(0i64.wrapping_sub_unsigned(v as u64));
                 }
             } else if let Ok(v) = i64::try_from(v) {
                 return Num::Small(v);
@@ -78,9 +74,12 @@ impl Num {
     fn parts(&self) -> (bool, Vec<u32>) {
         match self {
             Num::Small(v) => {
-                let a = v.unsigned_abs();
-                let mut mag = vec![a as u32, (a >> 32) as u32];
-                trim(&mut mag);
+                let mut a = v.unsigned_abs();
+                let mut mag = Vec::with_capacity(3);
+                while a != 0 {
+                    mag.push((a % BASE64) as u32);
+                    a /= BASE64;
+                }
                 (*v < 0, mag)
             }
             Num::Big(b) => (b.neg, b.mag.clone()),
@@ -104,8 +103,13 @@ impl Num {
     pub fn to_u64(&self) -> Option<u64> {
         match self {
             Num::Small(v) => u64::try_from(*v).ok(),
-            Num::Big(b) if !b.neg && b.mag.len() == 2 => {
-                Some((u64::from(b.mag[1]) << 32) | u64::from(b.mag[0]))
+            Num::Big(b) if !b.neg && b.mag.len() <= 3 => {
+                let v = b
+                    .mag
+                    .iter()
+                    .rev()
+                    .fold(0u128, |acc, &w| acc * u128::from(BASE) + u128::from(w));
+                u64::try_from(v).ok()
             }
             Num::Big(_) => None,
         }
@@ -165,34 +169,28 @@ impl Num {
                 if *v < 0 {
                     out.push(b'-');
                 }
-                push_u64(out, v.unsigned_abs());
+                out.extend_from_slice(v.unsigned_abs().to_string().as_bytes());
             }
             Num::Big(b) => {
                 if b.neg {
                     out.push(b'-');
                 }
-                // 10^9 で割った余りを下位から集める
-                let mut mag = b.mag.clone();
-                let mut chunks = Vec::with_capacity(mag.len() * 32 / 29 + 1);
-                while !mag.is_empty() {
-                    chunks.push(div_small(&mut mag, POW10_9));
-                }
-                let mut iter = chunks.iter().rev();
+                let mut iter = b.mag.iter().rev();
                 if let Some(&top) = iter.next() {
-                    push_u64(out, u64::from(top));
+                    out.extend_from_slice(top.to_string().as_bytes());
                 }
-                for &c in iter {
-                    let s = c.to_string();
-                    out.extend(std::iter::repeat_n(b'0', 9 - s.len()));
-                    out.extend_from_slice(s.as_bytes());
+                for &w in iter {
+                    let mut buf = [b'0'; 9];
+                    let mut w = w;
+                    for d in buf.iter_mut().rev() {
+                        *d = b'0' + (w % 10) as u8;
+                        w /= 10;
+                    }
+                    out.extend_from_slice(&buf);
                 }
             }
         }
     }
-}
-
-fn push_u64(out: &mut Vec<u8>, v: u64) {
-    out.extend_from_slice(v.to_string().as_bytes());
 }
 
 fn parse_chunk(d: &[u8]) -> u32 {
@@ -206,24 +204,24 @@ fn trim(mag: &mut Vec<u32>) {
     }
 }
 
-/// `mag = mag * k + add`。
-fn mul_add_small(mag: &mut Vec<u32>, k: u32, add: u32) {
-    let mut carry = u64::from(add);
+/// `mag *= k` (`k < BASE`)。
+fn mul_small(mag: &mut Vec<u32>, k: u32) {
+    let mut carry = 0u64;
     for w in mag.iter_mut() {
         let v = u64::from(*w) * u64::from(k) + carry;
-        *w = v as u32;
-        carry = v >> 32;
+        *w = (v % BASE64) as u32;
+        carry = v / BASE64;
     }
     if carry != 0 {
         mag.push(carry as u32);
     }
 }
 
-/// `mag /= k` として余りを返す。
+/// `mag /= k` として余りを返す (`0 < k < BASE`)。
 fn div_small(mag: &mut Vec<u32>, k: u32) -> u32 {
     let mut rem = 0u64;
     for w in mag.iter_mut().rev() {
-        let v = (rem << 32) | u64::from(*w);
+        let v = rem * BASE64 + u64::from(*w);
         *w = (v / u64::from(k)) as u32;
         rem = v % u64::from(k);
     }
@@ -240,14 +238,17 @@ fn cmp_mag(a: &[u32], b: &[u32]) -> Ordering {
 fn add_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
     let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
     let mut out = Vec::with_capacity(long.len() + 1);
-    let mut carry = 0u64;
+    let mut carry = 0u32;
     for (i, &w) in long.iter().enumerate() {
-        let v = u64::from(w) + u64::from(short.get(i).copied().unwrap_or(0)) + carry;
-        out.push(v as u32);
-        carry = v >> 32;
+        let mut v = w + short.get(i).copied().unwrap_or(0) + carry;
+        carry = u32::from(v >= BASE);
+        if carry != 0 {
+            v -= BASE;
+        }
+        out.push(v);
     }
     if carry != 0 {
-        out.push(carry as u32);
+        out.push(carry);
     }
     out
 }
@@ -260,7 +261,7 @@ fn sub_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
         let mut v = i64::from(w) - i64::from(b.get(i).copied().unwrap_or(0)) - borrow;
         borrow = 0;
         if v < 0 {
-            v += 1 << 32;
+            v += i64::from(BASE);
             borrow = 1;
         }
         out.push(v as u32);
@@ -285,21 +286,28 @@ fn mul_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
     if a.is_empty() || b.is_empty() {
         return Vec::new();
     }
-    let mut out = vec![0u32; a.len() + b.len()];
-    for (i, &x) in a.iter().enumerate() {
-        let mut carry = 0u64;
-        for (j, &y) in b.iter().enumerate() {
-            let v = u64::from(x) * u64::from(y) + u64::from(out[i + j]) + carry;
-            out[i + j] = v as u32;
-            carry = v >> 32;
+    // 列ごとに積を u128 に足し込み、基数での割り算は列ごとに 1 回だけ行う
+    // (積は 10^18 未満なので、u128 は 10^20 個以上足してもあふれない)
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let mut acc = 0u128;
+    for k in 0..a.len() + b.len() - 1 {
+        let lo = k.saturating_sub(b.len() - 1);
+        let hi = k.min(a.len() - 1);
+        for i in lo..=hi {
+            acc += u128::from(u64::from(a[i]) * u64::from(b[k - i]));
         }
-        out[i + b.len()] = carry as u32;
+        out.push((acc % u128::from(BASE)) as u32);
+        acc /= u128::from(BASE);
+    }
+    while acc != 0 {
+        out.push((acc % u128::from(BASE)) as u32);
+        acc /= u128::from(BASE);
     }
     trim(&mut out);
     out
 }
 
-/// 絶対値の商と剰余 (Knuth の Algorithm D)。`b` は 0 でないこと。
+/// 絶対値の商と剰余 (Knuth の Algorithm D を基数 10^9 で行う)。`b` は 0 でないこと。
 fn div_rem_mag(a: &[u32], b: &[u32]) -> (Vec<u32>, Vec<u32>) {
     if cmp_mag(a, b) == Ordering::Less {
         return (Vec::new(), a.to_vec());
@@ -311,27 +319,28 @@ fn div_rem_mag(a: &[u32], b: &[u32]) -> (Vec<u32>, Vec<u32>) {
         trim(&mut r);
         return (q, r);
     }
-    // 除数の最上位の語の最上位ビットが立つように両方を左にずらす
-    let shift = b[b.len() - 1].leading_zeros();
-    let v = shl(b, shift);
-    let mut u = shl(a, shift);
+    // 除数の最上位の語が BASE / 2 以上になるように両方に d を掛ける
+    let d = BASE / (b[b.len() - 1] + 1);
+    let mut v = b.to_vec();
+    mul_small(&mut v, d);
+    let mut u = a.to_vec();
+    mul_small(&mut u, d);
     if u.len() == a.len() {
         u.push(0);
     }
     let n = v.len();
     let m = u.len() - n;
     let mut q = vec![0u32; m];
-    let base = 1u64 << 32;
     let vtop = u64::from(v[n - 1]);
     let vnext = u64::from(v[n - 2]);
     for j in (0..m).rev() {
-        let num = (u64::from(u[j + n]) << 32) | u64::from(u[j + n - 1]);
+        let num = u64::from(u[j + n]) * BASE64 + u64::from(u[j + n - 1]);
         let mut qhat = num / vtop;
         let mut rhat = num % vtop;
-        while qhat >= base || qhat * vnext > ((rhat << 32) | u64::from(u[j + n - 2])) {
+        while qhat >= BASE64 || qhat * vnext > rhat * BASE64 + u64::from(u[j + n - 2]) {
             qhat -= 1;
             rhat += vtop;
-            if rhat >= base {
+            if rhat >= BASE64 {
                 break;
             }
         }
@@ -340,59 +349,39 @@ fn div_rem_mag(a: &[u32], b: &[u32]) -> (Vec<u32>, Vec<u32>) {
         let mut carry = 0u64;
         for i in 0..n {
             let p = qhat * u64::from(v[i]) + carry;
-            carry = p >> 32;
-            let t = i64::from(u[i + j]) - borrow - i64::from(p as u32);
+            carry = p / BASE64;
+            let mut t = i64::from(u[i + j]) - borrow - (p % BASE64) as i64;
+            borrow = 0;
+            if t < 0 {
+                t += i64::from(BASE);
+                borrow = 1;
+            }
             u[i + j] = t as u32;
-            borrow = i64::from(t < 0);
         }
         let t = i64::from(u[j + n]) - borrow - carry as i64;
-        u[j + n] = t as u32;
         if t < 0 {
-            // 引きすぎたので 1 回足し戻す
+            // 引きすぎたので 1 回足し戻す (最上位の語の桁上がりは負の分と打ち消し合う)
             qhat -= 1;
-            let mut c = 0u64;
+            let mut c = 0u32;
             for i in 0..n {
-                let s = u64::from(u[i + j]) + u64::from(v[i]) + c;
-                u[i + j] = s as u32;
-                c = s >> 32;
+                let mut s = u[i + j] + v[i] + c;
+                c = u32::from(s >= BASE);
+                if c != 0 {
+                    s -= BASE;
+                }
+                u[i + j] = s;
             }
-            u[j + n] = u[j + n].wrapping_add(c as u32);
+            u[j + n] = (t + i64::from(c)) as u32;
+        } else {
+            u[j + n] = t as u32;
         }
         q[j] = qhat as u32;
     }
     trim(&mut q);
     u.truncate(n);
-    let mut r = shr(&u, shift);
-    trim(&mut r);
-    (q, r)
-}
-
-fn shl(a: &[u32], shift: u32) -> Vec<u32> {
-    if shift == 0 {
-        return a.to_vec();
-    }
-    let mut out = Vec::with_capacity(a.len() + 1);
-    let mut carry = 0u32;
-    for &w in a {
-        out.push((w << shift) | carry);
-        carry = w >> (32 - shift);
-    }
-    if carry != 0 {
-        out.push(carry);
-    }
-    out
-}
-
-fn shr(a: &[u32], shift: u32) -> Vec<u32> {
-    if shift == 0 {
-        return a.to_vec();
-    }
-    let mut out = vec![0u32; a.len()];
-    for i in 0..a.len() {
-        let hi = a.get(i + 1).map_or(0, |&w| w << (32 - shift));
-        out[i] = (a[i] >> shift) | hi;
-    }
-    out
+    trim(&mut u);
+    div_small(&mut u, d);
+    (q, u)
 }
 
 #[cfg(test)]
