@@ -1143,23 +1143,48 @@ impl Dd {
         };
         let cap = limit.min(avail) / unit * unit;
         let chunk = (KERNEL_COPY_CHUNK as u64 / unit).max(1) * unit;
+        // 経路に入る前の数 (通常は 0)。転送の途中ではこれに転送量から求めた数を足して表示する
+        let (base_r, base_w, base_bytes) = (self.r_full, self.w_full, self.w_bytes);
         let mut copied: u64 = 0;
         while copied < cap {
+            // 呼び出す前に届いたシグナル (割り込み版は転送の後でしか確かめない)
             self.process_signals();
             self.maybe_progress();
             let req = (cap - copied).min(chunk);
-            let (outcome, n) = fsh_common::fastcopy::copy_limited(
+            let (result, n) = fsh_common::fastcopy::copy_limited_interruptible(
                 self.file(Which::Input),
                 self.file(Which::Output),
                 req,
+                signals::pending,
             );
             copied += n;
             self.advance_input_offset(n as i64);
             // 単位に揃った部分は、通常の読み書きと同じレコード数になる
-            let aligned = n - n % unit;
-            self.r_full += (aligned / ibs) as i64;
-            self.w_full += (aligned / obs) as i64;
-            self.w_bytes += aligned as i64;
+            let aligned = copied - copied % unit;
+            self.r_full = base_r + (aligned / ibs) as i64;
+            self.w_full = base_w + (aligned / obs) as i64;
+            self.w_bytes = base_bytes + aligned as i64;
+            let outcome = match result {
+                fsh_common::fastcopy::Interruptible::Interrupted => {
+                    // GNU は書き込みの途中のブロックを読み終えているので、途中まで転送した
+                    // 入力のレコードは読んだものとして数える (書いた数は完全なものだけ)
+                    let left = copied % unit;
+                    self.r_full += left.div_ceil(ibs) as i64;
+                    if two_bufs {
+                        self.w_full += (left / obs) as i64;
+                        self.w_bytes += ((left / obs) * obs) as i64;
+                    }
+                    self.process_signals();
+                    // 残りは改めて数える
+                    self.r_full -= left.div_ceil(ibs) as i64;
+                    if two_bufs {
+                        self.w_full -= (left / obs) as i64;
+                        self.w_bytes -= ((left / obs) * obs) as i64;
+                    }
+                    continue;
+                }
+                fsh_common::fastcopy::Interruptible::Finished(o) => o,
+            };
             if outcome == fsh_common::fastcopy::Outcome::BrokenPipe {
                 self.process_signals();
                 return Err(Exit::BrokenPipe);
@@ -1169,7 +1194,7 @@ impl Dd {
             }
             // 短い転送 (ファイルが縮んだ等) かエラー。転送済みの端数を数え、途中のレコードが
             // あれば残りを読んで 1 レコードにしてから、通常の読み書きに戻る
-            let left = n % unit;
+            let left = copied % unit;
             self.w_bytes += left as i64;
             if two_bufs {
                 self.r_full += (left / ibs) as i64;

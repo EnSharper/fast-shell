@@ -556,3 +556,77 @@ fn procfs_short_reads() {
         }
     }
 }
+
+/// 読み手が止まったパイプへカーネル内コピーしている間も、SIGUSR1 ですぐに統計を表示し、
+/// SIGINT では統計を表示して SIGINT で終了する (GNU と同じ数)。
+#[cfg(target_os = "linux")]
+#[test]
+fn signals_while_output_pipe_is_blocked() {
+    use std::io::Read;
+    use std::os::unix::process::ExitStatusExt;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let dir = workdir("fifo");
+    std::fs::write(dir.join("in"), vec![0u8; 8 << 20]).unwrap();
+    let fifo = dir.join("fifo");
+    let cpath = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    // SAFETY: NUL 終端されたパスを渡す。
+    assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+
+    let mut child = command(&dir, &["if=in", "of=fifo", "bs=4M"])
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    // 読み手を開いて少しだけ読み、その後は読まない
+    let mut reader = std::fs::File::open(&fifo).unwrap();
+    let mut buf = [0u8; 1000];
+    reader.read_exact(&mut buf).unwrap();
+
+    // 標準エラーは別のスレッドで読み、届いた分を送る
+    let mut stderr = child.stderr.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        while let Ok(n) = stderr.read(&mut chunk) {
+            if n == 0 || tx.send(chunk[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let wait_for = |rx: &mpsc::Receiver<Vec<u8>>, acc: &mut Vec<u8>, lines: usize| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while acc.iter().filter(|&&c| c == b'\n').count() < lines {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(data) => acc.extend_from_slice(&data),
+                Err(_) => break,
+            }
+        }
+    };
+
+    std::thread::sleep(Duration::from_millis(500));
+    let pid = child.id() as libc::pid_t;
+    // SAFETY: 起動した子プロセスにシグナルを送るだけ。
+    unsafe { libc::kill(pid, libc::SIGUSR1) };
+    let mut acc = Vec::new();
+    wait_for(&rx, &mut acc, 3);
+    let first = String::from_utf8(acc.clone()).unwrap();
+    assert!(
+        first.starts_with("1+0 records in\n0+0 records out\n0 bytes copied, "),
+        "{first}"
+    );
+
+    // SAFETY: 同上。
+    unsafe { libc::kill(pid, libc::SIGINT) };
+    let status = child.wait().unwrap();
+    wait_for(&rx, &mut acc, 6);
+    drop(reader);
+    assert_eq!(status.signal(), Some(libc::SIGINT));
+    let all = String::from_utf8(acc).unwrap();
+    let second = &all[first.len()..];
+    assert!(
+        second.starts_with("1+0 records in\n0+0 records out\n0 bytes copied, "),
+        "{second}"
+    );
+}
