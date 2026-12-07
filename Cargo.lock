@@ -901,6 +901,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "uptime"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "libc",
+ "who",
+]
+
+[[package]]
 name = "users"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -936,6 +944,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
  "libc",
+ "windows-sys",
 ]
 
 [[package]]

@@ -1,0 +1,27 @@
+[package]
+name = "uptime"
+description = "uptime: 現在時刻・起動してからの時間・ユーザー数・ロードアベレージを表示する (GNU coreutils 互換。本体は who のライブラリと共有する)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "uptime"
+path = "src/main.rs"
+# `#![no_main]` の C の main を定義するため、テストのハーネスでは作らない
+test = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# 処理はすべて who のライブラリと共有する (GNU の readutmp.c に当たる部分を含む)
+who = { path = "../who" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# 結合テストで glibc の utmp 形式のファイルを作る
+libc = "0.2"
