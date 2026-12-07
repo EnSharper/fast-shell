@@ -7,6 +7,11 @@
 //! 終了時には、読み込んだが使わなかった分だけ標準入力の位置を戻す (シーク可能な場合。GNU の
 //! `close_stdin` の `fflush (stdin)`)。読み込みエラーが起きていれば `error closing file` を表示して
 //! 失敗とする。
+//!
+//! 使い方: コマンド全体で 1 つの [`Input`] を持ち、問い合わせのたびに [`Input::yesno`] を呼ぶ。
+//! 終了時に [`Input::close`] を呼び、エラーメッセージが返れば `prog: msg` と表示して失敗とする
+//! (GNU の `atexit (close_stdin)`)。標準入力を読むのはこの [`Input`] だけにする (読み過ぎた分を
+//! 他の読み手は見られないため)。
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -84,7 +89,7 @@ impl Input {
             return false;
         }
         if self.file.is_none() {
-            match fsh_common::stdin_file() {
+            match crate::stdin_file() {
                 Ok(f) => self.file = Some(f),
                 Err(_) => {
                     self.error = true;
@@ -131,8 +136,8 @@ impl Input {
             return None;
         }
         // 起動時に閉じていた標準入力なら、GNU の fclose が EBADF で失敗して原因が付く
-        Some(match fsh_common::stdfds::closed_error(0) {
-            Some(e) => format!("error closing file: {}", fsh_common::io_error_message(&e)),
+        Some(match crate::stdfds::closed_error(0) {
+            Some(e) => format!("error closing file: {}", crate::io_error_message(&e)),
             None => "error closing file".to_owned(),
         })
     }

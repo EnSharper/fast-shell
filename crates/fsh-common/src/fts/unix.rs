@@ -368,41 +368,6 @@ impl Frame {
     }
 }
 
-/// errno を 0 にする (`readdir` の終わりとエラーを区別するため)。
-fn clear_errno() {
-    #[cfg(target_os = "linux")]
-    // SAFETY: __errno_location はこのスレッドの errno への有効なポインタを返す。
-    unsafe {
-        *libc::__errno_location() = 0;
-    }
-    #[cfg(any(
-        target_vendor = "apple",
-        target_os = "freebsd",
-        target_os = "dragonfly"
-    ))]
-    // SAFETY: __error はこのスレッドの errno への有効なポインタを返す。
-    unsafe {
-        *libc::__error() = 0;
-    }
-    #[cfg(any(target_os = "android", target_os = "netbsd", target_os = "openbsd"))]
-    // SAFETY: __errno はこのスレッドの errno への有効なポインタを返す。
-    unsafe {
-        *libc::__errno() = 0;
-    }
-}
-
-// errno を 0 にする方法がわからない Unix では、readdir の終わりとエラーを区別できない
-#[cfg(not(any(
-    target_os = "linux",
-    target_vendor = "apple",
-    target_os = "freebsd",
-    target_os = "dragonfly",
-    target_os = "android",
-    target_os = "netbsd",
-    target_os = "openbsd"
-)))]
-compile_error!("fts: このターゲットで errno を 0 にする方法 (clear_errno) を追加すること");
-
 /// ディレクトリの項目を i-node 番号の順に並べると速くなりうるか (gnulib の
 /// `dirent_inode_sort_may_be_useful`。tmpfs・NFS・CIFS では並べない)。
 fn inode_sort_may_be_useful(fd: RawFd) -> bool {
@@ -439,7 +404,8 @@ fn read_batch(dir: NonNull<libc::DIR>) -> (Batch, Option<io::Error>) {
     let mut items: Vec<(usize, usize, u8, u64)> = Vec::new();
     let mut error = None;
     loop {
-        clear_errno();
+        // `readdir` の終わりとエラーを区別するため
+        crate::errno::set_errno(0);
         // SAFETY: dir は closedir するまで有効な DIR。
         let ent: *mut dirent = unsafe { readdir(dir.as_ptr()) };
         if ent.is_null() {

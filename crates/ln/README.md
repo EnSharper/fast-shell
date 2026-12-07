@@ -49,7 +49,9 @@
   バックアップはディレクトリを読んで最大の番号に 1 を足す (`f.~9~` の次は `f.~10~`)。番号付きの名前が
   既存のものより長くなる場合と、`existing` で番号付きのバックアップが無く単純な名前にした場合は、名前が
   長すぎれば (`NAME_MAX` から 1 を引いた長さを超えれば) 付けた部分を `~` にし、それでも長ければ `~` の
-  前を削る (gnulib の `check_extension`)。`simple` では切り詰めない (長すぎれば
+  前を削る (gnulib の `check_extension`)。`NAME_MAX` は読み込みに開いた親ディレクトリの `fpathconf` で
+  調べ、開けなければ gnulib と同じく現在のディレクトリから引いた親ディレクトリの名前の `pathconf` で
+  調べる (`-t DIR` でも起点は現在のディレクトリ)。`simple` では切り詰めない (長すぎれば
   `cannot backup 'X': File name too long`)。リンクを作れなければバックアップを元の名前に戻す
   (`cannot un-backup 'X'`)。
 - **-r**: 元のファイルと作る先の親ディレクトリを正規化 (`canonicalize_filename_mode` の `CAN_MISSING`。
