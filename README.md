@@ -158,6 +158,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `env` | 環境を変更してコマンドを実行する (環境の出力・`-S` の分割・シグナルの指定) | [crates/env](crates/env/README.md) |
 | `csplit` | ファイルを文脈 (行番号・正規表現) で複数のファイルに分割する | [crates/csplit](crates/csplit/README.md) |
 | `sort` | テキストファイルの行を並べ替える (キー・数値・外部マージ・並列化に対応) | [crates/sort](crates/sort/README.md) |
+| `factor` | 整数を素因数分解する (2^128 以上の任意の大きさの数にも対応) | [crates/factor](crates/factor/README.md) |
 
 ## ビルド・テスト
 

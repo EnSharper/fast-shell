@@ -297,8 +297,7 @@ impl Factorer {
 fn write_factors(line: &mut Vec<u8>, factors: &[u128], exponents: bool) {
     if !exponents {
         for &p in factors {
-            line.push(b' ');
-            fmt::push_u128(line, p);
+            fmt::push_space_u128(line, p);
         }
         return;
     }
@@ -309,8 +308,7 @@ fn write_factors(line: &mut Vec<u8>, factors: &[u128], exponents: bool) {
         while i + e < factors.len() && factors[i + e] == p {
             e += 1;
         }
-        line.push(b' ');
-        fmt::push_u128(line, p);
+        fmt::push_space_u128(line, p);
         if e > 1 {
             line.push(b'^');
             fmt::push_u64(line, e as u64);

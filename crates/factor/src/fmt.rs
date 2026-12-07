@@ -49,6 +49,31 @@ pub fn push_u64_padded19(out: &mut Vec<u8>, v: u64) {
     out.extend_from_slice(&buf[pos..]);
 }
 
+/// 空白に続けて `v` の 10 進表記を `out` に加える。
+#[inline]
+pub fn push_space_u128(out: &mut Vec<u8>, v: u128) {
+    if v < 100 {
+        // よく現れる小さな素因数
+        let d = v as usize;
+        if d < 10 {
+            out.extend_from_slice(&[b' ', b'0' + d as u8]);
+        } else {
+            out.extend_from_slice(&[b' ', DIGITS2[2 * d], DIGITS2[2 * d + 1]]);
+        }
+        return;
+    }
+    if v < 10_000_000_000_000_000_000 {
+        // 19 桁以下なので buf の先頭に空白を置く余地がある
+        let mut buf = [0u8; 20];
+        let pos = write_u64(&mut buf, v as u64);
+        buf[pos - 1] = b' ';
+        out.extend_from_slice(&buf[pos - 1..]);
+        return;
+    }
+    out.push(b' ');
+    push_u128(out, v);
+}
+
 /// `v` の 10 進表記を `out` に加える。
 #[inline]
 pub fn push_u128(out: &mut Vec<u8>, v: u128) {
@@ -91,6 +116,9 @@ mod tests {
             let mut out = Vec::new();
             push_u128(&mut out, v);
             assert_eq!(String::from_utf8(out).unwrap(), v.to_string());
+            let mut out = Vec::new();
+            push_space_u128(&mut out, v);
+            assert_eq!(String::from_utf8(out).unwrap(), format!(" {v}"));
         }
     }
 }
