@@ -1,6 +1,6 @@
 //! `uname`・`arch` バイナリを実際に起動して確認する結合テスト。
 //!
-//! 期待値は GNU coreutils 9.4 (Ubuntu 24.04 の /usr/bin/uname) の出力に合わせている。
+//! 期待値は GNU coreutils 9.4 の出力に合わせている (Linux の `-p`・`-i` は Ubuntu のパッチ版ではなく上流の `unknown`)。
 //! 値そのものは環境によって変わるため、要素どうしの関係 (並び・区切り・省略) を確かめる。
 
 use std::process::{Command, Output};
@@ -106,11 +106,12 @@ fn fixed_order() {
 #[test]
 fn linux_values() {
     let m = stdout(UNAME, &["-m"]);
-    // Debian・Ubuntu の GNU と同じく -p・-i は machine
-    assert_eq!(stdout(UNAME, &["-p"]), m);
-    assert_eq!(stdout(UNAME, &["-i"]), m);
+    // 上流の GNU 9.4 と同じく -p・-i は unknown (-a では省く)
+    assert_eq!(stdout(UNAME, &["-p"]), "unknown");
+    assert_eq!(stdout(UNAME, &["-i"]), "unknown");
     assert_eq!(stdout(UNAME, &["-o"]), "GNU/Linux");
-    assert_eq!(stdout(UNAME, &["-pio"]), format!("{m} {m} GNU/Linux"));
+    assert_eq!(stdout(UNAME, &["-pio"]), "unknown unknown GNU/Linux");
+    assert!(stdout(UNAME, &["-a"]).ends_with(&format!(" {m} GNU/Linux")));
     // macOS 以外では UNAME_* の環境変数は使わない
     let (out, _, _) = result_env(UNAME, &["-s"], &[("UNAME_SYSNAME", "foo")]);
     assert_eq!(out, "Linux\n");

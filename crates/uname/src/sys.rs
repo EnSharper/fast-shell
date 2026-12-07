@@ -141,14 +141,7 @@ pub fn env_override(_env: &str) -> Option<Vec<u8>> {
 
 /// `-p` の値。不明なら `None` (`unknown`。`-a` では省く)。`name` は取得済みの uname の結果。
 ///
-/// Linux では Debian・Ubuntu・Fedora の coreutils (パッチ `80_fedora_sysinfo.patch`) と同じく
-/// machine を返す (上流の GNU は `unknown`)。
-#[cfg(target_os = "linux")]
-pub fn processor(name: Option<&Utsname>) -> Option<Vec<u8>> {
-    machine(name)
-}
-
-/// `-p` の値。GNU は macOS ではコンパイル時のアーキテクチャから決める。
+/// GNU は macOS ではコンパイル時のアーキテクチャから決める。
 #[cfg(target_vendor = "apple")]
 pub fn processor(_name: Option<&Utsname>) -> Option<Vec<u8>> {
     if cfg!(any(target_arch = "aarch64", target_arch = "arm")) {
@@ -162,29 +155,15 @@ pub fn processor(_name: Option<&Utsname>) -> Option<Vec<u8>> {
     }
 }
 
-/// `-p` の値 (上流の GNU と同じく不明)。
-#[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+/// `-p` の値 (上流の GNU 9.4 と同じく不明)。
+///
+/// Linux でも上流に合わせる (Ubuntu のパッチ版は machine や `/proc/cpuinfo` の値を出力する)。
+#[cfg(not(target_vendor = "apple"))]
 pub fn processor(_name: Option<&Utsname>) -> Option<Vec<u8>> {
     None
 }
 
-/// `-i` の値。Linux では `-p` と同じく machine を返す (Debian・Ubuntu のパッチ)。
-#[cfg(target_os = "linux")]
-pub fn hardware_platform(name: Option<&Utsname>) -> Option<Vec<u8>> {
-    machine(name)
-}
-
-/// `-i` の値 (上流の GNU と同じく不明。macOS でも GNU は `unknown`)。
-#[cfg(not(target_os = "linux"))]
+/// `-i` の値 (上流の GNU 9.4 と同じく不明。macOS・Linux でも GNU は `unknown`)。
 pub fn hardware_platform(_name: Option<&Utsname>) -> Option<Vec<u8>> {
     None
-}
-
-/// machine。取得済みでなければ uname を呼ぶ (パッチと同じく失敗は無視する)。
-#[cfg(target_os = "linux")]
-fn machine(name: Option<&Utsname>) -> Option<Vec<u8>> {
-    match name {
-        Some(n) => Some(n.machine.clone()),
-        None => uname().ok().map(|n| n.machine),
-    }
 }
