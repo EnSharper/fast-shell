@@ -182,6 +182,8 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `chmod` | ファイルのモード (権限) を変える (`-R` で再帰的に) | [crates/chmod](crates/chmod/README.md) |
 | `mkdir` | ディレクトリを作る (`-p` で途中のディレクトリも作る、`-m` でモードを指定) | [crates/mkdir](crates/mkdir/README.md) |
 | `mknod` | ブロック・キャラクタ特殊ファイルや FIFO を作る | [crates/mknod](crates/mknod/README.md) |
+| `nice` | 優先度 (nice 値) を変えてコマンドを実行する (引数が無ければ現在の nice 値を出力) | [crates/nice](crates/nice/README.md) |
+| `nohup` | ハングアップを無視してコマンドを実行する (端末の標準入出力を `nohup.out` 等に付け替える) | [crates/nohup](crates/nohup/README.md) |
 
 ## ビルド・テスト
 
