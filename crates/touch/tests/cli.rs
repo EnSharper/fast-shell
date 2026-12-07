@@ -375,15 +375,15 @@ fn libc_enotdir() -> i32 {
 
 /// 起動時に閉じていた標準入力は閉じたまま扱う (GNU と同じく `/proc/self/fd/0` は無い)。
 ///
-/// 閉じた fd を `/dev/null` で埋めたままだと `/dev/null` の時刻を変えてしまうため、
-/// 失敗して何も変えない形 (作成できない `/proc` の中の名前) だけを試す。
+/// 閉じた fd を `/dev/null` で埋めたままだと `/dev/null` に解決されてしまう。回帰しても
+/// `/dev/null` を変えないよう、作成できない `/proc` の中の名前に時刻を明示して試す
+/// (時刻を明示すると所有者でなければ EPERM になるので、root 以外では変えられない)。
 #[cfg(target_os = "linux")]
 #[test]
 fn closed_standard_input() {
-    let dir = workdir("stdin");
     let out = Command::new("sh")
         .args(["-c", "exec \"$0\" \"$@\" <&-", BIN])
-        .args(["/proc/self/fd/0"])
+        .args(["-t", "200001010000", "/proc/self/fd/0"])
         .env("LC_ALL", "C")
         .output()
         .unwrap();
@@ -392,7 +392,6 @@ fn closed_standard_input() {
         "touch: cannot touch '/proc/self/fd/0': No such file or directory\n"
     );
     assert_eq!(out.status.code(), Some(1));
-    let _ = dir;
 }
 
 #[cfg(unix)]
