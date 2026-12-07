@@ -57,13 +57,13 @@ GNU の `ls.c` の構造 (ファイルの表 `cwd_file`、並べた順 `sorted_f
 スタック `pending_dirs`、`gobble_file`・`print_dir`・`extract_dirs_from_files` など) をそのまま移している。
 
 - 引数の解釈 (`src/args.rs`) は `decode_switches`。オプションを前から順に処理し、誤りはその場で終了する。
-- ファイル名の引用 (`src/quotearg.rs`) は gnulib の `quotearg_buffer_restyled` (stat の `quotearg.rs` に
-  `set_char_quoting` で加える文字 (`quote_these_too`) を足したもの)。`-q` の `?` への置き換え、
+- ファイル名の引用は gnulib の `quotearg_buffer_restyled` の移植 (`fsh_common::quotearg`。`set_char_quoting` で
+  加える文字 (`quote_these_too`) も扱う)。`-q` の `?` への置き換え、
   `shell` 系の外側の引用符の分だけ字下げを揃える処理 (`align_variable_outer_quotes`) も GNU と同じ。
 - 色 (`src/colors.rs`) は `parse_ls_color`・`get_funky_string` と既定の色 (dircolors.hin)。拡張子の大文字・
   小文字の扱い (`exact_match`) も同じ。
 - 時刻 (`src/timefmt.rs`) は `fsh_common::strftime` (gnulib の `nstrftime`) を使い、よく使う書式は直接書く。
-- 版の比較 (`src/vercmp.rs`) は sort の `-V` と同じ gnulib の `filevercmp`。
+- 版の比較は sort の `-V` と同じ gnulib の `filevercmp` (`fsh_common::filevercmp`)。
 - 名前の比較は GNU と同じく `strcoll` (ロケールの `LC_COLLATE` が C・POSIX・C.UTF-8 ならバイトの比較と同じなので
   `strcoll` を呼ばない)。`setlocale (LC_ALL, "")` をして、`MB_CUR_MAX` に当たる文字コードの判断と
   `hard_locale (LC_TIME)` (`posix-` の接頭辞の扱い) も実際のロケールで行う。
@@ -109,6 +109,10 @@ hyperfine (`-N`、ウォームアップ 3 回・20 回) による GNU coreutils 
 - **Linux**: 上記のとおり。生成時刻 (`--time=birth`) は `statx` で取り、取れなければ GNU と同じく `?` を表示する。
 - **macOS**: 項目の情報は `fstatat` (生成時刻は `st_birthtime`)。ACL と SELinux は扱わない (ACL の `+` は
   付かず、`-Z` は `?`)。
+- **`fnmatch`** (`--ignore`・`--hide`・`-B` と `TERM` の照合): glibc の Linux では GNU と同じく glibc の
+  `fnmatch` を呼ぶ。それ以外 (macOS・Windows 等) では `fsh_common::fnmatch` (glibc 2.39 の `fnmatch` の移植。
+  照合順序・文字の種類は C・C.UTF-8 のロケールのもの) を使う (GNU の ls も glibc 以外では gnulib の
+  `fnmatch` を使う)。
 - **Windows** (合理的な近似):
   - ディレクトリは `std::fs::read_dir` で読み、`.`・`..` を補う。
   - モードは gnulib の Windows 用の `stat` と同じ規則で属性から作る (読み取り専用なら書き込みの権限を落とす。
@@ -117,8 +121,6 @@ hyperfine (`-N`、ウォームアップ 3 回・20 回) による GNU coreutils 
     `-R` の輪の検出には `GetFileInformationByHandle` のボリュームのシリアル番号とファイルインデックスを使う。
   - 状態の変更時刻 (`-c`) は更新時刻、生成時刻は作成日時。ブロック数は大きさを 512 バイト単位に切り上げた値。
   - ACL・セキュリティコンテキストは扱わない。名前はバイト順で並べる (`strcoll` を使わない)。
-  - `--ignore`・`--hide` の照合は自前の `fnmatch` (バイト単位。`*`・`?`・`[...]`・`[:class:]`・`\`・`FNM_PERIOD`。
-    `*` の後戻りは最後の `*` だけで行うので、時間はパターンの長さ × 名前の長さ程度)。
   - 色はエスケープシーケンスをそのまま出力する (Windows 10 以降のコンソール・Windows Terminal で表示できる)。
     端末の幅は `GetConsoleScreenBufferInfo` で取る。ハイパーリンクのホスト名は `COMPUTERNAME`。
   - タイムゾーンは `TZ` ではなく OS の設定に従う (`fsh_common::datetime` の Windows の実装)。

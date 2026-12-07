@@ -1,9 +1,9 @@
-//! gnulib の `filevercmp` (`-v`・`--sort=version`)。sort の `-V` の実装 (`crates/sort/src/compare.rs`)
-//! と同じもの。
+//! gnulib の `filevercmp.c` (バージョン番号の比較。sort の `-V`、ls の `-v`・`--sort=version`)。
 
 use std::cmp::Ordering;
 
-/// gnulib の `filenvercmp` (`-V`)。
+/// gnulib の `filenvercmp`: `a` と `b` をバージョン番号として比べる (長さを指定するので NUL も
+/// 普通の文字として扱う)。
 pub fn filevercmp(a: &[u8], b: &[u8]) -> Ordering {
     match (a.is_empty(), b.is_empty()) {
         (true, true) => return Ordering::Equal,

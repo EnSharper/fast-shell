@@ -12,8 +12,9 @@ use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
 use fsh_common::xstrtol::{self, xstrtoumax_base, Status};
 
-use crate::quotearg::{QuotingStyle, QUOTING_STYLE_ARGS};
+use crate::glob::Glob;
 use crate::{Mode, TimeType};
+use fsh_common::quotearg::{QuotingStyle, QUOTING_STYLE_ARGS};
 
 /// 表示の形式 (`enum format`)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,8 +354,8 @@ pub struct Config {
     pub immediate_dirs: bool,
     pub directories_first: bool,
     pub ignore_mode: IgnoreMode,
-    pub ignore_patterns: Vec<Vec<u8>>,
-    pub hide_patterns: Vec<Vec<u8>>,
+    pub ignore_patterns: Vec<Glob>,
+    pub hide_patterns: Vec<Glob>,
     pub qmark_funny_chars: bool,
     pub quoting_style: QuotingStyle,
     /// `filename_quoting_options` で引用の対象に加えた文字。
@@ -445,6 +446,8 @@ fn parse_inner(
     let utf8 = env.utf8;
     let mut tty_cache: Option<bool> = None;
     let mut isatty = || *tty_cache.get_or_insert_with(|| (env.isatty)());
+    // `--hide`・`--ignore`・`-B` のパターン (`FNM_PERIOD`)
+    let glob = |p: &[u8]| Glob::new(p, true, utf8, env.posixly_correct);
 
     let mut time_style_option: Option<Vec<u8>> = None;
     let mut kibibytes_specified = false;
@@ -562,8 +565,8 @@ fn parse_inner(
             Opt::Horizontal => format_opt = Some(Format::Horizontal),
             Opt::AlmostAll => c.ignore_mode = IgnoreMode::DotAndDotDot,
             Opt::IgnoreBackups => {
-                c.ignore_patterns.push(b"*~".to_vec());
-                c.ignore_patterns.push(b".*~".to_vec());
+                c.ignore_patterns.push(glob(b"*~"));
+                c.ignore_patterns.push(glob(b".*~"));
             }
             Opt::Columns => format_opt = Some(Format::ManyPerLine),
             Opt::Dired => c.dired = true,
@@ -582,7 +585,7 @@ fn parse_inner(
             Opt::NoGroup => c.print_group = false,
             Opt::DerefCommandLine => c.dereference = Deref::CommandLineArguments,
             Opt::DerefCommandLineSymlinkToDir => c.dereference = Deref::CommandLineSymlinkToDir,
-            Opt::Ignore => c.ignore_patterns.push(until_nul(&value).to_vec()),
+            Opt::Ignore => c.ignore_patterns.push(glob(until_nul(&value))),
             Opt::Dereference => c.dereference = Deref::Always,
             Opt::Literal => quoting_style_opt = Some(QuotingStyle::Literal),
             Opt::QuoteName => quoting_style_opt = Some(QuotingStyle::C),
@@ -608,7 +611,7 @@ fn parse_inner(
                 }
             }
             Opt::Author => c.print_author = true,
-            Opt::Hide => c.hide_patterns.push(until_nul(&value).to_vec()),
+            Opt::Hide => c.hide_patterns.push(glob(until_nul(&value))),
             Opt::Sort => match xargmatch("--sort", &value, SORT_ARGS, utf8) {
                 Ok(s) => sort_opt = Some(s),
                 Err(e) => return usage(e.0, 1),
