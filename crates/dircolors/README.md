@@ -28,7 +28,7 @@
   - キーワードは ASCII の大文字・小文字を区別しない。`.ext` は `*.ext=`、`*glob` はそのまま、
     `DIR`・`LINK` 等は `di`・`ln` 等の 2 文字の名前にする。`OPTIONS`・`COLOR`・`EIGHTBIT` は無視する。
   - `TERM`・`COLORTERM` の行は環境変数 `TERM` (空か未設定なら `none`)・`COLORTERM` (未設定なら空) を
-    `fnmatch` (フラグ無し。glibc 2.39 の移植で、UTF-8 のロケールでは文字単位でも照合し、`POSIXLY_CORRECT` では
+    `fnmatch` (`fsh_common::fnmatch`。フラグ無し。glibc 2.39 の移植で、UTF-8 のロケールでは文字単位でも照合し、`POSIXLY_CORRECT` では
     `[^...]` を否定としない) で照合する。連続する `TERM`・`COLORTERM` の行のどれかが一致すれば、続く設定を使う。
   - 未知のキーワードは、一致した `TERM` の区間にあるときだけ `FILE:LINE: unrecognized keyword KEY` のエラーにする
     (最初の `TERM` の行より前や一致しない区間では黙って無視する。GNU と同じ)。
@@ -68,9 +68,6 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
 - **閉じた標準入力** (`dircolors -b - <&-`): GNU と同じく `-: read error: Bad file descriptor` と
   `-: Bad file descriptor` (GNU の `fclose (stdin)` の失敗) を表示する。
 - **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示する (GNU は生のバイト)。
-- **ファイル名のクォート**: `'` と、`$'\n'` の形で表す表示できない文字の両方を含む名前 (`x'y⏎`) では、
-  gnulib の quotearg がバッファを作り直すときに先頭に余分な `''` が付く (`'''x'\''y'$'\n'`) が、
-  本実装 (`fsh_common::quote`) は付けない (`'x'\''y'$'\n'`)。他のコマンドと共通の差異。
 - **ヘルプ・バージョン**: 文面は独自 (`dircolors (fast-shell) <バージョン>`)。メッセージの翻訳には対応しない。
 - **macOS**: 動作は Linux と同じ。`fnmatch` は glibc 2.39 の動作を再現するため、macOS の libc の `fnmatch`
   とは細部 (角括弧の式の扱い等) が異なりうるが、GNU coreutils を glibc で動かした場合と同じ結果になる。
@@ -83,4 +80,3 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
 ## 共通化の候補
 
 - `src/dircolors.hin` (FSF の all-permissive の許諾。著作権表示と許諾文を残せば改変・配布してよい) と `build.rs` の変換は、`ls` の既定の色 (`LS_COLORS` が無い場合) でも使える。
-- `src/fnmatch.rs` は du (`crates/du/src/exclude.rs`) の `fnmatch` の写し。

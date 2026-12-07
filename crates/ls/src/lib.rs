@@ -5,8 +5,8 @@
 
 mod args;
 mod colors;
+mod glob;
 mod ls;
-mod quotearg;
 #[cfg(unix)]
 #[path = "sys_unix.rs"]
 mod sys;
@@ -14,7 +14,6 @@ mod sys;
 #[path = "sys_windows.rs"]
 mod sys;
 mod timefmt;
-mod vercmp;
 
 use std::io::Write;
 use std::process::ExitCode;

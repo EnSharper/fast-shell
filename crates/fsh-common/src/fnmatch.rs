@@ -1,18 +1,43 @@
-//! `fnmatch (pattern, string, 0) == 0` (フラグ無し) の照合。`TERM`・`COLORTERM` の行のグロブに使う。
+//! glibc 2.39 の `fnmatch` (`posix/fnmatch.c`・`posix/fnmatch_loop.c`) の移植。
 //!
-//! du の `crates/du/src/exclude.rs` にある glibc 2.39 の `fnmatch` の移植を写したもの
-//! (共通化の候補)。
+//! du の `--exclude`、dircolors の `TERM`・`COLORTERM` の行、ls の `--hide`・`--ignore` と
+//! `TERM` の照合に使う。
 //!
-//! - `FNM_PATHNAME`・`FNM_PERIOD` が無いので `*` は `/` や先頭の `.` にも一致する。`\` は次の文字を
-//!   そのまま表す。`POSIXLY_CORRECT` が設定されていれば `[^...]` を否定としない (glibc と同じ)。
-//! - UTF-8 のロケールでは、glibc 2.39 の `fnmatch` と同じく、バイト単位で一致するか、文字列と
+//! - フラグは [`FNM_PERIOD`] だけを扱う (`FNM_PATHNAME`・`FNM_NOESCAPE`・`FNM_CASEFOLD`・
+//!   `FNM_EXTMATCH` 等は扱わない)。`FNM_PATHNAME` が無いので `*`・`?`・`[...]` は `/` にも一致し、
+//!   `\` は次の文字をそのまま表す。
+//! - [`FNM_PERIOD`] では、名前の先頭の `.` にはパターンの `.` (または `\.`) だけが一致する
+//!   (`*`・`?`・`[...]` は一致しない)。
+//! - `posix` (環境変数 `POSIXLY_CORRECT` が設定されているか) が真なら、`[^...]` を否定としない
+//!   (`[!...]` だけが否定。glibc と同じ)。
+//! - 照合順序・文字の種類は glibc の C・C.UTF-8 のロケールのもの (範囲は文字のコードの順、
+//!   `[.c.]`・`[=c=]` は 1 文字だけ)。`C.UTF-8` 以外の UTF-8 のロケールの照合順序・等価クラスは
+//!   再現しない。また glibc の C.UTF-8 では、U+0100 以上の文字が端や照合する文字になる範囲が
+//!   コードの順と異なる結果になる (`[:-€]` が `é` に一致しない、`[Ā-ā]` が `ā` に一致しない等) が、
+//!   これは再現しない (コードの順で照合する)。
+//! - UTF-8 のロケール (`utf8`) では、glibc 2.39 と同じく、バイト単位で一致するか、名前と
 //!   パターンがともに UTF-8 として正しく文字単位で一致すれば一致とする (`?` は 1 バイトにも
 //!   1 文字にも一致する)。
+//!
+//! 同じパターンを多くの名前に当てるときは [`Pattern`] を使う (文字単位のパターンを作り直さない)。
 
-/// `fnmatch (pattern, string, 0) == 0`。`utf8` はロケールが UTF-8 か、`posix` は
-/// `POSIXLY_CORRECT` が設定されているか。
-pub fn fnmatch(pattern: &[u8], string: &[u8], utf8: bool, posix: bool) -> bool {
-    if match_units(pattern, string, posix) {
+/// 名前の先頭の `.` には、パターンの `.` だけが一致する (glibc の `FNM_PERIOD`)。
+pub const FNM_PERIOD: u32 = 1 << 2;
+
+/// 扱うフラグ全体。
+const KNOWN_FLAGS: u32 = FNM_PERIOD;
+
+/// `fnmatch (pattern, string, flags) == 0`。`utf8` はロケールが UTF-8 か、`posix` は
+/// `POSIXLY_CORRECT` が設定されているか。C の文字列と同じく、`pattern`・`string` は NUL を
+/// 含まないものとする。`flags` は `FNM_PERIOD` だけを扱い、ほかのビットは無視する
+/// (debug ビルドでは assert で検出する)。
+pub fn fnmatch(pattern: &[u8], string: &[u8], flags: u32, utf8: bool, posix: bool) -> bool {
+    debug_assert_eq!(flags & !KNOWN_FLAGS, 0, "扱わないフラグ");
+    let Some((pattern, string)) = strip_period(pattern, string, flags) else {
+        return false;
+    };
+    let quirk = period_bracket(pattern, flags);
+    if match_units(pattern, string, posix, quirk) {
         return true;
     }
     if !utf8 || (string.is_ascii() && pattern.is_ascii()) {
@@ -23,13 +48,101 @@ pub fn fnmatch(pattern: &[u8], string: &[u8], utf8: bool, posix: bool) -> bool {
     };
     let p: Vec<char> = p.chars().collect();
     let s: Vec<char> = s.chars().collect();
-    match_units(&p, &s, posix)
+    match_units(&p, &s, posix, quirk)
 }
 
-/// C の `isspace` (C ロケール)。
-fn is_space(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
+/// [`FNM_PERIOD`] の先頭の `.` の扱い。名前が `.` で始まれば、パターンの先頭の `.` か `\.` と
+/// 名前の `.` を除いた残り (一致しえなければ `None`)。そうでなければそのまま。
+///
+/// glibc では名前の先頭の `.` に `*`・`?`・`[...]` が当たると不一致になる。`FNM_PATHNAME` が
+/// 無ければ先頭以外の `.` は特別でないので、先頭の 1 単位を取り除けば残りは通常の照合になる。
+fn strip_period<'a>(p: &'a [u8], s: &'a [u8], flags: u32) -> Option<(&'a [u8], &'a [u8])> {
+    if flags & FNM_PERIOD == 0 || s.first() != Some(&b'.') {
+        return Some((p, s));
+    }
+    let rest = match p {
+        [b'.', rest @ ..] | [b'\\', b'.', rest @ ..] => rest,
+        _ => return None,
+    };
+    Some((rest, &s[1..]))
 }
+
+/// glibc の [`FNM_PERIOD`] の癖: パターンが `*` で始まり、`*`・`?` だけが続いた後に `[` が
+/// 来ると、glibc は `*` の後の `?` が名前を読み進めた位置 (`?` の数 `k`) で `[` を試すときにも
+/// 先頭の `.` の扱いを続けるため、名前の `k` 番目が `.` なら `[` はそこで一致しない (`*?[.]` は
+/// `a.` に一致しない。`*` が 1 単位以上を取る位置では一致しうる)。その `[` のパターンの位置と
+/// `k`。名前が `.` で始まる場合は [`strip_period`] で不一致になっている。
+fn period_bracket(p: &[u8], flags: u32) -> Option<(usize, usize)> {
+    if flags & FNM_PERIOD == 0 || p.first() != Some(&b'*') {
+        return None;
+    }
+    let run = p.iter().take_while(|&&c| c == b'*' || c == b'?').count();
+    if p.get(run) != Some(&b'[') {
+        return None;
+    }
+    let k = p[..run].iter().filter(|&&c| c == b'?').count();
+    Some((run, k))
+}
+
+/// 前もって用意したパターン (バイト単位と、UTF-8 のロケールでは文字単位の写し)。
+#[derive(Clone, Debug)]
+pub struct Pattern {
+    bytes: Vec<u8>,
+    /// 文字単位のパターン (UTF-8 のロケールで、パターンが正しい UTF-8 の場合だけ)。
+    chars: Option<Vec<char>>,
+    /// パターンが ASCII だけか (文字単位でもバイト単位と同じ)。
+    ascii: bool,
+    flags: u32,
+    utf8: bool,
+    posix: bool,
+}
+
+impl Pattern {
+    /// [`fnmatch`] と同じ引数のパターン。
+    pub fn new(pattern: &[u8], flags: u32, utf8: bool, posix: bool) -> Self {
+        debug_assert_eq!(flags & !KNOWN_FLAGS, 0, "扱わないフラグ");
+        let ascii = pattern.is_ascii();
+        let chars = utf8
+            .then(|| std::str::from_utf8(pattern).ok())
+            .flatten()
+            .map(|s| s.chars().collect());
+        Pattern {
+            bytes: pattern.to_vec(),
+            chars,
+            ascii,
+            flags,
+            utf8,
+            posix,
+        }
+    }
+
+    /// パターンのバイト列。
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// `fnmatch (pattern, string, flags) == 0`。
+    pub fn matches(&self, string: &[u8]) -> bool {
+        let Some((p, s)) = strip_period(&self.bytes, string, self.flags) else {
+            return false;
+        };
+        let quirk = period_bracket(p, self.flags);
+        if match_units(p, s, self.posix, quirk) {
+            return true;
+        }
+        if !self.utf8 || self.ascii && string.is_ascii() {
+            return false;
+        }
+        let (Some(chars), Ok(s)) = (&self.chars, std::str::from_utf8(s)) else {
+            return false;
+        };
+        // 取り除いた `.`・`\.` は ASCII なので、文字単位でも同じ数だけ取り除く
+        let p = &chars[self.bytes.len() - p.len()..];
+        let s: Vec<char> = s.chars().collect();
+        match_units(p, &s, self.posix, quirk)
+    }
+}
+
 /// 照合の単位 (バイトか文字)。
 trait Unit: Copy + Eq {
     fn from_ascii(c: u8) -> Self;
@@ -92,7 +205,7 @@ fn ascii_class(c: u8, name: &[u8]) -> Option<bool> {
         b"lower" => c.is_ascii_lowercase(),
         b"digit" => c.is_ascii_digit(),
         b"xdigit" => c.is_ascii_hexdigit(),
-        b"space" => is_space(c),
+        b"space" => crate::ctype::is_space(c),
         b"blank" => c == b' ' || c == b'\t',
         b"cntrl" => c.is_ascii_control(),
         b"punct" => c.is_ascii_punctuation(),
@@ -387,7 +500,10 @@ fn skip_rest<T: Unit>(p: &[T], mut i: usize, not: bool, start: usize, unit: T) -
 
 /// `*` 以外の要素がちょうど 1 単位に一致することを使った、後戻りが最後の `*` だけの照合。
 /// 時間は (パターンの長さ × 名前の長さ) 程度 (角括弧の式は 1 回の照合ごとに読み直す。glibc と同じ)。
-fn match_units<T: Unit>(p: &[T], s: &[T], posix: bool) -> bool {
+///
+/// `quirk` は [`period_bracket`] の結果 (この位置の組で名前の `.` に当たる `[` は一致しない)。
+/// `*`・`?` は ASCII なので、位置はバイト単位でも文字単位でも同じ。
+fn match_units<T: Unit>(p: &[T], s: &[T], posix: bool, quirk: Option<(usize, usize)>) -> bool {
     let star = T::from_ascii(b'*');
     let mut pi = 0;
     let mut si = 0;
@@ -400,7 +516,7 @@ fn match_units<T: Unit>(p: &[T], s: &[T], posix: bool) -> bool {
                 backtrack = Some((pi, si));
                 continue;
             }
-            if si < s.len() {
+            if si < s.len() && !(quirk == Some((pi, si)) && s[si] == T::from_ascii(b'.')) {
                 if let Step::Next(next) = step(p, pi, s[si], posix) {
                     pi = next;
                     si += 1;
@@ -426,8 +542,9 @@ mod tests {
     use super::*;
 
     fn m(p: &str, s: &str) -> bool {
-        fnmatch(p.as_bytes(), s.as_bytes(), false, false)
+        fnmatch(p.as_bytes(), s.as_bytes(), 0, false, false)
     }
+
     #[test]
     fn basic() {
         assert!(m("*.c", ".x.c"));
@@ -478,8 +595,8 @@ mod tests {
         assert!(m("[*[", "[["));
         assert!(!m("[[", "["));
         // POSIXLY_CORRECT では `^` は否定ではない
-        assert!(!fnmatch(b"[^a]", b"b", false, true));
-        assert!(fnmatch(b"[^a]", b"^", false, true));
+        assert!(!fnmatch(b"[^a]", b"b", 0, false, true));
+        assert!(fnmatch(b"[^a]", b"^", 0, false, true));
     }
 
     #[test]
@@ -488,22 +605,114 @@ mod tests {
         for _ in 0..4000 {
             p.extend_from_slice(b"[[:");
         }
-
+        let pat = Pattern::new(&p, 0, false, false);
         let start = std::time::Instant::now();
         for _ in 0..10 {
-            assert!(!fnmatch(&p, b"some/file.name", false, false));
+            assert!(!pat.matches(b"some/file.name"));
         }
         assert!(start.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]
     fn utf8() {
-        let u = |p: &str, s: &str| fnmatch(p.as_bytes(), s.as_bytes(), true, false);
+        let u = |p: &str, s: &str| fnmatch(p.as_bytes(), s.as_bytes(), 0, true, false);
         assert!(u("?", "é"));
         assert!(u("??", "é"));
         assert!(!u("???", "é"));
         assert!(u("[[:alpha:]]", "é"));
         assert!(!m("[[:alpha:]]", "é"));
         assert!(!u("[a-z]", "é"));
+    }
+
+    #[test]
+    fn period() {
+        let f = |p: &str, s: &str| fnmatch(p.as_bytes(), s.as_bytes(), FNM_PERIOD, false, false);
+        assert!(f("*.txt", "a.txt"));
+        assert!(!f("*.txt", ".a.txt"));
+        assert!(!f("*", ".a"));
+        assert!(!f("?a", ".a"));
+        assert!(!f("[.]a", ".a"));
+        assert!(f(".*", ".a"));
+        assert!(f("\\.*", ".a"));
+        assert!(f(".*~", ".a~"));
+        assert!(f("a*", "a.b"));
+        assert!(!f("", "."));
+        assert!(f(".", "."));
+        // glibc の癖: 先頭の `*` の後の `?` が読み進めた位置では `[` は `.` に一致しない
+        assert!(!f("*?[.]", "a."));
+        assert!(!f("*??[.]", "ab."));
+        assert!(!f("**?*?[.]", "ab."));
+        assert!(!f("*?[!a]", "b."));
+        assert!(!f("*?[.]*[.]", "a.."));
+        assert!(f("*?[.]*[.]", "a..."));
+        assert!(f("*?[.]", "aa."));
+        assert!(f("*?\\.", "a."));
+        assert!(f("*?a[.]", "xa."));
+        assert!(fnmatch(b"*?[.]", b"a.", 0, false, false));
+        // UTF-8 ではバイト単位の照合 (`?` が 1 バイト) でも一致する
+        assert!(fnmatch(
+            "*?[.]".as_bytes(),
+            "é.".as_bytes(),
+            FNM_PERIOD,
+            true,
+            false
+        ));
+        assert!(!fnmatch(
+            "*??[.]".as_bytes(),
+            "é.".as_bytes(),
+            FNM_PERIOD,
+            true,
+            false
+        ));
+        // フラグ無しなら先頭の `.` も特別でない
+        assert!(fnmatch(b"*", b".a", 0, false, false));
+        // 前もって用意したパターンでも同じ (文字単位の照合を含む)
+        let p = Pattern::new(".é?".as_bytes(), FNM_PERIOD, true, false);
+        assert!(p.matches(".éx".as_bytes()));
+        assert!(p.matches(".éé".as_bytes()));
+        assert!(!p.matches("xéé".as_bytes()));
+        let p = Pattern::new("\\.?".as_bytes(), FNM_PERIOD, true, false);
+        assert!(p.matches(".é".as_bytes()));
+        assert!(!Pattern::new("?é".as_bytes(), FNM_PERIOD, true, false).matches(".é".as_bytes()));
+    }
+
+    #[test]
+    fn pattern_agrees_with_fnmatch() {
+        let pats = [
+            "*",
+            "?",
+            "??",
+            "[[:alpha:]]*",
+            "é*",
+            "*[é]",
+            ".?",
+            "[!a]é",
+            "\\é",
+        ];
+        let names: [&[u8]; 9] = [
+            b"",
+            b"a",
+            "é".as_bytes(),
+            ".é".as_bytes(),
+            "aé".as_bytes(),
+            b"\xc3\xa9\xff",
+            "e\u{301}".as_bytes(),
+            b".a",
+            b"ab",
+        ];
+        for &flags in &[0, FNM_PERIOD] {
+            for &utf8 in &[false, true] {
+                for p in pats {
+                    let pat = Pattern::new(p.as_bytes(), flags, utf8, false);
+                    for n in names {
+                        assert_eq!(
+                            pat.matches(n),
+                            fnmatch(p.as_bytes(), n, flags, utf8, false),
+                            "{p:?} {n:?} {flags} {utf8}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
