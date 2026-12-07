@@ -440,13 +440,9 @@ fn strip_program() {
         )
     );
     // `-` で始まる名前には `./` を付けて渡す
-    fs::write(d.join("s.sh"), "#!/bin/sh\necho \"$1\"\n").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(d.join("s.sh"), fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    write_script(&d.join("s.sh"), "#!/bin/sh\necho \"$1\"\n");
     assert_eq!(
-        run_in(&d, &["-s", "--strip-program=./s.sh", "a", "--", "-x"]),
+        run_script(&d, &["-s", "--strip-program=./s.sh", "a", "--", "-x"]),
         ok("./-x\n")
     );
 }
@@ -602,14 +598,37 @@ fn strip_with_sigchld_ignored() {
 #[cfg(unix)]
 #[test]
 fn strip_program_without_shebang() {
-    use std::os::unix::fs::PermissionsExt;
     let d = temp_dir("noshebang");
     fs::write(d.join("a"), "1").unwrap();
-    fs::write(d.join("ns"), "echo \"ns $1\"\n").unwrap();
-    fs::set_permissions(d.join("ns"), fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&d.join("ns"), "echo \"ns $1\"\n");
     assert_eq!(
-        run_in(&d, &["-s", "--strip-program=./ns", "a", "b"]),
+        run_script(&d, &["-s", "--strip-program=./ns", "a", "b"]),
         ok("ns b\n")
     );
     assert!(d.join("b").exists());
+}
+
+/// 実行できるスクリプトを書く (別の名前で書いて閉じてから名前を変える)。
+#[cfg(unix)]
+fn write_script(path: &Path, content: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, content).unwrap();
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(&tmp, path).unwrap();
+}
+
+/// テストで書いたスクリプトを strip として実行する。並行する他のテストが子プロセスを作る間は
+/// 書き込みの記述子が子に残り、実行が `ETXTBSY` で失敗しうるので、そのときは数回やり直す。
+#[cfg(unix)]
+fn run_script(dir: &Path, args: &[&str]) -> (String, String, i32) {
+    let mut r = run_in(dir, args);
+    for _ in 0..10 {
+        if !r.1.contains("Text file busy") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        r = run_in(dir, args);
+    }
+    r
 }

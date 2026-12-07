@@ -45,8 +45,12 @@ const S_IRWXGO: u32 = 0o077;
 const S_IWGO: u32 = 0o022;
 /// 実行のビット (`S_IXUGO`)。
 const S_IXUGO: u32 = 0o111;
-/// `ENOEXEC` (Linux・macOS ともに 8)。
-const ENOEXEC: i32 = 8;
+/// `ENOEXEC` (シバンの無い実行ファイル)。
+#[cfg(unix)]
+const ENOEXEC: i32 = libc::ENOEXEC;
+/// Windows では使わない (`/bin/sh` で実行し直さない)。
+#[cfg(windows)]
+const ENOEXEC: i32 = -1;
 
 fn into_bytes(s: OsString) -> Vec<u8> {
     #[cfg(unix)]
