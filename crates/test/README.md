@@ -37,7 +37,8 @@ GNU と同じ (`[ --help` を参照)。
 GNU と同じシステムコールで判定する。
 
 - `-h`・`-L` は `lstat`、それ以外と `-nt`・`-ot`・`-ef` は `stat` (シンボリックリンクをたどる)。
-- `-r`・`-w`・`-x` は `faccessat (AT_FDCWD, FILE, MODE, AT_EACCESS)` (glibc の `euidaccess` と同じ。実効 ID で判定する)。
+- `-r`・`-w`・`-x` は実効 ID で判定する。glibc の Linux では GNU と同じく `euidaccess` を呼ぶ (実 ID と実効 ID が
+  等しければ `access` と同じ)。それ以外の Unix (macOS 等) では `faccessat (AT_FDCWD, FILE, MODE, AT_EACCESS)`。
 - `-O`・`-G` は `geteuid`・`getegid` と比べる。`-N` は最終変更の時刻が最終アクセスの時刻より後か (ナノ秒まで比べる)。
 - `-nt` は「左辺があり、右辺が無いか右辺より新しい」、`-ot` は「右辺があり、左辺が無いか左辺より古い」。
 - `-t FD` は `isatty`。FD が負や `INT_MAX` を超える値なら偽。
@@ -69,6 +70,10 @@ hyperfine (`-N`、ウォームアップ 200 回、3000 回) による GNU coreut
 - **エラーメッセージのプログラム名**: GNU は起動された名前 (`argv[0]`。`/usr/bin/test` で起動すると
   `/usr/bin/test: ...`) を表示するが、他のコマンドと同じく常に `test:` / `[:` を表示する。
 - **ヘルプ・バージョン**: 文面は独自 (`[ (fast-shell) <バージョン>`、ヘルプの末尾)。メッセージの翻訳には対応しない。
+- **起動時に閉じていた標準入出力**: 閉じていた fd 0〜2 は fsh-common (`fsh_common::stdfds`) が起動前に
+  `/dev/null` で埋めるため、その fd を指すファイルは存在する扱いになる。例えば `test -e /dev/fd/1 >&-`、
+  `test -e /dev/fd/0 <&-`、`test -c /dev/stdout >&-`、`test -w /dev/stderr 2>&-`、`test /dev/fd/1 -ef /dev/null >&-` は
+  GNU では偽 (1) だが、fast-shell では真 (0) になる。
 - **SIGPIPE**: `[ --help` の出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
 - **ロケール**: 引用符の種類 (`'…'` か `‘…’`) は fsh-common と同じく環境変数 (`LC_ALL`・`LC_CTYPE`・`LANG`) の
   名前で判定する (ロケールがインストールされていなくても UTF-8 として扱う)。
@@ -77,6 +82,7 @@ hyperfine (`-N`、ウォームアップ 200 回、3000 回) による GNU coreut
     `-x` はディレクトリか、拡張子が `PATHEXT` (無ければ `.COM;.EXE;.BAT;.CMD;...`) にあれば真。
   - `-O`・`-G` はファイルがあれば真 (所有者は自分とみなす)。
   - `-S`・`-c`・`-b`・`-p`・`-u`・`-g`・`-k` は常に偽。
+  - `-s` はディレクトリでは常に偽 (Windows ではディレクトリの大きさが 0 になるため)。
   - `-ef` はボリュームのシリアル番号とファイルのインデックス (`GetFileInformationByHandle`) を比べる。
   - `-t` は fd 0〜2 (標準入力・標準出力・標準エラー) だけを調べ、それ以外は偽。
   - `-l STRING` の長さは UTF-8 にしたときのバイト数。

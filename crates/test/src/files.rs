@@ -1,7 +1,7 @@
 //! ファイルの検査 (単項演算子の `-e -f -d ...`、二項演算子の `-nt -ot -ef`、`-t`)。
 //!
-//! Unix では GNU と同じシステムコールで判定する (`stat`・`lstat`、`-r -w -x` は
-//! `euidaccess` と同じ `faccessat (AT_FDCWD, file, mode, AT_EACCESS)`)。
+//! Unix では GNU と同じシステムコールで判定する (`stat`・`lstat`、`-r -w -x` は glibc の Linux では
+//! GNU と同じ `euidaccess`、それ以外の Unix では `faccessat (AT_FDCWD, file, mode, AT_EACCESS)`)。
 //! Windows では近い意味の判定で代える (README の「GNU との差異」を参照)。
 
 use std::ffi::OsStr;
@@ -120,8 +120,16 @@ mod sys {
             Access::Write => libc::W_OK,
             Access::Execute => libc::X_OK,
         };
+        // glibc の euidaccess は、実 ID と実効 ID が等しければ access (faccessat) を呼ぶだけで、
+        // faccessat2 を使わない。faccessat2 を seccomp で拒む環境 (古い Docker の既定のプロファイル等) でも
+        // GNU と同じ結果になるよう、glibc では GNU と同じく euidaccess を呼ぶ
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
         // SAFETY: `path` は NUL で終わる有効な文字列で、呼び出しの間生きている。
-        unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), mode, libc::AT_EACCESS) == 0 }
+        let ret = unsafe { libc::euidaccess(path.as_ptr(), mode) };
+        #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+        // SAFETY: 同上。
+        let ret = unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), mode, libc::AT_EACCESS) };
+        ret == 0
     }
 
     pub fn check_metadata(test: Test, m: &Metadata) -> bool {
