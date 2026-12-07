@@ -171,7 +171,12 @@ fn empty_user() {
 #[cfg(unix)]
 #[test]
 fn numeric_overflow() {
-    let erange = ": Numerical result out of range";
+    // strerror (ERANGE) (glibc は Numerical result out of range、macOS は Result too large)
+    let erange = format!(
+        ": {}",
+        fsh_common::io_error_message(&std::io::Error::from_raw_os_error(libc::ERANGE))
+    );
+    let erange = erange.as_str();
     for spec in [
         "99999999999999999999",
         "18446744073709551616",

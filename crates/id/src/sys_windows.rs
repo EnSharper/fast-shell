@@ -252,3 +252,9 @@ pub fn getcon() -> Option<Vec<u8>> {
 pub fn startup_errno() -> i32 {
     0
 }
+
+/// `strerror (ERANGE)` (MSVC の C ランタイムの文言。`ERANGE` (34) は Win32 のエラー番号としては
+/// 別の意味になるため、`io::Error` からは作らない)。
+pub fn erange_message() -> String {
+    "Result too large".to_owned()
+}

@@ -29,8 +29,8 @@ GNU と同じく、グループの一覧の表示 (GNU の `group-list.c`) を [
 - ユーザーは複数指定できる。名前で引けなければ 10 進数の UID として引く (先頭の空白と `+` を許す。
   `+` で始まれば名前としては引かない)。見つからなければ `id: 'X': no such user` を表示して次に進み、
   終了コード 1。数字が `unsigned long` の幅であふれたら (64 ビットの Linux では `18446744073709551616`
-  以上) `: Numerical result out of range` を付ける。空の指定 (`id ''`) は GNU と同じく直前の `errno` を
-  付ける (最初は `: No such file or directory`、あふれた指定の後は `: Numerical result out of range`)。
+  以上) `strerror (ERANGE)` (glibc では `: Numerical result out of range`、macOS では `: Result too large`) を付ける。空の指定 (`id ''`) は GNU と同じく直前の `errno` を
+  付ける (最初は `: No such file or directory`、あふれた指定の後は同じ `ERANGE` の文言)。
 - `-n` で名前を引けなければ `cannot find name for user ID N`・`cannot find name for group ID N` を表示して
   数字を出力し、終了コード 1。
 - `-z -G` で複数のユーザーを指定したら、各ユーザーの記録を NUL 2 つで終える。
@@ -71,7 +71,7 @@ NSS の読み込みで、処理そのものは GNU と同じ回数の検索に�
 - **`getpwnam_r` 等**: GNU は `getpwnam`・`getpwuid`・`getgrgid` を使う。結果は同じ (エラー番号は戻り値で
   受け取る)。名前で指定したユーザーは 1 回だけ引く (GNU は `parse_user_spec` と `id.c` で 2 回引く)。
 - **SELinux**: libselinux を使わない。libselinux 3.5 の `is_selinux_enabled` にならい、`/sys/fs/selinux`
-  か `/selinux` が selinuxfs (`statfs` の `f_type`) で、読み取り専用 (`statvfs` の `ST_RDONLY`) でなく、
+  か `/selinux` のうち最初に見つかった selinuxfs (`statfs` の `f_type`) が、読み取り専用 (`statvfs` の `ST_RDONLY`) でなく、
   `/etc/selinux/config` があるときだけ有効とする。libselinux がこれらで見つからないときに読む
   `/proc/mounts` (別の場所にマウントした selinuxfs) は調べない。コンテキストは
   `/proc/thread-self/attr/current` (無ければ `/proc/self/attr/current`) を読み、libselinux の

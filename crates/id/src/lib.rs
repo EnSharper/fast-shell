@@ -17,7 +17,7 @@ use std::io::{self, Write};
 
 use args::{Command, IdOptions, ParseError};
 use fsh_common::quote::locale_quote_bytes;
-use fsh_common::xstrtol::{xstrtoumax, Status, ERANGE_MESSAGE};
+use fsh_common::xstrtol::{xstrtoumax, Status};
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
 
 /// 変えない・無い ID (C の `(uid_t) -1`)。
@@ -323,7 +323,7 @@ fn parse_user_spec(spec: &[u8]) -> UserSpec {
         && (r.digits_overflow
             || (std::mem::size_of::<std::ffi::c_ulong>() == 4 && r.value > u64::from(u32::MAX)));
     UserSpec::Invalid {
-        errno: overflow.then(|| ERANGE_MESSAGE.to_owned()),
+        errno: overflow.then(sys::erange_message),
     }
 }
 
@@ -623,7 +623,7 @@ mod tests {
     #[test]
     fn user_spec_overflow() {
         let erange = || UserSpec::Invalid {
-            errno: Some(ERANGE_MESSAGE.to_owned()),
+            errno: Some(sys::erange_message()),
         };
         let none = || UserSpec::Invalid { errno: None };
         for s in [

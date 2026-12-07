@@ -183,16 +183,18 @@ pub fn selinux_enabled() -> bool {
     *ENABLED.get_or_init(|| {
         /// selinuxfs の `f_type` (`SELINUX_MAGIC`)。
         const SELINUX_MAGIC: u64 = 0xf97c_ff8c;
-        let mounted = [c"/sys/fs/selinux", c"/selinux"].iter().any(|path| {
+        // 最初に見つかった selinuxfs で決める (読み取り専用でも次の候補は見ない。libselinux の
+        // verify_selinuxmnt と同じ)
+        let selinuxfs = [c"/sys/fs/selinux", c"/selinux"].into_iter().find(|path| {
             // SAFETY: statfs は C の構造体で、すべて 0 のビット列は有効な値。
             let mut st: libc::statfs = unsafe { std::mem::zeroed() };
             // SAFETY: path は NUL で終わる文字列で、st は有効な書き込み先。
             let rc = unsafe { libc::statfs(path.as_ptr(), &mut st) };
             // f_type の型はアーキテクチャによって違う (i686 では負の i32 になる)
             let magic = st.f_type as u64 & 0xffff_ffff;
-            if rc != 0 || magic != SELINUX_MAGIC {
-                return false;
-            }
+            rc == 0 && magic == SELINUX_MAGIC
+        });
+        let mounted = selinuxfs.is_some_and(|path| {
             // SAFETY: statvfs は C の構造体で、すべて 0 のビット列は有効な値。
             let mut vfs: libc::statvfs = unsafe { std::mem::zeroed() };
             // SAFETY: path は NUL で終わる文字列で、vfs は有効な書き込み先。
@@ -237,4 +239,9 @@ pub fn startup_errno() -> i32 {
     } else {
         0
     }
+}
+
+/// `strerror (ERANGE)` (glibc は `Numerical result out of range`、macOS は `Result too large`)。
+pub fn erange_message() -> String {
+    fsh_common::io_error_message(&io::Error::from_raw_os_error(libc::ERANGE))
 }
