@@ -47,8 +47,9 @@ GNU が使う gnulib の fts (`FTS_PHYSICAL | FTS_COMFOLLOW`) と同じ扱いに
   落とすと `cannot read directory`、実行の権限を落とすと中のファイルで `cannot access` になるのも同じ。
 - 中のファイルはディレクトリの記述子からの相対名で `fstatat (AT_SYMLINK_NOFOLLOW)` し、
   `chmod` もシンボリックリンクを辿らない形で行う (Linux では `fchmodat2 (AT_SYMLINK_NOFOLLOW)`。
-  使えなければ glibc の `fchmodat (AT_SYMLINK_NOFOLLOW)`、`O_PATH` の記述子と `/proc/self/fd` の順に試し、
-  どれも使えなければ GNU 9.4 と同じ `fchmodat (..., 0)`。macOS では `fchmodat (AT_SYMLINK_NOFOLLOW)`)。
+  古いカーネル (`ENOSYS`) や seccomp で拒まれる環境 (`EPERM`) では、`O_PATH | O_NOFOLLOW` の記述子の
+  `fstat` でリンクでないことを確かめてから `/proc/self/fd/N` を `chmod` し、以降は fchmodat2 を使わない。
+  `/proc` も使えなければ GNU 9.4 と同じ `fchmodat (..., 0)`。macOS では `fchmodat (AT_SYMLINK_NOFOLLOW)`)。
   サブディレクトリは `O_NOFOLLOW` で開く。走査中のすり替えでディレクトリの外のファイルを変えない。
   表示の名前は `ディレクトリ/名前` で、コマンドラインの名前の末尾の `/` は 1 つに
   まとめる (`d///` → `d/`、`d/x`)。
@@ -70,7 +71,9 @@ GNU が使う gnulib の fts (`FTS_PHYSICAL | FTS_COMFOLLOW`) と同じ扱いに
 - 走査は fts の汎用の処理 (項目ごとの構造体の確保、`FTSENT` の連結リスト) を使わず、
   ディレクトリごとに名前を 1 つのバッファに読み込んで、記述子からの相対名で処理する。
   システムコールは GNU と同じ (ファイルごとに `fstatat` と `fchmodat2` が 1 回ずつ) か少ない
-  (GNU の fts はディレクトリごとに `fcntl` で記述子を複製する)。
+  (GNU の fts はディレクトリごとに `fcntl` で記述子を複製する)。ただし fchmodat2 が使えない環境
+  (Linux 6.6 未満や、seccomp で拒まれる場合) では、走査中のすり替えを防ぐ代わりに `chmod` 1 回につき
+  4 回程度 (`openat (O_PATH)`・`fstat`・`chmod`・`close`) になる。
 - 実行時間のほとんどはファイルごとの `fstatat`・`fchmodat` (カーネルの処理) で、GNU と同程度になる。
   GNU と同じくモードが変わらないファイルにも `fchmodat` を呼ぶ (ctime の更新や、所有者でない場合の
   エラーを GNU と同じにするため)。
@@ -100,6 +103,9 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
   - 新しいモードに所有者の書き込み (`u+w`) が無ければ読み込み専用にし、あれば外す。それ以外の
     ビット (実行・グループ・その他・特殊なビット) は無視する (`-v` の表示は計算したモードのまま)。
   - 属性はファイルを開いたハンドルで読み書きする (コマンドラインのシンボリックリンクは参照先を変える)。
+    そのため、ほかのプロセスが共有を許さずに開いているファイルでは共有違反で失敗しうる。走査中の項目も
+    リンクを辿って開く (シンボリックリンクは `stat` の時点で飛ばすので、違いが出るのはすり替えの競合の
+    ときだけ)。
   - umask は 0 とみなす。走査の順序は `std::fs::read_dir` の順で、シンボリックリンク (ジャンクション
     を含む) は辿らない。`--preserve-root` の `/` の判定と、輪の検出は行わない。
 - **輪の検出**: GNU の fts は輪を遅れて検出する (`cycle_check`) ため、警告するディレクトリが
