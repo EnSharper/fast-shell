@@ -96,7 +96,9 @@ fn usage_errors() {
     );
     assert_eq!(
         run_in(&d, &["-ls", "a", "b"]),
-        fail(&format!("cp: cannot make both hard and symbolic links\n{TRY}"))
+        fail(&format!(
+            "cp: cannot make both hard and symbolic links\n{TRY}"
+        ))
     );
     assert_eq!(
         run_in(&d, &["--reflink=always", "--sparse=never", "a", "b"]),
@@ -155,10 +157,7 @@ fn directories() {
     );
     assert_eq!(fs::read(d.join("x/sub/f")).unwrap(), b"f");
     // 既存のディレクトリの中へ
-    assert_eq!(
-        run_in(&d, &["-r", "src", "x"]),
-        ok("")
-    );
+    assert_eq!(run_in(&d, &["-r", "src", "x"]), ok(""));
     assert!(d.join("x/src/sub/f").is_file());
     assert_eq!(
         run_in(&d, &["-r", "src", "src/sub"]),
@@ -198,16 +197,10 @@ fn backups() {
         ok("'a' -> 'b' (backup: 'b.~1~')\n")
     );
     assert_eq!(fs::read(d.join("b.~1~")).unwrap(), b"old");
-    assert_eq!(
-        run_in(&d, &["-b", "-S", ".bak", "a", "b"]),
-        ok("")
-    );
+    assert_eq!(run_in(&d, &["-b", "-S", ".bak", "a", "b"]), ok(""));
     assert_eq!(fs::read(d.join("b.~2~")).unwrap(), b"new");
     // `-f -b` で同じ名前なら、元のファイルのバックアップを作る
-    assert_eq!(
-        run_in(&d, &["-fb", "--backup=simple", "a", "a"]),
-        ok("")
-    );
+    assert_eq!(run_in(&d, &["-fb", "--backup=simple", "a", "a"]), ok(""));
     assert_eq!(fs::read(d.join("a~")).unwrap(), b"new");
     fs::remove_dir_all(&d).unwrap();
 }
@@ -329,7 +322,10 @@ fn sparse_files_and_debug() {
     assert!(out.starts_with("'s' -> 't'\ncopy offload: "), "{out}");
     assert!(out.ends_with(", sparse detection: SEEK_HOLE\n"), "{out}");
     assert_eq!(fs::metadata(d.join("t")).unwrap().len(), 1 << 20);
-    let (out, _, _) = run_in(&d, &["--debug", "--reflink=never", "--sparse=never", "s", "u"]);
+    let (out, _, _) = run_in(
+        &d,
+        &["--debug", "--reflink=never", "--sparse=never", "s", "u"],
+    );
     assert_eq!(
         out,
         "'s' -> 'u'\ncopy offload: unknown, reflink: no, sparse detection: SEEK_HOLE\n"

@@ -202,6 +202,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `ls` | ディレクトリの内容を一覧表示する (詳細表示・列・色・引用・並べ替え・再帰に対応) | [crates/ls](crates/ls/README.md) |
 | `dir`, `vdir` | `ls -C -b`・`ls -l -b` を既定にした ls (本体は ls と共有) | [crates/dir](crates/dir/README.md)・[crates/vdir](crates/vdir/README.md) |
 | `dircolors` | `LS_COLORS` 環境変数を設定するシェルのコードを出力する (組み込みの既定のデータベース、`TERM`・`COLORTERM` の照合) | [crates/dircolors](crates/dircolors/README.md) |
+| `cp` | ファイルとディレクトリをコピーする (`-r`・`-a`・属性・拡張属性・ACL の保存、疎なファイル、`copy_file_range`・クローン。本体は mv・install と共有するライブラリ) | [crates/cp](crates/cp/README.md) |
 
 ## ビルド・テスト
 

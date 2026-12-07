@@ -312,6 +312,11 @@ pub struct Copier {
     buf: Vec<u8>,
     debug: CopyDebug,
     rng: u64,
+    /// クローンに対応していないとわかったコピー元と作る先のデバイスの組と、その `errno`
+    /// (ファイルシステムの性質で決まるエラーだけ覚え、同じ組では `FICLONE` を呼ばずに同じ失敗とする)。
+    clone_unsupported: Option<(u64, u64, i32)>,
+    /// `copy_reg` でコピー元を開けたか (`--debug` の表示の有無)。
+    source_opened: bool,
 }
 
 impl Copier {
@@ -334,6 +339,8 @@ impl Copier {
                 sparse_detection: DebugVal::Unknown,
             },
             rng: 0,
+            clone_unsupported: None,
+            source_opened: false,
         }
     }
 
@@ -1958,7 +1965,8 @@ impl Copier {
             new_dst,
             src_sb,
         );
-        if self.x.debug {
+        // GNU はコピー元を開けなかった場合は表示しない
+        if self.x.debug && self.source_opened {
             self.emit_debug();
         }
         ok
@@ -1981,8 +1989,12 @@ impl Copier {
         let preserve_xattr = sys::HAVE_XATTR && self.x.preserve_xattr;
         let mut src_mode = src_sb.mode;
 
+        self.source_opened = false;
         let source = match sys::open_read(src_name, self.x.dereference == Dereference::Never) {
-            Ok(f) => f,
+            Ok(f) => {
+                self.source_opened = true;
+                f
+            }
             Err(e) => {
                 let msg = format!("cannot open {} for reading", self.q(src_name));
                 self.err_io(msg, &e);
@@ -2107,8 +2119,35 @@ impl Copier {
 
         // 以降の失敗は close_src_and_dst_desc を通る
         let r: bool = 'body: {
+            // 作る先の fstat を (GNU と異なり) クローンの前に行い、デバイスを調べる。クローンで変わるのは
+            // 大きさだけで、以降は大きさを使わない (内容をコピーする場合はクローンが失敗している)
+            let mut early_sb = None;
             if data_copy_required && self.x.reflink_mode != ReflinkType::Never {
-                match sys::clone_file(&dest, &source) {
+                let dst_sb = match sys::fstat(&dest) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let msg = format!("cannot fstat {}", self.q(dst_name));
+                        self.err_io(msg, &e);
+                        break 'body false;
+                    }
+                };
+                early_sb = Some(dst_sb);
+                let devs = (src_open_sb.dev, dst_sb.dev);
+                let cached = match self.clone_unsupported {
+                    Some((s, d, code)) if (s, d) == devs => Some(Err(sys::from_errno(code))),
+                    _ => None,
+                };
+                let r = cached.unwrap_or_else(|| {
+                    let r = sys::clone_file(&dest, &source);
+                    if let Err(e) = &r {
+                        let code = sys::errno(e);
+                        if code == sys::EXDEV || code == sys::ENOTTY || sys::is_enotsup(code) {
+                            self.clone_unsupported = Some((devs.0, devs.1, code));
+                        }
+                    }
+                    r
+                });
+                match r {
                     Ok(()) => {
                         data_copy_required = false;
                         self.debug.reflink = DebugVal::Yes;
@@ -2132,6 +2171,8 @@ impl Copier {
             let sb = if !(data_copy_required || self.x.preserve_ownership || extra_permissions != 0)
             {
                 Stat::default()
+            } else if let Some(sb) = early_sb {
+                sb
             } else {
                 match sys::fstat(&dest) {
                     Ok(s) => s,

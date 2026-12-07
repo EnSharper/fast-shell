@@ -480,7 +480,10 @@ pub fn copy_contents(
     let make_holes = fsh_common::filemode::s_isreg(dst_sb.mode)
         && (opts.sparse_mode == SparseType::Always
             || (opts.sparse_mode == SparseType::Auto && !matches!(scantype, ScanType::Plain)));
-    sys::fadvise_sequential(src);
+    // 先読みの助言は小さなファイルでは効かないので省く (GNU は常に呼ぶ。結果は変わらない)
+    if !(fsh_common::filemode::s_isreg(src_sb.mode) && src_sb.size < IO_BUFSIZE as i64) {
+        sys::fadvise_sequential(src);
+    }
     if !make_holes {
         let blcm_max = isize::MAX as usize;
         let blcm = buffer_lcm(io_blksize(src_sb), buf_size, blcm_max);
