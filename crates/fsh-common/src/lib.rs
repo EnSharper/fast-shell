@@ -11,6 +11,7 @@ pub mod ctype;
 pub mod environ;
 pub mod f80;
 pub mod fastcopy;
+pub mod filemode;
 pub mod filter;
 pub mod getopt;
 pub mod locale;
