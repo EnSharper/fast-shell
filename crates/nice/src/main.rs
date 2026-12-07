@@ -139,15 +139,37 @@ fn run() -> i32 {
     }
 
     let mut runner = sys::Runner::new();
-    if let Err(e) = runner.adjust(adjustment) {
-        diag::error_with(PROG, b"cannot set niceness", &e);
-        // 権限の不足 (EPERM・EACCES) なら警告だけで続ける。ただし GNU と同じく、
-        // 警告を標準エラーに書けなかったら終了する
-        if !sys::is_permission_error(&e) || diag::failed() {
+    match runner.adjust(adjustment) {
+        Ok(()) => {}
+        Err(AdjustError::Get(e)) => {
+            diag::error_with(PROG, b"cannot get niceness", &e);
             return EXIT_CANCELED;
+        }
+        Err(AdjustError::Set(e)) => {
+            diag::error_with(PROG, b"cannot set niceness", &e);
+            // 権限の不足 (EPERM・EACCES) なら警告だけで続ける。ただし GNU と同じく、
+            // 警告を標準エラーに書けなかったら終了する
+            if !sys::is_permission_error(&e) || diag::failed() {
+                return EXIT_CANCELED;
+            }
         }
     }
     exec_failed(&command, runner.exec(&command), utf8)
+}
+
+/// nice 値の変更の失敗。
+enum AdjustError {
+    /// 現在の nice 値を読めなかった (`cannot get niceness`。終了コード 125)。
+    Get(std::io::Error),
+    /// nice 値を変えられなかった (`cannot set niceness`。権限の不足なら警告だけ)。
+    #[cfg_attr(
+        windows,
+        expect(
+            dead_code,
+            reason = "Windows では優先度クラスを子の起動時に指定するので失敗しない"
+        )
+    )]
+    Set(std::io::Error),
 }
 
 /// 調整値を解析し、範囲 (`1 - 2 * NZERO`〜`2 * NZERO - 1`) に丸める。不正な値なら `None`。
@@ -191,13 +213,20 @@ fn write_stdout(data: &[u8]) -> i32 {
 
 #[cfg(unix)]
 mod sys {
-    //! Unix: libc の `nice` で自分の nice 値を変え、`execvp` でコマンドに置き換わる。
+    //! Unix: GNU と同じく `getpriority` で現在の nice 値を読み、`setpriority` で調整した値に変えて、
+    //! `execvp` でコマンドに置き換わる。
+    //!
+    //! GNU 9.4 は 3 引数の `setpriority` があれば (Linux・macOS など) `nice ()` を使わない
+    //! (configure.ac の `HAVE_NICE` を定義しない)。glibc・Apple の libc の `nice ()` は `EACCES` を
+    //! `EPERM` に変えるため、使うと警告の文面が GNU と変わる。
 
     use std::ffi::{c_char, CString, OsString};
     use std::io;
     use std::os::unix::ffi::OsStrExt;
 
-    /// このスレッドの `errno` を 0 にする (`nice` は成功しても -1 を返しうるため)。
+    use crate::AdjustError;
+
+    /// このスレッドの `errno` を 0 にする (`getpriority` は成功しても -1 を返しうるため)。
     fn clear_errno() {
         #[cfg(target_vendor = "apple")]
         // SAFETY: __error はこのスレッドの errno への有効なポインタを返す。
@@ -211,11 +240,12 @@ mod sys {
         }
     }
 
-    /// `nice (incr)` を呼ぶ。GNU と同じく、-1 を返して `errno` が 0 でなければ失敗。
-    fn nice(incr: i32) -> io::Result<i32> {
+    /// 現在の nice 値 (GNU の `GET_NICENESS ()`、`getpriority (PRIO_PROCESS, 0)`)。
+    /// -1 を返して `errno` が 0 でなければ失敗 (-1 は正当な nice 値でもある)。
+    pub fn niceness() -> io::Result<i32> {
         clear_errno();
         // SAFETY: 引数は整数だけで、メモリを扱わない。
-        let r = unsafe { libc::nice(incr) };
+        let r = unsafe { libc::getpriority(libc::PRIO_PROCESS as _, 0) };
         if r == -1 {
             let err = io::Error::last_os_error();
             if err.raw_os_error() != Some(0) {
@@ -223,11 +253,6 @@ mod sys {
             }
         }
         Ok(r)
-    }
-
-    /// 現在の nice 値 (GNU の `GET_NICENESS ()`、`nice (0)`)。
-    pub fn niceness() -> io::Result<i32> {
-        nice(0)
     }
 
     /// GNU で警告だけで続ける失敗 (`EACCES`・`EPERM`) か。
@@ -242,9 +267,16 @@ mod sys {
             Runner
         }
 
-        /// 自分の nice 値に `adjustment` を加える (範囲外は libc・カーネルが丸める)。
-        pub fn adjust(&mut self, adjustment: i32) -> io::Result<()> {
-            nice(adjustment).map(drop)
+        /// 自分の nice 値に `adjustment` を加える (範囲外の値はカーネルが丸める)。
+        pub fn adjust(&mut self, adjustment: i32) -> Result<(), AdjustError> {
+            let current = niceness().map_err(AdjustError::Get)?;
+            // SAFETY: 引数は整数だけで、メモリを扱わない。
+            let r = unsafe { libc::setpriority(libc::PRIO_PROCESS as _, 0, current + adjustment) };
+            if r == 0 {
+                Ok(())
+            } else {
+                Err(AdjustError::Set(io::Error::last_os_error()))
+            }
         }
 
         /// `execvp` でコマンドに置き換わる。戻るのは失敗したときだけ。
@@ -289,6 +321,7 @@ mod sys {
     use std::io;
     use std::os::windows::process::CommandExt;
 
+    use crate::AdjustError;
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS,
         BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS,
@@ -337,8 +370,8 @@ mod sys {
         }
 
         /// 子プロセスの優先度クラスを、現在の nice 値に `adjustment` を加えた値から決める。
-        pub fn adjust(&mut self, adjustment: i32) -> io::Result<()> {
-            let n = (niceness()? + adjustment).clamp(-20, 19);
+        pub fn adjust(&mut self, adjustment: i32) -> Result<(), AdjustError> {
+            let n = (niceness().map_err(AdjustError::Get)? + adjustment).clamp(-20, 19);
             self.class = Some(class_of(n));
             Ok(())
         }

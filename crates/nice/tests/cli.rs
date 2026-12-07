@@ -11,6 +11,10 @@ fn run_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
     cmd.args(args)
         .env("LC_ALL", "C")
         .env_remove("POSIXLY_CORRECT");
+    // PATH に読めないディレクトリ (root 以外で実行したときの /root/... 等) があると、見つからない
+    // コマンドが EACCES (126) になるため、標準的なディレクトリだけにする
+    #[cfg(unix)]
+    cmd.env("PATH", "/usr/bin:/bin");
     for (k, v) in envs {
         cmd.env(k, v);
     }
@@ -214,4 +218,21 @@ fn write_errors() {
         .status()
         .unwrap();
     assert_eq!(status.code(), Some(125));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_commands() {
+    assert_eq!(result(&["cmd", "/c", "exit 3"]).2, 3);
+    assert_eq!(result(&["-n", "5", "cmd", "/c", "exit 4"]).2, 4);
+    assert_eq!(result(&["nosuch-command-fsh"]).2, 127);
+    // 通常の優先度クラス (0) から 10 を加えると BELOW_NORMAL (10) で起動する
+    if current_niceness() == 0 {
+        assert_eq!(result(&[BIN]), ("10\n".into(), String::new(), 0));
+        assert_eq!(
+            result(&["-n", "19", BIN]),
+            ("19\n".into(), String::new(), 0)
+        );
+        assert_eq!(result(&["-n", "0", BIN]), ("0\n".into(), String::new(), 0));
+    }
 }

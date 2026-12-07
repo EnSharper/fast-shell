@@ -17,9 +17,12 @@
   `2 * NZERO - 1`) に丸める。あふれる値 (`99999999999999999999`) も丸める。不正な値は
   `nice: invalid adjustment 'x'` で終了コード 125。値の検査は引数をすべて読んだ後に行う (`nice -n x --help` はヘルプ)。
 - 調整値を指定して COMMAND が無ければ `a command must be given with an adjustment` と `Try ...` で終了コード 125。
-- nice 値は libc の `nice` で変える (範囲外になる値は libc・カーネルが丸める)。権限が無くて下げられない場合
+- nice 値は GNU 9.4 と同じく `getpriority (PRIO_PROCESS, 0)` で現在の値を読み、`setpriority` で調整した値に変える
+  (範囲外になる値はカーネルが丸める)。GNU は 3 引数の `setpriority` があれば `nice ()` を使わない (configure.ac の
+  `HAVE_NICE`)。glibc・Apple の libc の `nice ()` は `EACCES` を `EPERM` に変えるため、使うと文面が変わる。
+  現在の値を読めなければ `nice: cannot get niceness: ...` で終了コード 125。権限が無くて下げられない場合
   (`EPERM`・`EACCES`) は `nice: cannot set niceness: Permission denied` と警告して COMMAND を実行する。
-  それ以外の失敗は終了コード 125。警告を標準エラーに書けなかった場合も 125 で終了する (GNU の `ferror (stderr)`)。
+  それ以外の `setpriority` の失敗は終了コード 125。警告を標準エラーに書けなかった場合も 125 で終了する (GNU の `ferror (stderr)`)。
 - 終了コード: nice 自体のエラーは 125、COMMAND を実行できなければ 126 (`nice: '/etc': Permission denied`)、
   見つからなければ 127、それ以外は COMMAND の終了コード。
 - エラーメッセージの引用符は、起動したときのロケールによる (UTF-8 なら ‘…’)。
