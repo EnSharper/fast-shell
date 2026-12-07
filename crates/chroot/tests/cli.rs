@@ -111,28 +111,45 @@ fn skip_chdir_needs_old_root() {
     );
 }
 
+/// NEWROOT のパスの誤りで chroot が失敗するときの理由。macOS の chroot(2) は root でなければパスを
+/// 調べる前に EPERM を返す (Linux はパスを先に調べる)。
+#[cfg(unix)]
+fn path_error(err: &'static str) -> &'static str {
+    if cfg!(target_vendor = "apple") && !is_root() {
+        "Operation not permitted"
+    } else {
+        err
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn cannot_chroot() {
+    let enoent = path_error("No such file or directory");
     assert_eq!(
         result(&["/nonexistent-dir/x", "true"]),
-        fatal("cannot change root directory to '/nonexistent-dir/x': No such file or directory")
+        fatal(&format!(
+            "cannot change root directory to '/nonexistent-dir/x': {enoent}"
+        ))
     );
     assert_eq!(
         result(&["", "true"]),
-        fatal("cannot change root directory to '': No such file or directory")
+        fatal(&format!("cannot change root directory to '': {enoent}"))
     );
     let file = env!("CARGO_MANIFEST_DIR").to_string() + "/Cargo.toml";
     assert_eq!(
         result(&[&file, "true"]),
         fatal(&format!(
-            "cannot change root directory to '{file}': Not a directory"
+            "cannot change root directory to '{file}': {}",
+            path_error("Not a directory")
         ))
     );
     // 名前は常に引用符で囲む (quoteaf)
     assert_eq!(
         result(&["/nonexistent dir'x", "true"]),
-        fatal("cannot change root directory to \"/nonexistent dir'x\": No such file or directory")
+        fatal(&format!(
+            "cannot change root directory to \"/nonexistent dir'x\": {enoent}"
+        ))
     );
     if !is_root() {
         assert_eq!(
