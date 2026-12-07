@@ -114,7 +114,12 @@ fn reference_size(name: &OsStr, utf8: bool) -> Result<i64, String> {
         )
     })?;
     if sys::usable_size(&meta) {
-        return Ok(sys::st_size(&meta));
+        let size = sys::st_size(&meta);
+        // GNU は負の大きさを `cannot get the size of` で拒む (errno は意味を持たないので付けない)
+        if size < 0 {
+            return Err(format!("cannot get the size of {}", quote(name, utf8)));
+        }
+        return Ok(size);
     }
     // 通常ファイル以外は、開いて末尾の位置を得る
     File::open(name)

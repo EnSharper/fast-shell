@@ -140,13 +140,11 @@ const LONG_OPTS: [LongOpt<Opt>; 6] = [
     },
 ];
 
-/// C の `isspace` (C ロケール。UTF-8 ロケールでも 1 バイトでは ASCII の空白だけが該当する)。
-fn is_c_space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
-}
-
 fn skip_spaces(s: &[u8]) -> &[u8] {
-    let n = s.iter().take_while(|&&b| is_c_space(b)).count();
+    let n = s
+        .iter()
+        .take_while(|&&b| fsh_common::ctype::is_space(b))
+        .count();
     &s[n..]
 }
 

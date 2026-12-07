@@ -29,8 +29,9 @@
 - 各ファイルは `O_WRONLY | O_CREAT | O_NONBLOCK` (`-c` では `O_CREAT` なし)、モード 0666 で開く。
   FIFO は読み手がいなければ `No such device or address`、ディレクトリは `Is a directory` で失敗する。
   `-c` で `ENOENT` (親ディレクトリが無い場合を含む) は黙って飛ばす。
-  相対的な指定と `-o` のときだけ `fstat` し、通常ファイル以外 (ブロックデバイス等) は `lseek` で大きさを得る。
-  新しい大きさが負なら 0 にして `ftruncate` する (`/dev/null` 等は `failed to truncate ... Invalid argument`)。
+  `-o` のとき、および `-r` の無い相対的な指定のときだけ `fstat` し、通常ファイル以外 (ブロックデバイス等) は `lseek` で大きさを得る。
+  新しい大きさが負なら 0 にして `ftruncate` する (`ftruncate` の結果は OS による。Linux では `/dev/null` 等は
+  `failed to truncate ... Invalid argument`、macOS では `/dev/null` も成功する。GNU も同じく `ftruncate` の結果に従う)。
 - あふれは GNU と同じメッセージで、そのファイルだけ失敗にして続ける
   (`overflow in N * B byte blocks for file 'F'`、`overflow extending size of file 'F'`)。
   一部のファイルが失敗したら、残りを処理してから終了コード 1 で終了する。`close` の失敗も報告する。
@@ -43,7 +44,7 @@
 
 - 起動処理を減らす (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
 - ファイルごとのシステムコールを GNU と同じ最小限にする (`openat`・`ftruncate`・`close`。
-  相対的な指定のときだけ `fstat` を加える)。
+  `-o` のときと `-r` の無い相対的な指定のときだけ `fstat` を加える)。
 
 ### 計測結果
 
@@ -68,6 +69,8 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
   - `-o` の IO ブロックの大きさは、`st_blksize` が無いので gnulib と同じく `DEV_BSIZE` (512) とする。
   - `-r` のファイルが通常ファイルでなければ、開いて末尾へ移動した位置を大きさとする。
   - ハンドルを閉じるときのエラーは報告しない。
+- **閉じた標準エラー**: 標準エラーを閉じて起動すると (`truncate -o -s 1E a 2>&-`)、GNU は `a` を fd 2 で開くため
+  エラーメッセージが `a` に書き込まれる。fast-shell は起動時に fd 0〜2 を埋める (`fsh_common::stdfds`) ので `a` は変わらない。
 - **`O_CLOEXEC`**: Unix では std が開くファイルに `O_CLOEXEC` を付ける (動作には影響しない)。
 - **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示する (GNU は生のバイト)。
 - **ヘルプ・バージョン**: 文面は独自 (`truncate (fast-shell) <バージョン>`)。`Usage:` の行のプログラム名は

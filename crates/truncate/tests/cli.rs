@@ -167,10 +167,16 @@ fn directories_and_devices() {
         fails(&dir, &["-s", "0", "d"]),
         "truncate: cannot open 'd' for writing: Is a directory\n"
     );
-    assert_eq!(
-        fails(&dir, &["-s", "0", "/dev/null"]),
-        "truncate: failed to truncate '/dev/null' at 0 bytes: Invalid argument\n"
-    );
+    // 文字デバイスへの ftruncate の結果は OS による。GNU も特別扱いせず ftruncate の結果に
+    // 従う (Linux は EINVAL、macOS は成功する)。
+    if cfg!(target_vendor = "apple") {
+        ok(&dir, &["-s", "0", "/dev/null"]);
+    } else {
+        assert_eq!(
+            fails(&dir, &["-s", "0", "/dev/null"]),
+            "truncate: failed to truncate '/dev/null' at 0 bytes: Invalid argument\n"
+        );
+    }
     // 通常ファイル以外の -r は末尾の位置を大きさとする
     write(&dir, "a", 10);
     ok(&dir, &["-r", "/dev/null", "a"]);
