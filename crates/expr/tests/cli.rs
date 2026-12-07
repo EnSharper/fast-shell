@@ -248,3 +248,16 @@ fn write_error() {
         "expr: write error: No space left on device\n"
     );
 }
+
+/// 深い入れ子 (GNU は 8 MiB のスタックで括弧 1 万 2 千段程度で異常終了する) も評価できる。
+#[test]
+fn deep_nesting() {
+    let depth = 30_000;
+    let mut args = vec!["("; depth];
+    args.push("1");
+    args.extend(std::iter::repeat_n(")", depth));
+    assert_out(&args, "C", "1\n", 0);
+    let mut args = vec!["length"; 60_000];
+    args.push("abc");
+    assert_out(&args, "C", "1\n", 0);
+}

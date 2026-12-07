@@ -79,12 +79,49 @@ or 0, 2 if EXPRESSION is syntactically invalid, and 3 if an error occurred.
 fast-shell: <https://github.com/EnSharper/fast-shell>
 ";
 
+/// 引数がこれより多いときは、評価を大きなスタックのスレッドで行う (この数までの入れ子なら
+/// 1 MiB のスタック (Windows の主スレッドの既定) でもデバッグビルドで足りる)。
+const DEEP_ARGS: usize = 128;
+/// 評価のスレッドのスタックの大きさの基本の部分。
+const STACK_BASE: usize = 1 << 20;
+/// 評価のスレッドのスタックの引数 1 つあたりの大きさ。入れ子の 1 段で使うスタックを計測した
+/// 最悪の場合 (括弧の 1 段 (引数 2 つ) で、リリースビルドは約 1.5 KiB、デバッグビルドは約 7 KiB)
+/// の 2 倍以上。
+const STACK_PER_ARG: usize = if cfg!(debug_assertions) {
+    8 << 10
+} else {
+    2 << 10
+};
+
 /// コマンド本体。プロセスの引数を評価して終了コードを返す。
 pub fn run() -> i32 {
     let argv: Vec<OsString> = std::env::args_os().collect();
     let args: Vec<Cow<'_, [u8]>> = argv.iter().skip(1).map(|a| osstr::to_bytes(a)).collect();
     let utf8 = fsh_common::locale::ctype_is_utf8();
-    match evaluate(&args, utf8) {
+    if args.len() <= DEEP_ARGS {
+        return run_args(&args, utf8);
+    }
+    // 括弧や length 等の入れ子は引数の数だけ深くなりうるので、引数の数に比例した大きさの
+    // スタックで評価する (GNU は主スレッドのスタックがあふれると異常終了する)。スレッドを
+    // 作れなければ (アドレス空間が足りない 32 ビット等) 主スレッドで評価する
+    let stack = args
+        .len()
+        .saturating_mul(STACK_PER_ARG)
+        .saturating_add(STACK_BASE);
+    std::thread::scope(|scope| {
+        match std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn_scoped(scope, || run_args(&args, utf8))
+        {
+            Ok(handle) => handle.join().unwrap_or(EXPR_FAILURE),
+            Err(_) => run_args(&args, utf8),
+        }
+    })
+}
+
+/// 引数を評価して結果を書き、終了コードを返す。
+fn run_args(args: &[Cow<'_, [u8]>], utf8: bool) -> i32 {
+    match evaluate(args, utf8) {
         Ok(Outcome::Value(v)) => {
             let mut out = Vec::new();
             v.push_to(&mut out);
@@ -297,12 +334,31 @@ impl<'a> Parser<'a> {
     /// 引数が残っていなければ `missing argument after` のエラー (GNU の `require_more_args`)。
     fn require_more_args(&self) -> Result<()> {
         if self.peek().is_none() {
-            return Err(Error::Invalid(format!(
-                "syntax error: missing argument after {}",
-                self.quote(&self.args[self.pos - 1])
-            )));
+            return Err(self.missing_argument());
         }
         Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn missing_argument(&self) -> Error {
+        Error::Invalid(format!(
+            "syntax error: missing argument after {}",
+            self.quote(&self.args[self.pos - 1])
+        ))
+    }
+
+    /// 括弧の中の式の後に `)` が無い場合のエラー。
+    #[cold]
+    #[inline(never)]
+    fn expecting_rparen(&self) -> Error {
+        Error::Invalid(match self.peek() {
+            None => format!(
+                "syntax error: expecting ')' after {}",
+                self.quote(&self.args[self.pos - 1])
+            ),
+            Some(arg) => format!("syntax error: expecting ')' instead of {}", self.quote(arg)),
+        })
     }
 
     /// 次の引数を文字列の値として読む。
@@ -317,25 +373,13 @@ impl<'a> Parser<'a> {
         self.require_more_args()?;
         if self.next_is(b"(") {
             let v = self.eval(evaluate)?;
-            match self.peek() {
-                None => {
-                    return Err(Error::Invalid(format!(
-                        "syntax error: expecting ')' after {}",
-                        self.quote(&self.args[self.pos - 1])
-                    )))
-                }
-                Some(b")") => self.pos += 1,
-                Some(arg) => {
-                    return Err(Error::Invalid(format!(
-                        "syntax error: expecting ')' instead of {}",
-                        self.quote(arg)
-                    )))
-                }
+            if !self.next_is(b")") {
+                return Err(self.expecting_rparen());
             }
             return Ok(v);
         }
         if self.next_is(b")") {
-            return Err(Error::Invalid("syntax error: unexpected ')'".to_owned()));
+            return Err(invalid("syntax error: unexpected ')'"));
         }
         Ok(self.take_str())
     }
@@ -346,9 +390,8 @@ impl<'a> Parser<'a> {
             self.require_more_args()?;
             Ok(self.take_str())
         } else if self.next_is(b"length") {
-            let r = self.eval6(evaluate)?.into_bytes();
-            let len = if self.utf8 { mb::count(&r) } else { r.len() };
-            Ok(Value::Int(usize_num(len)))
+            let r = self.eval6(evaluate)?;
+            Ok(self.length(r))
         } else if self.next_is(b"match") {
             let l = self.eval6(evaluate)?;
             let r = self.eval6(evaluate)?;
@@ -358,21 +401,14 @@ impl<'a> Parser<'a> {
                 Ok(l)
             }
         } else if self.next_is(b"index") {
-            let l = self.eval6(evaluate)?.into_bytes();
-            let r = self.eval6(evaluate)?.into_bytes();
-            Ok(Value::Int(usize_num(self.logical_cspn(&l, &r))))
+            let l = self.eval6(evaluate)?;
+            let r = self.eval6(evaluate)?;
+            Ok(self.index(l, r))
         } else if self.next_is(b"substr") {
-            let l = self.eval6(evaluate)?.into_bytes();
+            let l = self.eval6(evaluate)?;
             let i1 = self.eval6(evaluate)?;
             let i2 = self.eval6(evaluate)?;
-            let (Some(pos), Some(len)) = (i1.to_num(), i2.to_num()) else {
-                return Ok(Value::Str(Cow::Borrowed(b"")));
-            };
-            Ok(Value::Str(self.logical_substr(
-                l,
-                getsize(&pos),
-                getsize(&len),
-            )))
+            Ok(self.substr(l, i1, i2))
         } else {
             self.eval7(evaluate)
         }
@@ -405,15 +441,7 @@ impl<'a> Parser<'a> {
             };
             let r = self.eval5(evaluate)?;
             if evaluate {
-                let (a, b) = arith_operands(&l, &r)?;
-                if op != b'*' && b.is_zero() {
-                    return Err(Error::Invalid("division by zero".to_owned()));
-                }
-                l = Value::Int(match op {
-                    b'*' => a.mul(&b),
-                    b'/' => a.div_rem(&b).0,
-                    _ => a.div_rem(&b).1,
-                });
+                l = arith(op, &l, &r)?;
             }
         }
     }
@@ -422,17 +450,16 @@ impl<'a> Parser<'a> {
     fn eval3(&mut self, evaluate: bool) -> Result<Value<'a>> {
         let mut l = self.eval4(evaluate)?;
         loop {
-            let plus = if self.next_is(b"+") {
-                true
+            let op = if self.next_is(b"+") {
+                b'+'
             } else if self.next_is(b"-") {
-                false
+                b'-'
             } else {
                 return Ok(l);
             };
             let r = self.eval4(evaluate)?;
             if evaluate {
-                let (a, b) = arith_operands(&l, &r)?;
-                l = Value::Int(if plus { a.add(&b) } else { a.sub(&b) });
+                l = arith(op, &l, &r)?;
             }
         }
     }
@@ -457,18 +484,7 @@ impl<'a> Parser<'a> {
                 return Ok(l);
             };
             let r = self.eval3(evaluate)?;
-            let mut val = false;
-            if evaluate {
-                let a = l.into_bytes();
-                let b = r.into_bytes();
-                // 両方が整数の形なら数として、それ以外はバイト列として比べる (GNU は strcoll)
-                let cmp = if looks_like_integer(&a) && looks_like_integer(&b) {
-                    strintcmp(&a, &b)
-                } else {
-                    a.cmp(&b)
-                };
-                val = test(cmp);
-            }
+            let val = evaluate && test(compare(l, r));
             l = Value::int(i64::from(val));
         }
     }
@@ -497,14 +513,47 @@ impl<'a> Parser<'a> {
         Ok(l)
     }
 
+    /// `length STRING`。
+    #[inline(never)]
+    fn length(&self, v: Value<'a>) -> Value<'a> {
+        let s = v.into_bytes();
+        let len = if self.utf8 { mb::count(&s) } else { s.len() };
+        Value::Int(usize_num(len))
+    }
+
+    /// `index STRING CHARS`。
+    #[inline(never)]
+    fn index(&self, l: Value<'a>, r: Value<'a>) -> Value<'a> {
+        let pos = self.logical_cspn(&l.into_bytes(), &r.into_bytes());
+        Value::Int(usize_num(pos))
+    }
+
+    /// `substr STRING POS LENGTH`。POS か LENGTH が整数でなければ空文字列。
+    #[inline(never)]
+    fn substr(&self, l: Value<'a>, i1: Value<'a>, i2: Value<'a>) -> Value<'a> {
+        let l = l.into_bytes();
+        let (Some(pos), Some(len)) = (i1.to_num(), i2.to_num()) else {
+            return Value::Str(Cow::Borrowed(b""));
+        };
+        Value::Str(self.logical_substr(l, getsize(&pos), getsize(&len)))
+    }
+
     /// `STRING : REGEXP` (GNU の `docolon`)。
+    #[inline(never)]
     fn docolon(&self, sv: Value<'a>, pv: Value<'a>) -> Result<Value<'a>> {
         let s = sv.into_bytes();
         let p = pv.into_bytes();
         let mut re = Regex::new(&p, Syntax::POSIX_BASIC_LENIENT, self.utf8)
             .map_err(|e| Error::Invalid(e.to_string()))?;
         re.set_newline_anchor(false);
-        let matcher_error = |_| Error::Failure("error in regular expression matcher".to_owned());
+        // 照合の作業領域が上限を超えた場合で、GNU (glibc の re_match が -2 を返し errno が
+        // ENOMEM) と同じく理由を付ける
+        let matcher_error = |_| {
+            Error::Failure(format!(
+                "error in regular expression matcher: {}",
+                io_error_message(&out_of_memory())
+            ))
+        };
         if re.group_count() > 0 {
             let caps = re.captures_at(&s, 0).map_err(matcher_error)?;
             let Some((start, end)) = caps.and_then(|c| c.get(1)) else {
@@ -578,12 +627,54 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// 算術演算の両辺を整数にする。どちらかが整数でなければ `non-integer argument`。
-fn arith_operands(l: &Value<'_>, r: &Value<'_>) -> Result<(Num, Num)> {
-    match (l.to_num(), r.to_num()) {
-        (Some(a), Some(b)) => Ok((a, b)),
-        _ => Err(Error::Invalid("non-integer argument".to_owned())),
+/// 式が不正なエラー。
+#[cold]
+#[inline(never)]
+fn invalid(msg: &str) -> Error {
+    Error::Invalid(msg.to_owned())
+}
+
+/// 算術演算 `l op r` (`op` は `+ - * / %`)。どちらかが整数でなければ `non-integer argument`。
+///
+/// 再帰する評価の関数のスタックのフレームを小さくするため、別の関数にしてインライン展開しない
+/// (以下の `compare` 等も同じ)。
+#[inline(never)]
+fn arith<'a>(op: u8, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'a>> {
+    let (Some(a), Some(b)) = (l.to_num(), r.to_num()) else {
+        return Err(invalid("non-integer argument"));
+    };
+    if matches!(op, b'/' | b'%') && b.is_zero() {
+        return Err(invalid("division by zero"));
     }
+    Ok(Value::Int(match op {
+        b'+' => a.add(&b),
+        b'-' => a.sub(&b),
+        b'*' => a.mul(&b),
+        b'/' => a.div_rem(&b).0,
+        _ => a.div_rem(&b).1,
+    }))
+}
+
+/// 比較。両方が整数の形なら数として、それ以外はバイト列として比べる (GNU は strcoll)。
+#[inline(never)]
+fn compare(l: Value<'_>, r: Value<'_>) -> Ordering {
+    let a = l.into_bytes();
+    let b = r.into_bytes();
+    if looks_like_integer(&a) && looks_like_integer(&b) {
+        strintcmp(&a, &b)
+    } else {
+        a.cmp(&b)
+    }
+}
+
+/// メモリ不足の OS のエラー (`ENOMEM`、Windows では `ERROR_NOT_ENOUGH_MEMORY`)。
+fn out_of_memory() -> std::io::Error {
+    // ENOMEM は Linux・macOS とも 12
+    #[cfg(unix)]
+    const CODE: i32 = 12;
+    #[cfg(not(unix))]
+    const CODE: i32 = 8;
+    std::io::Error::from_raw_os_error(CODE)
 }
 
 /// 整数を `usize` にする (GNU の `getsize`)。負なら `usize::MAX`、大きすぎれば `usize::MAX - 1`。
