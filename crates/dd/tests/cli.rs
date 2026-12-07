@@ -356,10 +356,28 @@ fn operand_errors() {
         &["conv=excl,nocreat"],
         "dd: cannot combine excl and nocreat\n",
     );
-    check(
-        &["iflag=nocache,fullblock", "oflag=nocache,direct"],
-        "dd: cannot combine direct and nocache\n",
-    );
+    // direct (O_DIRECT) は Linux にしか無い。他の OS では GNU と同じく不正なフラグになる
+    if cfg!(target_os = "linux") {
+        check(
+            &["iflag=nocache,fullblock", "oflag=nocache,direct"],
+            "dd: cannot combine direct and nocache\n",
+        );
+    } else {
+        check(
+            &["iflag=nocache,fullblock", "oflag=nocache,direct"],
+            &format!("dd: invalid output flag: 'direct'\n{try_help}"),
+        );
+    }
+    // binary・text は Windows にしか無い
+    if cfg!(windows) {
+        let out = dd(&dir, &["iflag=binary,text", "count=0", "status=none"]);
+        assert_eq!(out.status.code(), Some(0));
+    } else {
+        check(
+            &["iflag=binary"],
+            &format!("dd: invalid input flag: 'binary'\n{try_help}"),
+        );
+    }
 
     // UTF-8 ロケールでは引用符が変わる
     let out = command(&dir, &["conv=foo"])
