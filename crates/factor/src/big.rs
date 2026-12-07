@@ -420,11 +420,228 @@ fn strong_probable_prime(m: &mut Mont, n: &Big, a: u64) -> bool {
     false
 }
 
+/// 奇数 `n` (> 2^128、小さな素因数を持たない) が素数か。
+///
+/// Baillie-PSW 判定 (底 2 の Miller-Rabin と強い Lucas 判定) に、底 3〜37 の Miller-Rabin を
+/// 加える。Baillie-PSW をすり抜ける合成数は知られていない (Miller-Rabin だけでは、多くの底を
+/// すり抜ける合成数を意図的に作れる)。
 fn is_prime(n: &Big) -> bool {
     let mut m = Mont::new(n);
     num128::BASES
         .iter()
         .all(|&a| strong_probable_prime(&mut m, n, u64::from(a)))
+        && strong_lucas(&mut m, n)
+}
+
+impl Big {
+    /// `self + v`。
+    fn add_small(&self, v: u64) -> Big {
+        let mut r = self.clone();
+        let mut carry = v;
+        for w in &mut r.0 {
+            let (s, c) = w.overflowing_add(carry);
+            *w = s;
+            carry = u64::from(c);
+            if carry == 0 {
+                break;
+            }
+        }
+        if carry != 0 {
+            r.0.push(carry);
+        }
+        r
+    }
+
+    /// `self + other`。
+    fn add(&self, other: &Big) -> Big {
+        let len = self.0.len().max(other.0.len());
+        let mut r = Vec::with_capacity(len + 1);
+        let mut carry = false;
+        for i in 0..len {
+            let a = self.0.get(i).copied().unwrap_or(0);
+            let b = other.0.get(i).copied().unwrap_or(0);
+            let (s1, c1) = a.overflowing_add(b);
+            let (s2, c2) = s1.overflowing_add(u64::from(carry));
+            r.push(s2);
+            carry = c1 || c2;
+        }
+        if carry {
+            r.push(1);
+        }
+        Big(r)
+    }
+
+    /// 整数の平方根 (切り捨て。ニュートン法)。
+    fn isqrt(&self) -> Big {
+        if self.is_zero() {
+            return Big::default();
+        }
+        // 平方根以上の 2 の累乗から始めると単調に減少する
+        let mut x = Big(vec![1]);
+        for _ in 0..self.bit_len().div_ceil(2) {
+            x.shl1_with(false);
+        }
+        loop {
+            let mut y = x.add(&self.div(&x));
+            y.shr(1);
+            if y >= x {
+                return x;
+            }
+            x = y;
+        }
+    }
+}
+
+/// 小さな奇数 `a` と奇数 `n` のヤコビ記号 (a / n)。
+fn jacobi_u64(mut a: u64, mut n: u64) -> i32 {
+    a %= n;
+    let mut result = 1;
+    while a != 0 {
+        let tz = a.trailing_zeros();
+        a >>= tz;
+        if tz % 2 == 1 && matches!(n % 8, 3 | 5) {
+            result = -result;
+        }
+        if a % 4 == 3 && n % 4 == 3 {
+            result = -result;
+        }
+        std::mem::swap(&mut a, &mut n);
+        a %= n;
+    }
+    if n == 1 {
+        result
+    } else {
+        0
+    }
+}
+
+/// ヤコビ記号 (d / n) (`d` は奇数、`n` は `|d|` より大きな奇数)。
+fn jacobi(d: i64, n: &Big) -> i32 {
+    let a = d.unsigned_abs();
+    let n_mod4 = n.0[0] % 4;
+    // (-1 / n) = (-1)^((n-1)/2)
+    let mut result = if d < 0 && n_mod4 == 3 { -1 } else { 1 };
+    // 平方剰余の相互法則: (a / n) = (n / a) (a ≡ n ≡ 3 (mod 4) なら符号が変わる)
+    if a % 4 == 3 && n_mod4 == 3 {
+        result = -result;
+    }
+    if a == 1 {
+        return result;
+    }
+    result * jacobi_u64(n.rem_small(a), a)
+}
+
+/// 符号付きの小さな整数のモンゴメリ表現。
+fn signed(m: &mut Mont, v: i64) -> Vec<u64> {
+    let x = m.convert(v.unsigned_abs());
+    if v < 0 {
+        m.sub(&vec![0; m.k()], &x)
+    } else {
+        x
+    }
+}
+
+impl Mont {
+    /// `x / 2 mod n`。
+    fn half(&self, x: &[u64]) -> Vec<u64> {
+        let mut r = x.to_vec();
+        let mut top = 0u64;
+        if r[0] & 1 == 1 {
+            // (x + n) / 2 (桁あふれは最上位のビットになる)
+            let mut carry = false;
+            for (w, &nw) in r.iter_mut().zip(&self.n) {
+                let (s1, c1) = w.overflowing_add(nw);
+                let (s2, c2) = s1.overflowing_add(u64::from(carry));
+                *w = s2;
+                carry = c1 || c2;
+            }
+            top = u64::from(carry);
+        }
+        for i in 0..r.len() {
+            let hi = r.get(i + 1).copied().unwrap_or(top);
+            r[i] = (r[i] >> 1) | (hi << 63);
+        }
+        r
+    }
+}
+
+/// 強い Lucas 判定 (Selfridge の方法で D, P = 1, Q を選ぶ)。
+fn strong_lucas(m: &mut Mont, n: &Big) -> bool {
+    // 平方数なら (D / n) = -1 となる D が無い
+    let root = n.isqrt();
+    if mul_big(&root, &root) == *n {
+        return false;
+    }
+    // D = 5, -7, 9, -11, ... で (D / n) = -1 となるものを探す (n は 2^128 より大きいので
+    // (D / n) = 0 なら合成数)
+    let mut d: i64 = 5;
+    loop {
+        match jacobi(d, n) {
+            -1 => break,
+            0 => return false,
+            _ => {}
+        }
+        d = if d > 0 { -(d + 2) } else { -d + 2 };
+    }
+    let q = (1 - d) / 4;
+    let dm = signed(m, d);
+    let qm = signed(m, q);
+    let k = n.add_small(1);
+    let s = k.trailing_zeros();
+    let mut dd = k;
+    dd.shr(s);
+    let zero = vec![0; m.k()];
+    // U_1 = 1, V_1 = P = 1, Q^1 = Q から dd の上位のビットから順に求める
+    let mut u = m.one.clone();
+    let mut v = m.one.clone();
+    let mut qk = qm.clone();
+    for i in (0..dd.bit_len() - 1).rev() {
+        // 2 倍: U_2k = U_k V_k, V_2k = V_k^2 - 2 Q^k
+        u = m.mul(&u, &v);
+        let v2 = m.mul(&v, &v);
+        let q2 = m.add(&qk, &qk);
+        v = m.sub(&v2, &q2);
+        qk = m.mul(&qk, &qk);
+        if dd.bit(i) {
+            // 1 増やす: U_k+1 = (U_k + V_k) / 2, V_k+1 = (D U_k + V_k) / 2
+            let nu = m.half(&m.add(&u, &v));
+            let du = m.mul(&dm, &u);
+            let nv = m.half(&m.add(&du, &v));
+            u = nu;
+            v = nv;
+            qk = m.mul(&qk, &qm);
+        }
+    }
+    if u == zero || v == zero {
+        return true;
+    }
+    for _ in 1..s {
+        let v2 = m.mul(&v, &v);
+        let q2 = m.add(&qk, &qk);
+        v = m.sub(&v2, &q2);
+        if v == zero {
+            return true;
+        }
+        qk = m.mul(&qk, &qk);
+    }
+    false
+}
+
+/// `a * b` (平方数の判定に使う)。
+fn mul_big(a: &Big, b: &Big) -> Big {
+    let mut r = vec![0u64; a.0.len() + b.0.len()];
+    for (i, &x) in a.0.iter().enumerate() {
+        let mut carry = 0u64;
+        for (j, &y) in b.0.iter().enumerate() {
+            let t = u128::from(r[i + j]) + u128::from(x) * u128::from(y) + u128::from(carry);
+            r[i + j] = t as u64;
+            carry = (t >> 64) as u64;
+        }
+        r[i + b.0.len()] = carry;
+    }
+    let mut r = Big(r);
+    r.trim();
+    r
 }
 
 /// 奇数の合成数 `n` の自明でない約数を求める。
@@ -563,6 +780,74 @@ mod tests {
         ] {
             assert_eq!(dec(&big(s)), s);
         }
+    }
+
+    /// Arnault (1995) の 397 桁の合成数。306 未満のすべての素数を底とする強擬素数。
+    const ARNAULT_P1: &str = "29674495668685510550154174642905332730771991799853043350995075531276838753171770199594238596428121188033664754218345562493168782883";
+
+    fn arnault() -> Big {
+        let p1 = big(ARNAULT_P1);
+        let mut pm = p1.clone();
+        pm.sub_assign(&Big(vec![1]));
+        let mut f2 = pm.clone();
+        f2.mul_add_small(313, 1);
+        let mut f3 = pm;
+        f3.mul_add_small(353, 1);
+        mul_big(&mul_big(&p1, &f2), &f3)
+    }
+
+    #[test]
+    fn primality() {
+        // 3 語以上の数で Miller-Rabin と強い Lucas 判定を通す
+        let p = big("170141183460469231731687303715884105727"); // 2^127 - 1
+        let q = big("618970019642690137449562111"); // 2^89 - 1
+        let pq = mul_big(&p, &q);
+        assert!(is_prime(&big(ARNAULT_P1)));
+        assert!(!is_prime(&pq));
+        assert!(!is_prime(&mul_big(&p, &p)));
+        let a = arnault();
+        assert_eq!(dec(&a).len(), 397);
+        // Miller-Rabin のすべての底を通るが、強い Lucas 判定で合成数と分かる
+        let mut m = Mont::new(&a);
+        assert!(num128::BASES
+            .iter()
+            .all(|&b| strong_probable_prime(&mut m, &a, u64::from(b))));
+        assert!(!strong_lucas(&mut m, &a));
+        assert!(!is_prime(&a));
+        // 2^521 - 1 (メルセンヌ素数)
+        let mut m521 = Big(vec![1]);
+        for _ in 0..521 {
+            m521.shl1_with(false);
+        }
+        m521.sub_assign(&Big(vec![1]));
+        assert!(is_prime(&m521));
+        assert_eq!(
+            big("12345678901234567890123456789").isqrt(),
+            big("111111110611111")
+        );
+    }
+
+    #[test]
+    fn lucas_small() {
+        // 1 語の法でも 128 ビット版と同じ結果になる (50 以上 20000 未満で通るのは素数と
+        // 5 つの強い Lucas 擬素数だけ)
+        for n in (51..20000u64).step_by(2) {
+            let prime = (3..n).take_while(|d| d * d <= n).all(|d| n % d != 0);
+            let pseudo = [5459, 5777, 10877, 16109, 18971].contains(&n);
+            let b = Big(vec![n]);
+            assert_eq!(strong_lucas(&mut Mont::new(&b), &b), prime || pseudo, "{n}");
+        }
+    }
+
+    #[test]
+    fn rho_two_large_factors() {
+        // 約 2^36 と約 2^101 の素数の積 (3 語) を ρ 法で分解する
+        let f = |s: &str| factor(big(s)).iter().map(dec).collect::<Vec<_>>().join(" ");
+        let p = big("68719476767"); // 2^36 より大きな素数
+        let q = big("2535301200456458802993406410833"); // 2^101 より大きな素数
+        let n = mul_big(&p, &q);
+        assert_eq!(n.0.len(), 3);
+        assert_eq!(f(&dec(&n)), "68719476767 2535301200456458802993406410833");
     }
 
     #[test]
