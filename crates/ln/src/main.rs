@@ -21,8 +21,6 @@
 compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
-mod backup;
-mod input;
 #[cfg_attr(unix, path = "sys_unix.rs")]
 #[cfg_attr(windows, path = "sys_windows.rs")]
 mod sys;
@@ -33,7 +31,8 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 
 use args::{Command, Options, ParseError};
-use backup::{base_len, last_component_offset, BackupType};
+use fsh_common::backup::{self, BackupType};
+use fsh_common::filename::{base_len, dir_name, file_name_concat_into, last_component_offset};
 use fsh_common::getopt::{report_usage_error, UsageError};
 use fsh_common::out::Out;
 use fsh_common::quote::{shell_quote, Style};
@@ -365,7 +364,7 @@ struct Ln {
     /// 終了時の書き出しより前に起きた最初の書き込みエラー。
     write_error: Option<io::Error>,
     /// 問い合わせの応答の読み手。
-    input: input::Input,
+    input: fsh_common::yesno::Input,
     /// `-r` のパスの正規化 (最初に使うときに作る)。
     canon: Option<Canonicalizer<SysFs>>,
     /// 一時的な名前の乱数の状態。
@@ -400,7 +399,7 @@ impl Ln {
             out,
             line_buffered,
             write_error,
-            input: input::Input::default(),
+            input: fsh_common::yesno::Input::default(),
             canon: None,
             rng: 0,
             utf8,
@@ -577,7 +576,7 @@ impl Ln {
                             }
                             if self.backup_type != BackupType::None {
                                 let b = backup::find_backup_file_name(
-                                    &mut sys::DirFs(dir),
+                                    &mut dir.backup_fs(),
                                     dest_base,
                                     self.backup_type,
                                     &self.suffix,
@@ -666,7 +665,7 @@ impl Ln {
         let canon = self
             .canon
             .get_or_insert_with(|| Canonicalizer::new(SysFs::new()));
-        let realdest = canon.canonicalize(targetdir, Mode::Missing, false);
+        let realdest = canon.canonicalize(&targetdir, Mode::Missing, false);
         let realfrom = canon.canonicalize(from, Mode::Missing, false);
         if let (Ok(realdest), Ok(realfrom)) = (realdest, realfrom) {
             let mut rel = Vec::new();
@@ -864,52 +863,13 @@ fn random_seed() -> u64 {
     std::collections::hash_map::RandomState::new().hash_one((t, std::process::id()))
 }
 
-/// gnulib の `ISSLASH`。
-#[inline]
-fn is_slash(c: u8) -> bool {
-    c == b'/' || (cfg!(windows) && c == b'\\')
-}
-
 /// 作る先のディレクトリ `dir` の中の、`file` の最後の要素の名前 (GNU の `file_name_concat` と
 /// `strip_trailing_slashes`)。名前を `dest` に入れ、その中の最後の要素の位置を返す。
 fn dest_name(dir: &[u8], file: &[u8], dest: &mut Vec<u8>) -> usize {
     let mut base = &file[last_component_offset(file)..];
     // strip_trailing_slashes (最後の要素なので、末尾の `/` を除くだけ)
     base = &base[..base_len(base)];
-    let dirbase = last_component_offset(dir);
-    let dirbaselen = base_len(&dir[dirbase..]);
-    let dirlen = dirbase + dirbaselen;
-    let sep: &[u8] = if dirbaselen != 0 {
-        if !is_slash(dir[dirlen - 1]) && !base.first().copied().is_some_and(is_slash) {
-            b"/"
-        } else {
-            b""
-        }
-    } else if base.first().copied().is_some_and(is_slash) {
-        b"."
-    } else {
-        b""
-    };
-    dest.clear();
-    dest.extend_from_slice(&dir[..dirlen]);
-    dest.extend_from_slice(sep);
-    let pos = dest.len();
-    dest.extend_from_slice(base);
-    pos
-}
-
-/// gnulib の `dir_name` (最後の要素と、その前の余分な `/` を除く。残らなければ `.`)。
-fn dir_name(file: &[u8]) -> &[u8] {
-    let prefix = usize::from(file.first().copied().is_some_and(is_slash));
-    let mut len = last_component_offset(file);
-    while prefix < len && is_slash(file[len - 1]) {
-        len -= 1;
-    }
-    if len == 0 {
-        b"."
-    } else {
-        &file[..len]
-    }
+    file_name_concat_into(dir, base, dest)
 }
 
 /// gnulib の `same_nameat`: `source` (現在のディレクトリから) と `dir` からの `dest` が同じ
@@ -921,8 +881,8 @@ fn same_name(source: &[u8], dir: &Dir, dest: &[u8]) -> bool {
         return false;
     }
     let (Ok(s), Ok(d)) = (
-        sys::stat(dir_name(source), false),
-        sys::lstat_at(dir, dir_name(dest)),
+        sys::stat(&dir_name(source), false),
+        sys::lstat_at(dir, &dir_name(dest)),
     ) else {
         return false;
     };

@@ -21,7 +21,6 @@
 compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
-mod input;
 #[cfg_attr(unix, path = "sys_unix.rs")]
 #[cfg_attr(windows, path = "sys_windows.rs")]
 mod sys;
@@ -31,6 +30,7 @@ use std::io::{self, Write};
 
 use args::{Command, Interactive, Options, ParseError};
 use fsh_common::filemode::{self, s_isdir, s_islnk, S_IFMT};
+use fsh_common::filename::{dot_or_dotdot, file_name_concat, is_slash, last_component, prefix_len};
 use fsh_common::fts::{self, Action, DevIno, Entry, Follow, Info};
 use fsh_common::out::Out;
 use fsh_common::quote::{shell_quote, Style};
@@ -321,55 +321,6 @@ fn file_type(info: &FileInfo) -> &'static str {
     }
 }
 
-/// 名前の区切りか (gnulib の `ISSLASH`。Windows では `/` と `\\`)。
-#[cfg(windows)]
-const fn is_sep(b: u8) -> bool {
-    b == b'/' || b == b'\\'
-}
-
-/// 名前の区切りか (gnulib の `ISSLASH`)。
-#[cfg(not(windows))]
-const fn is_sep(b: u8) -> bool {
-    b == b'/'
-}
-
-/// ドライブの接頭辞 (`C:`) の長さ (gnulib の `FILE_SYSTEM_PREFIX_LEN`。Windows 以外では 0)。
-fn prefix_len(name: &[u8]) -> usize {
-    if cfg!(windows) && name.len() >= 2 && name[1] == b':' && name[0].is_ascii_alphabetic() {
-        2
-    } else {
-        0
-    }
-}
-
-/// gnulib の `last_component` (ドライブの接頭辞と先頭の区切りを飛ばす。末尾の区切りは残す)。
-fn last_component(name: &[u8]) -> &[u8] {
-    let prefix = prefix_len(name);
-    let mut base = name[prefix..]
-        .iter()
-        .position(|&b| !is_sep(b))
-        .map_or(name.len(), |i| prefix + i);
-    let mut last_was_slash = false;
-    for (i, &b) in name.iter().enumerate().skip(base) {
-        if is_sep(b) {
-            last_was_slash = true;
-        } else if last_was_slash {
-            base = i;
-            last_was_slash = false;
-        }
-    }
-    &name[base..]
-}
-
-/// gnulib の `dot_or_dotdot`: `.`・`..` (の後に区切りが続くものを含む) か。
-fn dot_or_dotdot(name: &[u8]) -> bool {
-    if name.first() != Some(&b'.') {
-        return false;
-    }
-    let sep = name.get(1 + usize::from(name.get(1) == Some(&b'.')));
-    sep.is_none_or(|&b| is_sep(b))
-}
-
 /// コマンドラインの名前が `.`・`..` を指すので拒否するか (GNU の
 /// `dot_or_dotdot (last_component (name))`)。Windows では、ドライブの作業ディレクトリを指す
 /// `C:` (接頭辞だけ) と、`.` と空白だけの名前 ([`dots_and_spaces`]) も拒否する (GNU には無い。
@@ -385,26 +336,11 @@ fn refuse_dot(name: &[u8]) -> bool {
 /// 最後の要素の末尾の `.`・空白を取り除くため、これらは `.`・`..` と同じく作業ディレクトリや親を
 /// 指しうる。
 fn dots_and_spaces(last: &[u8]) -> bool {
-    let end = last.iter().rposition(|&b| !is_sep(b)).map_or(0, |i| i + 1);
+    let end = last
+        .iter()
+        .rposition(|&b| !is_slash(b))
+        .map_or(0, |i| i + 1);
     end > 0 && last[..end].iter().all(|&b| b == b'.' || b == b' ')
-}
-
-/// gnulib の `file_name_concat (dir, "..")`。
-fn parent_name(dir: &[u8]) -> Vec<u8> {
-    let base = last_component(dir);
-    let base_start = dir.len() - base.len();
-    // base_len: 末尾の区切りを除いた長さ (1 文字は残す)
-    let mut base_len = base.len();
-    while base_len > 1 && is_sep(base[base_len - 1]) {
-        base_len -= 1;
-    }
-    let dir_len = base_start + base_len;
-    let mut out = dir[..dir_len].to_vec();
-    if base_len > 0 && !is_sep(dir[dir_len - 1]) {
-        out.push(b'/');
-    }
-    out.extend_from_slice(b"..");
-    out
 }
 
 /// 処理全体の状態。
@@ -434,7 +370,7 @@ struct Rm {
     /// 終了時の書き出しより前に起きた最初の書き込みエラー。
     write_error: Option<io::Error>,
     /// 問い合わせの応答の読み手。
-    input: input::Input,
+    input: fsh_common::yesno::Input,
     utf8: bool,
 }
 
@@ -467,7 +403,7 @@ impl Rm {
             out,
             line_buffered,
             write_error,
-            input: input::Input::default(),
+            input: fsh_common::yesno::Input::default(),
             utf8,
         }
     }
@@ -647,7 +583,7 @@ impl Rm {
             return Some(Status::Error);
         }
         if self.preserve_all_root {
-            let parent = parent_name(&accpath);
+            let parent = file_name_concat(&accpath, b"..");
             match sys::lstat_dev(&parent) {
                 Err(_) => {
                     let msg = format!(
@@ -993,43 +929,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn last_component_like_gnulib() {
-        assert_eq!(last_component(b"a/b"), b"b");
-        assert_eq!(last_component(b"a/b/"), b"b/");
-        assert_eq!(last_component(b"/"), b"");
-        assert_eq!(last_component(b"//a//"), b"a//");
-        assert_eq!(last_component(b"."), b".");
-        assert_eq!(last_component(b""), b"");
-    }
-
-    #[test]
-    fn dot_or_dotdot_like_gnulib() {
-        for yes in [&b"."[..], b"..", b"./", b"../", b".//"] {
-            assert!(dot_or_dotdot(yes), "{yes:?}");
+    fn refuse_dot_names() {
+        for yes in [&b"."[..], b"..", b"./", b"d/..", b"d/.//", b"/.."] {
+            assert!(refuse_dot(yes), "{yes:?}");
         }
-        for no in [&b""[..], b".a", b"..a", b"...", b"a", b"/"] {
-            assert!(!dot_or_dotdot(no), "{no:?}");
+        for no in [&b"/"[..], b"..a", b"d/.a", b"a", b"", b"..."] {
+            assert!(!refuse_dot(no) || cfg!(windows), "{no:?}");
         }
-    }
-
-    #[test]
-    fn parent_name_like_file_name_concat() {
-        assert_eq!(parent_name(b"a"), b"a/..");
-        assert_eq!(parent_name(b"a/"), b"a/..");
-        assert_eq!(parent_name(b"x/a"), b"x/a/..");
-        assert_eq!(parent_name(b"/"), b"/..");
-        assert_eq!(parent_name(b"//"), b"//..");
-        assert_eq!(parent_name(b"/a"), b"/a/..");
     }
 
     /// Windows では `\\` も区切りで、ドライブの接頭辞 (`C:`) を飛ばす。
     #[cfg(windows)]
     #[test]
     fn windows_separators_and_drive_prefix() {
-        assert_eq!(last_component(b"a\\b"), b"b");
-        assert_eq!(last_component(b"a\\b\\"), b"b\\");
-        assert_eq!(last_component(b"C:.."), b"..");
-        assert_eq!(last_component(b"C:\\"), b"");
         for yes in [
             &b".."[..],
             b"..\\",
@@ -1060,11 +972,6 @@ mod tests {
         ] {
             assert!(!refuse_dot(no), "{no:?}");
         }
-        // gnulib の file_name_concat は末尾の区切りを除いた長さ (base_len) まで写し、足す区切りは
-        // 常に `/` (Unix の `a/` → `a/..` と同じ)
-        assert_eq!(parent_name(b"a\\"), b"a/..");
-        assert_eq!(parent_name(b"x\\a\\\\"), b"x\\a/..");
-        assert_eq!(parent_name(b"x\\a"), b"x\\a/..");
     }
 
     /// Windows の `--preserve-root` の判定 (実際に削除はしない)。
