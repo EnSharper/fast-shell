@@ -186,6 +186,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `nohup` | ハングアップを無視してコマンドを実行する (端末の標準入出力を `nohup.out` 等に付け替える) | [crates/nohup](crates/nohup/README.md) |
 | `stat` | ファイルやファイルシステムの状態を表示する (書式の指定にも対応) | [crates/stat](crates/stat/README.md) |
 | `df` | ファイルシステムの容量・使用量・空き (ブロック・i ノード) を表示する | [crates/df](crates/df/README.md) |
+| `timeout` | 時間を制限してコマンドを実行する (時間切れでシグナルを送る。`-k` で SIGKILL まで) | [crates/timeout](crates/timeout/README.md) |
 | `chown` | ファイルの所有者とグループを変える (`-R` で再帰的に、`--from` で現在の所有者を条件に) | [crates/chown](crates/chown/README.md) |
 | `chgrp` | ファイルのグループを変える (本体は chown と共有) | [crates/chgrp](crates/chgrp/README.md) |
 
