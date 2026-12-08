@@ -44,7 +44,12 @@ fn usage(msg: &str, code: i32) -> (String, String, i32) {
 
 #[test]
 fn help_and_version() {
-    let help = fsh_testutil::assert_help(BIN, &["--help", "--foo"], "Usage: nohup COMMAND [ARG]...\n  or:  nohup OPTION\nRun COMMAND, ignoring hangup signals.\n");
+    let help = fsh_testutil::assert_help(
+        BIN,
+        &["--help", "--foo"],
+        "Usage: nohup COMMAND [ARG]...\n  or:  nohup OPTION\n\
+         Run COMMAND, ignoring hangup signals.\n",
+    );
     assert!(
         help.contains("To save output to FILE, use 'nohup COMMAND > FILE'.\n"),
         "{help}"

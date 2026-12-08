@@ -38,9 +38,9 @@ pub fn fresh_dir(dir: PathBuf) -> PathBuf {
 macro_rules! workdir {
     ($name:expr) => {
         $crate::fresh_dir(
-            ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            ::std::path::Path::new(::core::env!("CARGO_TARGET_TMPDIR")).join(::std::format!(
                 "{}-{}",
-                env!("CARGO_PKG_NAME"),
+                ::core::env!("CARGO_PKG_NAME"),
                 $name
             )),
         )
@@ -71,6 +71,7 @@ impl Outcome {
 /// - 標準入力は `/dev/null` (Windows では NUL)。標準出力は `stdout` (`None` ならパイプ)。
 /// - `LC_ALL=C` にし、`POSIXLY_CORRECT` を外す。
 /// - 実行後、そのディレクトリにファイルが作られていないことを確かめてから消す。
+///   失敗した (panic した) ときは、調べられるよう一時ディレクトリを残す。
 pub fn run_isolated(bin: &str, args: &[&str], stdout: Option<fs::File>) -> Outcome {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(

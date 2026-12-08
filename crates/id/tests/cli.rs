@@ -115,7 +115,12 @@ fn context_without_selinux() {
 
 #[test]
 fn help_and_version() {
-    fsh_testutil::assert_help(BIN, &["-u", "--help"], "Usage: id [OPTION]... [USER]...\nPrint user and group information for each specified USER,\n");
+    fsh_testutil::assert_help(
+        BIN,
+        &["-u", "--help"],
+        "Usage: id [OPTION]... [USER]...\n\
+         Print user and group information for each specified USER,\n",
+    );
     fsh_testutil::assert_version(BIN, &["--v", "--help"], "id");
 }
 

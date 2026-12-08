@@ -191,7 +191,7 @@ fn usage_errors() {
     );
     let help = tac(&["--help"], b"");
     assert!(help.starts_with(b"Usage: tac [OPTION]... [FILE]...\n"));
-    assert!(tac(&["--version"], b"").starts_with(b"tac (fast-shell) "));
+    fsh_testutil::assert_version(env!("CARGO_BIN_EXE_tac"), &["--version"], "tac");
 }
 
 #[test]

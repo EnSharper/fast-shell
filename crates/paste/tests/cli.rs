@@ -219,6 +219,5 @@ fn usage_errors() {
     );
     let help = ok(&dir, &["--help"], b"");
     assert!(help.starts_with(b"Usage: paste [OPTION]... [FILE]...\n"));
-    let version = ok(&dir, &["--version"], b"");
-    assert!(version.starts_with(b"paste (fast-shell) "));
+    fsh_testutil::assert_version(env!("CARGO_BIN_EXE_paste"), &["--version"], "paste");
 }

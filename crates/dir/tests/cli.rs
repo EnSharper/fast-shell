@@ -27,11 +27,5 @@ fn columns_and_escape() {
         .unwrap();
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "a  c  sp\\ ace\n");
     assert!(out.status.success());
-    let out = Command::new(env!("CARGO_BIN_EXE_dir"))
-        .arg("--version")
-        .output()
-        .unwrap();
-    assert!(String::from_utf8(out.stdout)
-        .unwrap()
-        .starts_with("dir (fast-shell) "));
+    fsh_testutil::assert_version(env!("CARGO_BIN_EXE_dir"), &["--version"], "dir");
 }

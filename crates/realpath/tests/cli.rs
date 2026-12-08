@@ -74,9 +74,7 @@ fn usage_errors() {
     let (out, _, code) = run_in(&dir, &["f", "--help"], false);
     assert!(out.starts_with("Usage: realpath [OPTION]... FILE...\n"));
     assert_eq!(code, 0);
-    let (out, _, code) = run_in(&dir, &["--version"], false);
-    assert!(out.starts_with("realpath (fast-shell) "));
-    assert_eq!(code, 0);
+    fsh_testutil::assert_version(env!("CARGO_BIN_EXE_realpath"), &["--version"], "realpath");
 }
 
 // 出力のパスの形 (区切り等) は Unix のもの

@@ -72,7 +72,12 @@ fn help_and_version() {
         &["a", "--help"],
         &["a", "b", "--help", "--foo"],
     ] {
-        fsh_testutil::assert_help(BIN, args, "Usage: hostname [NAME]\n  or:  hostname OPTION\nPrint or set the hostname of the current system.\n\n");
+        fsh_testutil::assert_help(
+            BIN,
+            args,
+            "Usage: hostname [NAME]\n  or:  hostname OPTION\n\
+             Print or set the hostname of the current system.\n\n",
+        );
     }
     fsh_testutil::assert_version(BIN, &["--v", "--help"], "hostname");
 }
