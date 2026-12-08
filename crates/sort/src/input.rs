@@ -6,6 +6,7 @@ use std::io::{self, Read};
 
 use fsh_common::io_error_message;
 use fsh_common::quote::{shell_quote_os, Style};
+use fsh_common::safeio::safe_read;
 
 /// 処理を中断する理由。
 #[derive(Debug)]
@@ -103,16 +104,6 @@ impl Read for Input {
     }
 }
 
-/// 中断された読み込みをやり直す `read`。
-pub fn read_retry(r: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
-    loop {
-        match r.read(buf) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            res => return res,
-        }
-    }
-}
-
 /// 行ごとに読む (マージと `-c` で使う)。
 pub struct LineReader {
     reader: Box<dyn Read + Send>,
@@ -171,7 +162,7 @@ impl LineReader {
             if self.filled == self.buf.len() {
                 self.grow()?;
             }
-            let n = read_retry(&mut *self.reader, &mut self.buf[self.filled..])?;
+            let n = safe_read(&mut *self.reader, &mut self.buf[self.filled..])?;
             if n == 0 {
                 self.eof = true;
             }

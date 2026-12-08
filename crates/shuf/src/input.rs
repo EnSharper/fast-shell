@@ -7,6 +7,7 @@ use std::io::{self, Read, Seek};
 use fsh_common::osstr;
 
 use crate::rng::{Rand, RandError};
+use fsh_common::safeio::safe_read;
 
 /// 行の並び。各行は区切り (`eol`) で終わる (最後の行に区切りが無ければ補う。GNU と同じ)。
 pub struct Lines {
@@ -221,10 +222,9 @@ pub fn reservoir<R: Rand>(
                     .map_err(|_| memory_exhausted())?;
                 buf.resize(buf.len() * 2, 0);
             }
-            match file.read(&mut buf[len..]) {
+            match safe_read(&mut file, &mut buf[len..]) {
                 Ok(0) => eof = true,
                 Ok(r) => len += r,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(read_error(&e)),
             }
         };

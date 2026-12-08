@@ -38,6 +38,7 @@ pub mod quote;
 pub mod quotearg;
 pub mod regex;
 pub mod rename;
+pub mod safeio;
 #[cfg(unix)]
 pub mod savecwd;
 pub mod scan;

@@ -1,7 +1,8 @@
 //! 入力ファイル。
 
+use fsh_common::safeio::{full_read, safe_read};
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Seek, SeekFrom};
 
 /// 入力ファイル (標準入力を含む)。
 pub struct Input {
@@ -40,26 +41,17 @@ impl Input {
         let Some(file) = self.file.as_mut() else {
             return Err(fsh_common::is_a_directory());
         };
-        loop {
-            match file.read(buf) {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                r => return r,
-            }
-        }
+        safe_read(file, buf)
     }
 
     /// `buf` がいっぱいになるか入力の終わりまで読む (GNU の `full_read`)。
     /// 戻り値は読んだバイト数と、途中で起きたエラー。
     pub fn read_full(&mut self, buf: &mut [u8]) -> (usize, Option<io::Error>) {
-        let mut filled = 0;
-        while filled < buf.len() {
-            match self.read(&mut buf[filled..]) {
-                Ok(0) => break,
-                Ok(n) => filled += n,
-                Err(e) => return (filled, Some(e)),
-            }
+        match self.file.as_mut() {
+            Some(file) => full_read(file, buf),
+            None if buf.is_empty() => (0, None),
+            None => (0, Some(fsh_common::is_a_directory())),
         }
-        (filled, None)
     }
 
     /// 位置 `offset` から `buf` がいっぱいになるか入力の終わりまで読む。

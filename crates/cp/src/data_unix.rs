@@ -14,12 +14,13 @@
 )]
 
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 
 use crate::copy::{CopyDebug, DataError, DebugVal};
 use crate::options::SparseType;
 use crate::sys::{self, c_ftruncate, c_lseek, off_t, Stat};
+use fsh_common::safeio::safe_read;
 
 /// GNU の `IO_BUFSIZE`。
 const IO_BUFSIZE: usize = 128 * 1024;
@@ -296,9 +297,8 @@ impl Sparse<'_> {
         }
         while max_n_read != 0 {
             let want = usize::try_from(max_n_read).map_or(self.buf_size, |m| m.min(self.buf_size));
-            let mut n_read = match (&*self.src).read(&mut self.buf[..want]) {
+            let mut n_read = match safe_read(&mut &*self.src, &mut self.buf[..want]) {
                 Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(DataError::Read(e)),
             };
             if n_read == 0 {

@@ -17,6 +17,7 @@ use fsh_common::quote::{shell_quote, Style};
 use fsh_common::regex::Regex;
 
 use crate::output::{Fatal, Output};
+use fsh_common::safeio::{full_read, safe_read};
 
 /// GNU の初期の `read_size` (`INITIAL_READSIZE`)。
 const GNU_INITIAL_READSIZE: usize = 8192;
@@ -221,12 +222,12 @@ impl Tac {
                         past_end as isize
                     };
                     match full_read(input, &mut self.buf[..rs]) {
-                        Ok(n) if n == rs => {}
-                        Ok(_) => {
+                        (n, None) if n == rs => {}
+                        (_, None) => {
                             self.read_error(out, name, None)?;
                             return Ok(false);
                         }
-                        Err(e) => {
+                        (_, Some(e)) => {
                             self.read_error(out, name, Some(&e))?;
                             return Ok(false);
                         }
@@ -310,28 +311,6 @@ fn emit_record(
 /// 区切りが自分自身と重なりうるか (真の接頭辞と接尾辞が一致するか)。
 fn has_border(sep: &[u8]) -> bool {
     (1..sep.len()).any(|k| sep[..k] == sep[sep.len() - k..])
-}
-
-/// `read` (EINTR は再試行する)。
-pub fn safe_read<R: Read>(input: &mut R, buf: &mut [u8]) -> io::Result<usize> {
-    loop {
-        match input.read(buf) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            other => return other,
-        }
-    }
-}
-
-/// `buf` が埋まるか EOF まで読む。
-fn full_read<R: Read>(input: &mut R, buf: &mut [u8]) -> io::Result<usize> {
-    let mut done = 0;
-    while done < buf.len() {
-        match safe_read(input, &mut buf[done..])? {
-            0 => break,
-            n => done += n,
-        }
-    }
-    Ok(done)
 }
 
 #[cfg(test)]

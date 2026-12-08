@@ -4,6 +4,7 @@
 //! 書き出してから逆順に処理する。本実装はまずメモリに読み、[`MEM_LIMIT`] を超えたら
 //! 一時ファイルに書き出す。
 
+use fsh_common::safeio::safe_read;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
@@ -40,7 +41,7 @@ pub fn copy_to_temp<R: Read>(input: &mut R, mem_limit: usize) -> Result<(Spilled
         }
         let len = data.len();
         data.resize(len + CHUNK, 0);
-        match crate::engine::safe_read(input, &mut data[len..]) {
+        match safe_read(input, &mut data[len..]) {
             Ok(n) => {
                 data.truncate(len + n);
                 if n == 0 {
@@ -66,7 +67,7 @@ fn spill<R: Read>(input: &mut R, data: Vec<u8>) -> Result<(Spilled, u64), CopyEr
     drop(data);
     let mut buf = vec![0; CHUNK];
     loop {
-        let n = crate::engine::safe_read(input, &mut buf).map_err(CopyError::Read)?;
+        let n = safe_read(input, &mut buf).map_err(CopyError::Read)?;
         if n == 0 {
             break;
         }

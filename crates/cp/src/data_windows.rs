@@ -6,6 +6,7 @@ use std::io::{self, Read, Write};
 use crate::copy::{CopyDebug, DataError, DebugVal};
 use crate::options::SparseType;
 use crate::sys::Stat;
+use fsh_common::safeio::safe_read;
 
 /// GNU の `IO_BUFSIZE`。
 const IO_BUFSIZE: usize = 128 * 1024;
@@ -37,10 +38,9 @@ pub fn copy_contents(
         buf.resize(IO_BUFSIZE, 0);
     }
     loop {
-        let n = match src.read(&mut buf[..]) {
+        let n = match safe_read(src, &mut buf[..]) {
             Ok(0) => return Ok(()),
             Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(DataError::Read(e)),
         };
         dst.write_all(&buf[..n]).map_err(DataError::Write)?;

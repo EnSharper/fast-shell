@@ -11,6 +11,7 @@ use std::process::ExitCode;
 use args::{ArgError, Command, Invalid, Options};
 use convert::{Converter, Stop};
 use fsh_common::out::Out;
+use fsh_common::safeio::safe_read;
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr, IN_BUF_SIZE};
 
 const PROG: &str = "numfmt";
@@ -312,12 +313,9 @@ impl LineReader {
             if self.flush_before_read {
                 out.flush()?;
             }
-            let n = loop {
-                match input.read(&mut self.buf[self.end..]) {
-                    Ok(n) => break n,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    Err(e) => return Err(read_error(out, &e)),
-                }
+            let n = match safe_read(input, &mut self.buf[self.end..]) {
+                Ok(n) => n,
+                Err(e) => return Err(read_error(out, &e)),
             };
             if n == 0 {
                 self.eof = true;

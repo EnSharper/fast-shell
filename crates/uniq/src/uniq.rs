@@ -12,6 +12,7 @@ use fsh_common::scan::find;
 use fsh_common::IN_BUF_SIZE;
 
 use crate::args::{Delimit, Grouping};
+use fsh_common::safeio::safe_read;
 
 /// 比較と出力の設定。
 #[derive(Clone, Copy, Debug)]
@@ -415,14 +416,11 @@ pub fn uniq<R: Read, W: Write>(
         if interactive {
             out.w.flush().map_err(Error::Write)?;
         }
-        let n = loop {
-            match input.read(&mut buf[end..]) {
-                Ok(n) => break n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => {
-                    read_error = Some(e);
-                    break 0;
-                }
+        let n = match safe_read(input, &mut buf[end..]) {
+            Ok(n) => n,
+            Err(e) => {
+                read_error = Some(e);
+                0
             }
         };
         if n > 0 {
