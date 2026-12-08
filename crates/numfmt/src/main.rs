@@ -4,7 +4,8 @@ mod args;
 mod convert;
 mod fields;
 
-use std::io::{self, Read};
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::process::ExitCode;
 
 use args::{ArgError, Command, Invalid, Options};
@@ -215,7 +216,17 @@ fn run(opts: &Options, out: &mut Out, utf8: bool) -> Result<bool, Stop> {
         line.clear();
         line.extend_from_slice(if newline { &l[..l.len() - 1] } else { l });
         line.extend_from_slice(&[0, 0]);
-        valid &= conv.process_line(&mut line, newline, out)?;
+        match conv.process_line(&mut line, newline, out) {
+            Ok(v) => valid &= v,
+            Err(stop) => {
+                // 書き込みエラー (EPIPE・ENOSPC 等) では GNU は位置を戻さない
+                // (EPIPE は SIGPIPE で終わり、ENOSPC は最後まで読んでから `_exit` で終わる)
+                if matches!(stop, Stop::Exit(_)) {
+                    reader.unread(&mut input);
+                }
+                return Err(stop);
+            }
+        }
     }
     Ok(valid)
 }
@@ -246,6 +257,22 @@ impl LineReader {
             start: 0,
             end: 0,
             eof: false,
+        }
+    }
+
+    /// 読み込んだがまだ処理していない部分の分だけ、入力の位置を戻す。
+    ///
+    /// 途中で終了するときに呼ぶ。GNU は `exit` で glibc が標準入力を `fflush` し、
+    /// シークできる入力なら読み過ぎた分の位置を戻す (`{ numfmt; cat; } < file` で
+    /// 残りが `cat` に渡る)。シークできない入力では何もしない。
+    fn unread(&self, input: &mut File) {
+        let rest = self.end - self.start;
+        if rest == 0 {
+            return;
+        }
+        if let Ok(rest) = i64::try_from(rest) {
+            // パイプなどシークできない入力では失敗するので、結果は無視する
+            let _ = input.seek(SeekFrom::Current(-rest));
         }
     }
 

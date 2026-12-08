@@ -224,6 +224,14 @@ fn warnings() {
         String::from_utf8(out.stderr).unwrap(),
         "tr: warning: an unescaped backslash at end of string is not portable\n"
     );
+    // 文字列がバックスラッシュ 1 文字だけの場合 (先頭で桁あふれしないこと)
+    let out = run(&["\\", "x"], b"a\\b");
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"axb");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "tr: warning: an unescaped backslash at end of string is not portable\n"
+    );
 }
 
 #[test]

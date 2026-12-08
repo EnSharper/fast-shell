@@ -572,3 +572,36 @@ fn trailing_blank_delim() {
         2,
     );
 }
+
+/// 変換エラーで中止したとき、シークできる標準入力の位置を処理した行の直後に戻す
+/// (GNU は終了時に glibc が標準入力を `fflush` して読み過ぎた分を戻す)。
+#[test]
+fn abort_restores_stdin_position() {
+    use std::io::{Seek, SeekFrom};
+    let path = std::env::temp_dir().join(format!("numfmt-pos-{}", std::process::id()));
+    std::fs::write(&path, b"1000\nx\n2000\n3000\n").unwrap();
+    let mut file = std::fs::File::open(&path).unwrap();
+    let out = Command::new(BIN)
+        .args(["--to=si"])
+        .env_remove("POSIXLY_CORRECT")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::from(file.try_clone().unwrap()))
+        .output()
+        .unwrap();
+    let pos = file.stream_position().unwrap();
+    // 正常に最後まで読んだ場合は終わりの位置 (ファイルの長さ) になる
+    file.seek(SeekFrom::Start(7)).unwrap();
+    let out_ok = Command::new(BIN)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::from(file.try_clone().unwrap()))
+        .output()
+        .unwrap();
+    let pos_ok = file.stream_position().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(out.stdout, b"1.0K\n");
+    assert_eq!(out.stderr, b"numfmt: invalid number: 'x'\n");
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(pos, 7);
+    assert_eq!(out_ok.stdout, b"2000\n3000\n");
+    assert_eq!(pos_ok, 17);
+}
