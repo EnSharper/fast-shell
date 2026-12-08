@@ -34,8 +34,7 @@ fn result(out: Output) -> (String, String, i32) {
 
 /// テストごとの作業ディレクトリ (シンボリックリンクを含まない絶対パス)。
 fn work_dir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pwd-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = fsh_testutil::workdir!(name);
     std::fs::create_dir_all(dir.join("real/sub")).unwrap();
     std::fs::canonicalize(dir).unwrap()
 }
@@ -183,25 +182,16 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let dir = work_dir("help");
-    let (out, err, code) = result(run_in(&dir, &["--he"], None, false));
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(out.starts_with("Usage: pwd [OPTION]...\n"));
-    assert!(out.contains("If no option is specified, -P is assumed.\n"));
-    assert_eq!(
-        result(run_in(&dir, &["--vers"], None, false)).0,
-        format!("pwd (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
+    let help = fsh_testutil::assert_help(BIN, &["--he"], "Usage: pwd [OPTION]...\n");
+    assert!(
+        help.contains("If no option is specified, -P is assumed.\n"),
+        "{help}"
     );
+    fsh_testutil::assert_version(BIN, &["--vers"], "pwd");
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let full = std::fs::File::create("/dev/full").unwrap();
-    let out = Command::new(BIN).stdout(full).output().unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap(),
-        "pwd: write error: No space left on device\n"
-    );
+    fsh_testutil::assert_write_error(BIN, &[], "pwd");
 }

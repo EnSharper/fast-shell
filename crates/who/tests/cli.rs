@@ -75,13 +75,16 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let (out, err, code) = result(run_env(&["--help", "-x"], &[]));
-    assert!(out.starts_with("Usage: who [OPTION]... [ FILE | ARG1 ARG2 ]\n"));
-    assert!(out.contains("  -T, -w, --mesg    add user's message status as +, - or ?\n"));
-    assert_eq!((err.as_str(), code), ("", 0));
-    let (out, _, code) = result(run_env(&["--vers"], &[]));
-    assert!(out.starts_with("who (fast-shell) "));
-    assert_eq!(code, 0);
+    let help = fsh_testutil::assert_help(
+        BIN,
+        &["--help", "-x"],
+        "Usage: who [OPTION]... [ FILE | ARG1 ARG2 ]\n",
+    );
+    assert!(
+        help.contains("  -T, -w, --mesg    add user's message status as +, - or ?\n"),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--vers"], "who");
 }
 
 // macOS の utmpxname は `x` で終わらない名前を受け付けず、既定の utmpx を読む (gnulib と同じ)

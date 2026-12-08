@@ -15,3 +15,6 @@ workspace = true
 [dependencies]
 fsh-common = { path = "../fsh-common" }
 memchr = "2.7"
+
+[dev-dependencies]
+fsh-testutil = { path = "../fsh-testutil" }

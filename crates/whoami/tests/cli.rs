@@ -62,33 +62,15 @@ fn usage_errors() {
 fn help_and_version() {
     // 最初のオプションだけを解釈する (オペランドの後ろのオプションも解釈する)
     for args in [&["--he"][..], &["a", "--help"], &["--help", "--foo"]] {
-        let (out, err, code) = result(run(args));
-        assert_eq!((err.as_str(), code), ("", 0), "{args:?}");
-        assert!(out.starts_with("Usage: whoami [OPTION]...\nPrint the user name associated with the current effective user ID.\nSame as id -un.\n\n"), "{out}");
+        fsh_testutil::assert_help(BIN, args, "Usage: whoami [OPTION]...\nPrint the user name associated with the current effective user ID.\nSame as id -un.\n\n");
     }
-    assert_eq!(
-        result(run(&["--v", "--help"])).0,
-        format!("whoami (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
-    );
+    fsh_testutil::assert_version(BIN, &["--v", "--help"], "whoami");
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let full = std::fs::File::create("/dev/full").unwrap();
-    let out = Command::new(BIN)
-        .arg("--help")
-        .stdout(full)
-        .output()
-        .unwrap();
-    assert_eq!(
-        result(out),
-        (
-            String::new(),
-            "whoami: write error: No space left on device\n".into(),
-            1
-        )
-    );
+    fsh_testutil::assert_write_error(BIN, &["--help"], "whoami");
 }
 
 /// `id -un` と同じ名前を出力する。

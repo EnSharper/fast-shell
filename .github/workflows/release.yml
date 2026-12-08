@@ -184,9 +184,9 @@ jobs:
           # リンク先の版: タグならタグ、それ以外は対象のコミット
           if [ "$GITHUB_REF_TYPE" = tag ]; then ref=$GITHUB_REF_NAME; else ref=$GITHUB_SHA; fi
           docs="https://github.com/${GITHUB_REPOSITORY}/blob/${ref}"
-          # 収録コマンドの README へのリンク (crates/ の fsh-common 以外。コマンドを追加しても更新不要)
+          # 収録コマンドの README へのリンク (crates/ のうち fsh- で始まる共通・テスト用のクレート以外。コマンドを追加しても更新不要)
           links=$(gh api "repos/${GITHUB_REPOSITORY}/contents/crates?ref=${ref}" \
-            --jq '[.[] | select(.type == "dir" and .name != "fsh-common") | .name] | sort | .[]' |
+            --jq '[.[] | select(.type == "dir" and (.name | startswith("fsh-") | not)) | .name] | sort | .[]' |
             while read -r c; do printf '[%s](%s/crates/%s/README.md)・' "$c" "$docs" "$c"; done)
           links=${links%・}
           test -n "$links"

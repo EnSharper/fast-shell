@@ -3,18 +3,11 @@
 //! 期待値は GNU coreutils 9.4 の `df` の出力に合わせている。ファイルシステムの使用量は
 //! 環境によって変わるため、見出し・誤りのメッセージ・終了コード・列の並びを確かめる。
 
-use std::path::{Path, PathBuf};
+use fsh_testutil::workdir;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_df");
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("df-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(BIN);
@@ -70,29 +63,21 @@ const TRY: &str = "Try 'df --help' for more information.\n";
 
 #[test]
 fn help_and_version() {
-    let dir = workdir("help");
-    let (out, err, code) = run(&dir, &["--help"]);
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(
-        out.starts_with("Usage: df [OPTION]... [FILE]...\n"),
-        "{out}"
-    );
-    assert!(out
+    let help = fsh_testutil::assert_help(BIN, &["--help"], "Usage: df [OPTION]... [FILE]...\n");
+    assert!(help
         .contains("  -x, --exclude-type=TYPE   limit listing to file systems not of type TYPE\n"));
     assert!(
-        out.contains("'size', 'used', 'avail', 'pcent', 'file' and 'target' (see info page).\n")
+        help.contains("'size', 'used', 'avail', 'pcent', 'file' and 'target' (see info page).\n")
     );
-    let (out, err, code) = run(&dir, &["--version"]);
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(out.starts_with("df (fast-shell) "), "{out}");
+    fsh_testutil::assert_version(BIN, &["--version"], "df");
     // --help は読んだ時点で処理する (後ろの誤りより優先する)
-    assert_eq!(run(&dir, &["--help", "-Bx"]).2, 0);
-    assert_eq!(run(&dir, &["--he", "-z"]).2, 0);
+    fsh_testutil::assert_help(BIN, &["--help", "-Bx"], "Usage: df ");
+    fsh_testutil::assert_help(BIN, &["--he", "-z"], "Usage: df ");
 }
 
 #[test]
 fn usage_errors() {
-    let dir = workdir("usage");
+    let dir = workdir!("usage");
     let cases: &[(&[&str], String)] = &[
         (&["-z"], format!("df: invalid option -- 'z'\n{TRY}")),
         (
@@ -207,7 +192,7 @@ fn usage_errors() {
 
 #[test]
 fn missing_files() {
-    let dir = workdir("missing");
+    let dir = workdir!("missing");
     let (out, err, code) = run(&dir, &["nonexist"]);
     assert_eq!((out.as_str(), code), ("", 1));
     #[cfg(unix)]
@@ -226,7 +211,7 @@ fn missing_files() {
 
 #[test]
 fn headers() {
-    let dir = workdir("headers");
+    let dir = workdir!("headers");
     let words = |s: &str| -> Vec<String> { s.split_whitespace().map(str::to_owned).collect() };
     let cases: &[(&[&str], &str)] = &[
         (
@@ -330,7 +315,7 @@ fn headers() {
 
 #[test]
 fn file_column_and_total() {
-    let dir = workdir("total");
+    let dir = workdir!("total");
     std::fs::write(dir.join("f"), "x").unwrap();
     let (out, err, code) = run(&dir, &["--output=file", "f", "."]);
     assert_eq!((err.as_str(), code), ("", 0));
@@ -356,7 +341,7 @@ fn file_column_and_total() {
 
 #[test]
 fn values_are_consistent() {
-    let dir = workdir("values");
+    let dir = workdir!("values");
     // 1 バイト単位と 1K 単位の値の関係 (切り上げ)
     let (out, _, code) = run(&dir, &["-B1", "--output=size,used,avail", "."]);
     assert_eq!(code, 0);
@@ -375,16 +360,6 @@ fn values_are_consistent() {
 
 #[test]
 fn write_errors() {
-    let dir = workdir("write");
     #[cfg(target_os = "linux")]
-    {
-        let mut cmd = command(&dir, &["."]);
-        cmd.stdout(std::fs::File::create("/dev/full").unwrap());
-        let (_, err, code) = result(cmd);
-        assert_eq!(
-            (err.as_str(), code),
-            ("df: write error: No space left on device\n", 1)
-        );
-    }
-    let _ = dir;
+    fsh_testutil::assert_write_error(BIN, &["."], "df");
 }

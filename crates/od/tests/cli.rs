@@ -2,20 +2,13 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `od` (x86-64 の Linux) の出力に合わせている。
 
+use fsh_testutil::workdir;
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_od");
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("od-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(BIN);
@@ -250,7 +243,7 @@ fn width_warning() {
 
 #[test]
 fn files_are_concatenated() {
-    let dir = workdir("concat");
+    let dir = workdir!("concat");
     std::fs::write(dir.join("a"), ALPHA).unwrap();
     std::fs::write(dir.join("b"), b"ABCDEFGHIJ").unwrap();
     let (out, err, code) = od_full(&dir, &["-c", "-j", "30", "-N", "3", "a", "b"], b"");
@@ -269,7 +262,7 @@ fn files_are_concatenated() {
 
 #[test]
 fn missing_file_in_the_middle() {
-    let dir = workdir("missing");
+    let dir = workdir!("missing");
     std::fs::write(dir.join("a"), ALPHA).unwrap();
     std::fs::write(dir.join("b"), b"ABCDEFGHIJ").unwrap();
     let (out, err, code) = od_full(&dir, &["-c", "a", "missing", "b"], b"");
@@ -290,7 +283,7 @@ fn missing_file_in_the_middle() {
 
 #[test]
 fn stdin_position_after_limit() {
-    let dir = workdir("position");
+    let dir = workdir!("position");
     let path = dir.join("in");
     std::fs::write(&path, ALPHA).unwrap();
     for (args, pos) in [
@@ -393,7 +386,7 @@ fn locale_quotes() {
 
 #[test]
 fn posixly_correct_operands() {
-    let dir = workdir("posix");
+    let dir = workdir!("posix");
     std::fs::write(dir.join("a"), b"ab").unwrap();
     let out = command(&dir, &["a", "-c"])
         .env("POSIXLY_CORRECT", "1")
@@ -413,11 +406,12 @@ fn posixly_correct_operands() {
 
 #[test]
 fn help_and_version() {
-    let help = od(&["--help"], b"");
-    assert!(help.starts_with("Usage: od [OPTION]... [FILE]...\n"));
-    assert!(help.contains("  -w[BYTES], --width[=BYTES]  output BYTES bytes per output line;\n"));
-    let version = od(&["--version"], b"");
-    assert!(version.starts_with("od (fast-shell) "));
+    let help = fsh_testutil::assert_help(BIN, &["--help"], "Usage: od [OPTION]... [FILE]...\n");
+    assert!(
+        help.contains("  -w[BYTES], --width[=BYTES]  output BYTES bytes per output line;\n"),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "od");
 }
 
 #[test]

@@ -2,18 +2,11 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `sync` の出力に合わせている。
 
-use std::path::{Path, PathBuf};
+use fsh_testutil::workdir;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_sync");
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("sync-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn command(dir: &Path, args: &[&str], locale: &str) -> Command {
     let mut cmd = Command::new(BIN);
@@ -56,25 +49,21 @@ fn fails(dir: &Path, args: &[&str]) -> String {
 
 #[test]
 fn help_and_version() {
-    let dir = workdir("help");
-    let (out, err, code) = run(&dir, &["--help"]);
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(out.starts_with("Usage: sync [OPTION] [FILE]...\n"), "{out}");
-    assert!(out.contains("  -f, --file-system      sync the file systems that contain the files\n"));
-    let (out, err, code) = run(&dir, &["--version"]);
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(out.starts_with("sync (fast-shell) "), "{out}");
+    let help = fsh_testutil::assert_help(BIN, &["--help"], "Usage: sync [OPTION] [FILE]...\n");
+    assert!(
+        help.contains("  -f, --file-system      sync the file systems that contain the files\n"),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "sync");
     // --help・--version はその後ろの誤りや -d と -f の同時指定より優先する
-    assert_eq!(run(&dir, &["-df", "--help"]).2, 0);
-    assert_eq!(run(&dir, &["--he", "-x"]).2, 0);
-    assert!(run(&dir, &["--vers", "--help"])
-        .0
-        .starts_with("sync (fast-shell) "));
+    fsh_testutil::assert_help(BIN, &["-df", "--help"], "Usage: sync ");
+    fsh_testutil::assert_help(BIN, &["--he", "-x"], "Usage: sync ");
+    fsh_testutil::assert_version(BIN, &["--vers", "--help"], "sync");
 }
 
 #[test]
 fn usage_errors() {
-    let dir = workdir("usage");
+    let dir = workdir!("usage");
     let try_help = "Try 'sync --help' for more information.\n";
     let cases = [
         (&["-x"][..], "sync: invalid option -- 'x'\n"),
@@ -97,7 +86,7 @@ fn usage_errors() {
 
 #[test]
 fn option_conflicts() {
-    let dir = workdir("conflicts");
+    let dir = workdir!("conflicts");
     std::fs::write(dir.join("f"), "x").unwrap();
     let both = "sync: cannot specify both --data and --file-system\n";
     assert_eq!(fails(&dir, &["-df"]), both);
@@ -111,14 +100,14 @@ fn option_conflicts() {
 #[test]
 fn no_arguments() {
     // システム全体を同期する (失敗は報告しない)
-    let dir = workdir("noargs");
+    let dir = workdir!("noargs");
     ok(&dir, &[]);
     ok(&dir, &["-f"]);
 }
 
 #[test]
 fn files() {
-    let dir = workdir("files");
+    let dir = workdir!("files");
     std::fs::write(dir.join("f"), "x").unwrap();
     std::fs::write(dir.join("g"), "y").unwrap();
     std::fs::write(dir.join("-d"), "z").unwrap();
@@ -134,7 +123,7 @@ fn files() {
 #[cfg(unix)]
 #[test]
 fn missing_files() {
-    let dir = workdir("missing");
+    let dir = workdir!("missing");
     std::fs::write(dir.join("f"), "x").unwrap();
     let enoent = |name: &str| format!("sync: error opening {name}: No such file or directory\n");
     assert_eq!(fails(&dir, &["missing"]), enoent("'missing'"));
@@ -164,7 +153,7 @@ fn missing_files() {
 #[cfg(unix)]
 #[test]
 fn locale_quoting() {
-    let dir = workdir("quoting");
+    let dir = workdir!("quoting");
     let msg = |name: &str| format!("sync: error opening {name}: No such file or directory\n");
     let utf8 = |args: &[&str]| result(command(&dir, args, "C.UTF-8"));
     assert_eq!(fails(&dir, &["\u{3042}"]), msg("''$'\\343\\201\\202'"));
@@ -178,7 +167,7 @@ fn locale_quoting() {
 #[cfg(unix)]
 #[test]
 fn posixly_correct() {
-    let dir = workdir("posix");
+    let dir = workdir!("posix");
     std::fs::write(dir.join("f"), "x").unwrap();
     let mut cmd = command(&dir, &["f", "-d"], "C");
     cmd.env("POSIXLY_CORRECT", "1");
@@ -197,7 +186,7 @@ fn posixly_correct() {
 #[cfg(unix)]
 #[test]
 fn directories() {
-    let dir = workdir("dirs");
+    let dir = workdir!("dirs");
     std::fs::create_dir(dir.join("d")).unwrap();
     ok(&dir, &["d"]);
     ok(&dir, &["-d", "d", "."]);
@@ -207,7 +196,7 @@ fn directories() {
 #[cfg(target_os = "linux")]
 #[test]
 fn special_files() {
-    let dir = workdir("special");
+    let dir = workdir!("special");
     // 読み手の無い FIFO を開いても待たない (fsync は EINVAL)
     let fifo = dir.join("fifo");
     let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
@@ -229,24 +218,14 @@ fn special_files() {
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let dir = workdir("full");
-    let mut cmd = command(&dir, &["--help"], "C");
-    cmd.stdout(std::fs::File::create("/dev/full").unwrap());
-    assert_eq!(
-        result(cmd),
-        (
-            String::new(),
-            "sync: write error: No space left on device\n".into(),
-            1
-        )
-    );
+    fsh_testutil::assert_write_error(BIN, &["--help"], "sync");
 }
 
 /// Windows の近似 (README を参照) の失敗・成功の経路。
 #[cfg(windows)]
 #[test]
 fn windows_paths() {
-    let dir = workdir("windows");
+    let dir = workdir!("windows");
     // 存在しないファイル (原因の文は Windows のエラーの文なので前半だけ比べる)
     let err = fails(&dir, &["x"]);
     assert!(err.starts_with("sync: error opening 'x': "), "{err}");

@@ -2,19 +2,12 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `wc` の出力に合わせている。
 
+use fsh_testutil::{stderr_of, stdout_of, workdir};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_wc");
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("wc-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn wc_in(dir: &Path, args: &[&str], stdin: &[u8], locale: &str) -> Output {
     let mut child = Command::new(BIN)
@@ -41,14 +34,6 @@ fn wc_stdin(args: &[&str], stdin: &[u8], locale: &str) -> (String, i32) {
         String::from_utf8(out.stdout).unwrap(),
         out.status.code().unwrap(),
     )
-}
-
-fn stdout_of(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
-}
-
-fn stderr_of(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
 }
 
 #[test]
@@ -124,7 +109,7 @@ fn large_input_spanning_buffers() {
 
 #[test]
 fn files_and_total() {
-    let dir = workdir("files");
+    let dir = workdir!("files");
     std::fs::write(dir.join("a.txt"), "hello\nworld foo\n").unwrap();
     std::fs::write(dir.join("b.txt"), "x").unwrap();
 
@@ -153,7 +138,7 @@ fn files_and_total() {
 
 #[test]
 fn bytes_from_regular_stdin_respects_offset() {
-    let dir = workdir("offset");
+    let dir = workdir!("offset");
     let path = dir.join("data.txt");
     std::fs::write(&path, "0123456789").unwrap();
     let mut file = std::fs::File::open(&path).unwrap();
@@ -170,7 +155,7 @@ fn bytes_from_regular_stdin_respects_offset() {
 
 #[test]
 fn files0_from() {
-    let dir = workdir("files0");
+    let dir = workdir!("files0");
     std::fs::write(dir.join("a.txt"), "a b\n").unwrap();
     std::fs::write(dir.join("b.txt"), "c\n").unwrap();
     std::fs::write(dir.join("list"), "a.txt\0b.txt\0").unwrap();
@@ -224,11 +209,8 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let out = wc_in(Path::new("."), &["--help"], b"", "C");
-    assert!(stdout_of(&out).starts_with("Usage: wc [OPTION]... [FILE]...\n"));
-    assert_eq!(out.status.code(), Some(0));
-    let out = wc_in(Path::new("."), &["--version"], b"", "C");
-    assert!(stdout_of(&out).starts_with("wc (fast-shell) "));
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: wc [OPTION]... [FILE]...\n");
+    fsh_testutil::assert_version(BIN, &["--version"], "wc");
 }
 
 #[test]
@@ -242,7 +224,7 @@ fn empty_file_name() {
 #[cfg(unix)]
 #[test]
 fn missing_file_and_directory() {
-    let dir = workdir("errors");
+    let dir = workdir!("errors");
     std::fs::write(dir.join("a.txt"), "x\n").unwrap();
     std::fs::create_dir(dir.join("sub dir")).unwrap();
 
@@ -261,7 +243,7 @@ fn missing_file_and_directory() {
 #[cfg(unix)]
 #[test]
 fn file_name_with_newline_is_quoted_in_output() {
-    let dir = workdir("newline");
+    let dir = workdir!("newline");
     std::fs::write(dir.join("n\nl.txt"), "x").unwrap();
     let out = wc_in(&dir, &["-c", "n\nl.txt"], b"", "C");
     assert_eq!(stdout_of(&out), "1 'n'$'\\n''l.txt'\n");
@@ -270,7 +252,7 @@ fn file_name_with_newline_is_quoted_in_output() {
 #[cfg(unix)]
 #[test]
 fn posixly_correct_disables_permutation() {
-    let dir = workdir("posix");
+    let dir = workdir!("posix");
     std::fs::write(dir.join("a.txt"), "x\n").unwrap();
     let out = Command::new(BIN)
         .args(["a.txt", "-l"])
@@ -287,7 +269,7 @@ fn posixly_correct_disables_permutation() {
 fn bytes_from_page_aligned_stdin_respects_offset() {
     // サイズがページサイズの倍数のファイルは、末尾付近を実際に読む経路を通る。
     // GNU 9.4 はこの場合にオフセットを二重に数えて 7992 を返す (既知のバグ)。
-    let dir = workdir("offset-aligned");
+    let dir = workdir!("offset-aligned");
     let path = dir.join("aligned.bin");
     std::fs::write(&path, vec![b'x'; 8192]).unwrap();
     let mut file = std::fs::File::open(&path).unwrap();
@@ -309,7 +291,7 @@ fn files0_from_pipe_is_processed_incrementally() {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    let dir = workdir("files0-stream");
+    let dir = workdir!("files0-stream");
     std::fs::write(dir.join("a.txt"), "a b\n").unwrap();
     let mut child = Command::new(BIN)
         .args(["-l", "--files0-from=-"])
@@ -342,7 +324,7 @@ fn files0_from_pipe_is_processed_incrementally() {
 #[cfg(unix)]
 #[test]
 fn unnamed_stdin_error_is_reported_as_standard_input() {
-    let dir = workdir("stdin-dir");
+    let dir = workdir!("stdin-dir");
     let out = Command::new(BIN)
         .arg("-c")
         .env("LC_ALL", "C")
@@ -361,12 +343,7 @@ fn write_error_is_reported() {
         .arg("-c")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
-        .stdout(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open("/dev/full")
-                .unwrap(),
-        )
+        .stdout(fsh_testutil::dev_full())
         .output()
         .unwrap();
     assert_eq!(stderr_of(&out), "wc: write error\n");

@@ -25,3 +25,6 @@ who = { path = "../who" }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # 結合テストで glibc の utmp 形式のファイルを作る
 libc = "0.2"
+
+[dev-dependencies]
+fsh-testutil = { path = "../fsh-testutil" }

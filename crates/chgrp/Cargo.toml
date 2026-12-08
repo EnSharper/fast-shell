@@ -24,6 +24,7 @@ chown = { path = "../chown" }
 
 [dev-dependencies]
 fsh-common = { path = "../fsh-common" }
+fsh-testutil = { path = "../fsh-testutil" }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"

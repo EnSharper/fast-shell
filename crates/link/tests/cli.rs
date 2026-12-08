@@ -70,22 +70,15 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let dir = temp_dir("help");
     // 最初のオプションだけを解釈する (オペランドの後ろのオプションも解釈する)
     for args in [
         &["--he"][..],
         &["a", "b", "c", "--help"],
         &["--help", "--foo"],
     ] {
-        let (out, err, code) = result(run_in(&dir, args, false));
-        assert_eq!((err.as_str(), code), ("", 0), "{args:?}");
-        assert!(out.starts_with("Usage: link FILE1 FILE2\n  or:  link OPTION\nCall the link function to create a link named FILE2 to an existing FILE1.\n\n"), "{out}");
+        fsh_testutil::assert_help(BIN, args, "Usage: link FILE1 FILE2\n  or:  link OPTION\nCall the link function to create a link named FILE2 to an existing FILE1.\n\n");
     }
-    assert_eq!(
-        result(run_in(&dir, &["--v", "--help"], false)).0,
-        format!("link (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
+    fsh_testutil::assert_version(BIN, &["--v", "--help"], "link");
 }
 
 #[test]
@@ -161,19 +154,5 @@ fn does_not_follow_symlink() {
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let full = std::fs::File::create("/dev/full").unwrap();
-    let out = Command::new(BIN)
-        .arg("--help")
-        .env("LC_ALL", "C")
-        .stdout(full)
-        .output()
-        .unwrap();
-    assert_eq!(
-        result(out),
-        (
-            String::new(),
-            "link: write error: No space left on device\n".to_owned(),
-            1
-        )
-    );
+    fsh_testutil::assert_write_error(BIN, &["--help"], "link");
 }

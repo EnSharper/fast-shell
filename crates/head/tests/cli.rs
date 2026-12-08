@@ -2,20 +2,13 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `head` の出力に合わせている。
 
+use fsh_testutil::{stderr_of, workdir};
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_head");
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("head-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(BIN);
@@ -67,10 +60,6 @@ fn head_file_stdin(path: &Path, offset: u64, args: &[&str]) -> (Vec<u8>, u64) {
     assert!(out.stderr.is_empty(), "{}", stderr_of(&out));
     assert_eq!(out.status.code(), Some(0));
     (out.stdout, file.stream_position().unwrap())
-}
-
-fn stderr_of(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
 }
 
 /// `1\n2\n...n\n`
@@ -211,7 +200,7 @@ fn number_errors() {
 
 #[test]
 fn headers_for_multiple_files() {
-    let dir = workdir("headers");
+    let dir = workdir!("headers");
     std::fs::write(dir.join("a"), b"A1\nA2\n").unwrap();
     std::fs::write(dir.join("b"), b"B").unwrap();
     let out = head_in(&dir, &["-n", "1", "a", "-", "b"], b"in\nmore\n");
@@ -237,7 +226,7 @@ fn headers_for_multiple_files() {
 
 #[test]
 fn directory_is_read_error() {
-    let dir = workdir("dir");
+    let dir = workdir!("dir");
     std::fs::create_dir(dir.join("sub")).unwrap();
     std::fs::write(dir.join("a"), b"x\n").unwrap();
     let out = head_in(&dir, &["sub", "a"], b"");
@@ -261,7 +250,7 @@ fn directory_is_read_error() {
 
 #[test]
 fn quoting_in_messages() {
-    let dir = workdir("quote");
+    let dir = workdir!("quote");
     let out = head_in(&dir, &["it's"], b"");
     assert!(
         stderr_of(&out).starts_with("head: cannot open \"it's\" for reading: "),
@@ -273,7 +262,7 @@ fn quoting_in_messages() {
 /// 通常ファイルを各モードで処理し、GNU と同じ出力とファイル位置になることを確認する。
 #[test]
 fn regular_file_output_and_position() {
-    let dir = workdir("regular");
+    let dir = workdir!("regular");
     let path = dir.join("data");
     // サイズが st_blksize より大きい (サイズを使う方式になる) ファイル
     let mut data = numbered_lines(30_000);
@@ -323,7 +312,7 @@ fn regular_file_output_and_position() {
 
 #[test]
 fn small_regular_file_position() {
-    let dir = workdir("small");
+    let dir = workdir!("small");
     let path = dir.join("data");
     std::fs::write(&path, b"one\ntwo\nthree\nfour").unwrap();
     assert_eq!(
@@ -344,7 +333,7 @@ fn small_regular_file_position() {
 
 #[test]
 fn large_file_to_pipe() {
-    let dir = workdir("large");
+    let dir = workdir!("large");
     let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
     std::fs::write(dir.join("big"), &data).unwrap();
     let out = head_in(&dir, &["-c", "2500001", "big"], b"");
@@ -361,7 +350,7 @@ fn large_file_to_pipe() {
 #[test]
 fn file_output() {
     // 出力先が通常ファイルの場合 (Linux では copy_file_range を使う)
-    let dir = workdir("fileout");
+    let dir = workdir!("fileout");
     let data: Vec<u8> = (0..200_000u32).map(|i| (i % 249) as u8).collect();
     std::fs::write(dir.join("in"), &data).unwrap();
     for (args, expected) in [
@@ -400,21 +389,13 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let out = head_in(Path::new("."), &["--help"], b"");
-    assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8(out.stdout)
-        .unwrap()
-        .starts_with("Usage: head [OPTION]... [FILE]...\n"));
-    let out = head_in(Path::new("."), &["--version"], b"");
-    assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8(out.stdout)
-        .unwrap()
-        .starts_with("head (fast-shell) "));
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: head [OPTION]... [FILE]...\n");
+    fsh_testutil::assert_version(BIN, &["--version"], "head");
 }
 
 #[test]
 fn options_after_operands() {
-    let dir = workdir("permute");
+    let dir = workdir!("permute");
     std::fs::write(dir.join("a"), b"1\n2\n3\n").unwrap();
     let out = head_in(&dir, &["a", "-n", "1"], b"");
     assert_eq!(out.stdout, b"1\n");
@@ -430,7 +411,7 @@ fn options_after_operands() {
 #[test]
 fn broken_pipe_exits_quietly() {
     use std::io::Read;
-    let dir = workdir("epipe");
+    let dir = workdir!("epipe");
     std::fs::write(dir.join("big"), b"zzzz\n".repeat(1_000_000)).unwrap();
     for args in [
         &["-c", "4000000", "big"][..],
@@ -455,13 +436,8 @@ fn broken_pipe_exits_quietly() {
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error_messages() {
-    let full = || {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .unwrap()
-    };
-    let dir = workdir("full");
+    let full = || fsh_testutil::dev_full();
+    let dir = workdir!("full");
     std::fs::write(dir.join("a"), vec![b'a'; 10_000]).unwrap();
     // stdio のバッファに収まる量は終了時に報告する
     let out = command(&dir, &["-c", "2", "a"])

@@ -86,25 +86,22 @@ fn posixly_correct() {
 
 #[test]
 fn help_and_version() {
-    let help = String::from_utf8(ok(&["--help"])).unwrap();
-    assert!(help.starts_with("Usage: echo [SHORT-OPTION]... [STRING]...\n"));
-    assert!(help.contains("  \\0NNN   byte with octal value NNN (1 to 3 digits)\n"));
-    assert_eq!(
-        String::from_utf8(ok(&["--version"])).unwrap(),
-        format!("echo (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
+    let help = fsh_testutil::assert_help(
+        BIN,
+        &["--help"],
+        "Usage: echo [SHORT-OPTION]... [STRING]...\n",
     );
+    assert!(
+        help.contains("  \\0NNN   byte with octal value NNN (1 to 3 digits)\n"),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "echo");
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let full = std::fs::File::create("/dev/full").unwrap();
-    let out = Command::new(BIN).arg("x").stdout(full).output().unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap(),
-        "echo: write error: No space left on device\n"
-    );
+    fsh_testutil::assert_write_error(BIN, &["x"], "echo");
 }
 
 #[cfg(unix)]

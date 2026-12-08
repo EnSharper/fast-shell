@@ -63,17 +63,15 @@ fn fatal(msg: &str) -> (String, String, i32) {
 
 #[test]
 fn help_and_version() {
-    let (out, err, code) = result(&["--help", "-oX"]);
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(out.starts_with(
+    let help = fsh_testutil::assert_help(
+        BIN,
+        &["--help", "-oX"],
         "Usage: stdbuf OPTION... COMMAND\n\
-         Run COMMAND, with modified buffering operations for its standard streams.\n"
-    ));
-    assert!(out.contains("  -o, --output=MODE  adjust standard output stream buffering\n"));
-    assert!(out.contains("  125  if the stdbuf command itself fails\n"));
-    let (out, err, code) = result(&["--vers", "--foo"]);
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(out.starts_with("stdbuf (fast-shell) "), "{out}");
+         Run COMMAND, with modified buffering operations for its standard streams.\n",
+    );
+    assert!(help.contains("  -o, --output=MODE  adjust standard output stream buffering\n"));
+    assert!(help.contains("  125  if the stdbuf command itself fails\n"));
+    fsh_testutil::assert_version(BIN, &["--vers", "--foo"], "stdbuf");
 }
 
 #[test]

@@ -55,12 +55,12 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let (out, err, code) = result(run(&["--help", "-x"]));
-    assert!(out.starts_with("Usage: pinky [OPTION]... [USER]...\n"));
-    assert_eq!((err.as_str(), code), ("", 0));
-    let (out, _, code) = result(run(&["--version"]));
-    assert!(out.starts_with("pinky (fast-shell) "));
-    assert_eq!(code, 0);
+    fsh_testutil::assert_help(
+        BIN,
+        &["--help", "-x"],
+        "Usage: pinky [OPTION]... [USER]...\n",
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "pinky");
 }
 
 /// 見出しの行 (1 行目)。

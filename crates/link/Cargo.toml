@@ -17,3 +17,6 @@ fsh-common = { path = "../fsh-common" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+fsh-testutil = { path = "../fsh-testutil" }

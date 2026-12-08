@@ -318,15 +318,7 @@ fn errors() {
 
 #[test]
 fn help_and_version() {
-    let dir = temp_dir("help");
-    let (out, err, code) = run(&dir, &["--help"]);
-    assert!(
-        out.starts_with("Usage: ls [OPTION]... [FILE]...\n"),
-        "{out}"
-    );
-    assert!(out.contains("  -Z, --context "), "{out}");
-    assert_eq!((err.as_str(), code), ("", 0));
-    let (out, _, code) = run(&dir, &["--version"]);
-    assert!(out.starts_with("ls (fast-shell) "), "{out}");
-    assert_eq!(code, 0);
+    let help = fsh_testutil::assert_help(BIN, &["--help"], "Usage: ls [OPTION]... [FILE]...\n");
+    assert!(help.contains("  -Z, --context "), "{help}");
+    fsh_testutil::assert_version(BIN, &["--version"], "ls");
 }

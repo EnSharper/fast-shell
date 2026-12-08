@@ -127,23 +127,16 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let (out, err, code) = result(&["-0", "--he"]);
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(out.starts_with("Usage: printenv [OPTION]... [VARIABLE]...\n"));
-    assert_eq!(
-        result(&["--vers"]).0,
-        format!("printenv (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
+    fsh_testutil::assert_help(
+        BIN,
+        &["-0", "--he"],
+        "Usage: printenv [OPTION]... [VARIABLE]...\n",
     );
+    fsh_testutil::assert_version(BIN, &["--vers"], "printenv");
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error_exits_with_2() {
-    let full = std::fs::File::create("/dev/full").unwrap();
-    let out = Command::new(BIN).arg("PATH").stdout(full).output().unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap(),
-        "printenv: write error: No space left on device\n"
-    );
+    fsh_testutil::assert_write_error_status(BIN, &["PATH"], "printenv", 2);
 }

@@ -98,16 +98,17 @@ fn usage_errors() {
 #[test]
 fn help_and_version() {
     // 最初に現れたオプションで決まる (GNU の parse_gnu_standard_options_only)
-    let (out, err, code) = result(run(&["a", "--help", "--foo"]));
-    assert!(out.starts_with(
+    let help = fsh_testutil::assert_help(
+        BIN,
+        &["a", "--help", "--foo"],
         "Usage: uptime [OPTION]... [FILE]\n\
-         Print the current time, the length of time the system has been up,\n"
-    ));
-    assert!(out.contains("      --help        display this help and exit\n"));
-    assert_eq!((err.as_str(), code), ("", 0));
-    let (out, _, code) = result(run(&["--v"]));
-    assert!(out.starts_with("uptime (fast-shell) "));
-    assert_eq!(code, 0);
+         Print the current time, the length of time the system has been up,\n",
+    );
+    assert!(
+        help.contains("      --help        display this help and exit\n"),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--v"], "uptime");
 }
 
 /// 既定の utmp を読む場合は、起動時刻の記録が無くても推定した起動時刻で表示する。
@@ -238,16 +239,5 @@ fn utmp_files() {
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let out = Command::new(BIN)
-        .env("LC_ALL", "C")
-        .stdout(std::fs::File::create("/dev/full").unwrap())
-        .output()
-        .unwrap();
-    assert_eq!(
-        (
-            String::from_utf8(out.stderr).unwrap().as_str(),
-            out.status.code()
-        ),
-        ("uptime: write error: No space left on device\n", Some(1))
-    );
+    fsh_testutil::assert_write_error(BIN, &[], "uptime");
 }

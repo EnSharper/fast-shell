@@ -43,9 +43,7 @@ fn run(args: &[&str], stdin: &[u8]) -> Output {
 
 /// `-m` のテスト用のファイル (`a`・`b`・`c`) を置いた作業ディレクトリ。
 fn merge_dir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pr-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fsh_testutil::workdir!(name);
     std::fs::write(dir.join("a"), b"a1\na2\na3\n").unwrap();
     std::fs::write(dir.join("b"), b"b1\n").unwrap();
     std::fs::write(dir.join("c"), b"c1\n\x0cc2\nc3\n").unwrap();
@@ -133,15 +131,9 @@ fn plus_operand_is_file_when_not_a_page_range() {
 
 #[test]
 fn help_and_version() {
-    let out = run(&["--help"], b"");
-    assert_eq!(out.status.code(), Some(0));
-    let help = String::from_utf8(out.stdout).unwrap();
-    assert!(help.starts_with("Usage: pr [OPTION]... [FILE]...\n"));
-    assert!(help.contains("  -W, --page-width=PAGE_WIDTH\n"));
-    let out = run(&["--vers"], b"");
-    assert!(String::from_utf8(out.stdout)
-        .unwrap()
-        .starts_with("pr (fast-shell) "));
+    let help = fsh_testutil::assert_help(BIN, &["--help"], "Usage: pr [OPTION]... [FILE]...\n");
+    assert!(help.contains("  -W, --page-width=PAGE_WIDTH\n"), "{help}");
+    fsh_testutil::assert_version(BIN, &["--vers"], "pr");
 }
 
 #[test]

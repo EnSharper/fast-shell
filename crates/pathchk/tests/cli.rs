@@ -152,10 +152,6 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let (out, _, code) = run(&["--help"]);
-    assert!(out.starts_with("Usage: pathchk [OPTION]... NAME...\n"));
-    assert_eq!(code, 0);
-    let (out, _, code) = run(&["--version", "a"]);
-    assert!(out.starts_with("pathchk (fast-shell) "));
-    assert_eq!(code, 0);
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: pathchk [OPTION]... NAME...\n");
+    fsh_testutil::assert_version(BIN, &["--version", "a"], "pathchk");
 }

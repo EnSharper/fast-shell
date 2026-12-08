@@ -176,17 +176,18 @@ fn backup_type_errors() {
 
 #[test]
 fn help_and_version() {
-    let dir = temp_dir("help");
-    let (out, err, code) = run_in(&dir, &["a", "--help", "--foo"]);
-    assert!(out.starts_with("Usage: ln [OPTION]... [-T] TARGET LINK_NAME\n"));
-    assert!(
-        out.contains("\n  -s, --symbolic              make symbolic links instead of hard links\n")
+    let help = fsh_testutil::assert_help(
+        BIN,
+        &["a", "--help", "--foo"],
+        "Usage: ln [OPTION]... [-T] TARGET LINK_NAME\n",
     );
-    assert_eq!((err.as_str(), code), ("", 0));
-    let (out, _, code) = run_in(&dir, &["--vers"]);
-    assert!(out.starts_with("ln (fast-shell) "));
-    assert_eq!(code, 0);
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        help.contains(
+            "\n  -s, --symbolic              make symbolic links instead of hard links\n"
+        ),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--vers"], "ln");
 }
 
 #[cfg(unix)]
@@ -496,10 +497,7 @@ fn posixly_correct() {
 fn write_error() {
     let dir = temp_dir("write-error");
     write(&dir.join("a"), "A");
-    let full = std::fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/full")
-        .unwrap();
+    let full = fsh_testutil::dev_full();
     let out = command(&dir, &["-v", "a", "z"])
         .stdout(full)
         .output()

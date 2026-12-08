@@ -10,8 +10,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_base64");
 
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。
 fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("base64-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = fsh_testutil::workdir!(name);
     std::fs::create_dir_all(dir.join("d")).unwrap();
     dir
 }
@@ -121,11 +120,10 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let help = String::from_utf8(ok(&["--help"], b"")).unwrap();
-    assert!(help.starts_with(
-        "Usage: base64 [OPTION]... [FILE]\nBase64 encode or decode FILE, or standard input, to standard output.\n"
-    ));
-    assert!(help.contains("described for the base64 alphabet in RFC 4648."));
-    let version = String::from_utf8(ok(&["--version"], b"")).unwrap();
-    assert!(version.starts_with("base64 (fast-shell) "));
+    let help = fsh_testutil::assert_help(BIN, &["--help"], "Usage: base64 [OPTION]... [FILE]\nBase64 encode or decode FILE, or standard input, to standard output.\n");
+    assert!(
+        help.contains("described for the base64 alphabet in RFC 4648."),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "base64");
 }

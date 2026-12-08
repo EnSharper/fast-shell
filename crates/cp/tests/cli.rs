@@ -171,14 +171,10 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let d = temp_dir("help");
-    let (out, err, code) = run_in(&d, &["--help"]);
-    assert!(out.starts_with("Usage: cp [OPTION]... [-T] SOURCE DEST\n"));
-    assert!(out.ends_with("fast-shell: <https://github.com/EnSharper/fast-shell>\n"));
-    assert_eq!((err.as_str(), code), ("", 0));
-    let (out, _, code) = run_in(&d, &["--version"]);
-    assert!(out.starts_with("cp (fast-shell) "));
-    assert_eq!(code, 0);
+    let help =
+        fsh_testutil::assert_help(BIN, &["--help"], "Usage: cp [OPTION]... [-T] SOURCE DEST\n");
+    assert!(help.ends_with("fast-shell: <https://github.com/EnSharper/fast-shell>\n"));
+    fsh_testutil::assert_version(BIN, &["--version"], "cp");
 }
 
 #[test]

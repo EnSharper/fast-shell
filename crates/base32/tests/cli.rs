@@ -10,8 +10,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_base32");
 
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。
 fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("base32-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = fsh_testutil::workdir!(name);
     std::fs::create_dir_all(dir.join("d")).unwrap();
     dir
 }
@@ -104,10 +103,6 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let help = String::from_utf8(ok(&["--help"], b"")).unwrap();
-    assert!(help.starts_with(
-        "Usage: base32 [OPTION]... [FILE]\nBase32 encode or decode FILE, or standard input, to standard output.\n"
-    ));
-    let version = String::from_utf8(ok(&["--version"], b"")).unwrap();
-    assert!(version.starts_with("base32 (fast-shell) "));
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: base32 [OPTION]... [FILE]\nBase32 encode or decode FILE, or standard input, to standard output.\n");
+    fsh_testutil::assert_version(BIN, &["--version"], "base32");
 }

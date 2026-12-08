@@ -611,13 +611,8 @@ fn posix_operand_invalid() {
 
 #[test]
 fn help_and_version() {
-    let out = date(&["--help"], "UTC0", b"");
-    assert!(out
-        .stdout
-        .starts_with(b"Usage: date [OPTION]... [+FORMAT]\n"));
-    assert_eq!(out.status.code(), Some(0));
-    let out = date(&["--version"], "UTC0", b"");
-    assert!(out.stdout.starts_with(b"date (fast-shell) "));
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: date [OPTION]... [+FORMAT]\n");
+    fsh_testutil::assert_version(BIN, &["--version"], "date");
 }
 
 /// 書き込みに失敗しても `-f` の解釈は最後まで続け、最後のエラーメッセージの後に出力が無ければ
@@ -632,7 +627,7 @@ fn batch_write_error() {
             .env("LC_ALL", "C")
             .env("TZ", "UTC0")
             .stdin(Stdio::piped())
-            .stdout(std::fs::File::create("/dev/full").unwrap())
+            .stdout(fsh_testutil::dev_full())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();

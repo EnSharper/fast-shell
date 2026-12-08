@@ -4,23 +4,16 @@
 //! 追従 (`-f`) のテストは、`--pid` で指定したプロセスを終了させて止める。
 //! 待ち時間に頼らないよう、出力が期待どおりになるまで (上限付きで) 待ってから次の操作をする。
 
+use fsh_testutil::{stderr_of, workdir};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_tail");
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("tail-{name}"));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(BIN);
@@ -66,10 +59,6 @@ fn stdout_of(args: &[&str], stdin: &[u8]) -> Vec<u8> {
     let (out, code) = tail_stdin(args, stdin);
     assert_eq!(code, 0, "{args:?}");
     out
-}
-
-fn stderr_of(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
 }
 
 fn numbered(range: std::ops::RangeInclusive<u32>) -> Vec<u8> {
@@ -147,7 +136,7 @@ fn obsolete_forms() {
 
 #[test]
 fn obsolete_forms_and_posix_version() {
-    let dir = workdir("posixver");
+    let dir = workdir!("posixver");
     fs::write(dir.join("+2"), b"file named plus two\n").unwrap();
     let out = command(&dir, &["+2"])
         .env("_POSIX2_VERSION", "200112")
@@ -163,7 +152,7 @@ fn obsolete_forms_and_posix_version() {
 
 #[test]
 fn multiple_files_with_headers() {
-    let dir = workdir("multi");
+    let dir = workdir!("multi");
     fs::write(dir.join("a"), b"A1\nA2\n").unwrap();
     fs::write(dir.join("b"), b"B\n").unwrap();
     let out = tail_in(&dir, &["-n", "1", "a", "-", "b"], b"in\n");
@@ -180,7 +169,7 @@ fn multiple_files_with_headers() {
 
 #[test]
 fn missing_file_and_directory() {
-    let dir = workdir("errors");
+    let dir = workdir!("errors");
     fs::write(dir.join("a"), b"A\n").unwrap();
     fs::create_dir(dir.join("sub")).unwrap();
     let out = tail_in(&dir, &["missing", "a", "sub", "a b"], b"");
@@ -276,16 +265,8 @@ fn sleep_interval_values() {
 
 #[test]
 fn help_and_version() {
-    let out = tail_in(Path::new("."), &["--help"], b"");
-    assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8(out.stdout)
-        .unwrap()
-        .starts_with("Usage: tail [OPTION]... [FILE]...\n"));
-    let out = tail_in(Path::new("."), &["--version"], b"");
-    assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8(out.stdout)
-        .unwrap()
-        .starts_with("tail (fast-shell) "));
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: tail [OPTION]... [FILE]...\n");
+    fsh_testutil::assert_version(BIN, &["--version"], "tail");
 }
 
 /// 素朴な実装による期待値。
@@ -309,7 +290,7 @@ fn naive(data: &[u8], count_lines: bool, from_start: bool, n: usize, delim: u8) 
 /// 大きな入力をファイル・パイプ・パイプ扱いのファイルで読み、素朴な実装と比べる。
 #[test]
 fn large_inputs_match_naive_implementation() {
-    let dir = workdir("large");
+    let dir = workdir!("large");
     let mut seed = 0x1234_5678u32;
     let mut next = || {
         seed ^= seed << 13;
@@ -351,7 +332,7 @@ fn large_inputs_match_naive_implementation() {
 #[test]
 fn stdin_regular_file_with_offset() {
     use std::io::{Seek, SeekFrom};
-    let dir = workdir("offset");
+    let dir = workdir!("offset");
     let data = numbered(1..=5000);
     fs::write(dir.join("f"), &data).unwrap();
     let second_line = 100 + data[100..].iter().position(|&b| b == b'\n').unwrap() + 1;
@@ -371,7 +352,7 @@ fn stdin_regular_file_with_offset() {
 #[cfg(unix)]
 #[test]
 fn broken_pipe_exits_quietly() {
-    let dir = workdir("epipe");
+    let dir = workdir!("epipe");
     fs::write(dir.join("big"), vec![b'z'; 5_000_000]).unwrap();
     for args in [&["-c", "+1", "big"][..], &["-n", "+1", "big"][..]] {
         let mut child = command(&dir, args)
@@ -510,7 +491,7 @@ fn append(path: &Path, data: &[u8]) {
 
 #[test]
 fn follow_exits_when_pid_is_dead() {
-    let dir = workdir("follow-dead");
+    let dir = workdir!("follow-dead");
     fs::write(dir.join("f"), b"a\nb\n").unwrap();
     let w = Writer::spawn();
     let pid = w.pid();
@@ -528,7 +509,7 @@ const MODES: [&[&str]; 2] = [&[], &["---disable-inotify"]];
 #[test]
 fn follow_appended_data() {
     for (i, mode) in MODES.iter().enumerate() {
-        let dir = workdir(&format!("follow-append-{i}"));
+        let dir = workdir!(&format!("follow-append-{i}"));
         let path = dir.join("f");
         fs::write(&path, b"1\n2\n").unwrap();
         let w = Writer::spawn();
@@ -552,7 +533,7 @@ fn follow_appended_data() {
 #[test]
 fn follow_detects_truncation() {
     for (i, mode) in MODES.iter().enumerate() {
-        let dir = workdir(&format!("follow-truncate-{i}"));
+        let dir = workdir!(&format!("follow-truncate-{i}"));
         let path = dir.join("f");
         fs::write(&path, b"first line\nsecond line\n").unwrap();
         let w = Writer::spawn();
@@ -575,7 +556,7 @@ fn follow_detects_truncation() {
 
 #[test]
 fn follow_multiple_files_prints_headers() {
-    let dir = workdir("follow-multi");
+    let dir = workdir!("follow-multi");
     fs::write(dir.join("a"), b"a1\n").unwrap();
     fs::write(dir.join("b"), b"b1\n").unwrap();
     let w = Writer::spawn();
@@ -602,7 +583,7 @@ fn follow_ignores_stdin_pipe() {
 
 #[test]
 fn follow_missing_file_gives_up() {
-    let dir = workdir("follow-missing");
+    let dir = workdir!("follow-missing");
     let out = tail_in(&dir, &["-f", "missing"], b"");
     assert_eq!(out.status.code(), Some(1));
     let err = stderr_of(&out);
@@ -619,7 +600,7 @@ fn follow_missing_file_gives_up() {
 #[test]
 fn follow_name_with_retry_recreated_file() {
     for (i, mode) in MODES.iter().enumerate() {
-        let dir = workdir(&format!("follow-recreate-{i}"));
+        let dir = workdir!(&format!("follow-recreate-{i}"));
         let path = dir.join("log");
         fs::write(&path, b"old\n").unwrap();
         let w = Writer::spawn();

@@ -2,19 +2,12 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `tsort` の出力に合わせている。
 
+use fsh_testutil::{stderr_of, workdir};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_tsort");
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("tsort-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 /// 標準入力をパイプで与えて実行する。
 fn run_in(dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
@@ -48,10 +41,6 @@ fn tsort(stdin: &[u8]) -> String {
     assert!(out.stderr.is_empty(), "{}", stderr_of(&out));
     assert_eq!(out.status.code(), Some(0));
     String::from_utf8(out.stdout).unwrap()
-}
-
-fn stderr_of(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
 }
 
 /// 存在しないファイルのエラーの文言 (OS による)。
@@ -135,7 +124,7 @@ fn odd_number_of_tokens() {
 
 #[test]
 fn files() {
-    let dir = workdir("files");
+    let dir = workdir!("files");
     std::fs::write(dir.join("in"), b"y x\n").unwrap();
     std::fs::write(dir.join("a b"), b"a b\nb a\n").unwrap();
     let out = run_in(&dir, &["in"], b"");
@@ -187,25 +176,14 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let out = run(&["a", "--he"], b"");
-    assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8(out.stdout)
-        .unwrap()
-        .starts_with("Usage: tsort [OPTION] [FILE]\n"));
-    let out = run(&["--vers"], b"");
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        format!("tsort (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
-    );
+    fsh_testutil::assert_help(BIN, &["a", "--he"], "Usage: tsort [OPTION] [FILE]\n");
+    fsh_testutil::assert_version(BIN, &["--vers"], "tsort");
 }
 
 /// `/dev/full` に書き、終了コードと標準エラーを返す。
 #[cfg(target_os = "linux")]
 fn run_to_full(args: &[&str], stdin: &[u8]) -> (Option<i32>, String) {
-    let full = std::fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/full")
-        .unwrap();
+    let full = fsh_testutil::dev_full();
     let mut child = Command::new(BIN)
         .args(args)
         .env_remove("POSIXLY_CORRECT")

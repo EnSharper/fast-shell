@@ -56,22 +56,24 @@ fn is_root() -> bool {
 
 #[test]
 fn help() {
-    let (out, err, code) = result(&["--help"]);
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(out
-        .starts_with("Usage: chroot [OPTION] NEWROOT [COMMAND [ARG]...]\n  or:  chroot OPTION\n"));
-    assert!(out.contains("      --skip-chdir           do not change working directory to '/'\n"));
-    assert!(out.contains("If no command is given, run '\"$SHELL\" -i' (default: '/bin/sh -i').\n"));
+    let help = fsh_testutil::assert_help(
+        BIN,
+        &["--help"],
+        "Usage: chroot [OPTION] NEWROOT [COMMAND [ARG]...]\n  or:  chroot OPTION\n",
+    );
+    assert!(help.contains("      --skip-chdir           do not change working directory to '/'\n"));
+    assert!(help.contains("If no command is given, run '\"$SHELL\" -i' (default: '/bin/sh -i').\n"));
     // 前の要素だけで決まる (後ろの不正なオプションは見ない。オペランドの後ろはコマンドの引数)
-    assert_eq!(result(&["--userspec=x", "--help", "--foo"]).0, out);
-    assert_eq!(result(&["--he"]).0, out);
+    assert_eq!(
+        fsh_testutil::assert_help(BIN, &["--userspec=x", "--help", "--foo"], ""),
+        help
+    );
+    assert_eq!(fsh_testutil::assert_help(BIN, &["--he"], ""), help);
 }
 
 #[test]
 fn version() {
-    let (out, err, code) = result(&["--version"]);
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(out.starts_with("chroot (fast-shell) "));
+    fsh_testutil::assert_version(BIN, &["--version"], "chroot");
 }
 
 #[test]

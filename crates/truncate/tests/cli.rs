@@ -2,18 +2,11 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `truncate` の出力に合わせている。
 
-use std::path::{Path, PathBuf};
+use fsh_testutil::workdir;
+use std::path::Path;
 use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_truncate");
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("truncate-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 /// (標準出力, 標準エラー, 終了コード)
 fn run_in(dir: &Path, args: &[&str], locale: &str) -> (String, String, i32) {
@@ -67,19 +60,17 @@ const TRY: &str = "Try 'truncate --help' for more information.\n";
 
 #[test]
 fn help_and_version() {
-    let dir = workdir("help");
-    let (out, err, code) = run(&dir, &["--help"]);
-    assert!(out.starts_with("Usage: truncate OPTION... FILE...\n"));
-    assert!(out.contains("'/' round down to multiple of, '%' round up to multiple of.\n"));
-    assert_eq!((err.as_str(), code), ("", 0));
-    let (out, _, code) = run(&dir, &["--vers"]);
-    assert!(out.starts_with("truncate (fast-shell) "));
-    assert_eq!(code, 0);
+    let help = fsh_testutil::assert_help(BIN, &["--help"], "Usage: truncate OPTION... FILE...\n");
+    assert!(
+        help.contains("'/' round down to multiple of, '%' round up to multiple of.\n"),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--vers"], "truncate");
 }
 
 #[test]
 fn absolute_sizes() {
-    let dir = workdir("abs");
+    let dir = workdir!("abs");
     write(&dir, "a", 100);
     ok(&dir, &["-s", "10", "a", "new"]);
     assert_eq!((size(&dir, "a"), size(&dir, "new")), (10, 10));
@@ -100,7 +91,7 @@ fn absolute_sizes() {
 
 #[test]
 fn relative_sizes() {
-    let dir = workdir("rel");
+    let dir = workdir!("rel");
     write(&dir, "a", 100);
     let check = |arg: &str, expect: u64| {
         ok(&dir, &["-s", arg, "a"]);
@@ -123,7 +114,7 @@ fn relative_sizes() {
 
 #[test]
 fn reference() {
-    let dir = workdir("ref");
+    let dir = workdir!("ref");
     write(&dir, "r", 300);
     write(&dir, "a", 10);
     ok(&dir, &["-r", "r", "a"]);
@@ -140,7 +131,7 @@ fn reference() {
 
 #[test]
 fn no_create() {
-    let dir = workdir("no-create");
+    let dir = workdir!("no-create");
     ok(&dir, &["-c", "-s", "5", "nope"]);
     assert!(!dir.join("nope").exists());
     // -c では、親ディレクトリが無い場合 (ENOENT) もエラーにしない
@@ -150,7 +141,7 @@ fn no_create() {
 
 #[test]
 fn partial_failure() {
-    let dir = workdir("partial");
+    let dir = workdir!("partial");
     write(&dir, "a", 10);
     write(&dir, "b", 10);
     let err = fails(&dir, &["-s", "3", "a", "nodir/x", "b"]);
@@ -161,7 +152,7 @@ fn partial_failure() {
 #[cfg(unix)]
 #[test]
 fn directories_and_devices() {
-    let dir = workdir("special");
+    let dir = workdir!("special");
     std::fs::create_dir(dir.join("d")).unwrap();
     assert_eq!(
         fails(&dir, &["-s", "0", "d"]),
@@ -185,7 +176,7 @@ fn directories_and_devices() {
 
 #[test]
 fn block_mode() {
-    let dir = workdir("blocks");
+    let dir = workdir!("blocks");
     write(&dir, "a", 10);
     ok(&dir, &["-o", "-s", "2", "a"]);
     let blocks = size(&dir, "a");
@@ -200,7 +191,7 @@ fn block_mode() {
 
 #[test]
 fn overflow() {
-    let dir = workdir("overflow");
+    let dir = workdir!("overflow");
     write(&dir, "a", 10);
     assert_eq!(
         fails(&dir, &["-s", "+9223372036854775807", "a"]),
@@ -215,7 +206,7 @@ fn overflow() {
 
 #[test]
 fn invalid_sizes() {
-    let dir = workdir("invalid");
+    let dir = workdir!("invalid");
     assert_eq!(
         fails(&dir, &["-s", "1x", "a"]),
         "truncate: Invalid number: '1x'\n"
@@ -251,7 +242,7 @@ fn invalid_sizes() {
 
 #[test]
 fn usage_errors() {
-    let dir = workdir("usage");
+    let dir = workdir!("usage");
     assert_eq!(
         fails(&dir, &["a"]),
         format!("truncate: you must specify either '--size' or '--reference'\n{TRY}")
@@ -281,7 +272,7 @@ fn usage_errors() {
 
 #[test]
 fn quoting() {
-    let dir = workdir("quote");
+    let dir = workdir!("quote");
     assert_eq!(
         fails(&dir, &["-s", "0", "no dir/it's"]),
         format!(
