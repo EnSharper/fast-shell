@@ -386,9 +386,11 @@ fn file_system_prefix_len(file: &[u8]) -> usize {
 
 /// Windows の名前の、途中のディレクトリとして作らない接頭辞の長さ。
 ///
-/// gnulib の `FILE_SYSTEM_PREFIX_LEN` はドライブ名 (`C:`) だけを飛ばすが、ここでは mkdir と同じく、
-/// UNC の `\\server\share` と、デバイスパスの `\\?\C:`・`\\.\C:`・`\\?\UNC\server\share`
-/// (共有名・ドライブ名まで) も飛ばす (これらを `mkdir` しても必ず失敗するため)。
+/// gnulib の `FILE_SYSTEM_PREFIX_LEN` はドライブ名 (`C:`) だけを飛ばすが、ここでは UNC の
+/// `\\server\share` と、デバイスパスの `\\?\C:`・`\\.\C:`・`\\?\UNC\server\share` (共有名・
+/// ドライブ名まで) も飛ばす (これらを `mkdir` しても必ず失敗するため)。区切りが重ならない通常の形では
+/// mkdir の `prefix_len` と同じ結果になる。区切りが重なる形 (`\\srv\\share`) では要素の間の区切りを
+/// まとめて飛ばし、3 つ目も区切りの形 (`\\\s`) は UNC とみなさない (どちらも mkdir とは違う)。
 /// 区切りは `/` と `\` の両方 (gnulib の Windows の `ISSLASH`)。どのプラットフォームでも
 /// Windows の規則で計算する (単体テストのため)。
 fn windows_prefix_len(file: &[u8]) -> usize {
@@ -863,6 +865,11 @@ mod tests {
         // UNC で始まる別の名前は共有名を飛ばさない
         assert_eq!(windows_prefix_len(b"\\\\?\\UNCX\\a\\b"), 8);
         assert_eq!(windows_prefix_len(b"\\\\?"), 3);
+        // 途中で切れた形
+        assert_eq!(windows_prefix_len(b"\\\\?\\"), 4);
+        assert_eq!(windows_prefix_len(b"\\\\?\\UNC"), 7);
+        assert_eq!(windows_prefix_len(b"\\\\?\\UNC\\srv"), 11);
+        assert_eq!(windows_prefix_len(b"\\\\.\\UNC\\s\\sh\\x"), 12);
 
         assert_eq!(
             windows_components(b"\\\\srv\\share\\x\\y"),
