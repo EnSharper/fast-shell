@@ -116,7 +116,7 @@ fn run() -> i32 {
 fn write_stdout(data: &[u8]) -> i32 {
     // コマンドを実行しないので、他のコマンドと同じく SIGPIPE を無視して EPIPE で静かに終了する
     fsh_common::signal::ignore_sigpipe();
-    diag::write_stdout(PROG, data, EXIT_CANCELED)
+    diag::write_help(PROG, data, EXIT_CANCELED)
 }
 
 /// gnulib の `last_component`: 先頭の `/` を飛ばし、最後の要素の先頭の位置を返す。
@@ -231,7 +231,8 @@ mod sys {
         std::env::set_var("DYLD_FORCE_FLAT_NAMESPACE", "y");
 
         // 起動時に閉じていた標準入出力は、GNU と同じく閉じたままコマンドに渡す
-        // SAFETY: stdbuf は fd 0〜2 を所有する値を作らない (メッセージは複製した fd に書く)。
+        // SAFETY: stdbuf は fd 0〜2 を所有する値を作らない。失敗した後のメッセージは、
+        // 新しい fd を開かずに fd 2 の複製へ書く (execdiag)。
         let err = unsafe { fsh_common::exec::execvp(&opts.command) };
         let msg = format!(
             "failed to run command {}",

@@ -39,7 +39,14 @@ pub fn exec_status(err: &io::Error) -> i32 {
 ///
 /// # Safety
 ///
-/// [`crate::stdfds::reclose`] と同じ。起動時に閉じていた fd 0〜2 を所有する値が生きていないこと。
+/// [`crate::stdfds::reclose`] と同じ。
+///
+/// - 起動時に閉じていた fd 0〜2 を所有する値 (`File::from_raw_fd(1)` の `File` など) が生きていない
+///   こと。
+/// - 失敗して戻った後、閉じ直した fd 0〜2 を読み書きしてよいのは、それまでに新しい fd を開いて
+///   いない場合だけ (開くとその番号を取りうる)。`exec` の失敗のメッセージは、新しい fd を開かずに
+///   fd 2 (の複製) へ書くこと (fd 2 が閉じ直されていれば、複製が `EBADF` で失敗して書かれない。
+///   GNU と同じ)。
 #[cfg(unix)]
 pub unsafe fn execvp(command: &[std::ffi::OsString]) -> io::Error {
     // SAFETY: 呼び出し側の保証をそのまま引き継ぐ。
@@ -126,16 +133,53 @@ mod tests {
         }
     }
 
-    // exec に失敗する場合だけを試す (成功するとテストのプロセスが置き換わる)。起動時に閉じていた
-    // fd が無ければ reclose は何もしない。
+    /// 子のテストを起動する印の環境変数。
+    #[cfg(unix)]
+    const CHILD_ENV: &str = "FSH_COMMON_EXEC_TEST_CHILD";
+
+    // exec に失敗する場合だけを試す (成功するとテストのプロセスが置き換わる)。
+    //
+    // reclose は起動時に閉じていた fd 0〜2 を閉じ直すので、テストのプロセスの中で呼ぶと、並行して
+    // 動く他のテストが開いた fd (同じ番号を取りうる) を閉じてしまう (`<&-` で起動した場合など)。
+    // そこで、このテストのバイナリを別のプロセスとして起動し (標準入力は /dev/null、標準出力と
+    // 標準エラーはパイプなので、fd 0〜2 はどれも閉じていない)、その中で exec_failures_in_child
+    // だけを実行する。
     #[cfg(unix)]
     #[test]
     fn exec_failures() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "exec::tests::exec_failures_in_child",
+                "--test-threads=1",
+            ])
+            .env(CHILD_ENV, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{}\n{stdout}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// [`exec_failures`] が起動した子のプロセスでだけ試す (それ以外では何もしない)。
+    #[cfg(unix)]
+    #[test]
+    fn exec_failures_in_child() {
         use std::ffi::OsString;
+        if std::env::var_os(CHILD_ENV).is_none() {
+            return;
+        }
+        // 閉じ直す fd が無いことを確かめる (reclose は何もしない)
+        assert!(!(0..=2).any(crate::stdfds::was_closed));
         let cmd = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
         let missing = format!("fsh-common-no-such-command-{}", std::process::id());
 
-        // SAFETY: テストは fd 0〜2 を所有する値を作らない。
+        // SAFETY: 起動時に閉じていた fd は無く (上で確かめた)、reclose は何も閉じない。このプロセスは
+        // このテストだけを実行し、fd 0〜2 を所有する値を作らない。
         let e = unsafe { execvp(&cmd(&[&missing])) };
         assert_eq!(e.raw_os_error(), Some(libc::ENOENT));
         assert_eq!(exec_status(&e), 127);

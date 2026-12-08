@@ -184,7 +184,7 @@ fn exec_failed(command: &[OsString], err: std::io::Error, utf8: bool) -> i32 {
 
 /// 標準出力に `data` を書く。GNU の close_stdout と同じく、失敗したら終了コード 125。
 fn write_stdout(data: &[u8]) -> i32 {
-    diag::write_stdout(PROG, data, EXIT_CANCELED)
+    diag::write_help(PROG, data, EXIT_CANCELED)
 }
 
 #[cfg(unix)]
@@ -258,7 +258,8 @@ mod sys {
         pub fn exec(self, command: &[OsString]) -> io::Error {
             // 起動時に閉じていた標準入出力は、GNU と同じく閉じたままコマンドに渡す
             // (exec に失敗した後のエラーメッセージも、GNU と同じく閉じた fd に書いて失敗する)
-            // SAFETY: nice は fd 0〜2 を所有する値を作らない (書き込みは複製した fd に行う)。
+            // SAFETY: nice は fd 0〜2 を所有する値を作らない。失敗した後のメッセージは、
+            // 新しい fd を開かずに fd 2 の複製へ書く (execdiag)。
             unsafe { fsh_common::exec::execvp(command) }
         }
     }

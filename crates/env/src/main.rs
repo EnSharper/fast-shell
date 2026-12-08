@@ -20,12 +20,12 @@ mod args;
 mod signals;
 
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
 
 use args::{Command, Context, Options};
-use fsh_common::exec::{exec_status, EXIT_CANCELED, EXIT_ENOENT};
+use fsh_common::exec::{EXIT_CANCELED, EXIT_ENOENT};
+use fsh_common::execdiag as diag;
 use fsh_common::quote::{locale_quote_bytes, shell_quote_os, Style};
-use fsh_common::{io_error_message, is_broken_pipe, osstr};
+use fsh_common::{io_error_message, osstr};
 
 const PROG: &str = "env";
 
@@ -70,7 +70,9 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
-    run()
+    // GNU の close_stdout と同じく、標準エラーへの書き込みに失敗していたら EXIT_CANCELED
+    // (`env no-such-cmd 2>&-` は 127 ではなく 125)
+    diag::exit_status(run(), EXIT_CANCELED)
 }
 
 /// env 自体のエラーで終了する前に表示するメッセージ (`env: ` の後ろ)。
@@ -88,19 +90,17 @@ impl Failure {
 /// `env: MSG` の後ろに `Try 'env --help' ...` を表示する使い方のエラー。
 fn usage_error(lines: &[Vec<u8>]) -> i32 {
     for line in lines {
-        fsh_common::report_error_bytes(PROG, line);
+        diag::error(PROG, line);
     }
-    let _ = writeln!(
-        std::io::stderr().lock(),
-        "Try '{PROG} --help' for more information."
-    );
+    diag::write_stderr(format!("Try '{PROG} --help' for more information.\n").as_bytes());
     EXIT_CANCELED
 }
 
-/// 標準エラーへ書く (`-v` の出力。GNU の `devmsg` と同じく失敗は無視する)。
+/// 標準エラーへ書く (`-v` の出力。GNU の `devmsg` と同じく、失敗しても処理は続け、終了時の
+/// 終了コードにだけ反映する)。
 fn devmsg(enabled: bool, msg: &[u8]) {
     if enabled {
-        let _ = std::io::stderr().lock().write_all(msg);
+        diag::write_stderr(msg);
     }
 }
 
@@ -115,7 +115,7 @@ fn run() -> i32 {
     let getenv = |name: &[u8]| {
         std::env::var_os(osstr::from_bytes(name)).map(|v| osstr::to_bytes(&v).into_owned())
     };
-    let mut stderr = std::io::stderr();
+    let mut stderr = diag::Stderr;
     let mut ctx = Context {
         log: &mut stderr,
         utf8,
@@ -130,14 +130,14 @@ fn run() -> i32 {
         }
         Err(args::Error::Usage(lines)) => return usage_error(&lines),
         Err(args::Error::Fatal(msg)) => {
-            fsh_common::report_error_bytes(PROG, &msg);
+            diag::error(PROG, &msg);
             return EXIT_CANCELED;
         }
     };
     match execute(opts, utf8) {
         Ok(status) => status,
         Err(Failure(msg)) => {
-            fsh_common::report_error_bytes(PROG, &msg);
+            diag::error(PROG, &msg);
             EXIT_CANCELED
         }
     }
@@ -224,18 +224,14 @@ fn execute(opts: Options, utf8: bool) -> Result<i32, Failure> {
         Ok(status) => return Ok(status),
         Err(e) => e,
     };
-    let status = exec_status(&err);
     let name = osstr::to_bytes(&command[0]);
-    let mut msg = locale_quote_bytes(&name, utf8).into_bytes();
-    msg.extend_from_slice(b": ");
-    msg.extend_from_slice(io_error_message(&err).as_bytes());
-    fsh_common::report_error_bytes(PROG, &msg);
+    let status = diag::exec_failed(PROG, locale_quote_bytes(&name, utf8).as_bytes(), &err);
     if status == EXIT_ENOENT
         && name
             .iter()
             .any(|&b| matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'))
     {
-        fsh_common::report_error(PROG, "use -[v]S to pass options in shebang lines");
+        diag::error(PROG, b"use -[v]S to pass options in shebang lines");
     }
     Ok(status)
 }
@@ -255,14 +251,7 @@ fn print_environment(env: &platform::Environment, null: bool) -> i32 {
 
 /// 標準出力に `data` を書く。GNU の close_stdout と同じく、失敗したら終了コード 125。
 fn write_stdout(data: &[u8]) -> i32 {
-    match fsh_common::stdout_file().and_then(|mut f| f.write_all(data)) {
-        Ok(()) => 0,
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            EXIT_CANCELED
-        }
-    }
+    diag::write_help(PROG, data, EXIT_CANCELED)
 }
 
 /// 名前が `=` を含まないか空でないかの確認 (glibc の `unsetenv` の EINVAL)。
@@ -335,7 +324,8 @@ mod platform {
         pub fn exec(self, command: &[OsString]) -> io::Result<i32> {
             // 起動時に閉じていた標準入出力は、GNU と同じく閉じたままコマンドに渡す
             // (exec に失敗した後のエラーメッセージも、GNU と同じく閉じた fd に書いて失われる)
-            // SAFETY: env は fd 0〜2 を所有する値を作らない。
+            // SAFETY: env は fd 0〜2 を所有する値を作らない。失敗した後のメッセージは、
+            // 新しい fd を開かずに fd 2 の複製へ書く (execdiag)。
             Err(unsafe { fsh_common::exec::execvp(command) })
         }
     }

@@ -141,7 +141,7 @@ fn chroot_failed(newroot: &OsString, err: &io::Error, utf8: bool) -> i32 {
 fn write_stdout(data: &[u8]) -> i32 {
     // コマンドを実行しないので、他のコマンドと同じく SIGPIPE を無視して EPIPE で静かに終了する
     fsh_common::signal::ignore_sigpipe();
-    diag::write_stdout(PROG, data, EXIT_CANCELED)
+    diag::write_help(PROG, data, EXIT_CANCELED)
 }
 
 #[cfg(unix)]
@@ -335,7 +335,8 @@ mod sys {
         }
 
         // 起動時に閉じていた標準入出力は、GNU と同じく閉じたままコマンドに渡す
-        // SAFETY: chroot は fd 0〜2 を所有する値を作らない (書き込みは複製した fd に行う)。
+        // SAFETY: chroot は fd 0〜2 を所有する値を作らない。失敗した後のメッセージは、
+        // 新しい fd を開かずに fd 2 の複製へ書く (execdiag)。
         let err = unsafe { fsh_common::exec::execvp(&command) };
         exec_failed(&command[0], &err, utf8)
     }

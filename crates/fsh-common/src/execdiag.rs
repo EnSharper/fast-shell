@@ -1,4 +1,4 @@
-//! `exec` でコマンドに置き換わるコマンド (nice・nohup・runcon・stdbuf・chroot) の、標準エラーへの
+//! `exec` でコマンドに置き換わるコマンド (nice・nohup・runcon・stdbuf・chroot・env) の、標準エラーへの
 //! メッセージの表示と、その書き込みの失敗の記録。
 //!
 //! GNU は `error ()` の書き込みに失敗すると `stderr` のエラー表示 (`ferror`) が立ち、終了時の
@@ -16,7 +16,20 @@
 //! | runcon・stdbuf・chroot | 確かめない (`exec` に失敗したときに [`exit_status`] で反映する) |
 //!
 //! `exec` に失敗した後は、どのコマンドも `exec` の失敗のメッセージを出して終了するので、終了時に
-//! [`exit_status`] が書き込みの失敗を反映する。
+//! [`exit_status`] が書き込みの失敗を反映する。env は GNU の `devmsg` (`-v` の出力) も含め、
+//! 標準エラーへのすべての書き込みをここで行う ([`write_stderr`]・[`Stderr`])。
+//!
+//! ## `--help`・`--version` の EPIPE
+//!
+//! GNU 9.4 は SIGPIPE を既定の処理のまま書くので、`cmd --help | true` の読み手が先に終了すると
+//! どのコマンドも SIGPIPE で終了する (終了コード 141)。fast-shell では、[`write_help`] の前に
+//! SIGPIPE を無視するかどうかがコマンドごとに違う (`exec` したコマンドに無視の設定を引き継がない
+//! よう、起動時には無視しない)。
+//!
+//! | コマンド | `--help` の EPIPE |
+//! |---|---|
+//! | nice・runcon・env | SIGPIPE を無視しないので、GNU と同じく 141 |
+//! | nohup・stdbuf・chroot・timeout | 書く前に SIGPIPE を無視するので、EPIPE を静かに扱って 0 |
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -73,8 +86,10 @@ fn write_recording(data: &[u8], write: impl FnOnce(&[u8]) -> io::Result<()>, fai
     }
 }
 
-/// `data` を 1 回の書き込みで標準エラーに書く。失敗したら記録する。
-fn write_stderr(data: &[u8]) {
+/// `data` を 1 回の書き込みで標準エラーにそのまま書く。失敗したら記録する ([`failed`])。
+///
+/// `prog: ` を付けない出力 (env の `-v` の出力など) に使う。
+pub fn write_stderr(data: &[u8]) {
     write_recording(
         data,
         |data| stderr_file().and_then(|mut f| f.write_all(data)),
@@ -133,12 +148,13 @@ pub fn exec_failed(prog: &str, msg: &[u8], err: &io::Error) -> i32 {
     exec_status(err)
 }
 
-/// `--help`・`--version` などを標準出力に書き、終了コードを返す。
+/// `--help`・`--version` などを標準出力に 1 回で書き、終了コードを返す
+/// ([`crate::write_stdout`] で書き、失敗を GNU の `close_stdout` と同じく報告する)。
 ///
 /// 書けたら 0。EPIPE なら静かに 0 (SIGPIPE を無視していなければ、その前にシグナルで終了する。
-/// 無視するかどうかは呼び出し側で決める)。それ以外の失敗は GNU の `close_stdout` と同じく
+/// 無視するかどうかは呼び出し側で決める。モジュールのドキュメントを参照)。それ以外の失敗は
 /// `prog: write error: <errno の説明>` を表示して `failure`。
-pub fn write_stdout(prog: &str, data: &[u8], failure: i32) -> i32 {
+pub fn write_help(prog: &str, data: &[u8], failure: i32) -> i32 {
     match crate::write_stdout(data) {
         Ok(()) => 0,
         Err(e) if is_broken_pipe(&e) => 0,
@@ -146,6 +162,24 @@ pub fn write_stdout(prog: &str, data: &[u8], failure: i32) -> i32 {
             error_with(prog, b"write error", &e);
             failure
         }
+    }
+}
+
+/// [`write_stderr`] で書く [`Write`] (書き込みの失敗は記録して、呼び出し側には成功として返す。
+/// GNU の `fprintf (stderr, ...)` と同じく、失敗は終了時に [`exit_status`] で反映する)。
+///
+/// `write` の 1 回ごとに 1 回の書き込みにするので、`write_all` で 1 行ずつ書くこと。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Stderr;
+
+impl Write for Stderr {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        write_stderr(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -216,6 +250,9 @@ mod tests {
         assert_eq!(out, "a\u{fffd}b".as_bytes());
     }
 
+    // 注意: グローバルな `FAILED` を読む。このクレートのテストで標準エラーへ書く処理
+    // (error・write_stderr・Stderr など) を呼ぶテストを足すと、並行して動くこのテストが失敗しうる
+    // (書き込みの失敗の記録は records_write_failures のように、局所の AtomicBool で試すこと)。
     #[test]
     fn exit_status_without_failures() {
         // このテストのプロセスでは標準エラーへの書き込みを行わない (FAILED は立たない)
