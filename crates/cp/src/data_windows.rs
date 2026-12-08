@@ -1,7 +1,7 @@
 //! 通常のファイルの内容のコピー (Windows)。`read`・`write` でそのままコピーする (穴は作らない)。
 
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::Write;
 
 use crate::copy::{CopyDebug, DataError, DebugVal};
 use crate::options::SparseType;
@@ -38,7 +38,7 @@ pub fn copy_contents(
         buf.resize(IO_BUFSIZE, 0);
     }
     loop {
-        let n = match safe_read(src, &mut buf[..]) {
+        let n = match safe_read(&mut src, &mut buf[..]) {
             Ok(0) => return Ok(()),
             Ok(n) => n,
             Err(e) => return Err(DataError::Read(e)),
