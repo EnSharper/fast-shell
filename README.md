@@ -212,6 +212,7 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 | `mv` | ファイルを移動する・名前を変える (別のファイルシステムへの移動はコピーしてから元を削除。cp・rm のライブラリを使う) | [crates/mv](crates/mv/README.md) |
 | `kill` | プロセスにシグナルを送る・シグナルの一覧を表示する (名前と番号の相互変換、`-t` で説明付きの表) | [crates/kill](crates/kill/README.md) |
 | `install` | ファイルをコピーしてモード・所有者を設定する (`-d`・`-D` でディレクトリの作成、`-C` の比較、`-s` の strip、バックアップ。コピーは cp のライブラリ) | [crates/install](crates/install/README.md) |
+| `stdbuf` | 標準入出力のバッファリングを変えてコマンドを実行する (`LD_PRELOAD` で読み込ませる共有ライブラリ libstdbuf を含む。Windows は非対応) | [crates/stdbuf](crates/stdbuf/README.md)・[crates/libstdbuf](crates/libstdbuf/README.md) |
 | `chroot` | ルートディレクトリを変えてコマンドを実行する (`--userspec`・`--groups` でユーザーとグループも変える。Windows は対応外) | [crates/chroot](crates/chroot/README.md) |
 
 ## ビルド・テスト
