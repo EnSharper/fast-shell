@@ -262,5 +262,6 @@ def main():
         print("gen:", name, flush=True)
         fn(random.Random(SEED * 100 + idx))
 
+
 if __name__ == "__main__":
     main()
