@@ -387,7 +387,7 @@ impl Mover {
                 // GNU の atexit (close_stdin) と close_stdout
                 self.close_stdin();
                 self.cp.rep.finish();
-                std::process::exit(1);
+                fsh_common::closeout::exit(1);
             }
         }
     }

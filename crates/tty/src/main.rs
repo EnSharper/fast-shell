@@ -61,6 +61,8 @@ pub extern "C" fn main(
     expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
 )]
 fn run() -> i32 {
+    // GNU の initialize_exit_failure: 標準エラーへの書き込みに失敗したときの終了コード
+    fsh_common::closeout::set_exit_failure(TTY_WRITE_ERROR);
     // 他のコマンドと同じく SIGPIPE を無視し、読み手が終了したら EPIPE で静かに終了する
     fsh_common::signal::ignore_sigpipe();
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();

@@ -200,7 +200,7 @@ pub fn find_mount_point(file: &[u8], file_stat: &Stat, utf8: bool) -> Option<Vec
         Err(FindMountPointError::Report(never)) => match never {},
         Err(FindMountPointError::Restore(m)) => {
             fsh_common::report_error("df", m);
-            std::process::exit(1);
+            fsh_common::closeout::exit(1);
         }
     }
 }

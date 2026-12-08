@@ -354,7 +354,7 @@ impl Splitter {
         }
         msg.push('\n');
         // GNU は fprintf (stderr) で出す (標準出力を先に書き出さない)
-        let _ = io::stderr().write_all(msg.as_bytes());
+        fsh_common::closeout::write_stderr(msg.as_bytes());
         Exit::Fatal
     }
 
@@ -398,7 +398,7 @@ impl Splitter {
             msg.push_str(&format!(" on repetition {repetition}"));
         }
         msg.push('\n');
-        let _ = io::stderr().write_all(msg.as_bytes());
+        fsh_common::closeout::write_stderr(msg.as_bytes());
         if !ignore {
             if let Err(e) = self.dump_rest_of_file() {
                 return e;

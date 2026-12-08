@@ -140,7 +140,7 @@ fn run(args: Args<'_>) -> i32 {
     }
     let Some(format) = rest.get(0) else {
         fsh_common::report_error(PROG, "missing operand");
-        eprintln!("Try '{PROG} --help' for more information.");
+        fsh_common::report_try_help(PROG);
         return 1;
     };
     let rest = rest.skip(1);

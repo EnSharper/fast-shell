@@ -95,6 +95,8 @@ const STACK_PER_ARG: usize = if cfg!(debug_assertions) {
 
 /// コマンド本体。プロセスの引数を評価して終了コードを返す。
 pub fn run() -> i32 {
+    // GNU の initialize_exit_failure: 標準エラーへの書き込みに失敗したときの終了コード
+    fsh_common::closeout::set_exit_failure(EXPR_FAILURE);
     let argv: Vec<OsString> = std::env::args_os().collect();
     let args: Vec<Cow<'_, [u8]>> = argv.iter().skip(1).map(|a| osstr::to_bytes(a)).collect();
     let utf8 = fsh_common::locale::ctype_is_utf8();

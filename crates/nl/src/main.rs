@@ -72,10 +72,7 @@ fn main() -> ExitCode {
     let result = match parsed.outcome {
         Outcome::Run(opts) => return run(&opts, utf8),
         Outcome::Usage => {
-            let _ = writeln!(
-                io::stderr().lock(),
-                "Try '{PROG} --help' for more information."
-            );
+            fsh_common::report_try_help(PROG);
             return ExitCode::FAILURE;
         }
         Outcome::Fatal(msg) => {

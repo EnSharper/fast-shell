@@ -3,8 +3,7 @@
 //!
 //! GNU は `error ()` の書き込みに失敗すると `stderr` のエラー表示 (`ferror`) が立ち、終了時の
 //! `close_stdout` (標準エラーも `close_stream` で閉じる) が終了コードを `exit_failure` に変える
-//! ([`exit_status`])。`std::io::stderr()` は `EBADF` を握りつぶすため、ここでは fd 2 の複製に直接
-//! 書いて失敗を記録する。
+//! ([`exit_status`])。書き込みと失敗の記録は [`crate::closeout`] で行う。
 //!
 //! `exec` の前に `ferror (stderr)` を確かめるか ([`failed`]) はコマンドごとに違うので、呼び出し側で
 //! 決める (GNU 9.4)。
@@ -31,70 +30,30 @@
 //! | nice・runcon・env | SIGPIPE を無視しないので、GNU と同じく 141 |
 //! | nohup・stdbuf・chroot・timeout | 書く前に SIGPIPE を無視するので、EPIPE を静かに扱って 0 |
 
-use std::fs::File;
-use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io;
 
+pub use crate::closeout::{write_stderr, Stderr};
 use crate::exec::exec_status;
 use crate::{io_error_message, is_broken_pipe};
 
-/// 標準エラーへの書き込みに失敗したか (GNU の `ferror (stderr)`)。
-static FAILED: AtomicBool = AtomicBool::new(false);
-
-/// これまでに標準エラーへの書き込みに失敗したか (GNU の `ferror (stderr)`)。
+/// これまでに標準エラーへの書き込みに失敗したか (GNU の `ferror (stderr)`。
+/// [`crate::closeout::stderr_failed`] と同じ)。
 pub fn failed() -> bool {
-    FAILED.load(Ordering::Relaxed)
+    crate::closeout::stderr_failed()
 }
 
 /// 終了コード (GNU の `close_stdout` の標準エラーの確認)。
 ///
 /// 標準エラーへの書き込みに失敗していたら `failure`、そうでなければ `status`。
-/// C の `main` の最後で、コマンド本体の終了コードに対して使う。
+/// C の `main` の最後で、コマンド本体の終了コードに対して使う (`failure` は
+/// [`crate::closeout::set_exit_failure`] で設定した値と同じにすること。終了時のフックもその値で
+/// 終了する)。
 pub fn exit_status(status: i32, failure: i32) -> i32 {
     if failed() {
         failure
     } else {
         status
     }
-}
-
-/// 標準エラーの複製を作る (書き込みの失敗を `std::io::Stderr` に握りつぶさせないため)。
-fn stderr_file() -> io::Result<File> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsFd;
-        Ok(File::from(io::stderr().as_fd().try_clone_to_owned()?))
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsHandle;
-        Ok(File::from(io::stderr().as_handle().try_clone_to_owned()?))
-    }
-}
-
-/// `write` で `data` を書き、失敗したら `failed` に記録する。
-///
-/// Windows のコンソールは非 UTF-8 のバイト列を書けないため、Unix 以外では不正な部分を U+FFFD に
-/// 置き換える。
-fn write_recording(data: &[u8], write: impl FnOnce(&[u8]) -> io::Result<()>, failed: &AtomicBool) {
-    #[cfg(not(unix))]
-    let data = String::from_utf8_lossy(data);
-    #[cfg(not(unix))]
-    let data = data.as_bytes();
-    if write(data).is_err() {
-        failed.store(true, Ordering::Relaxed);
-    }
-}
-
-/// `data` を 1 回の書き込みで標準エラーにそのまま書く。失敗したら記録する ([`failed`])。
-///
-/// `prog: ` を付けない出力 (env の `-v` の出力など) に使う。
-pub fn write_stderr(data: &[u8]) {
-    write_recording(
-        data,
-        |data| stderr_file().and_then(|mut f| f.write_all(data)),
-        &FAILED,
-    );
 }
 
 /// `prog: msg` と改行。
@@ -165,24 +124,6 @@ pub fn write_help(prog: &str, data: &[u8], failure: i32) -> i32 {
     }
 }
 
-/// [`write_stderr`] で書く [`Write`] (書き込みの失敗は記録して、呼び出し側には成功として返す。
-/// GNU の `fprintf (stderr, ...)` と同じく、失敗は終了時に [`exit_status`] で反映する)。
-///
-/// `write` の 1 回ごとに 1 回の書き込みにするので、`write_all` で 1 行ずつ書くこと。
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Stderr;
-
-impl Write for Stderr {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        write_stderr(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,51 +149,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn records_write_failures() {
-        let flag = AtomicBool::new(false);
-        let mut out = Vec::new();
-        write_recording(
-            b"ok\n",
-            |d| {
-                out.extend_from_slice(d);
-                Ok(())
-            },
-            &flag,
-        );
-        assert_eq!(out, b"ok\n");
-        assert!(!flag.load(Ordering::Relaxed));
-
-        write_recording(
-            b"x",
-            |_| Err(io::Error::from(io::ErrorKind::BrokenPipe)),
-            &flag,
-        );
-        assert!(flag.load(Ordering::Relaxed));
-        // 一度立った記録は、後の書き込みが成功しても消えない (GNU の `ferror`)
-        write_recording(b"y", |_| Ok(()), &flag);
-        assert!(flag.load(Ordering::Relaxed));
-    }
-
-    #[cfg(not(unix))]
-    #[test]
-    fn replaces_invalid_utf8_on_windows() {
-        let flag = AtomicBool::new(false);
-        let mut out = Vec::new();
-        write_recording(
-            b"a\xffb",
-            |d| {
-                out.extend_from_slice(d);
-                Ok(())
-            },
-            &flag,
-        );
-        assert_eq!(out, "a\u{fffd}b".as_bytes());
-    }
-
     // 注意: グローバルな `FAILED` を読む。このクレートのテストで標準エラーへ書く処理
     // (error・write_stderr・Stderr など) を呼ぶテストを足すと、並行して動くこのテストが失敗しうる
-    // (書き込みの失敗の記録は records_write_failures のように、局所の AtomicBool で試すこと)。
+    // (書き込みの失敗の記録は各コマンドの統合テストで試すこと)。
     #[test]
     fn exit_status_without_failures() {
         // このテストのプロセスでは標準エラーへの書き込みを行わない (FAILED は立たない)

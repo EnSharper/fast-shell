@@ -59,6 +59,8 @@ pub extern "C" fn main(
     expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
 )]
 fn run() -> i32 {
+    // GNU の initialize_exit_failure: 標準エラーへの書き込みに失敗したときの終了コード
+    fsh_common::closeout::set_exit_failure(EXIT_TROUBLE);
     // 他のコマンドと同じく SIGPIPE を無視し、読み手が終了したら EPIPE で静かに終了する
     fsh_common::signal::ignore_sigpipe();
     let (out, status) = match args::parse(std::env::args_os().skip(1)) {
@@ -70,10 +72,7 @@ fn run() -> i32 {
         Ok(Command::Run(opts)) => print_env(&opts),
         Ok(Command::TryHelp) => {
             // `-i`・`-u NAME`: GNU は getopt のメッセージ無しで usage を呼ぶ
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "Try '{PROG} --help' for more information."
-            );
+            fsh_common::report_try_help(PROG);
             return EXIT_TROUBLE;
         }
         Err(e) => {

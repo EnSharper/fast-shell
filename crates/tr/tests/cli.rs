@@ -274,3 +274,26 @@ fn write_error() {
         "tr: write error: No space left on device\n"
     );
 }
+
+/// 警告を標準エラーに書けなければ、GNU の `close_stdout` と同じく終了コードは 1 (出力はそのまま)。
+#[cfg(target_os = "linux")]
+#[test]
+fn stderr_write_failure() {
+    for err in [
+        std::fs::File::create("/dev/full").unwrap(),
+        std::fs::File::open("/dev/null").unwrap(),
+    ] {
+        let mut child = Command::new(BIN)
+            .args(["a\\", "b"])
+            .env("LC_ALL", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(err)
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"a\\c").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.stdout, b"bbc");
+        assert_eq!(out.status.code(), Some(1));
+    }
+}

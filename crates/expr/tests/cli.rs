@@ -268,3 +268,44 @@ fn deep_nesting() {
     args.push("abc");
     assert_out(&args, "C", "1\n", 0);
 }
+
+/// 標準エラーに書けなければ、GNU の `close_stdout` と同じく終了コードは `EXPR_FAILURE` (3)。
+#[cfg(target_os = "linux")]
+#[test]
+fn stderr_write_failure() {
+    for (args, stdout) in [(&["1", "+", "a"][..], ""), (&[][..], "")] {
+        // /dev/full (ENOSPC) と、読み込み専用の /dev/null (EBADF。閉じた標準エラーに当たる)
+        for err in [
+            std::fs::File::create("/dev/full").unwrap(),
+            std::fs::File::open("/dev/null").unwrap(),
+        ] {
+            let out = Command::new(EXPR)
+                .args(args)
+                .env("LC_ALL", "C")
+                .stderr(err)
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), stdout, "{args:?}");
+            assert_eq!(out.status.code(), Some(3), "{args:?}");
+        }
+    }
+}
+
+/// 標準エラーに書けなければ 3 (C の `main` から戻る経路の終了時のフック。全プラットフォーム)。
+///
+/// 読み込み専用で開いたファイルを標準エラーにする (書き込みは Unix では `EBADF`、Windows では
+/// `ERROR_ACCESS_DENIED` で失敗する)。
+#[test]
+fn stderr_write_failure_read_only() {
+    let path = std::env::temp_dir().join(format!("fsh-expr-ro-{}", std::process::id()));
+    std::fs::write(&path, b"").unwrap();
+    let out = Command::new(EXPR)
+        .args(["1", "+", "a"])
+        .env("LC_ALL", "C")
+        .stderr(std::fs::File::open(&path).unwrap())
+        .output()
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(out.stdout.is_empty());
+    assert_eq!(out.status.code(), Some(3));
+}

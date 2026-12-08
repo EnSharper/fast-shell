@@ -97,7 +97,7 @@ impl Output {
     fn check(&mut self) {
         if self.out.failed() && !self.failed {
             match self.out.finish() {
-                Err(e) if is_broken_pipe(&e) => std::process::exit(0),
+                Err(e) if is_broken_pipe(&e) => fsh_common::closeout::exit(0),
                 _ => self.failed = true,
             }
         }
@@ -135,7 +135,7 @@ impl Du {
                 // 標準出力の記述子を複製できない (記述子が足りない等。閉じた標準出力は
                 // fsh_common::stdfds が埋めるのでここには来ず、書き込みで失敗する)
                 fsh_common::report_close_stdout_write_error(PROG);
-                std::process::exit(1);
+                fsh_common::closeout::exit(1);
             }
         };
         #[cfg(unix)]
@@ -491,7 +491,7 @@ impl Du {
         }
         match self.out.out.finish() {
             Ok(()) => true,
-            Err(e) if is_broken_pipe(&e) => std::process::exit(0),
+            Err(e) if is_broken_pipe(&e) => fsh_common::closeout::exit(0),
             Err(_) => false,
         }
     }

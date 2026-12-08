@@ -129,11 +129,10 @@ fn write_stdout(data: &[u8]) -> Result<(), Fatal> {
 /// 引数のエラーを表示する。`note` は 2 行目の説明 (`tr: ` を付けない)。
 fn usage_error(msg: &str, note: Option<&str>) {
     fsh_common::report_error(PROG, msg);
-    let mut err = io::stderr().lock();
     if let Some(note) = note {
-        let _ = writeln!(err, "{note}");
+        fsh_common::closeout::write_stderr(format!("{note}\n").as_bytes());
     }
-    let _ = writeln!(err, "Try '{PROG} --help' for more information.");
+    fsh_common::report_try_help(PROG);
 }
 
 fn quote(s: &OsString, utf8: bool) -> String {

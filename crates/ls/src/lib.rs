@@ -15,7 +15,6 @@ mod sys;
 mod sys;
 mod timefmt;
 
-use std::io::Write;
 use std::process::ExitCode;
 
 use fsh_common::{io_error_message, is_broken_pipe, osstr};
@@ -111,6 +110,8 @@ fn write_out(prog: &str, data: &[u8]) -> ExitCode {
 
 /// `mode` のコマンドとして動き、終了コードを返す。
 pub fn main(mode: Mode) -> ExitCode {
+    // GNU の initialize_exit_failure: 標準エラーへの書き込みに失敗したときの終了コード
+    fsh_common::closeout::set_exit_failure(i32::from(ls::LS_FAILURE));
     let prog = mode.prog();
     let locale = sys::init_locale();
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
@@ -138,10 +139,7 @@ pub fn main(mode: Mode) -> ExitCode {
         }
         args::Command::Usage { message, code } => {
             fsh_common::report_error_bytes(prog, &message);
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "Try '{prog} --help' for more information."
-            );
+            fsh_common::report_try_help(prog);
             return ExitCode::from(code);
         }
         args::Command::Fatal(message) => {

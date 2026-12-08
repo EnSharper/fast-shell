@@ -319,7 +319,7 @@ fn write_factors(line: &mut Vec<u8>, factors: &[u128], exponents: bool) {
 
 /// GNU の `devmsg` (標準エラーにそのまま書く)。
 fn debug_message(msg: &str) {
-    let _ = io::stderr().lock().write_all(msg.as_bytes());
+    fsh_common::closeout::write_stderr(msg.as_bytes());
 }
 
 /// 先頭の空白と `+` 1 つを除き、数字だけから成れば先頭の 0 を除いた数字の列を返す
@@ -457,11 +457,11 @@ impl Output {
         }
         if let Err(e) = self.file.write_all(&self.buf[..self.pend]) {
             if is_broken_pipe(&e) {
-                std::process::exit(0);
+                fsh_common::closeout::exit(0);
             }
             if self.has_lbuf {
                 fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-                std::process::exit(1);
+                fsh_common::closeout::exit(1);
             }
             self.stdio_failed = true;
         }

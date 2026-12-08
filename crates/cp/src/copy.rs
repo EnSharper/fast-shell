@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{self, Write};
+use std::io;
 
 use fsh_common::backup::{self, BackupType};
 use fsh_common::filemode::{
@@ -209,7 +209,7 @@ impl Reporter {
 
     /// 問い合わせを標準エラー出力に書く (GNU の `fprintf (stderr, ...)`)。
     pub fn prompt(&mut self, msg: &str) {
-        let _ = io::stderr().lock().write_all(msg.as_bytes());
+        fsh_common::closeout::write_stderr(msg.as_bytes());
     }
 
     /// 終了時の標準出力の書き出し (GNU の `close_stdout`)。成功なら真。

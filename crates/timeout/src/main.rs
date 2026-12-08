@@ -97,6 +97,8 @@ pub extern "C" fn main(
     expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
 )]
 fn run() -> i32 {
+    // GNU の initialize_exit_failure: 標準エラーへの書き込みに失敗したときの終了コード
+    fsh_common::closeout::set_exit_failure(EXIT_CANCELED);
     // GNU は起動時に setlocale するため、引用符は環境のロケールで決まる
     let utf8 = locale::ctype_is_utf8();
     match args::parse(std::env::args_os().skip(1), utf8) {
@@ -110,10 +112,7 @@ fn run() -> i32 {
             if let Some(msg) = msg {
                 fsh_common::report_error(PROG, msg);
             }
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "Try '{PROG} --help' for more information."
-            );
+            fsh_common::report_try_help(PROG);
             EXIT_CANCELED
         }
     }

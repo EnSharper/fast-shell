@@ -33,7 +33,7 @@ use fsh_common::quotearg::{quotearg_buffer, QuotingStyle, QUOTING_STYLE_ARGS};
 
 /// `LS_MINOR_PROBLEM`・`LS_FAILURE`。
 const LS_MINOR_PROBLEM: u8 = 1;
-const LS_FAILURE: u8 = 2;
+pub(crate) const LS_FAILURE: u8 = 2;
 
 /// 列の最小の幅 (名前 1 文字と区切りの空白 2 つ)。
 const MIN_COLUMN_WIDTH: usize = 3;
@@ -560,7 +560,7 @@ impl Ls<'_> {
     /// エラーを表示する (GNU の `error` と同じく先に標準出力を書き出す)。
     fn error(&mut self, msg: &[u8]) {
         if self.out.flush_inner().is_err() {
-            std::process::exit(i32::from(self.exit_status));
+            fsh_common::closeout::exit(i32::from(self.exit_status));
         }
         report_error_bytes(self.prog, msg);
     }

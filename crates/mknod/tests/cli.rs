@@ -294,6 +294,7 @@ fn umask() {
 /// デバイスファイルは root でなければ作れない (EPERM)。root ならモードと番号も確かめる。
 #[cfg(target_os = "linux")]
 #[test]
+#[expect(clippy::disallowed_macros, reason = "テストで省いた確認を表示する")]
 fn device_files() {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let dir = temp_dir("dev");

@@ -18,8 +18,6 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 mod args;
 mod signal;
 
-use std::io::Write;
-
 use args::{ArgError, Command};
 use fsh_common::quote::locale_quote_bytes;
 use fsh_common::signal::{operand2sig, sig2str, SIGNUM_BOUND};
@@ -83,10 +81,7 @@ fn run() -> i32 {
         Ok(Command::Send { signum, pids }) => return send_signals(signum, &pids, utf8),
         Err(ArgError(msg)) => {
             fsh_common::report_error_bytes(PROG, &msg);
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "Try '{PROG} --help' for more information."
-            );
+            fsh_common::report_try_help(PROG);
             return 1;
         }
     };

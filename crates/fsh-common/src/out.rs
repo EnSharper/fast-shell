@@ -294,7 +294,7 @@ impl LineOut {
         }
     }
 
-    /// `data` を書く。EPIPE なら静かに終了する (`std::process::exit(0)`)。その他のエラーは
+    /// `data` を書く。EPIPE なら静かに終了する (`closeout::exit(0)`)。その他のエラーは
     /// 覚えておく ([`LineOut::failed`])。
     pub fn write(&mut self, data: &[u8]) {
         if self.failed || data.is_empty() {
@@ -302,7 +302,7 @@ impl LineOut {
         }
         if let Err(e) = self.file.write_all(data) {
             if crate::is_broken_pipe(&e) {
-                std::process::exit(0);
+                crate::closeout::exit(0);
             }
             self.failed = true;
         }

@@ -70,6 +70,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::set_exit_failure(EXIT_CANCELED);
     // GNU の close_stdout と同じく、標準エラーへの書き込みに失敗していたら EXIT_CANCELED
     // (`env no-such-cmd 2>&-` は 127 ではなく 125)
     diag::exit_status(run(), EXIT_CANCELED)
@@ -514,6 +515,10 @@ mod platform {
             // Unix で exec したときと同じく、子の終了コードで直接終了する (main の
             // `diag::exit_status` を通すと、`-v` の出力の失敗で 125 に変わってしまう)。env の出力は
             // どれもバッファを通さずに書いているので、終了の前に書き出すものは無い
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "exec の代わりなので、標準エラーの失敗を反映せずに子の終了コードで終了する"
+            )]
             std::process::exit(status.code().unwrap_or(1))
         }
     }

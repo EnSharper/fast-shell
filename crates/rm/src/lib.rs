@@ -14,7 +14,7 @@ mod args;
 mod sys;
 
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io;
 
 use args::{Command, Interactive, Options, ParseError};
 use fsh_common::filemode::{self, s_isdir, s_islnk, S_IFMT};
@@ -288,10 +288,7 @@ pub fn remove_for_move(
 }
 
 fn try_help() {
-    let _ = writeln!(
-        io::stderr().lock(),
-        "Try '{PROG} --help' for more information."
-    );
+    fsh_common::report_try_help(PROG);
 }
 
 /// `rm -foo` のような不正な使い方で、`-foo` というファイルがあれば消し方を案内する
@@ -305,11 +302,13 @@ fn diagnose_leading_hyphen(args: &[OsString], utf8: bool) {
         if std::fs::symlink_metadata(arg).is_err() {
             continue;
         }
-        let _ = writeln!(
-            io::stderr().lock(),
-            "Try '{PROG} ./{}' to remove the file {}.",
-            shell_escape(&bytes, utf8),
-            shell_quote(&bytes, Style::Always, utf8)
+        fsh_common::closeout::write_stderr(
+            format!(
+                "Try '{PROG} ./{}' to remove the file {}.\n",
+                shell_escape(&bytes, utf8),
+                shell_quote(&bytes, Style::Always, utf8)
+            )
+            .as_bytes(),
         );
         break;
     }
@@ -332,7 +331,7 @@ fn shell_escape(name: &[u8], utf8: bool) -> String {
 
 /// 問い合わせの文を標準エラーに書く (GNU の `fprintf (stderr, ...)`。標準出力は書き出さない)。
 fn write_prompt(msg: &str) {
-    let _ = io::stderr().lock().write_all(msg.as_bytes());
+    fsh_common::closeout::write_stderr(msg.as_bytes());
 }
 
 /// `lstat` の結果のうち、問い合わせに使うもの。

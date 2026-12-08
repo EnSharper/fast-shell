@@ -69,6 +69,7 @@ pub extern "C" fn main(
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
     let failure = internal_failure();
+    fsh_common::closeout::set_exit_failure(failure);
     // GNU の close_stdout と同じく、標準エラーへの書き込みに失敗していたら nohup 自体のエラー
     diag::exit_status(run(failure), failure)
 }
@@ -403,6 +404,10 @@ mod sys {
     pub fn run(command: &[OsString], failure: i32, utf8: bool) -> i32 {
         let ignoring_input = fsh_common::stdin_file().is_ok_and(|f| f.is_terminal());
         let redirecting_stdout = fsh_common::stdout_file().is_ok_and(|f| f.is_terminal());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "端末かどうかを調べるだけで、書き込みには使わない"
+        )]
         let redirecting_stderr = io::stderr().is_terminal();
 
         let mut cmd = std::process::Command::new(&command[0]);
@@ -499,6 +504,10 @@ mod sys {
                     Ok(status) => status.code().unwrap_or(1),
                     Err(_) => failure,
                 };
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "exec の代わりなので、標準エラーの失敗を反映せずに子の終了コードで終了する"
+                )]
                 std::process::exit(code)
             }
             Err(e) => diag::exec_failed(PROG, run_failed_message(&command[0], utf8).as_bytes(), &e),

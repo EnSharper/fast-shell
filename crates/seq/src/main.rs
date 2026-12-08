@@ -4,7 +4,7 @@ mod args;
 mod fast;
 mod output;
 
-use std::io::{self, Write};
+use std::io;
 use std::process::ExitCode;
 
 use args::{Command, Options};
@@ -111,10 +111,7 @@ fn main() -> ExitCode {
         }
         Err(Fatal::Usage(msg)) => {
             fsh_common::report_error_bytes(PROG, &msg);
-            let _ = writeln!(
-                io::stderr().lock(),
-                "Try '{PROG} --help' for more information."
-            );
+            fsh_common::report_try_help(PROG);
             ExitCode::FAILURE
         }
         Err(Fatal::Error(msg)) => {

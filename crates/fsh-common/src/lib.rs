@@ -8,6 +8,7 @@ pub mod argmatch;
 pub mod backup;
 pub(crate) mod bignum;
 pub mod bytes;
+pub mod closeout;
 #[cfg(unix)]
 pub mod cpath;
 pub mod ctype;
@@ -70,15 +71,18 @@ pub const OUT_BUF_SIZE: usize = 64 * 1024;
 pub const IN_BUF_SIZE: usize = 256 * 1024;
 
 /// プログラム名とメッセージを `prog: msg` 形式で標準エラーに出力する。
+///
+/// 書き込みに失敗したら記録し、終了コードに反映する ([`closeout`])。
 pub fn report_error(prog: &str, msg: impl std::fmt::Display) {
-    let _ = writeln!(io::stderr().lock(), "{prog}: {msg}");
+    report_error_bytes(prog, msg.to_string().as_bytes());
 }
 
 /// [`report_error`] のバイト列版。`msg` を変換せずにそのまま出力する。
 ///
 /// GNU の `error (0, 0, "%s", s)` のように、非 UTF-8 のバイト (ファイル名や
 /// オプションの値など) をそのまま標準エラーに出したい場合に使う。
-/// `prog: msg` と改行は 1 回の書き込みでまとめて出力する。
+/// `prog: msg` と改行は 1 回の書き込みでまとめて出力する。書き込みに失敗したら記録し、
+/// 終了コードに反映する ([`closeout`])。
 ///
 /// Windows のコンソールは非 UTF-8 のバイト列を書けないため、Unix 以外では
 /// 不正な部分を U+FFFD に置き換えて出力する。
@@ -91,7 +95,7 @@ pub fn report_error(prog: &str, msg: impl std::fmt::Display) {
 /// fsh_common::report_error_bytes("prog", &msg);
 /// ```
 pub fn report_error_bytes(prog: &str, msg: &[u8]) {
-    let _ = write_error_bytes(&mut io::stderr().lock(), prog, msg);
+    closeout::write_stderr(&error_line(prog, msg));
 }
 
 /// [`report_error`] の `OsStr` 版。Unix ではバイト列をそのまま出力する
@@ -100,18 +104,20 @@ pub fn report_error_os(prog: &str, msg: &OsStr) {
     report_error_bytes(prog, &osstr::to_bytes(msg));
 }
 
-/// `prog: msg` と改行を 1 回の `write_all` で `w` に書く。
-fn write_error_bytes(w: &mut impl Write, prog: &str, msg: &[u8]) -> io::Result<()> {
-    #[cfg(not(unix))]
-    let msg = String::from_utf8_lossy(msg);
-    #[cfg(not(unix))]
-    let msg = msg.as_bytes();
+/// `prog: msg` と改行。
+fn error_line(prog: &str, msg: &[u8]) -> Vec<u8> {
     let mut line = Vec::with_capacity(prog.len() + 2 + msg.len() + 1);
     line.extend_from_slice(prog.as_bytes());
     line.extend_from_slice(b": ");
     line.extend_from_slice(msg);
     line.push(b'\n');
-    w.write_all(&line)
+    line
+}
+
+/// `Try 'prog --help' for more information.` を標準エラーに出力する (GNU の `usage` の
+/// `emit_try_help`)。書き込みに失敗したら記録する ([`closeout`])。
+pub fn report_try_help(prog: &str) {
+    closeout::write_stderr(format!("Try '{prog} --help' for more information.\n").as_bytes());
 }
 
 /// GNU の `close_stdout` が、書き込みに失敗した後の終了時に表示する `write error` を表示する。
@@ -281,21 +287,14 @@ mod tests {
     }
 
     #[test]
-    fn write_error_bytes_keeps_raw_bytes() {
-        let mut out = Vec::new();
-        write_error_bytes(&mut out, "prog", b"value: \xff").unwrap();
-        #[cfg(unix)]
-        assert_eq!(out, b"prog: value: \xff\n");
-        #[cfg(not(unix))]
-        assert_eq!(out, "prog: value: \u{fffd}\n".as_bytes());
-
-        let mut out = Vec::new();
-        write_error_bytes(&mut out, "tr", "ファイル".as_bytes()).unwrap();
-        assert_eq!(out, "tr: ファイル\n".as_bytes());
-
-        let mut out = Vec::new();
-        write_error_bytes(&mut out, "cat", b"").unwrap();
-        assert_eq!(out, b"cat: \n");
+    fn error_line_keeps_raw_bytes() {
+        // Windows での U+FFFD への置き換えは closeout::write_stderr で行う
+        assert_eq!(error_line("prog", b"value: \xff"), b"prog: value: \xff\n");
+        assert_eq!(
+            error_line("tr", "ファイル".as_bytes()),
+            "tr: ファイル\n".as_bytes()
+        );
+        assert_eq!(error_line("cat", b""), b"cat: \n");
     }
 
     #[test]

@@ -127,7 +127,7 @@ fn terminate(opts: &Options, job: HANDLE, process: HANDLE, sig: i32, utf8: bool)
     if opts.verbose {
         let name = fsh_common::signal::sig2str_or_number(sig);
         let msg = crate::verbose_message(&name, &opts.command[0], utf8);
-        let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), &msg);
+        fsh_common::closeout::write_stderr(&msg);
     }
     if sig == 0 {
         return;

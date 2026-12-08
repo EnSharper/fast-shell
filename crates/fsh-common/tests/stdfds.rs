@@ -18,6 +18,14 @@ const CHILD_ENV: &str = "FSH_STDFDS_TEST_CHILD";
 ///
 /// 結果は終了コードで返す (標準エラー出力を閉じた場合はメッセージが失われるため)。
 #[test]
+#[expect(
+    clippy::disallowed_macros,
+    reason = "テストの子プロセスの結果を表示する"
+)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "テストの子プロセスの結果を終了コードで返す"
+)]
 fn child_probe() {
     let Some(closed) = std::env::var_os(CHILD_ENV) else {
         return;
