@@ -23,17 +23,11 @@ use std::ffi::{OsStr, OsString};
 use std::io::Write;
 
 use args::{Command, Context, Options};
+use fsh_common::exec::{exec_status, EXIT_CANCELED, EXIT_ENOENT};
 use fsh_common::quote::{locale_quote_bytes, shell_quote_os, Style};
 use fsh_common::{io_error_message, is_broken_pipe, osstr};
 
 const PROG: &str = "env";
-
-/// env 自体のエラー (GNU の `EXIT_CANCELED`)。
-const EXIT_CANCELED: i32 = 125;
-/// コマンドが見つかったが実行できない (`EXIT_CANNOT_INVOKE`)。
-const EXIT_CANNOT_INVOKE: i32 = 126;
-/// コマンドが見つからない (`EXIT_ENOENT`)。
-const EXIT_ENOENT: i32 = 127;
 
 const HELP: &str = "\
 Usage: env [OPTION]... [-] [NAME=VALUE]... [COMMAND [ARG]...]
@@ -230,11 +224,7 @@ fn execute(opts: Options, utf8: bool) -> Result<i32, Failure> {
         Ok(status) => return Ok(status),
         Err(e) => e,
     };
-    let status = if err.kind() == std::io::ErrorKind::NotFound {
-        EXIT_ENOENT
-    } else {
-        EXIT_CANNOT_INVOKE
-    };
+    let status = exec_status(&err);
     let name = osstr::to_bytes(&command[0]);
     let mut msg = locale_quote_bytes(&name, utf8).into_bytes();
     msg.extend_from_slice(b": ");
@@ -285,7 +275,7 @@ fn valid_name(name: &OsStr) -> bool {
 mod platform {
     //! Unix: libc の環境 (`environ`) を直接変更し、`execvp` でコマンドに置き換わる。
 
-    use std::ffi::{c_char, CString, OsStr, OsString};
+    use std::ffi::{CString, OsStr, OsString};
     use std::io;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
@@ -343,23 +333,10 @@ mod platform {
 
         /// `execvp` でコマンドに置き換わる。戻るのは失敗したときだけ。
         pub fn exec(self, command: &[OsString]) -> io::Result<i32> {
-            let args: Vec<CString> = command
-                .iter()
-                .map(|a| {
-                    CString::new(a.as_bytes())
-                        .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
-                })
-                .collect::<io::Result<_>>()?;
-            let mut argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
-            argv.push(std::ptr::null());
             // 起動時に閉じていた標準入出力は、GNU と同じく閉じたままコマンドに渡す
             // (exec に失敗した後のエラーメッセージも、GNU と同じく閉じた fd に書いて失われる)
-            // SAFETY: env は fd 0〜2 を所有する値を作らず、この直後に exec する。
-            unsafe { fsh_common::stdfds::reclose() };
-            // SAFETY: argv は NUL 終端の文字列へのポインタの、ヌルポインタで終わる配列で、
-            // 呼び出しの間は `args` が保持する。
-            unsafe { libc::execvp(argv[0], argv.as_ptr()) };
-            Err(io::Error::last_os_error())
+            // SAFETY: env は fd 0〜2 を所有する値を作らない。
+            Err(unsafe { fsh_common::exec::execvp(command) })
         }
     }
 

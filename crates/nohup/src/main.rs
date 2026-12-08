@@ -17,24 +17,19 @@
 compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
-mod diag;
 
 use std::ffi::OsString;
 
 use args::Command;
+use fsh_common::exec::EXIT_CANCELED;
+use fsh_common::execdiag as diag;
 use fsh_common::quote::{shell_quote, Style};
-use fsh_common::{is_broken_pipe, locale, osstr};
+use fsh_common::{locale, osstr};
 
 const PROG: &str = "nohup";
 
-/// nohup 自体のエラー (GNU の `EXIT_CANCELED`)。
-const EXIT_CANCELED: i32 = 125;
 /// `POSIXLY_CORRECT` のときの nohup 自体のエラー (GNU の `POSIX_NOHUP_FAILURE`)。
 const POSIX_NOHUP_FAILURE: i32 = 127;
-/// コマンドが見つかったが実行できない (`EXIT_CANNOT_INVOKE`)。
-const EXIT_CANNOT_INVOKE: i32 = 126;
-/// コマンドが見つからない (`EXIT_ENOENT`)。
-const EXIT_ENOENT: i32 = 127;
 
 /// 出力を追記するファイル。
 const NOHUP_OUT: &[u8] = b"nohup.out";
@@ -74,13 +69,8 @@ pub extern "C" fn main(
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
     let failure = internal_failure();
-    let status = run(failure);
     // GNU の close_stdout と同じく、標準エラーへの書き込みに失敗していたら nohup 自体のエラー
-    if diag::failed() {
-        failure
-    } else {
-        status
-    }
+    diag::exit_status(run(failure), failure)
 }
 
 /// nohup 自体のエラーの終了コード (GNU の `exit_internal_failure`)。
@@ -138,15 +128,6 @@ fn appending_message(ignoring_input: bool, file: &[u8], utf8: bool) -> String {
     format!("{what} {}", quoteaf(file, utf8))
 }
 
-/// コマンドを実行できなかったときの終了コード。
-fn exec_status(err: &std::io::Error) -> i32 {
-    if err.kind() == std::io::ErrorKind::NotFound {
-        EXIT_ENOENT
-    } else {
-        EXIT_CANNOT_INVOKE
-    }
-}
-
 /// `failed to run command 'CMD'` (後ろに errno の説明が付く)。
 fn run_failed_message(command: &OsString, utf8: bool) -> String {
     format!(
@@ -189,25 +170,20 @@ fn home_file(home: &[u8]) -> Vec<u8> {
 fn write_stdout(data: &[u8], failure: i32) -> i32 {
     // コマンドを実行しないので、他のコマンドと同じく SIGPIPE を無視して EPIPE で静かに終了する
     fsh_common::signal::ignore_sigpipe();
-    match fsh_common::write_stdout(data) {
-        Ok(()) => 0,
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            diag::error_with(PROG, b"write error", &e);
-            failure
-        }
-    }
+    diag::write_stdout(PROG, data, failure)
 }
 
 #[cfg(unix)]
 mod sys {
     //! Unix: GNU と同じく標準入出力を付け替え、SIGHUP を無視して `execvp` でコマンドに置き換わる。
 
-    use std::ffi::{c_char, c_int, CString, OsString};
+    use std::ffi::{c_int, CString, OsString};
     use std::io;
     use std::os::unix::ffi::OsStrExt;
 
-    use crate::{appending_message, diag, exec_status, home_file, run_failed_message, PROG};
+    use fsh_common::exec::exec_status;
+
+    use crate::{appending_message, diag, home_file, run_failed_message, PROG};
 
     fn isatty(fd: c_int) -> bool {
         // SAFETY: fd の状態を調べるだけ。
@@ -356,37 +332,16 @@ mod sys {
 
         // SAFETY: SIGHUP の処理を SIG_IGN (無視) にするだけで、ハンドラは登録しない。
         unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
-        let err = exec(command);
-        let status = exec_status(&err);
+        // 起動時に閉じていた標準入出力は、GNU と同じく閉じたままコマンドに渡す (付け替えるのは
+        // 端末だった fd だけなので、閉じ直す fd は stdfds が埋めた `/dev/null` のまま)
+        // SAFETY: nohup は fd 0〜2 を所有する値を作らない (書き込みは複製した fd に行う)。
+        let err = unsafe { fsh_common::exec::execvp(command) };
         // 元の標準エラーに戻せた場合だけメッセージを表示する (GNU と同じ)
         // SAFETY: fd 2 を付け替えるだけ。`saved_stderr` が無効なら失敗して何もしない。
         if unsafe { libc::dup2(saved_stderr, libc::STDERR_FILENO) } == libc::STDERR_FILENO {
             diag::error_with(PROG, run_failed_message(&command[0], utf8).as_bytes(), &err);
         }
-        status
-    }
-
-    /// `execvp` でコマンドに置き換わる。戻るのは失敗したときだけ。
-    fn exec(command: &[OsString]) -> io::Error {
-        let args = match command
-            .iter()
-            .map(|a| CString::new(a.as_bytes()))
-            .collect::<Result<Vec<_>, _>>()
-        {
-            Ok(args) => args,
-            Err(_) => return io::Error::from_raw_os_error(libc::EINVAL),
-        };
-        let mut argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
-        argv.push(std::ptr::null());
-        // 起動時に閉じていた標準入出力は、GNU と同じく閉じたままコマンドに渡す (付け替えるのは
-        // 端末だった fd だけなので、閉じ直す fd は stdfds が埋めた `/dev/null` のまま)
-        // SAFETY: nohup は fd 0〜2 を所有する値を作らず (書き込みは複製した fd に行う)、
-        // この直後に exec する。
-        unsafe { fsh_common::stdfds::reclose() };
-        // SAFETY: argv は NUL 終端の文字列へのポインタの、ヌルポインタで終わる配列で、
-        // 呼び出しの間は `args` が保持する。
-        unsafe { libc::execvp(argv[0], argv.as_ptr()) };
-        io::Error::last_os_error()
+        exec_status(&err)
     }
 }
 
@@ -417,7 +372,7 @@ mod sys {
     };
     use windows_sys::Win32::System::Threading::{TerminateProcess, CREATE_NO_WINDOW};
 
-    use crate::{appending_message, diag, exec_status, home_file, run_failed_message, PROG};
+    use crate::{appending_message, diag, home_file, run_failed_message, PROG};
 
     /// Ctrl+C で止める子プロセスのハンドル (起動するまではヌル)。
     static CHILD: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -546,10 +501,7 @@ mod sys {
                 };
                 std::process::exit(code)
             }
-            Err(e) => {
-                diag::error_with(PROG, run_failed_message(&command[0], utf8).as_bytes(), &e);
-                exec_status(&e)
-            }
+            Err(e) => diag::exec_failed(PROG, run_failed_message(&command[0], utf8).as_bytes(), &e),
         }
     }
 }
