@@ -62,33 +62,15 @@ fn usage_errors() {
 fn help_and_version() {
     // 最初のオプションだけを解釈する (オペランドの後ろのオプションも解釈する)
     for args in [&["--he"][..], &["a", "--help"], &["--help", "--foo"]] {
-        let (out, err, code) = result(run(args));
-        assert_eq!((err.as_str(), code), ("", 0), "{args:?}");
-        assert!(out.starts_with("Usage: hostid [OPTION]\nPrint the numeric identifier (in hexadecimal) for the current host.\n\n"), "{out}");
+        fsh_testutil::assert_help(BIN, args, "Usage: hostid [OPTION]\nPrint the numeric identifier (in hexadecimal) for the current host.\n\n");
     }
-    assert_eq!(
-        result(run(&["--v", "--help"])).0,
-        format!("hostid (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
-    );
+    fsh_testutil::assert_version(BIN, &["--v", "--help"], "hostid");
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let full = std::fs::File::create("/dev/full").unwrap();
-    let out = Command::new(BIN)
-        .arg("--help")
-        .stdout(full)
-        .output()
-        .unwrap();
-    assert_eq!(
-        result(out),
-        (
-            String::new(),
-            "hostid: write error: No space left on device\n".into(),
-            1
-        )
-    );
+    fsh_testutil::assert_write_error(BIN, &["--help"], "hostid");
 }
 
 /// 8 桁の 16 進数を出力する。

@@ -234,13 +234,12 @@ fn warnings() {
 
 #[test]
 fn help_and_version() {
-    let d = temp_dir("help");
-    let (out, err, code) = run_in(&d, &["--help"]);
-    assert!(out.starts_with("Usage: install [OPTION]... [-T] SOURCE DEST\n"));
-    assert_eq!((err.as_str(), code), ("", 0));
-    let (out, _, code) = run_in(&d, &["--version"]);
-    assert!(out.starts_with("install (fast-shell) "));
-    assert_eq!(code, 0);
+    fsh_testutil::assert_help(
+        BIN,
+        &["--help"],
+        "Usage: install [OPTION]... [-T] SOURCE DEST\n",
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "install");
 }
 
 #[test]

@@ -16,3 +16,6 @@ workspace = true
 fsh-common = { path = "../fsh-common" }
 # パスの正規化 (gnulib の canonicalize_filename_mode) は realpath のライブラリを使う
 realpath = { path = "../realpath" }
+
+[dev-dependencies]
+fsh-testutil = { path = "../fsh-testutil" }

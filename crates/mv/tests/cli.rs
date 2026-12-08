@@ -394,14 +394,13 @@ fn posixly_correct_operands() {
 
 #[test]
 fn help_and_version() {
-    let d = temp_dir("help");
-    let (out, err, code) = run_in(&d, &["--help"]);
-    assert!(out.starts_with("Usage: mv [OPTION]... [-T] SOURCE DEST\n"));
-    assert!(out.contains("  -n, --no-clobber             do not overwrite an existing file\n"));
-    assert_eq!((err.as_str(), code), ("", 0));
-    let (out, _, code) = run_in(&d, &["--version"]);
-    assert!(out.starts_with("mv (fast-shell) "));
-    assert_eq!(code, 0);
+    let help =
+        fsh_testutil::assert_help(BIN, &["--help"], "Usage: mv [OPTION]... [-T] SOURCE DEST\n");
+    assert!(
+        help.contains("  -n, --no-clobber             do not overwrite an existing file\n"),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "mv");
 }
 
 /// `/dev/shm` が一時ディレクトリと別のファイルシステムなら、その間の移動 (コピーして元を削除する)

@@ -12,8 +12,7 @@ const SAMPLE: &[u8] = b"hello world foo\n\tab\tcd ef\nabc\x08defgh\rijklmn\n";
 
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。
 fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fold-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = fsh_testutil::workdir!(name);
     std::fs::create_dir_all(dir.join("d")).unwrap();
     dir
 }
@@ -188,8 +187,6 @@ fn long_lines() {
 
 #[test]
 fn help_and_version() {
-    let help = fold(&["--help"], b"");
-    assert!(help.starts_with(b"Usage: fold [OPTION]... [FILE]...\n"));
-    let version = fold(&["--version"], b"");
-    assert!(version.starts_with(b"fold (fast-shell) "));
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: fold [OPTION]... [FILE]...\n");
+    fsh_testutil::assert_version(BIN, &["--version"], "fold");
 }

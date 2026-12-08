@@ -2,20 +2,13 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `csplit` の出力に合わせている。
 
+use fsh_testutil::workdir;
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_csplit");
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("csplit-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 /// `dir` で標準入力を与えて実行する。
 fn run_in(dir: &Path, args: &[&str], stdin: &[u8], locale: &str) -> Output {
@@ -66,7 +59,7 @@ fn csplit(name: &str, args: &[&str], stdin: &[u8]) -> Run {
 }
 
 fn csplit_locale(name: &str, args: &[&str], stdin: &[u8], locale: &str) -> Run {
-    let dir = workdir(name);
+    let dir = workdir!(name);
     let out = run_in(&dir, args, stdin, locale);
     Run {
         code: out.status.code().unwrap(),
@@ -317,14 +310,12 @@ fn suffix_formats_and_digits() {
 
 #[test]
 fn help_and_version() {
-    let r = csplit("help", &["--help"], b"");
-    assert_eq!(r.code, 0);
-    assert!(r
-        .stdout
-        .starts_with("Usage: csplit [OPTION]... FILE PATTERN...\n"));
-    let r = csplit("version", &["--version"], b"");
-    assert_eq!(r.code, 0);
-    assert!(r.stdout.starts_with("csplit (fast-shell) "));
+    fsh_testutil::assert_help(
+        BIN,
+        &["--help"],
+        "Usage: csplit [OPTION]... FILE PATTERN...\n",
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "csplit");
 }
 
 /// シグナルを受けたら作ったファイルを消して、そのシグナルで終了する (GNU と同じ)。
@@ -338,7 +329,7 @@ fn signal_removes_files() {
         ("signal", &["-", "2", "/zzz/"][..], false),
         ("signal-k", &["-k", "-", "2", "/zzz/"][..], true),
     ] {
-        let dir = workdir(name);
+        let dir = workdir!(name);
         let mut child = Command::new(BIN)
             .args(args)
             .current_dir(&dir)
@@ -416,7 +407,7 @@ fn write_error_forms() {
             "csplit: write error for 'xx00': File too large\n",
         ),
     ] {
-        let dir = workdir(name);
+        let dir = workdir!(name);
         std::fs::write(dir.join("in"), input).unwrap();
         let mut cmd = Command::new(BIN);
         cmd.args(args)

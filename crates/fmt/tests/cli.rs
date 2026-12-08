@@ -13,8 +13,7 @@ Thirteen fourteen fifteen.\n  indented para here\n  and more of it\n";
 
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。
 fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fmt-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = fsh_testutil::workdir!(name);
     std::fs::create_dir_all(dir.join("d")).unwrap();
     dir
 }
@@ -216,10 +215,12 @@ fn argument_errors() {
 
 #[test]
 fn help_and_version() {
-    let help = fmt(&["--help"], b"");
-    assert!(help.starts_with(b"Usage: fmt [-WIDTH] [OPTION]... [FILE]...\n"));
-    let version = fmt(&["--version"], b"");
-    assert!(version.starts_with(b"fmt (fast-shell) "));
+    fsh_testutil::assert_help(
+        BIN,
+        &["--help"],
+        "Usage: fmt [-WIDTH] [OPTION]... [FILE]...\n",
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "fmt");
 }
 
 /// `fixtures/fmt/` の入力を整形し、GNU 9.4 の出力 (同じ場所の `.out`) とバイト単位で比べる。

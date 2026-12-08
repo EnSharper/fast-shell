@@ -177,19 +177,13 @@ fn bracket() {
 #[test]
 fn help_and_version() {
     // `[` は引数が --help・--version の 1 つだけのときに解釈する
-    let out = run(LBRACKET, &["--help"]);
-    assert_eq!(out.status.code(), Some(0));
-    let help = String::from_utf8(out.stdout).unwrap();
-    assert!(help.starts_with("Usage: test EXPRESSION\n  or:  test\n  or:  [ EXPRESSION ]\n"));
-    assert!(help.contains("NOTE: [ honors the --help and --version options, but test does not.\n"));
-    assert!(out.stderr.is_empty());
-
-    let out = run(LBRACKET, &["--version"]);
-    assert_eq!(out.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        format!("[ (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
+    let help = fsh_testutil::assert_help(
+        LBRACKET,
+        &["--help"],
+        "Usage: test EXPRESSION\n  or:  test\n  or:  [ EXPRESSION ]\n",
     );
+    assert!(help.contains("NOTE: [ honors the --help and --version options, but test does not.\n"));
+    fsh_testutil::assert_version(LBRACKET, &["--version"], "[");
 
     // test は文字列として扱う (出力は無く、空でない文字列なので真)
     assert_status(TEST, &["--help"], 0);
@@ -200,18 +194,7 @@ fn help_and_version() {
 #[test]
 fn write_error() {
     // GNU と同じく、書き込みエラーの終了コードは 2 (TEST_FAILURE)
-    let full = std::fs::File::create("/dev/full").unwrap();
-    let out = Command::new(LBRACKET)
-        .arg("--version")
-        .env("LC_ALL", "C")
-        .stdout(full)
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap(),
-        "[: write error: No space left on device\n"
-    );
+    fsh_testutil::assert_write_error_status(LBRACKET, &["--version"], "[", 2);
 }
 
 /// テスト用の一時ディレクトリ (テストごとに別の名前)。

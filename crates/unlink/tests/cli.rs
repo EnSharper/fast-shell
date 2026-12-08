@@ -68,17 +68,10 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let dir = temp_dir("help");
     for args in [&["--he"][..], &["a", "b", "--help"], &["--help", "--foo"]] {
-        let (out, err, code) = result(run_in(&dir, args, false));
-        assert_eq!((err.as_str(), code), ("", 0), "{args:?}");
-        assert!(out.starts_with("Usage: unlink FILE\n  or:  unlink OPTION\nCall the unlink function to remove the specified FILE.\n\n"), "{out}");
+        fsh_testutil::assert_help(BIN, args, "Usage: unlink FILE\n  or:  unlink OPTION\nCall the unlink function to remove the specified FILE.\n\n");
     }
-    assert_eq!(
-        result(run_in(&dir, &["--v", "--help"], false)).0,
-        format!("unlink (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
+    fsh_testutil::assert_version(BIN, &["--v", "--help"], "unlink");
 }
 
 #[test]
@@ -140,19 +133,5 @@ fn removes_symlink_itself() {
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let full = std::fs::File::create("/dev/full").unwrap();
-    let out = Command::new(BIN)
-        .arg("--version")
-        .env("LC_ALL", "C")
-        .stdout(full)
-        .output()
-        .unwrap();
-    assert_eq!(
-        result(out),
-        (
-            String::new(),
-            "unlink: write error: No space left on device\n".to_owned(),
-            1
-        )
-    );
+    fsh_testutil::assert_write_error(BIN, &["--version"], "unlink");
 }

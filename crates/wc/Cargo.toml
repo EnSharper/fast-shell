@@ -18,3 +18,6 @@ unicode-width = "0.2"
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+fsh-testutil = { path = "../fsh-testutil" }

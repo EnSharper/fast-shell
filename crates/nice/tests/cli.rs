@@ -66,21 +66,22 @@ fn print_niceness() {
 
 #[test]
 fn help_and_version() {
-    let (out, err, code) = result(&["--help"]);
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(out.starts_with(
+    let help = fsh_testutil::assert_help(
+        BIN,
+        &["--help"],
         "Usage: nice [OPTION] [COMMAND [ARG]...]\n\
          Run COMMAND with an adjusted niceness, which affects process scheduling.\n\
          With no COMMAND, print the current niceness.  Niceness values range from\n\
-         -20 (most favorable to the process) to 19 (least favorable to the process).\n"
-    ));
-    assert!(out.contains("  -n, --adjustment=N   add integer N to the niceness (default 10)\n"));
-    assert!(out.contains("  125  if the nice command itself fails\n"));
+         -20 (most favorable to the process) to 19 (least favorable to the process).\n",
+    );
+    assert!(help.contains("  -n, --adjustment=N   add integer N to the niceness (default 10)\n"));
+    assert!(help.contains("  125  if the nice command itself fails\n"));
     // 調整値の検査より前にヘルプを表示する
-    assert_eq!(result(&["-n", "x", "--he"]), (out, String::new(), 0));
-    let (out, err, code) = result(&["--vers", "ls"]);
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(out.starts_with("nice (fast-shell) "), "{out}");
+    assert_eq!(
+        fsh_testutil::assert_help(BIN, &["-n", "x", "--he"], ""),
+        help
+    );
+    fsh_testutil::assert_version(BIN, &["--vers", "ls"], "nice");
 }
 
 #[test]
@@ -205,22 +206,12 @@ fn command_failures() {
 #[cfg(target_os = "linux")]
 #[test]
 fn write_errors() {
-    use std::fs::File;
     use std::process::Stdio;
-    let out = Command::new(BIN)
-        .env("LC_ALL", "C")
-        .stdout(File::create("/dev/full").unwrap())
-        .output()
-        .unwrap();
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap(),
-        "nice: write error: No space left on device\n"
-    );
-    assert_eq!(out.status.code(), Some(125));
+    fsh_testutil::assert_write_error_status(BIN, &[], "nice", 125);
     // 標準エラーに書けなければ、exec の失敗の終了コードではなく 125
     let status = Command::new(BIN)
         .args(["nosuch-command-fsh"])
-        .stderr(File::create("/dev/full").unwrap())
+        .stderr(fsh_testutil::dev_full())
         .stdout(Stdio::null())
         .status()
         .unwrap();

@@ -181,28 +181,15 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let (out, err, code) = result(run(&["a", "--help"], &[]));
-    assert!(out.starts_with("Usage: nproc [OPTION]...\n"), "{out}");
-    assert_eq!((err.as_str(), code), ("", 0));
+    fsh_testutil::assert_help(BIN, &["a", "--help"], "Usage: nproc [OPTION]...\n");
     // --ignore の誤りは読んだ時点で報告する
-    assert_eq!(result(run(&["--he", "--ignore=x"], &[])).2, 0);
+    fsh_testutil::assert_help(BIN, &["--he", "--ignore=x"], "Usage: nproc ");
     assert_eq!(result(run(&["--ignore=x", "--help"], &[])).2, 1);
-    let (out, _, code) = result(run(&["--version"], &[]));
-    assert!(out.starts_with("nproc (fast-shell) "), "{out}");
-    assert_eq!(code, 0);
+    fsh_testutil::assert_version(BIN, &["--version"], "nproc");
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let out = Command::new(BIN)
-        .stdout(std::fs::File::create("/dev/full").unwrap())
-        .env("LC_ALL", "C")
-        .output()
-        .unwrap();
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap(),
-        "nproc: write error: No space left on device\n"
-    );
-    assert_eq!(out.status.code(), Some(1));
+    fsh_testutil::assert_write_error(BIN, &[], "nproc");
 }

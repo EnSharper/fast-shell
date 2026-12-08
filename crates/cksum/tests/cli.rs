@@ -2,21 +2,14 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `cksum` の出力に合わせている。
 
+use fsh_testutil::{stderr_of, stdout_of, workdir};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_cksum");
 
 const HELLO_SHA256: &str = "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03";
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cksum-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn cksum_in(dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
     let mut child = Command::new(BIN)
@@ -43,14 +36,6 @@ fn cksum_stdin(args: &[&str], stdin: &[u8]) -> (String, i32) {
         String::from_utf8(out.stdout).unwrap(),
         out.status.code().unwrap(),
     )
-}
-
-fn stdout_of(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
-}
-
-fn stderr_of(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
 }
 
 #[test]
@@ -101,7 +86,7 @@ fn bsd_and_sysv() {
 
 #[test]
 fn file_names_shown_for_operands() {
-    let dir = workdir("names");
+    let dir = workdir!("names");
     std::fs::write(dir.join("h"), b"hello\n").unwrap();
     let out = cksum_in(&dir, &["h", "-"], b"");
     assert_eq!(stdout_of(&out), "3015617425 6 h\n4294967295 0 -\n");
@@ -154,7 +139,7 @@ fn raw_output() {
 #[cfg(unix)] // Windows では `\` がパスの区切りになる
 #[test]
 fn escaped_file_names() {
-    let dir = workdir("escape");
+    let dir = workdir!("escape");
     std::fs::write(dir.join("b\\s"), b"z").unwrap();
     let out = cksum_in(&dir, &["-a", "md5", "b\\s"], b"");
     assert_eq!(
@@ -171,7 +156,7 @@ fn escaped_file_names() {
 
 #[test]
 fn missing_file_and_directory() {
-    let dir = workdir("missing");
+    let dir = workdir!("missing");
     std::fs::write(dir.join("h"), b"hello\n").unwrap();
     std::fs::create_dir(dir.join("d")).unwrap();
     let out = cksum_in(&dir, &["missing", "h"], b"");
@@ -214,7 +199,7 @@ fn option_errors() {
 
 #[test]
 fn check_ok_and_failed() {
-    let dir = workdir("check");
+    let dir = workdir!("check");
     std::fs::write(dir.join("h"), b"hello\n").unwrap();
     std::fs::write(dir.join("e"), b"").unwrap();
     std::fs::write(
@@ -251,7 +236,7 @@ fn check_ok_and_failed() {
 
 #[test]
 fn check_untagged_and_base64() {
-    let dir = workdir("check2");
+    let dir = workdir!("check2");
     std::fs::write(dir.join("h"), b"hello\n").unwrap();
     std::fs::write(
         dir.join("sums"),
@@ -292,10 +277,6 @@ fn check_rejects_crc() {
 
 #[test]
 fn help_and_version() {
-    let (out, code) = cksum_stdin(&["--help"], b"");
-    assert!(out.starts_with("Usage: cksum [OPTION]... [FILE]...\n"));
-    assert_eq!(code, 0);
-    let (out, code) = cksum_stdin(&["--version"], b"");
-    assert!(out.starts_with("cksum (fast-shell) "));
-    assert_eq!(code, 0);
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: cksum [OPTION]... [FILE]...\n");
+    fsh_testutil::assert_version(BIN, &["--version"], "cksum");
 }

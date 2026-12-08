@@ -62,12 +62,12 @@ fn usage_errors() {
 #[test]
 fn help_and_version() {
     // 最初に現れたオプションで決まる (GNU の parse_gnu_standard_options_only)
-    let (out, err, code) = result(run(&["a", "--help", "--foo"]));
-    assert!(out.starts_with("Usage: users [OPTION]... [FILE]\n"));
-    assert_eq!((err.as_str(), code), ("", 0));
-    let (out, _, code) = result(run(&["--v"]));
-    assert!(out.starts_with("users (fast-shell) "));
-    assert_eq!(code, 0);
+    fsh_testutil::assert_help(
+        BIN,
+        &["a", "--help", "--foo"],
+        "Usage: users [OPTION]... [FILE]\n",
+    );
+    fsh_testutil::assert_version(BIN, &["--v"], "users");
 }
 
 // macOS の utmpxname は `x` で終わらない名前を受け付けず、既定の utmpx を読む (gnulib と同じ)

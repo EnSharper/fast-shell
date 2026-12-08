@@ -108,25 +108,10 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let dir = temp_dir("help");
     for args in [&["--help"][..], &["--help", "--foo"], &["x", "--he"]] {
-        let (out, err, code) = result(run_in(&dir, args));
-        assert_eq!((err.as_str(), code), ("", 0), "{args:?}");
-        assert!(
-            out.starts_with(
-                "Usage: rmdir [OPTION]... DIRECTORY...\nRemove the DIRECTORY(ies), if they are empty.\n\n"
-            ),
-            "{out}"
-        );
+        fsh_testutil::assert_help(BIN, args, "Usage: rmdir [OPTION]... DIRECTORY...\nRemove the DIRECTORY(ies), if they are empty.\n\n");
     }
-    assert_eq!(
-        result(run_in(&dir, &["--vers", "--help"])),
-        ok(&format!(
-            "rmdir (fast-shell) {}\n",
-            env!("CARGO_PKG_VERSION")
-        ))
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
+    fsh_testutil::assert_version(BIN, &["--vers", "--help"], "rmdir");
 }
 
 #[test]

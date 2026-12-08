@@ -30,8 +30,7 @@ fn run_in(cwd: &Path, args: &[&str], posixly_correct: bool) -> Res {
 /// テストごとの作業ディレクトリ (シンボリックリンクを含まない絶対パス)。
 /// `d/sub/g`・`f` を作る。
 fn work_dir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("realpath-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = fsh_testutil::workdir!(name);
     std::fs::create_dir_all(dir.join("d/sub")).unwrap();
     std::fs::write(dir.join("f"), "").unwrap();
     std::fs::write(dir.join("d/sub/g"), "").unwrap();
@@ -75,9 +74,7 @@ fn usage_errors() {
     let (out, _, code) = run_in(&dir, &["f", "--help"], false);
     assert!(out.starts_with("Usage: realpath [OPTION]... FILE...\n"));
     assert_eq!(code, 0);
-    let (out, _, code) = run_in(&dir, &["--version"], false);
-    assert!(out.starts_with("realpath (fast-shell) "));
-    assert_eq!(code, 0);
+    fsh_testutil::assert_version(env!("CARGO_BIN_EXE_realpath"), &["--version"], "realpath");
 }
 
 // 出力のパスの形 (区切り等) は Unix のもの

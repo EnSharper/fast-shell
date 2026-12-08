@@ -34,3 +34,6 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # 結合テストで glibc の utmp 形式のファイルを作る
 libc = "0.2"
+
+[dev-dependencies]
+fsh-testutil = { path = "../fsh-testutil" }

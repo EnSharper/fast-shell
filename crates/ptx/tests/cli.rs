@@ -2,21 +2,14 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `ptx` の出力に合わせている。
 
+use fsh_testutil::{stderr_of, workdir};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_ptx");
 
 const TRY: &str = "Try 'ptx --help' for more information.\n";
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ptx-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn run_env(dir: &Path, args: &[&str], stdin: &[u8], env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(BIN);
@@ -50,10 +43,6 @@ fn ptx(args: &[&str], stdin: &[u8]) -> Vec<u8> {
     assert_eq!(out.status.code(), Some(0), "{:?}", stderr_of(&out));
     assert!(out.stderr.is_empty(), "{:?}", stderr_of(&out));
     out.stdout
-}
-
-fn stderr_of(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
 }
 
 /// 存在しないファイルのエラーの文言 (OS による。Unix の ENOENT・Windows の ERROR_FILE_NOT_FOUND)。
@@ -198,7 +187,7 @@ fn utf8_bytes() {
 
 #[test]
 fn invalid_numbers() {
-    let dir = workdir("invalid-numbers");
+    let dir = workdir!("invalid-numbers");
     assert_eq!(
         ptx_err(&dir, &["-w", "0"], &[]),
         "ptx: invalid line width: '0'\n"
@@ -211,7 +200,7 @@ fn invalid_numbers() {
 
 #[test]
 fn usage_errors() {
-    let dir = workdir("usage-errors");
+    let dir = workdir!("usage-errors");
     assert_eq!(
         ptx_err(&dir, &["--format=x"], &[]),
         format!(
@@ -232,7 +221,7 @@ fn usage_errors() {
 
 #[test]
 fn regex_errors() {
-    let dir = workdir("regex-errors");
+    let dir = workdir!("regex-errors");
     assert_eq!(
         ptx_err(&dir, &["-S", "["], &[]),
         "ptx: Invalid regular expression (for regexp '[')\n"
@@ -252,7 +241,7 @@ fn regex_errors() {
 
 #[test]
 fn missing_file() {
-    let dir = workdir("missing-file");
+    let dir = workdir!("missing-file");
     assert_eq!(
         ptx_err(&dir, &["nonexist"], &[]),
         format!("ptx: nonexist: {}\n", enoent())
@@ -265,7 +254,7 @@ fn missing_file() {
 
 #[test]
 fn auto_references_multiple_files() {
-    let dir = workdir("auto-references");
+    let dir = workdir!("auto-references");
     std::fs::write(dir.join("f1"), b"a\nb\n").unwrap();
     std::fs::write(dir.join("f2"), b"c d\n").unwrap();
     let out = run_env(&dir, &["-A", "f1", "-", "f2"], b"c d\n", &[]);
@@ -297,7 +286,7 @@ fn auto_references_multiple_files() {
 
 #[test]
 fn ignore_and_only_files() {
-    let dir = workdir("word-files");
+    let dir = workdir!("word-files");
     std::fs::write(dir.join("ign"), b"the\na\n\n").unwrap();
     std::fs::write(dir.join("only"), b"CAT\ndog\n").unwrap();
     let input = b"The cat and a dog\n";
@@ -323,7 +312,7 @@ fn ignore_and_only_files() {
 
 #[test]
 fn traditional_output_file() {
-    let dir = workdir("output-file");
+    let dir = workdir!("output-file");
     std::fs::write(dir.join("in"), b"one two\n").unwrap();
     let out = run_env(&dir, &["-G", "in", "out"], b"", &[]);
     assert_eq!(out.status.code(), Some(0));
@@ -336,7 +325,7 @@ fn traditional_output_file() {
 
 #[test]
 fn posixly_correct_stops_at_operand() {
-    let dir = workdir("posixly-correct");
+    let dir = workdir!("posixly-correct");
     assert_eq!(
         ptx_err(&dir, &["x", "-G"], &[("POSIXLY_CORRECT", "1")]),
         format!("ptx: x: {}\n", enoent())

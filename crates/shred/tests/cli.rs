@@ -11,9 +11,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_shred");
 
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。乱数源 `rs` を置く。
 fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("shred-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fsh_testutil::workdir!(name);
     std::fs::write(dir.join("rs"), random_source()).unwrap();
     dir
 }
@@ -320,12 +318,10 @@ fn big_file() {
 
 #[test]
 fn help_and_version() {
-    let dir = workdir("help");
-    let (out, err, code) = run(&dir, &["--help"]);
-    assert!(out.starts_with("Usage: shred [OPTION]... FILE...\n"));
-    assert!(out.contains("  -z, --zero     add a final overwrite with zeros to hide shredding\n"));
-    assert_eq!((err.as_str(), code), ("", 0));
-    let (out, _, code) = run(&dir, &["--version"]);
-    assert!(out.starts_with("shred (fast-shell) "));
-    assert_eq!(code, 0);
+    let help = fsh_testutil::assert_help(BIN, &["--help"], "Usage: shred [OPTION]... FILE...\n");
+    assert!(
+        help.contains("  -z, --zero     add a final overwrite with zeros to hide shredding\n"),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "shred");
 }

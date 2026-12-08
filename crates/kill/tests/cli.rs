@@ -39,13 +39,12 @@ fn usage_error(args: &[&str]) -> String {
 
 #[test]
 fn help_and_version() {
-    let (out, err, code) = run(&["--he", "-a"]);
-    assert!(out.starts_with("Usage: kill [-s SIGNAL | -SIGNAL] PID...\n"));
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert_eq!(
-        run(&["--v"]).0,
-        format!("kill (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
+    fsh_testutil::assert_help(
+        BIN,
+        &["--he", "-a"],
+        "Usage: kill [-s SIGNAL | -SIGNAL] PID...\n",
     );
+    fsh_testutil::assert_version(BIN, &["--v"], "kill");
     // 先に現れたエラーが優先される
     assert_eq!(
         usage_error(&["-a", "--help"]),
@@ -293,15 +292,6 @@ mod unix {
     #[cfg(target_os = "linux")]
     #[test]
     fn write_errors() {
-        let out = Command::new(BIN)
-            .arg("-l")
-            .stdout(std::fs::File::create("/dev/full").unwrap())
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(1));
-        assert_eq!(
-            String::from_utf8(out.stderr).unwrap(),
-            "kill: write error: No space left on device\n"
-        );
+        fsh_testutil::assert_write_error(BIN, &["-l"], "kill");
     }
 }

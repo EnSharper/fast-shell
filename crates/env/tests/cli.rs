@@ -124,13 +124,12 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let (out, err, code) = result(&["-i", "--he", "-x"]);
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(out.starts_with("Usage: env [OPTION]... [-] [NAME=VALUE]... [COMMAND [ARG]...]\n"));
-    assert_eq!(
-        result(&["--vers"]).0,
-        format!("env (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
+    fsh_testutil::assert_help(
+        BIN,
+        &["-i", "--he", "-x"],
+        "Usage: env [OPTION]... [-] [NAME=VALUE]... [COMMAND [ARG]...]\n",
     );
+    fsh_testutil::assert_version(BIN, &["--vers"], "env");
 }
 
 #[test]
@@ -313,16 +312,7 @@ fn signals() {
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error_exits_with_125() {
-    let full = std::fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/full")
-        .unwrap();
-    let out = Command::new(BIN).stdout(full).output().unwrap();
-    assert_eq!(out.status.code(), Some(125));
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap(),
-        "env: write error: No space left on device\n"
-    );
+    fsh_testutil::assert_write_error_status(BIN, &[], "env", 125);
 }
 
 /// 標準エラーに書けなければ、GNU の close_stdout と同じく終了コードは 125 (書かなければ影響しない。
@@ -332,10 +322,7 @@ fn write_error_exits_with_125() {
 fn stderr_write_error_exits_with_125() {
     use std::process::Stdio;
     let status = |args: &[&str]| {
-        let full = std::fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .unwrap();
+        let full = fsh_testutil::dev_full();
         Command::new(BIN)
             .args(args)
             .env("LC_ALL", "C")

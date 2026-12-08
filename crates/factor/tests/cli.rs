@@ -212,10 +212,16 @@ fn posixly_correct() {
 
 #[test]
 fn help_and_version() {
-    let out = factor(&["5", "--help"], b"");
-    assert!(out.starts_with("Usage: factor [OPTION] [NUMBER]...\n"));
-    assert!(out.contains("  -h, --exponents   print repeated factors in form p^e unless e is 1\n"));
-    assert!(factor(&["--version"], b"").starts_with("factor (fast-shell) "));
+    let help = fsh_testutil::assert_help(
+        BIN,
+        &["5", "--help"],
+        "Usage: factor [OPTION] [NUMBER]...\n",
+    );
+    assert!(
+        help.contains("  -h, --exponents   print repeated factors in form p^e unless e is 1\n"),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "factor");
 }
 
 #[test]
@@ -258,22 +264,13 @@ fn output_order() {
 #[cfg(unix)]
 #[test]
 fn write_errors() {
-    use std::fs::OpenOptions;
-    if !std::path::Path::new("/dev/full").exists() {
+    if !fsh_testutil::has_dev_full() {
         return;
     }
-    let full = || OpenOptions::new().write(true).open("/dev/full").unwrap();
-    let mut cmd = command(&["6"]);
-    cmd.stdout(full());
-    let out = run_cmd(cmd, b"");
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap(),
-        "factor: write error: No space left on device\n"
-    );
-    assert_eq!(out.status.code(), Some(1));
+    fsh_testutil::assert_write_error(BIN, &["6"], "factor");
     // 2^127 以上の数の行だけなら、GNU の close_stdout と同じく原因を付けない
     let mut cmd = command(&[P128]);
-    cmd.stdout(full());
+    cmd.stdout(fsh_testutil::dev_full());
     let out = run_cmd(cmd, b"");
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),

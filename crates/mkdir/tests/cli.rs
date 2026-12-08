@@ -137,24 +137,13 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let dir = temp_dir("help");
-    let (out, err, code) = result(run_in(&dir, &["--help", "--foo"]));
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(
-        out.starts_with(
-            "Usage: mkdir [OPTION]... DIRECTORY...\n\
-             Create the DIRECTORY(ies), if they do not already exist.\n\n"
-        ),
-        "{out}"
+    fsh_testutil::assert_help(
+        BIN,
+        &["--help", "--foo"],
+        "Usage: mkdir [OPTION]... DIRECTORY...\n\
+         Create the DIRECTORY(ies), if they do not already exist.\n\n",
     );
-    assert_eq!(
-        result(run_in(&dir, &["--vers"])),
-        ok(&format!(
-            "mkdir (fast-shell) {}\n",
-            env!("CARGO_PKG_VERSION")
-        ))
-    );
-    remove_tree(&dir);
+    fsh_testutil::assert_version(BIN, &["--vers"], "mkdir");
 }
 
 #[test]
@@ -333,7 +322,7 @@ fn write_errors() {
         .output()
         .unwrap();
     assert_eq!(result(out), ok(""));
-    if Path::new("/dev/full").exists() {
+    if fsh_testutil::has_dev_full() {
         let out = Command::new("sh")
             .arg("-c")
             .arg("exec \"$0\" -v d >/dev/full")
@@ -375,7 +364,7 @@ fn unreadable_cwd() {
     );
     assert!(is_dir(&cw.join("a/b")) && is_dir(&cw.join("c/d")));
     // 子の書き込みの失敗は、親が最後に一度だけ表示する
-    if Path::new("/dev/full").exists() {
+    if fsh_testutil::has_dev_full() {
         let out = Command::new("sh")
             .arg("-c")
             .arg("exec \"$0\" -pv x/y z/w >/dev/full")

@@ -186,12 +186,12 @@ fn locale_quotes() {
 
 #[test]
 fn help_and_version() {
-    let (out, _, code) = result(run(&["raw", "--help"]));
-    assert!(out.starts_with("Usage: stty [-F DEVICE | --file=DEVICE] [SETTING]...\n"));
-    assert_eq!(code, 0);
-    let (out, _, code) = result(run(&["--vers"]));
-    assert!(out.starts_with("stty (fast-shell) "));
-    assert_eq!(code, 0);
+    fsh_testutil::assert_help(
+        BIN,
+        &["raw", "--help"],
+        "Usage: stty [-F DEVICE | --file=DEVICE] [SETTING]...\n",
+    );
+    fsh_testutil::assert_version(BIN, &["--vers"], "stty");
 }
 
 /// 擬似端末を使う試験 (Linux のみ)。

@@ -66,6 +66,7 @@ fn result(out: Output) -> (String, String, i32) {
     )
 }
 
+#[cfg(unix)]
 fn ok(stdout: &str) -> (String, String, i32) {
     (stdout.to_owned(), String::new(), 0)
 }
@@ -147,26 +148,15 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let dir = temp_dir("help");
     for args in [&["--help"][..], &["--help", "-y"], &["644", "--he"]] {
-        let (out, err, code) = result(run_in(&dir, args));
-        assert_eq!((err.as_str(), code), ("", 0), "{args:?}");
-        assert!(
-            out.starts_with(
-                "Usage: chmod [OPTION]... MODE[,MODE]... FILE...\n  \
-                 or:  chmod [OPTION]... OCTAL-MODE FILE...\n"
-            ),
-            "{out}"
+        fsh_testutil::assert_help(
+            BIN,
+            args,
+            "Usage: chmod [OPTION]... MODE[,MODE]... FILE...\n  \
+         or:  chmod [OPTION]... OCTAL-MODE FILE...\n",
         );
     }
-    assert_eq!(
-        result(run_in(&dir, &["--vers"])),
-        ok(&format!(
-            "chmod (fast-shell) {}\n",
-            env!("CARGO_PKG_VERSION")
-        ))
-    );
-    remove_tree(&dir);
+    fsh_testutil::assert_version(BIN, &["--vers"], "chmod");
 }
 
 #[test]
@@ -528,12 +518,12 @@ fn posixly_correct() {
 fn write_errors() {
     let dir = temp_dir("write");
     touch(&dir.join("f"), 0o644);
-    if Path::new("/dev/full").exists() {
+    if fsh_testutil::has_dev_full() {
         let out = Command::new(BIN)
             .args(["-v", "600", "f"])
             .current_dir(&dir)
             .env("LC_ALL", "C")
-            .stdout(std::fs::File::create("/dev/full").unwrap())
+            .stdout(fsh_testutil::dev_full())
             .output()
             .unwrap();
         assert_eq!(

@@ -4,6 +4,7 @@
 //! よって異なるため、大きさは `--apparent-size`・`-b`・`--inodes` で確かめる。readdir の順序も
 //! 決まらないため、複数の行は並べ替えて比べる。
 
+use fsh_testutil::{stderr_of, stdout_of, workdir};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,21 +12,13 @@ use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_du");
 
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("du-{name}"));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 fn write(path: &Path, size: usize) {
     fs::write(path, vec![b'x'; size]).unwrap();
 }
 
 /// `dir` の中に、`a/f1` (100 バイト)・`a/b/f2` (2000 バイト)・`a/b/c/` (空) を作る。
 fn sample(name: &str) -> PathBuf {
-    let dir = workdir(name);
+    let dir = workdir!(name);
     fs::create_dir_all(dir.join("a/b/c")).unwrap();
     write(&dir.join("a/f1"), 100);
     write(&dir.join("a/b/f2"), 2000);
@@ -58,14 +51,6 @@ fn du_env(dir: &Path, args: &[&str], env: &[(&str, &str)], stdin: &[u8]) -> Outp
 
 fn du(dir: &Path, args: &[&str]) -> Output {
     du_env(dir, args, &[], b"")
-}
-
-fn stdout_of(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
-}
-
-fn stderr_of(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
 }
 
 /// 標準出力の行を並べ替えたもの (区切りは `/` にそろえる)。
@@ -117,7 +102,7 @@ fn summarize_total_and_depth() {
 
 #[test]
 fn block_sizes_and_human_readable() {
-    let dir = workdir("human");
+    let dir = workdir!("human");
     write(&dir.join("f"), 2048);
     write(&dir.join("g"), 1_500_000);
     let run = |args: &[&str]| stdout_of(&du(&dir, args));
@@ -179,7 +164,7 @@ fn exclude_patterns() {
 
 #[test]
 fn time_styles() {
-    let dir = workdir("time");
+    let dir = workdir!("time");
     let f = dir.join("f");
     write(&f, 10);
     // 2001-02-03 04:05:06.5 UTC
@@ -223,7 +208,7 @@ fn time_styles() {
 
 #[test]
 fn option_errors() {
-    let dir = workdir("errors");
+    let dir = workdir!("errors");
     let check = |args: &[&str], err: &str| {
         let out = du(&dir, args);
         assert_eq!(stderr_of(&out), err, "{args:?}");
@@ -365,14 +350,12 @@ fn symlinks() {
 
 #[test]
 fn help_and_version() {
-    let dir = workdir("help");
-    let out = du(&dir, &["--help"]);
-    assert!(stdout_of(&out).starts_with("Usage: du [OPTION]... [FILE]...\n"));
-    assert_eq!(out.status.code(), Some(0));
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: du [OPTION]... [FILE]...\n");
     // 誤りの後でも --help はヘルプを表示して成功する
+    let dir = workdir!("help");
     let out = du(&dir, &["-Q", "--help"]);
     assert_eq!(stderr_of(&out), "du: invalid option -- 'Q'\n");
+    assert!(stdout_of(&out).starts_with("Usage: du [OPTION]... [FILE]...\n"));
     assert_eq!(out.status.code(), Some(0));
-    let out = du(&dir, &["--version"]);
-    assert!(stdout_of(&out).starts_with("du (fast-shell) "));
+    fsh_testutil::assert_version(BIN, &["--version"], "du");
 }

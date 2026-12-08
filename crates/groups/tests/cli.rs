@@ -52,16 +52,12 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let (out, err, code) = result(run(&["root", "--he"]));
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(
-        out.starts_with("Usage: groups [OPTION]... [USERNAME]...\n"),
-        "{out}"
+    fsh_testutil::assert_help(
+        BIN,
+        &["root", "--he"],
+        "Usage: groups [OPTION]... [USERNAME]...\n",
     );
-    assert_eq!(
-        result(run(&["--v", "--help"])).0,
-        format!("groups (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
-    );
+    fsh_testutil::assert_version(BIN, &["--v", "--help"], "groups");
 }
 
 #[test]
@@ -132,16 +128,7 @@ fn same_as_system_groups() {
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let full = std::fs::File::create("/dev/full").unwrap();
-    let out = Command::new(BIN).stdout(full).output().unwrap();
-    assert_eq!(
-        result(out),
-        (
-            String::new(),
-            "groups: write error: No space left on device\n".into(),
-            1
-        )
-    );
+    fsh_testutil::assert_write_error(BIN, &[], "groups");
 }
 
 #[cfg(windows)]

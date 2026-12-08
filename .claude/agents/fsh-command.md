@@ -20,6 +20,7 @@ color: green
 - `crates/<command>/` に独立したクレートとして実装する (Cargo.toml はワークスペースの設定を継承する)。ルートの README の「実装済みのコマンド」に行を追加する。
 - `crates/fsh-common` は直接変更しない。共通処理が必要になったら、汎用担当 (`general`) に `SendMessage` で依頼し、指揮官にも知らせる。汎用担当の PR がマージされたら `origin/main` を merge して使う。待つ間は、依存しない部分を進める。進められる部分が無ければ、待機していることを指揮官に報告してから待つ。
 - チームメイトでない場合 (サブエージェントとして起動され、`SendMessage` の宛先がいない場合) は、必要な共通処理の内容 (API の形・対応する GNU の処理) を最終報告に書いて作業を終える。`fsh-common` は変更しない。
+- 統合テストでは `fsh_testutil` の補助関数 (`workdir!`・`assert_help`・`assert_version`・`assert_write_error` など) を使う (`crates/fsh-testutil` に dev-dependency として追加する)。
 - 依存クレートを追加する場合は、起動時間とバイナリサイズを計測して理由を報告に書く。
 - 出力・終了コード・エラーメッセージ・オプションの解釈は GNU 9.4 に合わせる。合わせられない点はコマンドの README の「GNU との差異」に書く。
 - GNU 版との差分検証を行う (stdout・stderr・終了コード、必要ならファイル位置。入力・オプション・ロケール・`POSIXLY_CORRECT` などを組み合わせる)。検証スクリプトは scratchpad に置く。
