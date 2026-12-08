@@ -2,19 +2,12 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `cat` の出力に合わせている。
 
+use fsh_testutil::{stderr_of, workdir};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_cat");
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cat-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn cat_in(dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
     let mut child = Command::new(BIN)
@@ -50,10 +43,6 @@ fn cat_stdin(args: &[&str], stdin: &[u8]) -> (Vec<u8>, i32) {
     (out.stdout, out.status.code().unwrap())
 }
 
-fn stderr_of(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
-}
-
 #[test]
 fn copies_stdin() {
     let data: Vec<u8> = (0..=255u8).cycle().take(1_000_000).collect();
@@ -63,7 +52,7 @@ fn copies_stdin() {
 
 #[test]
 fn concatenates_files_and_stdin() {
-    let dir = workdir("concat");
+    let dir = workdir!("concat");
     std::fs::write(dir.join("a"), b"A1\nA2").unwrap();
     std::fs::write(dir.join("b"), b"B\n").unwrap();
     let out = cat_in(&dir, &["a", "-", "b", "-u"], b"in\n");
@@ -73,7 +62,7 @@ fn concatenates_files_and_stdin() {
 
 #[test]
 fn large_file_to_pipe() {
-    let dir = workdir("large");
+    let dir = workdir!("large");
     let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
     std::fs::write(dir.join("big"), &data).unwrap();
     let out = cat_in(&dir, &["big", "big"], b"");
@@ -97,7 +86,7 @@ fn number_lines() {
 
 #[test]
 fn numbering_continues_across_files() {
-    let dir = workdir("across");
+    let dir = workdir!("across");
     std::fs::write(dir.join("a"), b"one\ntw").unwrap();
     std::fs::write(dir.join("b"), b"o\nthree\n").unwrap();
     let out = cat_in(&dir, &["-n", "a", "b"], b"");
@@ -137,7 +126,7 @@ fn show_ends() {
 
 #[test]
 fn cr_before_newline_across_files() {
-    let dir = workdir("cr");
+    let dir = workdir!("cr");
     std::fs::write(dir.join("a"), b"x\r").unwrap();
     std::fs::write(dir.join("b"), b"\ny").unwrap();
     let out = cat_in(&dir, &["-E", "a", "b"], b"");
@@ -179,7 +168,7 @@ fn nonprinting_binary() {
 
 #[test]
 fn missing_file_and_directory() {
-    let dir = workdir("errors");
+    let dir = workdir!("errors");
     std::fs::write(dir.join("a"), b"A\n").unwrap();
     std::fs::create_dir(dir.join("sub")).unwrap();
     let out = cat_in(&dir, &["missing", "a", "sub", "a b"], b"");
@@ -196,7 +185,7 @@ fn missing_file_and_directory() {
 #[cfg(unix)]
 #[test]
 fn input_file_is_output_file() {
-    let dir = workdir("same");
+    let dir = workdir!("same");
     let path = dir.join("f");
     std::fs::write(&path, b"data\n").unwrap();
     std::fs::write(dir.join("g"), b"more\n").unwrap();
@@ -237,21 +226,13 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let out = cat_in(Path::new("."), &["--help"], b"");
-    assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8(out.stdout)
-        .unwrap()
-        .starts_with("Usage: cat [OPTION]... [FILE]...\n"));
-    let out = cat_in(Path::new("."), &["--version"], b"");
-    assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8(out.stdout)
-        .unwrap()
-        .starts_with("cat (fast-shell) "));
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: cat [OPTION]... [FILE]...\n");
+    fsh_testutil::assert_version(BIN, &["--version"], "cat");
 }
 
 #[test]
 fn options_after_operands() {
-    let dir = workdir("permute");
+    let dir = workdir!("permute");
     std::fs::write(dir.join("a"), b"x\n").unwrap();
     let out = cat_in(&dir, &["a", "-n"], b"");
     assert_eq!(out.stdout, b"     1\tx\n");
@@ -269,7 +250,7 @@ fn options_after_operands() {
 #[test]
 fn broken_pipe_exits_quietly() {
     use std::io::Read;
-    let dir = workdir("epipe");
+    let dir = workdir!("epipe");
     std::fs::write(dir.join("big"), vec![b'z'; 5_000_000]).unwrap();
     for args in [&["big"][..], &["-n", "big"][..]] {
         let mut child = Command::new(BIN)

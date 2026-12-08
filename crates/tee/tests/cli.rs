@@ -2,19 +2,12 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `tee` の出力に合わせている。
 
+use fsh_testutil::{stderr_of, workdir};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_tee");
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("tee-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(BIN);
@@ -57,17 +50,13 @@ fn broken_pipe() -> String {
     os_message(if cfg!(windows) { 232 } else { 32 })
 }
 
-fn stderr_of(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
-}
-
 fn read(path: PathBuf) -> Vec<u8> {
     std::fs::read(path).unwrap()
 }
 
 #[test]
 fn copies_stdin_to_stdout_and_files() {
-    let dir = workdir("copy");
+    let dir = workdir!("copy");
     let data: Vec<u8> = (0..=255u8).cycle().take(1_000_000).collect();
     let out = tee_in(&dir, &["a", "b"], &data);
     assert_eq!(out.stdout, data);
@@ -86,7 +75,7 @@ fn copies_stdin_to_stdout_and_files() {
 
 #[test]
 fn truncates_or_appends() {
-    let dir = workdir("append");
+    let dir = workdir!("append");
     std::fs::write(dir.join("f"), b"old\n").unwrap();
     let out = tee_in(&dir, &["f"], b"new\n");
     assert_eq!(out.status.code(), Some(0));
@@ -108,7 +97,7 @@ fn truncates_or_appends() {
 
 #[test]
 fn dash_is_a_file() {
-    let dir = workdir("dash");
+    let dir = workdir!("dash");
     let out = tee_in(&dir, &["-"], b"data");
     assert_eq!(out.stdout, b"data");
     assert_eq!(read(dir.join("-")), b"data");
@@ -116,7 +105,7 @@ fn dash_is_a_file() {
 
 #[test]
 fn open_failure_continues_with_other_outputs() {
-    let dir = workdir("open-fail");
+    let dir = workdir!("open-fail");
     let out = tee_in(&dir, &["a", "nodir/x", "b"], b"data");
     assert_eq!(out.stdout, b"data");
     assert_eq!(
@@ -130,7 +119,7 @@ fn open_failure_continues_with_other_outputs() {
 
 #[test]
 fn open_failure_exits_in_exit_mode() {
-    let dir = workdir("open-exit");
+    let dir = workdir!("open-exit");
     for mode in ["--output-error=exit", "--output-error=exit-nopipe"] {
         let out = tee_in(&dir, &[mode, "a", "nodir/x", "b"], b"data");
         assert_eq!(out.stdout, b"");
@@ -147,7 +136,7 @@ fn open_failure_exits_in_exit_mode() {
 
 #[test]
 fn directory_output() {
-    let dir = workdir("dir-out");
+    let dir = workdir!("dir-out");
     std::fs::create_dir(dir.join("d")).unwrap();
     let out = tee_in(&dir, &["d"], b"data");
     assert_eq!(out.stdout, b"data");
@@ -158,7 +147,7 @@ fn directory_output() {
 #[cfg(unix)]
 #[test]
 fn read_error() {
-    let dir = workdir("read-error");
+    let dir = workdir!("read-error");
     let out = command(&dir, &["f"])
         .stdin(std::fs::File::open(&dir).unwrap())
         .output()
@@ -171,7 +160,7 @@ fn read_error() {
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error_continues() {
-    let dir = workdir("write-error");
+    let dir = workdir!("write-error");
     for (args, rc) in [
         (&["/dev/full", "f"][..], 1),
         (&["-p", "/dev/full", "f"][..], 1),
@@ -194,7 +183,7 @@ fn write_error_continues() {
 /// 標準出力の読み手が先に終了した場合の動作を、モードごとに確認する。
 #[test]
 fn broken_stdout_pipe() {
-    let dir = workdir("broken-pipe");
+    let dir = workdir!("broken-pipe");
     let data: Vec<u8> = (0..=255u8).cycle().take(4_000_000).collect();
     let epipe = format!("tee: 'standard output': {}\n", broken_pipe());
     // (引数, 終了コード, 標準エラー, ファイルに全部書くか)
@@ -236,7 +225,7 @@ fn broken_stdout_pipe() {
 
 #[test]
 fn usage_errors() {
-    let dir = workdir("usage");
+    let dir = workdir!("usage");
     let out = tee_in(&dir, &["-x"], b"");
     assert_eq!(
         stderr_of(&out),
@@ -262,20 +251,17 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let dir = workdir("help");
-    let out = tee_in(&dir, &["--help", "--output-error=x"], b"");
-    assert!(out
-        .stdout
-        .starts_with(b"Usage: tee [OPTION]... [FILE]...\n"));
-    assert_eq!(out.status.code(), Some(0));
-    let out = tee_in(&dir, &["--version"], b"");
-    assert!(out.stdout.starts_with(b"tee (fast-shell) "));
-    assert_eq!(out.status.code(), Some(0));
+    fsh_testutil::assert_help(
+        BIN,
+        &["--help", "--output-error=x"],
+        "Usage: tee [OPTION]... [FILE]...\n",
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "tee");
 }
 
 #[test]
 fn options_after_operands() {
-    let dir = workdir("permute");
+    let dir = workdir!("permute");
     std::fs::write(dir.join("f"), b"old\n").unwrap();
     let out = tee_in(&dir, &["f", "-a"], b"new\n");
     assert_eq!(out.status.code(), Some(0));
@@ -295,7 +281,7 @@ fn options_after_operands() {
 #[cfg(unix)]
 #[test]
 fn quotes_file_names() {
-    let dir = workdir("quote");
+    let dir = workdir!("quote");
     let out = tee_in(&dir, &["nodir/a b"], b"");
     assert_eq!(
         stderr_of(&out),
@@ -315,7 +301,7 @@ fn quotes_file_names() {
 /// 標準入力が通常ファイルの場合 (Linux ではファイルが無ければカーネル内コピーを使う)。
 #[test]
 fn regular_file_input() {
-    let dir = workdir("file-input");
+    let dir = workdir!("file-input");
     let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
     std::fs::write(dir.join("in"), &data).unwrap();
     for args in [&[][..], &["a"][..], &["a", "b"][..]] {
@@ -337,7 +323,7 @@ fn regular_file_input() {
 #[cfg(unix)]
 #[test]
 fn nopipe_detects_broken_output_while_waiting() {
-    let dir = workdir("poll");
+    let dir = workdir!("poll");
     let mut child = command(&dir, &["-p"])
         .stdin(Stdio::piped())
         .spawn()
@@ -364,7 +350,7 @@ fn nopipe_detects_broken_output_while_waiting() {
 /// 失敗して read/write に切り替える) も内容が一致する。
 #[test]
 fn pipe_input_single_file() {
-    let dir = workdir("single-file");
+    let dir = workdir!("single-file");
     let data: Vec<u8> = (0..5_000_000u32).map(|i| (i % 253) as u8).collect();
     let out = tee_in(&dir, &["f"], &data);
     assert_eq!(out.status.code(), Some(0));

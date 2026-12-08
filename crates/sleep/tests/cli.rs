@@ -83,13 +83,8 @@ fn invalid_intervals() {
 
 #[test]
 fn help_and_version() {
-    let (out, err, code) = run(&["x", "--he"]);
-    assert!(out.starts_with("Usage: sleep NUMBER[SUFFIX]...\n"));
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert_eq!(
-        run(&["--v"]).0,
-        format!("sleep (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
-    );
+    fsh_testutil::assert_help(BIN, &["x", "--he"], "Usage: sleep NUMBER[SUFFIX]...\n");
+    fsh_testutil::assert_version(BIN, &["--v"], "sleep");
 }
 
 #[cfg(unix)]

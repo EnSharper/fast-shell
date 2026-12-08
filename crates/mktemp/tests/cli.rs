@@ -3,18 +3,11 @@
 //! 期待値は GNU coreutils 9.4 の `mktemp` の出力に合わせている。名前の乱数の部分は
 //! 62 文字 (`a-z A-Z 0-9`) のいずれかであることだけを確かめる。
 
-use std::path::{Path, PathBuf};
+use fsh_testutil::workdir;
+use std::path::Path;
 use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_mktemp");
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("mktemp-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 /// (標準出力, 標準エラー, 終了コード)
 fn run_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (String, String, i32) {
@@ -33,10 +26,6 @@ fn run_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (String, String, 
         String::from_utf8(out.stderr).unwrap(),
         out.status.code().unwrap(),
     )
-}
-
-fn run(dir: &Path, args: &[&str]) -> (String, String, i32) {
-    run_env(dir, args, &[])
 }
 
 /// 成功して出力した名前 (改行を除く)。
@@ -89,21 +78,17 @@ const TRY: &str = "Try 'mktemp --help' for more information.\n";
 
 #[test]
 fn help_and_version() {
-    let dir = workdir("help");
-    let (out, err, code) = run(&dir, &["--help"]);
-    assert!(out.starts_with("Usage: mktemp [OPTION]... [TEMPLATE]\n"));
-    assert!(out.contains("  -p DIR, --tmpdir[=DIR]  interpret TEMPLATE relative to DIR;"));
-    assert_eq!((err.as_str(), code), ("", 0));
+    let help =
+        fsh_testutil::assert_help(BIN, &["--help"], "Usage: mktemp [OPTION]... [TEMPLATE]\n");
+    assert!(help.contains("  -p DIR, --tmpdir[=DIR]  interpret TEMPLATE relative to DIR;"));
     for v in ["--vers", "-V"] {
-        let (out, _, code) = run(&dir, &[v]);
-        assert!(out.starts_with("mktemp (fast-shell) "));
-        assert_eq!(code, 0);
+        fsh_testutil::assert_version(BIN, &[v], "mktemp");
     }
 }
 
 #[test]
 fn creates_file() {
-    let dir = workdir("file");
+    let dir = workdir!("file");
     let name = ok(&dir, &["bar.XXXX"]);
     assert_matches(&name, "bar.XXXX");
     let path = dir.join(&name);
@@ -121,7 +106,7 @@ fn creates_file() {
 
 #[test]
 fn creates_directory() {
-    let dir = workdir("dir");
+    let dir = workdir!("dir");
     let name = ok(&dir, &["-d", "f.XXXX"]);
     assert_matches(&name, "f.XXXX");
     let path = dir.join(&name);
@@ -137,7 +122,7 @@ fn creates_directory() {
 
 #[test]
 fn dry_run() {
-    let dir = workdir("dry");
+    let dir = workdir!("dry");
     for args in [&["-u", "f.XXXX"][..], &["-d", "--dry-run", "d.XXXX"]] {
         let name = ok(&dir, args);
         assert_matches(&name, if args[0] == "-u" { "f.XXXX" } else { "d.XXXX" });
@@ -150,7 +135,7 @@ fn dry_run() {
 
 #[test]
 fn suffixes() {
-    let dir = workdir("suffix");
+    let dir = workdir!("suffix");
     assert_matches(&ok(&dir, &["aXXXXb"]), "aXXXXb");
     assert_matches(&ok(&dir, &["-d", "aXXXXb"]), "aXXXXb");
     // 最後の X より後ろが接尾辞
@@ -175,7 +160,7 @@ fn suffixes() {
 
 #[test]
 fn template_errors() {
-    let dir = workdir("errors");
+    let dir = workdir!("errors");
     let cases: &[(&[&str], &str)] = &[
         (
             &["-q", "foo.XX"],
@@ -225,7 +210,7 @@ fn template_errors() {
 
 #[test]
 fn usage_errors() {
-    let dir = workdir("usage");
+    let dir = workdir!("usage");
     assert_eq!(
         fails(&dir, &["-q", "a", "b"]),
         format!("mktemp: too many templates\n{TRY}")
@@ -252,7 +237,7 @@ fn usage_errors() {
 
 #[test]
 fn directories() {
-    let dir = workdir("dirs");
+    let dir = workdir!("dirs");
     std::fs::create_dir(dir.join("a")).unwrap();
     std::fs::create_dir(dir.join("T")).unwrap();
     // TEMPLATE を省略すると TMPDIR の tmp.XXXXXXXXXX
@@ -287,7 +272,7 @@ fn directories() {
 
 #[test]
 fn creation_errors() {
-    let dir = workdir("create");
+    let dir = workdir!("create");
     let err = fails_env(&dir, &[], &[("TMPDIR", "no/such/dir")]);
     assert!(
         err.starts_with(
@@ -308,7 +293,7 @@ fn creation_errors() {
 #[cfg(unix)]
 #[test]
 fn not_a_directory() {
-    let dir = workdir("notdir");
+    let dir = workdir!("notdir");
     std::fs::write(dir.join("f"), "").unwrap();
     assert_eq!(
         fails(&dir, &["f/XXX"]),
@@ -322,7 +307,7 @@ fn not_a_directory() {
 
 #[test]
 fn utf8_quotes() {
-    let dir = workdir("utf8");
+    let dir = workdir!("utf8");
     assert_eq!(
         fails_env(&dir, &["\u{e9}XX"], &[("LC_ALL", "C.UTF-8")]),
         "mktemp: too few X's in template \u{2018}\u{e9}XX\u{2019}\n"
@@ -337,7 +322,7 @@ fn utf8_quotes() {
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error_removes() {
-    let dir = workdir("full");
+    let dir = workdir!("full");
     for args in [
         &["aXXX"][..],
         &["-d", "aXXX"],
@@ -349,7 +334,7 @@ fn write_error_removes() {
             .args(args)
             .current_dir(&dir)
             .env("LC_ALL", "C")
-            .stdout(std::fs::File::create("/dev/full").unwrap())
+            .stdout(fsh_testutil::dev_full())
             .output()
             .unwrap();
         let expected = if args[0] == "-q" {

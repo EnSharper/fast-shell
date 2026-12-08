@@ -112,25 +112,14 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let dir = temp_dir("help");
-    let (out, err, code) = result(run_in(&dir, &["--help"]));
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(
-        out.starts_with(
-            "Usage: chgrp [OPTION]... GROUP FILE...\n  \
-             or:  chgrp [OPTION]... --reference=RFILE FILE...\n"
-        ),
-        "{out}"
+    let help = fsh_testutil::assert_help(
+        BIN,
+        &["--help"],
+        "Usage: chgrp [OPTION]... GROUP FILE...\n  \
+         or:  chgrp [OPTION]... --reference=RFILE FILE...\n",
     );
-    assert!(!out.contains("--from"));
-    assert_eq!(
-        result(run_in(&dir, &["--version"])),
-        ok(&format!(
-            "chgrp (fast-shell) {}\n",
-            env!("CARGO_PKG_VERSION")
-        ))
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(!help.contains("--from"), "{help}");
+    fsh_testutil::assert_version(BIN, &["--version"], "chgrp");
 }
 
 #[test]

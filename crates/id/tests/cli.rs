@@ -115,13 +115,13 @@ fn context_without_selinux() {
 
 #[test]
 fn help_and_version() {
-    let (out, err, code) = result(run(&["-u", "--help"]));
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(out.starts_with("Usage: id [OPTION]... [USER]...\nPrint user and group information for each specified USER,\n"), "{out}");
-    assert_eq!(
-        result(run(&["--v", "--help"])).0,
-        format!("id (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
+    fsh_testutil::assert_help(
+        BIN,
+        &["-u", "--help"],
+        "Usage: id [OPTION]... [USER]...\n\
+         Print user and group information for each specified USER,\n",
     );
+    fsh_testutil::assert_version(BIN, &["--v", "--help"], "id");
 }
 
 #[test]
@@ -301,20 +301,10 @@ fn same_as_system_id() {
 #[test]
 fn write_error() {
     for args in [&["--help"][..], &["-u"], &[]] {
-        let full = std::fs::File::create("/dev/full").unwrap();
-        let out = Command::new(BIN).args(args).stdout(full).output().unwrap();
-        assert_eq!(
-            result(out),
-            (
-                String::new(),
-                "id: write error: No space left on device\n".into(),
-                1
-            ),
-            "{args:?}"
-        );
+        fsh_testutil::assert_write_error(BIN, args, "id");
     }
     // エラーの表示の前の書き出しで失敗したら、理由を付けない (GNU の close_stdout)
-    let full = std::fs::File::create("/dev/full").unwrap();
+    let full = fsh_testutil::dev_full();
     let out = Command::new(BIN)
         .args(["-u", "root", "fsh-no-such-user"])
         .env("LC_ALL", "C")

@@ -92,14 +92,13 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let dir = temp_dir("help");
-    let (out, err, code) = run(&dir, &["--help", "-x"]);
-    assert!(out.starts_with("Usage: stat [OPTION]... FILE...\n"));
-    assert!(out.contains("  %W   time of file birth, seconds since Epoch; 0 if unknown\n"));
-    assert_eq!((err.as_str(), code), ("", 0));
-    let (out, _, code) = run(&dir, &["--version"]);
-    assert!(out.starts_with("stat (fast-shell) "));
-    assert_eq!(code, 0);
+    let help =
+        fsh_testutil::assert_help(BIN, &["--help", "-x"], "Usage: stat [OPTION]... FILE...\n");
+    assert!(
+        help.contains("  %W   time of file birth, seconds since Epoch; 0 if unknown\n"),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "stat");
 }
 
 #[test]
@@ -347,7 +346,7 @@ fn write_error_after_empty_output() {
     let dir = temp_dir("devfull");
     std::os::unix::fs::symlink("f", dir.join("l")).unwrap();
     let out = command(&dir, &["--printf=%.0N", "l", "nonexist", "f"])
-        .stdout(File::create("/dev/full").unwrap())
+        .stdout(fsh_testutil::dev_full())
         .output()
         .unwrap();
     assert_eq!(

@@ -383,8 +383,8 @@ fn errors() {
 
 #[test]
 fn help_and_version() {
-    assert!(ok(&["--help"]).starts_with("Usage: printf FORMAT [ARGUMENT]...\n"));
-    assert!(ok(&["--version"]).starts_with("printf (fast-shell) "));
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: printf FORMAT [ARGUMENT]...\n");
+    fsh_testutil::assert_version(BIN, &["--version"], "printf");
     // 引数が 1 つでなければ書式として扱う。省略形も書式
     assert_eq!(all(&["--help", "x"], "C").0, "--help");
     assert_eq!(ok(&["--he"]), "--he");
@@ -394,22 +394,7 @@ fn help_and_version() {
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let out = Command::new(BIN)
-        .args(["%s\n", "x"])
-        .env("LC_ALL", "C")
-        .stdout(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open("/dev/full")
-                .unwrap(),
-        )
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        out.stderr,
-        b"printf: write error: No space left on device\n"
-    );
+    fsh_testutil::assert_write_error(BIN, &["%s\n", "x"], "printf");
 }
 
 /// 1 つの変換の出力が `INT_MAX - 1` バイト以上なら、glibc と同じくその変換だけを捨てて続け、

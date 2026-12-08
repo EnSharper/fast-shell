@@ -2,19 +2,12 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `touch` の出力と結果に合わせている (TZ=UTC0)。
 
-use std::path::{Path, PathBuf};
+use fsh_testutil::workdir;
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const BIN: &str = env!("CARGO_BIN_EXE_touch");
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("touch-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 /// (標準出力, 標準エラー, 終了コード)
 fn run_env(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> (String, String, i32) {
@@ -93,19 +86,17 @@ const TRY: &str = "Try 'touch --help' for more information.\n";
 
 #[test]
 fn help_and_version() {
-    let dir = workdir("help");
-    let (out, err, code) = run(&dir, &["--help"]);
-    assert!(out.starts_with("Usage: touch [OPTION]... FILE...\n"));
-    assert!(out.contains("Note that the -d and -t options accept different time-date formats.\n"));
-    assert_eq!((err.as_str(), code), ("", 0));
-    let (out, _, code) = run(&dir, &["--vers"]);
-    assert!(out.starts_with("touch (fast-shell) "));
-    assert_eq!(code, 0);
+    let help = fsh_testutil::assert_help(BIN, &["--help"], "Usage: touch [OPTION]... FILE...\n");
+    assert!(
+        help.contains("Note that the -d and -t options accept different time-date formats.\n"),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--vers"], "touch");
 }
 
 #[test]
 fn usage_errors() {
-    let dir = workdir("usage");
+    let dir = workdir!("usage");
     assert_eq!(
         fails(&dir, &[]),
         format!("touch: missing file operand\n{TRY}")
@@ -151,7 +142,7 @@ fn usage_errors() {
 
 #[test]
 fn creates_files() {
-    let dir = workdir("create");
+    let dir = workdir!("create");
     ok(&dir, &["a", "b"]);
     for name in ["a", "b"] {
         let m = std::fs::metadata(dir.join(name)).unwrap();
@@ -179,7 +170,7 @@ fn creates_files() {
 #[test]
 fn creation_mode() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = workdir("mode");
+    let dir = workdir!("mode");
     // 0666 & ~umask (umask はシェル経由で設定する)
     let out = Command::new("sh")
         .args(["-c", "umask 027 && exec \"$0\" f", BIN])
@@ -196,7 +187,7 @@ fn creation_mode() {
 
 #[test]
 fn stamp() {
-    let dir = workdir("stamp");
+    let dir = workdir!("stamp");
     make(&dir, "f", at(1000, 0), at(2000, 0));
     ok(&dir, &["-t", "200001020304.05", "f"]);
     assert_eq!(times(&dir, "f"), (at(946_782_245, 0), at(946_782_245, 0)));
@@ -240,7 +231,7 @@ fn stamp() {
 
 #[test]
 fn access_or_modification_only() {
-    let dir = workdir("am");
+    let dir = workdir!("am");
     make(&dir, "f", at(1000, 5), at(2000, 7));
     ok(&dir, &["-a", "-t", "200001010000", "f"]);
     assert_eq!(times(&dir, "f"), (at(946_684_800, 0), at(2000, 7)));
@@ -259,7 +250,7 @@ fn access_or_modification_only() {
 
 #[test]
 fn date_and_reference() {
-    let dir = workdir("date");
+    let dir = workdir!("date");
     make(
         &dir,
         "r",
@@ -302,7 +293,7 @@ fn date_and_reference() {
 
 #[test]
 fn obsolete_form() {
-    let dir = workdir("obsolete");
+    let dir = workdir!("obsolete");
     let p2 = [("_POSIX2_VERSION", "199209")];
     let (out, err, code) = run_env(&dir, &["0102030499", "f"], &p2);
     assert_eq!(
@@ -339,7 +330,7 @@ fn obsolete_form() {
 #[cfg(unix)]
 #[test]
 fn symlinks_and_special_files() {
-    let dir = workdir("special");
+    let dir = workdir!("special");
     make(&dir, "t", at(100, 0), at(200, 0));
     std::os::unix::fs::symlink("t", dir.join("l")).unwrap();
     std::os::unix::fs::symlink("none", dir.join("broken")).unwrap();
@@ -397,7 +388,7 @@ fn closed_standard_input() {
 #[cfg(unix)]
 #[test]
 fn standard_output() {
-    let dir = workdir("stdout");
+    let dir = workdir!("stdout");
     make(&dir, "o", at(100, 0), at(200, 0));
     let out = std::fs::File::create(dir.join("o")).unwrap();
     let status = Command::new(BIN)

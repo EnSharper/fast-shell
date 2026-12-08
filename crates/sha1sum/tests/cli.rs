@@ -20,9 +20,7 @@ fn enoent() -> String {
 
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。
 fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("sha1sum-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fsh_testutil::workdir!(name);
     std::fs::write(dir.join("h"), b"hello\n").unwrap();
     std::fs::write(dir.join("x"), b"x").unwrap();
     dir
@@ -219,13 +217,10 @@ fn check() {
 
 #[test]
 fn help_and_version() {
-    let dir = workdir("help");
-    let (out, _, code) = run(&dir, &["--help"], b"");
-    assert_eq!(code, 0);
-    assert!(out.starts_with(
-        "Usage: sha1sum [OPTION]... [FILE]...\nPrint or check SHA1 (160-bit) checksums.\n"
-    ));
-    let (out, _, code) = run(&dir, &["--vers"], b"");
-    assert_eq!(code, 0);
-    assert!(out.starts_with("sha1sum (fast-shell) "));
+    fsh_testutil::assert_help(
+        BIN,
+        &["--help"],
+        "Usage: sha1sum [OPTION]... [FILE]...\nPrint or check SHA1 (160-bit) checksums.\n",
+    );
+    fsh_testutil::assert_version(BIN, &["--vers"], "sha1sum");
 }

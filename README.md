@@ -34,6 +34,7 @@ Linux の標準シェルコマンド (coreutils 等) を、より高速に動作
 ```
 crates/
   fsh-common/   # 各コマンドで共有するユーティリティ
+  fsh-testutil/ # 統合テストで共有する補助関数 (dev-dependency 専用)
   <command>/    # コマンドごとのクレート
 benches/        # ベンチマーク手順
 dist/           # ポータブル版の起動スクリプトとアーカイブの作成手順 (package.sh)

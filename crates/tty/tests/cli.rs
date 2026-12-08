@@ -110,17 +110,14 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let (out, err, code) = result(run(&["a", "--he"]));
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(out.starts_with(
+    fsh_testutil::assert_help(
+        BIN,
+        &["a", "--he"],
         "Usage: tty [OPTION]...\n\
          Print the file name of the terminal connected to standard input.\n\n\
-         \x20 -s, --silent, --quiet   print nothing, only return an exit status\n"
-    ));
-    assert_eq!(
-        result(run(&["-s", "--vers"])).0,
-        format!("tty (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
+         \x20 -s, --silent, --quiet   print nothing, only return an exit status\n",
     );
+    fsh_testutil::assert_version(BIN, &["-s", "--vers"], "tty");
 }
 
 /// 書き込みエラーは終了コード 3。
@@ -128,28 +125,13 @@ fn help_and_version() {
 #[test]
 fn write_error() {
     for args in [&[][..], &["--help"]] {
-        let full = std::fs::File::create("/dev/full").unwrap();
-        let out = Command::new(BIN)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(full)
-            .output()
-            .unwrap();
-        assert_eq!(
-            result(out),
-            (
-                String::new(),
-                "tty: write error: No space left on device\n".into(),
-                3
-            )
-        );
+        fsh_testutil::assert_write_error_status(BIN, args, "tty", 3);
     }
     // -s は何も書かない
-    let full = std::fs::File::create("/dev/full").unwrap();
     let out = Command::new(BIN)
         .arg("-s")
         .stdin(Stdio::null())
-        .stdout(full)
+        .stdout(fsh_testutil::dev_full())
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));

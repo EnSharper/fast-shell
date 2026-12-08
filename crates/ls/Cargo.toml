@@ -27,3 +27,4 @@ windows-sys = { version = "0.101", features = [
 
 [dev-dependencies]
 fsh-common = { path = "../fsh-common" }
+fsh-testutil = { path = "../fsh-testutil" }

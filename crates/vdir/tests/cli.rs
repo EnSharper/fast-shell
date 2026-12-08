@@ -26,11 +26,10 @@ fn long_and_escape() {
     let s = String::from_utf8(out.stdout).unwrap();
     assert!(s.ends_with(" 1 3 T sp\\ ace\n"), "{s}");
     assert!(out.status.success());
-    let out = Command::new(env!("CARGO_BIN_EXE_vdir"))
-        .arg("--help")
-        .output()
-        .unwrap();
-    assert!(String::from_utf8(out.stdout)
-        .unwrap()
-        .starts_with("Usage: vdir [OPTION]... [FILE]...\n"));
+    fsh_testutil::assert_help(
+        env!("CARGO_BIN_EXE_vdir"),
+        &["--help"],
+        "Usage: vdir [OPTION]... [FILE]...\n",
+    );
+    fsh_testutil::assert_version(env!("CARGO_BIN_EXE_vdir"), &["--version"], "vdir");
 }

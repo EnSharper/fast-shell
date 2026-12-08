@@ -2,6 +2,7 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `join` の出力に合わせている。
 
+use fsh_testutil::stderr_of;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -12,9 +13,7 @@ const TRY: &str = "Try 'join --help' for more information.\n";
 
 /// テストごとの作業ディレクトリ (`target/tmp` 以下) を作り、`files` を置く。
 fn workdir(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("join-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fsh_testutil::workdir!(name);
     for (n, data) in files {
         std::fs::write(dir.join(n), data).unwrap();
     }
@@ -49,10 +48,6 @@ fn join_env(dir: &Path, args: &[&str], stdin: &[u8], env: &[(&str, &str)]) -> Ou
 
 fn join_in(dir: &Path, args: &[&str]) -> Output {
     join_env(dir, args, b"", &[])
-}
-
-fn stderr_of(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
 }
 
 /// 終了コード 0 で、標準エラーが空であることを確認して標準出力を返す。
@@ -356,9 +351,6 @@ fn file_errors() {
 
 #[test]
 fn help_and_version() {
-    let dir = basic_dir("help");
-    let help = ok(join_in(&dir, &["--help"]));
-    assert!(help.starts_with(b"Usage: join [OPTION]... FILE1 FILE2\n"));
-    let version = ok(join_in(&dir, &["--version"]));
-    assert!(version.starts_with(b"join (fast-shell) "));
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: join [OPTION]... FILE1 FILE2\n");
+    fsh_testutil::assert_version(BIN, &["--version"], "join");
 }

@@ -11,8 +11,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_paste");
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。`a` `b` `nonl` `empty` `z` と
 /// ディレクトリ `d` を置く。
 fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("paste-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = fsh_testutil::workdir!(name);
     std::fs::create_dir_all(dir.join("d")).unwrap();
     std::fs::write(dir.join("a"), "1\n2\n3\n").unwrap();
     std::fs::write(dir.join("b"), "x\ny\n").unwrap();
@@ -220,6 +219,5 @@ fn usage_errors() {
     );
     let help = ok(&dir, &["--help"], b"");
     assert!(help.starts_with(b"Usage: paste [OPTION]... [FILE]...\n"));
-    let version = ok(&dir, &["--version"], b"");
-    assert!(version.starts_with(b"paste (fast-shell) "));
+    fsh_testutil::assert_version(env!("CARGO_BIN_EXE_paste"), &["--version"], "paste");
 }

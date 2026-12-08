@@ -37,33 +37,17 @@ fn ignores_arguments() {
 #[test]
 fn help_and_version() {
     // GNU と同じく、--help でも終了コードは 0
-    let out = run(&["--help"]);
-    assert_eq!(out.status.code(), Some(0));
-    let help = String::from_utf8(out.stdout).unwrap();
-    assert!(help.starts_with("Usage: true [ignored command line arguments]\n"));
-    assert!(help.contains("Exit with a status code indicating success.\n"));
-    assert!(out.stderr.is_empty());
-
-    let out = run(&["--version"]);
-    assert_eq!(out.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        format!("true (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
+    let help = fsh_testutil::assert_help(
+        BIN,
+        &["--help"],
+        "Usage: true [ignored command line arguments]\n",
     );
+    assert!(help.contains("Exit with a status code indicating success.\n"));
+    fsh_testutil::assert_version(BIN, &["--version"], "true");
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let full = std::fs::File::create("/dev/full").unwrap();
-    let out = Command::new(BIN)
-        .arg("--version")
-        .stdout(full)
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap(),
-        "true: write error: No space left on device\n"
-    );
+    fsh_testutil::assert_write_error(BIN, &["--version"], "true");
 }

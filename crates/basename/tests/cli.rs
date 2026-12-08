@@ -116,12 +116,8 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let help = ok(&["-a", "--he", "x"]);
-    assert!(help.starts_with("Usage: basename NAME [SUFFIX]\n"));
-    assert_eq!(
-        ok(&["--version"]),
-        format!("basename (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
-    );
+    fsh_testutil::assert_help(BIN, &["-a", "--he", "x"], "Usage: basename NAME [SUFFIX]\n");
+    fsh_testutil::assert_version(BIN, &["--version"], "basename");
 }
 
 #[cfg(unix)]
@@ -139,13 +135,7 @@ fn non_utf8_names() {
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let full = std::fs::File::create("/dev/full").unwrap();
-    let out = Command::new(BIN).arg("a").stdout(full).output().unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap(),
-        "basename: write error: No space left on device\n"
-    );
+    fsh_testutil::assert_write_error(BIN, &["a"], "basename");
 }
 
 #[cfg(unix)]

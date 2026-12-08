@@ -12,8 +12,7 @@ const SAMPLE: &[u8] = b"a\tb\tc\n  \t x\ty\nab\x08\x08\tz\n";
 
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。
 fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("expand-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = fsh_testutil::workdir!(name);
     std::fs::create_dir_all(dir.join("d")).unwrap();
     dir
 }
@@ -239,8 +238,6 @@ fn long_lines() {
 
 #[test]
 fn help_and_version() {
-    let help = expand(&["--help"], b"");
-    assert!(help.starts_with(b"Usage: expand [OPTION]... [FILE]...\n"));
-    let version = expand(&["--version"], b"");
-    assert!(version.starts_with(b"expand (fast-shell) "));
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: expand [OPTION]... [FILE]...\n");
+    fsh_testutil::assert_version(BIN, &["--version"], "expand");
 }

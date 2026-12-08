@@ -2,22 +2,15 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `uniq` の出力に合わせている。
 
+use fsh_testutil::{stderr_of, workdir};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_uniq");
 
 /// 共通の入力 (グループ: a×2, b, c×3, a, d×2)。
 const BASIC: &[u8] = b"a\na\nb\nc\nc\nc\na\nd\nd\n";
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("uniq-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn uniq_env(dir: &Path, args: &[&str], stdin: &[u8], env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(BIN);
@@ -57,10 +50,6 @@ fn uniq(args: &[&str], stdin: &[u8]) -> Vec<u8> {
     assert_eq!(out.status.code(), Some(0), "{:?}", stderr_of(&out));
     assert!(out.stderr.is_empty(), "{:?}", stderr_of(&out));
     out.stdout
-}
-
-fn stderr_of(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
 }
 
 /// 終了コード 1 と標準エラーの内容を確認する。
@@ -209,7 +198,7 @@ fn long_line_from_pipe() {
 
 #[test]
 fn input_and_output_files() {
-    let dir = workdir("files");
+    let dir = workdir!("files");
     std::fs::write(dir.join("in"), BASIC).unwrap();
     let out = uniq_in(&dir, &["-d", "in", "out"], b"");
     assert_eq!(out.status.code(), Some(0));
@@ -222,7 +211,7 @@ fn input_and_output_files() {
 
 #[test]
 fn file_errors() {
-    let dir = workdir("errors");
+    let dir = workdir!("errors");
     // strerror の文言は OS によって異なる
     #[cfg(unix)]
     assert_fails(
@@ -284,7 +273,7 @@ fn usage_errors() {
 
 #[test]
 fn posix_environment() {
-    let dir = workdir("posix");
+    let dir = workdir!("posix");
     std::fs::write(dir.join("in"), BASIC).unwrap();
     // POSIXLY_CORRECT では最初のファイル名より後ろはすべてファイル名
     let out = uniq_env(&dir, &["in", "-c"], b"", &[("POSIXLY_CORRECT", "1")]);
@@ -301,8 +290,10 @@ fn posix_environment() {
 
 #[test]
 fn help_and_version() {
-    let out = uniq(&["--help"], b"");
-    assert!(out.starts_with(b"Usage: uniq [OPTION]... [INPUT [OUTPUT]]\n"));
-    let out = uniq(&["--version"], b"");
-    assert!(out.starts_with(b"uniq (fast-shell) "));
+    fsh_testutil::assert_help(
+        BIN,
+        &["--help"],
+        "Usage: uniq [OPTION]... [INPUT [OUTPUT]]\n",
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "uniq");
 }

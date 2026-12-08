@@ -46,13 +46,8 @@ fn check(args: &[&str], stdin: &[u8], stdout: &[u8], stderr: &[u8], code: i32) {
 
 #[test]
 fn help_and_version() {
-    let out = run(&["--help"], b"", "C");
-    assert!(out
-        .stdout
-        .starts_with(b"Usage: numfmt [OPTION]... [NUMBER]...\n"));
-    assert_eq!(out.status.code(), Some(0));
-    let out = run(&["--version"], b"", "C");
-    assert!(out.stdout.starts_with(b"numfmt (fast-shell) "));
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: numfmt [OPTION]... [NUMBER]...\n");
+    fsh_testutil::assert_version(BIN, &["--version"], "numfmt");
 }
 
 #[test]

@@ -11,9 +11,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_shuf");
 
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。乱数源のファイル `det` を置く。
 fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("shuf-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fsh_testutil::workdir!(name);
     std::fs::write(dir.join("det"), det_bytes()).unwrap();
     dir
 }
@@ -323,12 +321,12 @@ fn errors() {
 
 #[test]
 fn help_and_version() {
-    let d = workdir("help");
-    let help = ok(&d, &["--help"], b"");
-    assert!(help.starts_with("Usage: shuf [OPTION]... [FILE]\n"));
-    assert!(help.contains(
-        "  -i, --input-range=LO-HI   treat each number LO through HI as an input line\n"
-    ));
-    let version = ok(&d, &["--version"], b"");
-    assert!(version.starts_with("shuf (fast-shell) "));
+    let help = fsh_testutil::assert_help(BIN, &["--help"], "Usage: shuf [OPTION]... [FILE]\n");
+    assert!(
+        help.contains(
+            "  -i, --input-range=LO-HI   treat each number LO through HI as an input line\n"
+        ),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "shuf");
 }
