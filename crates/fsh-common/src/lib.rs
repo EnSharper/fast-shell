@@ -130,8 +130,59 @@ pub fn report_try_help(prog: &str) {
 /// [`stdfds::was_closed`] で判断して `write error: Bad file descriptor` にする。
 pub fn report_close_stdout_write_error(prog: &str) {
     match stdfds::closed_error(1) {
-        Some(e) => report_error(prog, format!("write error: {}", io_error_message(&e))),
+        Some(e) => report_write_error(prog, &e),
         None => report_error(prog, "write error"),
+    }
+}
+
+/// fast-shell の版 (各コマンドのクレートはワークスペースの版を継承しているので、どのコマンドでも同じ)。
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// `--version` の出力 (`prog (fast-shell) 版` と改行)。
+pub fn version_text(prog: &str) -> String {
+    format!("{prog} (fast-shell) {VERSION}\n")
+}
+
+/// 標準出力への書き込みの失敗 `err` を `prog: write error: 理由` と表示する (GNU の `close_stdout` の
+/// `error (0, errno, "%s", _("write error"))`)。EPIPE も区別せずに表示する。
+///
+/// 書き込みに失敗したら記録し、終了コードに反映する ([`closeout`])。
+pub fn report_write_error(prog: &str, err: &io::Error) {
+    report_error(prog, format_args!("write error: {}", io_error_message(err)));
+}
+
+/// 標準出力への書き込みの失敗 `err` を報告する。
+///
+/// EPIPE (`cmd | head` のように読み手が先に終了した) なら何も表示せずに偽を返す。それ以外は
+/// [`report_write_error`] で表示して真を返す。終了コードは呼び出し側で決める (コマンドの
+/// `exit_failure` は 1 とは限らない)。
+///
+/// ```no_run
+/// # fn f(e: std::io::Error) -> std::process::ExitCode {
+/// if fsh_common::report_write_failure("cat", &e) {
+///     std::process::ExitCode::FAILURE
+/// } else {
+///     std::process::ExitCode::SUCCESS
+/// }
+/// # }
+/// ```
+pub fn report_write_failure(prog: &str, err: &io::Error) -> bool {
+    if is_broken_pipe(err) {
+        return false;
+    }
+    report_write_error(prog, err);
+    true
+}
+
+/// `--help`・`--version` の出力など、1 回で書き終える出力 `data` を標準出力に書く
+/// ([`write_stdout`])。
+///
+/// 書けたか、EPIPE で書けなかった (静かに扱う) なら真。それ以外の失敗は [`report_write_error`] で
+/// 表示して偽を返す。終了コードは呼び出し側で決める ([`report_write_failure`] と同じ)。
+pub fn write_info(prog: &str, data: &[u8]) -> bool {
+    match write_stdout(data) {
+        Ok(()) => true,
+        Err(e) => !report_write_failure(prog, &e),
     }
 }
 
@@ -298,6 +349,22 @@ mod tests {
         assert!(is_broken_pipe(&e));
         let e = io::Error::from(io::ErrorKind::NotFound);
         assert!(!is_broken_pipe(&e));
+    }
+
+    #[test]
+    fn version_text_format() {
+        assert_eq!(
+            version_text("cat"),
+            format!("cat (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(version_text("["), format!("[ (fast-shell) {VERSION}\n"));
+    }
+
+    #[test]
+    fn broken_pipe_is_not_reported() {
+        // EPIPE は何も表示せず (標準エラーに書かず) に偽
+        let e = io::Error::from(io::ErrorKind::BrokenPipe);
+        assert!(!report_write_failure("prog", &e));
     }
 
     #[test]
