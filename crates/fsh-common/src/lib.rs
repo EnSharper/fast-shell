@@ -31,6 +31,7 @@ pub mod ids;
 pub mod locale;
 pub mod md5;
 pub mod modechange;
+pub mod mountlist;
 pub mod osstr;
 pub mod out;
 pub mod perm;
@@ -39,6 +40,8 @@ pub mod quote;
 pub mod quotearg;
 pub mod regex;
 pub mod rename;
+#[cfg(unix)]
+pub mod savecwd;
 pub mod scan;
 #[cfg(unix)]
 pub mod selinux;

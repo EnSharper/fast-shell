@@ -6,9 +6,9 @@ use fsh_common::io_error_message;
 use fsh_common::quote::{shell_quote, Style};
 
 use crate::args::{Field, HeaderMode, Options};
-use crate::mounts::{MountEntry, DEV_BOGUS, DEV_UNKNOWN};
 use crate::sys::{self, FsUsage, Stat};
 use fsh_common::human::{self, AUTOSCALE, B, BASE_1024, GROUP_DIGITS, SI, SUPPRESS_POINT_ZERO};
+use fsh_common::mountlist::{MountEntry, DEV_BOGUS, DEV_UNKNOWN};
 use fsh_common::width::{self, Align};
 
 /// 列の値の種類 (`field_type_t`)。
@@ -680,11 +680,7 @@ impl<'a> Df<'a> {
         } else {
             // マウントの項目が見つからなければ、マウント先を探して分かる範囲で表示する
             let utf8 = self.utf8;
-            let mut msgs = Vec::new();
-            let mp = sys::find_mount_point(point, statp, utf8, &mut |m| msgs.push(m));
-            for m in msgs {
-                fsh_common::report_error("df", m);
-            }
+            let mp = sys::find_mount_point(point, statp, utf8);
             if let Some(mp) = mp {
                 self.get_dev(
                     None,

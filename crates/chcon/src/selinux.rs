@@ -249,12 +249,13 @@ mod linux {
     use std::ffi::{CStr, CString, OsStr};
     use std::fs::{File, OpenOptions};
     use std::io::{self, Read, Write};
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::os::fd::{AsRawFd, RawFd};
     use std::os::unix::ffi::OsStrExt;
     use std::sync::OnceLock;
 
     use super::CwdError;
 
+    use fsh_common::savecwd::SavedCwd;
     use fsh_common::selinux::{getfilecon_raw, is_read_only, is_selinuxfs, XATTR_NAME};
     /// mcstrans のソケット (`SETRANS_UNIX_SOCKET`)。
     const SETRANS_SOCKET: &str = "/var/run/setrans/.setrans-unix";
@@ -508,10 +509,8 @@ mod linux {
         }
         // /proc で行えなければ、作業ディレクトリを移して行う (`save_cwd`・`fchdir`・`restore_cwd`)
         let saved = save_cwd()?;
-        if let SavedCwd::Fd(fd) = &saved {
-            if fd.as_raw_fd() == dirfd {
-                return Err(io::Error::from_raw_os_error(libc::EBADF));
-            }
+        if saved.raw_fd() == Some(dirfd) {
+            return Err(io::Error::from_raw_os_error(libc::EBADF));
         }
         // SAFETY: 引数は記述子だけ。
         if unsafe { libc::fchdir(dirfd) } != 0 {
@@ -522,54 +521,19 @@ mod linux {
         result
     }
 
-    /// 保存した作業ディレクトリ (gnulib の `struct saved_cwd`)。
-    enum SavedCwd {
-        Fd(OwnedFd),
-        Name(CString),
-    }
-
-    /// 作業ディレクトリを保存する (gnulib の `save_cwd`)。読めないディレクトリでも開けるよう
-    /// `O_PATH` で開き (Linux の `fchdir` は `O_PATH` の記述子で使える)、開けなければ名前
-    /// (`getcwd`) で覚える。どちらも失敗したら [`CwdError`] (GNU の `openat_save_fail`)。
+    /// 作業ディレクトリを保存する (gnulib の `save_cwd`)。失敗したら [`CwdError`]
+    /// (GNU の `openat_save_fail`)。
     fn save_cwd() -> io::Result<SavedCwd> {
-        // SAFETY: 引数は NUL で終わる文字列と定数だけ。
-        let fd = unsafe {
-            libc::open(
-                c".".as_ptr(),
-                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
-            )
-        };
-        if fd >= 0 {
-            // SAFETY: open が返した新しい記述子で、ほかに所有者はいない。
-            return Ok(SavedCwd::Fd(unsafe { OwnedFd::from_raw_fd(fd) }));
-        }
-        match std::env::current_dir() {
-            Ok(dir) => Ok(SavedCwd::Name(cstring(dir.as_os_str().as_bytes())?)),
-            Err(e) => Err(CwdError::error(
-                "unable to record current working directory",
-                e,
-            )),
-        }
+        SavedCwd::save()
+            .map_err(|e| CwdError::error("unable to record current working directory", e))
     }
 
     /// 保存した作業ディレクトリへ戻る (gnulib の `restore_cwd`)。失敗したら [`CwdError`]
     /// (GNU の `openat_restore_fail`)。
     fn restore_cwd(saved: &SavedCwd) -> io::Result<()> {
-        // SAFETY: 引数は開いている記述子か、NUL で終わる文字列。
-        let rc = unsafe {
-            match saved {
-                SavedCwd::Fd(fd) => libc::fchdir(fd.as_raw_fd()),
-                SavedCwd::Name(name) => libc::chdir(name.as_ptr()),
-            }
-        };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(CwdError::error(
-                "failed to return to initial working directory",
-                last_error(),
-            ))
-        }
+        saved
+            .restore()
+            .map_err(|e| CwdError::error("failed to return to initial working directory", e))
     }
 
     /// 記述子からの相対名のコンテキスト (gnulib の `getfileconat`・`lgetfileconat`)。

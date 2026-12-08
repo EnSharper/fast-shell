@@ -281,6 +281,21 @@ fn padding() {
 #[test]
 fn padding_left() {
     check(&["--padding=-8", "5"], b"", b"5       \n", b"", 0);
+    // 一度負の値で左寄せにすると、後から正の値を指定しても左寄せのまま (幅は後の値)
+    check(
+        &["--padding=-6", "--padding=8", "12"],
+        b"",
+        b"12      \n",
+        b"",
+        0,
+    );
+    check(
+        &["--padding=8", "--padding=-6", "12"],
+        b"",
+        b"12    \n",
+        b"",
+        0,
+    );
 }
 
 #[test]

@@ -627,37 +627,6 @@ fn push_nanos(out: &mut Vec<u8>, nsec: i64) {
     }
 }
 
-/// gnulib の `last_component` (先頭の `/` と末尾の `/` を除いた最後の要素の位置)。
-#[cfg(unix)]
-fn last_component(f: &[u8]) -> usize {
-    let mut base = f.iter().take_while(|&&c| c == b'/').count();
-    let mut last_was_slash = false;
-    for (p, &c) in f.iter().enumerate().skip(base) {
-        if c == b'/' {
-            last_was_slash = true;
-        } else if last_was_slash {
-            base = p;
-            last_was_slash = false;
-        }
-    }
-    base
-}
-
-/// gnulib の `dir_name` (Unix)。
-#[cfg(unix)]
-fn dir_name(f: &[u8]) -> Vec<u8> {
-    let prefix = usize::from(f.first() == Some(&b'/'));
-    let mut len = last_component(f);
-    while prefix < len && f[len - 1] == b'/' {
-        len -= 1;
-    }
-    if len == 0 {
-        b".".to_vec()
-    } else {
-        f[..len].to_vec()
-    }
-}
-
 /// ID から名前への検索結果 (見つからなければ `UNKNOWN`)。
 ///
 /// `BTreeMap` を使う (`HashMap` の乱数の初期化を避ける。項目が多くても探索は対数時間)。
@@ -692,7 +661,7 @@ struct App {
     time: HumanTime,
     /// マウントの一覧 (`%m` で初めて読む)。
     #[cfg(unix)]
-    mounts: Option<Vec<sys::MountEntry>>,
+    mounts: Option<Vec<fsh_common::mountlist::MountEntry>>,
 }
 
 impl App {
@@ -1219,14 +1188,12 @@ impl App {
     fn find_bind_mount(&mut self, name: &[u8]) -> Result<Option<Vec<u8>>, Fatal> {
         use std::os::unix::fs::MetadataExt;
         if self.mounts.is_none() {
-            match sys::mount_list() {
+            // GNU と同じく、一覧が空なら読めなかったものとして扱う
+            match fsh_common::mountlist::read_nonempty_file_system_list() {
                 Ok(list) => self.mounts = Some(list),
                 Err(e) => {
                     self.mounts = Some(Vec::new());
-                    self.error(format!(
-                        "cannot read table of mounted file systems: {}",
-                        io_error_message(&e)
-                    ))?;
+                    self.error(fsh_common::mountlist::table_error_message(e.as_ref()))?;
                 }
             }
         }
@@ -1248,85 +1215,21 @@ impl App {
     /// 親をたどってマウントポイントを探す (coreutils の `find_mount_point`)。
     #[cfg(unix)]
     fn find_mount_point(&mut self, name: &OsStr, st: &FileStat) -> Result<Option<Vec<u8>>, Fatal> {
-        use std::os::unix::fs::MetadataExt;
-        let cwd = match sys::SavedCwd::save() {
-            Ok(c) => c,
-            Err(e) => {
-                self.error(format!(
-                    "cannot get current directory: {}",
-                    io_error_message(&e)
-                ))?;
-                return Ok(None);
-            }
-        };
-        let mut mp = None;
-        let mut last: (u64, u64);
-        'done: {
-            if st.mode & S_IFMT == filemode::S_IFDIR {
-                last = (st.dev, st.ino);
-                if let Err(e) = std::env::set_current_dir(name) {
-                    let msg = format!(
-                        "cannot change to directory {}: {}",
-                        self.quoteaf(&osstr::to_bytes(name)),
-                        io_error_message(&e)
-                    );
-                    self.error(msg)?;
-                    return Ok(None);
-                }
-            } else {
-                let dir = dir_name(&osstr::to_bytes(name));
-                if let Err(e) = std::env::set_current_dir(osstr::from_bytes(&dir)) {
-                    let msg = format!(
-                        "cannot change to directory {}: {}",
-                        self.quoteaf(&dir),
-                        io_error_message(&e)
-                    );
-                    self.error(msg)?;
-                    return Ok(None);
-                }
-                match std::fs::metadata(".") {
-                    Ok(m) => last = (m.dev(), m.ino()),
-                    Err(e) => {
-                        let msg = format!(
-                            "cannot stat current directory (now {}): {}",
-                            self.quoteaf(&dir),
-                            io_error_message(&e)
-                        );
-                        self.error(msg)?;
-                        break 'done;
-                    }
-                }
-            }
-            loop {
-                let m = match std::fs::metadata("..") {
-                    Ok(m) => m,
-                    Err(e) => {
-                        let msg = format!("cannot stat '..': {}", io_error_message(&e));
-                        self.error(msg)?;
-                        break 'done;
-                    }
-                };
-                if m.dev() != last.0 || m.ino() == last.1 {
-                    break;
-                }
-                if let Err(e) = std::env::set_current_dir("..") {
-                    let msg = format!("cannot change to directory '..': {}", io_error_message(&e));
-                    self.error(msg)?;
-                    break 'done;
-                }
-                last = (m.dev(), m.ino());
-            }
-            mp = std::env::current_dir()
-                .ok()
-                .map(|p| osstr::to_bytes(p.as_os_str()).into_owned());
-        }
-        if let Err(e) = cwd.restore() {
-            return Err(Fatal::Message(format!(
-                "failed to return to initial working directory: {}",
-                io_error_message(&e)
-            )));
-        }
-        Ok(mp)
+        use fsh_common::mountlist::{find_mount_point, FindMountPointError};
+        let utf8 = self.utf8;
+        let mut report = |m: String| self.error(m);
+        find_mount_point(
+            &osstr::to_bytes(name),
+            st.dev,
+            st.ino,
+            st.mode & S_IFMT == filemode::S_IFDIR,
+            utf8,
+            &mut report,
+        )
+        .map_err(|e| match e {
+            FindMountPointError::Report(f) => f,
+            FindMountPointError::Restore(m) => Fatal::Message(m),
+        })
     }
 }
 
@@ -1348,17 +1251,6 @@ mod tests {
         assert_eq!(format_to_mask(b"%s %10.3Y %"), mask::SIZE | mask::MTIME);
         assert_eq!(format_to_mask(b"%Hd %w"), mask::BTIME);
         assert_eq!(format_code_offset(b"%-#5.3x"), 6);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn dir_names() {
-        assert_eq!(dir_name(b"a/b"), b"a");
-        assert_eq!(dir_name(b"a"), b".");
-        assert_eq!(dir_name(b"/a"), b"/");
-        assert_eq!(dir_name(b"a/b/"), b"a");
-        assert_eq!(dir_name(b"a//b"), b"a");
-        assert_eq!(dir_name(b"/"), b"/");
     }
 
     /// バッファの大きさを超える埋め草も、バッファを広げずに分けて書き出す。
