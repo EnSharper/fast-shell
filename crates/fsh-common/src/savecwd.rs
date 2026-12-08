@@ -6,8 +6,9 @@ use std::path::PathBuf;
 
 /// 保存した作業ディレクトリ (gnulib の `struct saved_cwd`)。
 ///
-/// gnulib と同じく、まず `.` を検索用に開き (Linux は `O_PATH`。読めないディレクトリでも開ける)、
-/// 開けなければ `getcwd` の名前を覚えて `chdir` で戻る。
+/// gnulib と同じく、まず `.` を開き、開けなければ `getcwd` の名前を覚えて `chdir` で戻る。
+/// gnulib は `O_SEARCH` (glibc では `O_RDONLY`) で開くが、読めないディレクトリでも開けるよう
+/// Linux では `O_PATH` を使う (`fchdir` で戻れる点は同じ)。
 #[derive(Debug)]
 pub enum SavedCwd {
     /// `.` を開いた記述子。
@@ -18,6 +19,8 @@ pub enum SavedCwd {
 
 impl SavedCwd {
     /// 作業ディレクトリを保存する (`save_cwd`)。`.` を開けず `getcwd` も失敗したらその誤り。
+    ///
+    /// `.` は Linux では `O_PATH`、それ以外では `O_RDONLY` (glibc での gnulib の `O_SEARCH` と同じ) で開く。
     pub fn save() -> io::Result<SavedCwd> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;

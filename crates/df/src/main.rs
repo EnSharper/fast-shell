@@ -23,6 +23,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 
 use args::{ArgError, Command, Env};
+use fsh_common::mountlist::table_error_message;
 use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
 
@@ -188,19 +189,11 @@ fn run() -> u8 {
                 || !o.select.is_empty()
                 || !o.exclude.is_empty();
             let warning = if fatal { "" } else { "Warning: " };
-            let msg = match r {
-                Err(e) => format!(
-                    "{warning}cannot read table of mounted file systems: {}",
-                    io_error_message(&e)
-                ),
-                Ok(_) => match errno {
-                    Some(e) => format!(
-                        "{warning}cannot read table of mounted file systems: {}",
-                        io_error_message(&e)
-                    ),
-                    None => format!("{warning}cannot read table of mounted file systems"),
-                },
+            let err = match r {
+                Err(e) => Some(e),
+                Ok(_) => errno.take(),
             };
+            let msg = format!("{warning}{}", table_error_message(err.as_ref()));
             fsh_common::report_error(PROG, msg);
             if fatal {
                 return 1;

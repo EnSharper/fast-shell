@@ -358,9 +358,13 @@ pub fn read_file_system_list(_open_error: &mut Option<io::Error>) -> io::Result<
     for i in 0..n as usize {
         // SAFETY: getmntinfo が返した `n` 個の要素の範囲内
         let fs = unsafe { &*buf.add(i) };
+        // 名前は固定長の配列。NUL が無くても配列の範囲の中だけを読む
         let s = |a: &[libc::c_char]| {
-            // SAFETY: 各名前は NUL で終わる固定長の配列
-            unsafe { CStr::from_ptr(a.as_ptr()) }.to_bytes().to_vec()
+            let b: Vec<u8> = a.iter().map(|&c| c as u8).collect();
+            match CStr::from_bytes_until_nul(&b) {
+                Ok(c) => c.to_bytes().to_vec(),
+                Err(_) => b,
+            }
         };
         list.push(MountEntry::new(
             s(&fs.f_mntfromname),
@@ -372,6 +376,29 @@ pub fn read_file_system_list(_open_error: &mut Option<io::Error>) -> io::Result<
         ));
     }
     Ok(list)
+}
+
+/// [`read_file_system_list`] を呼び、gnulib が `NULL` を返す場合 (読めない、または一覧が空) を
+/// `Err` にする。`Err` の値は GNU が表示する `errno` に当たる誤り (読み込みの誤りか、一覧が空なら
+/// mountinfo を開けなかったときの誤り)。分からなければ `None`。
+#[cfg(unix)]
+pub fn read_nonempty_file_system_list() -> Result<Vec<MountEntry>, Option<io::Error>> {
+    let mut open_error = None;
+    match read_file_system_list(&mut open_error) {
+        Ok(list) if !list.is_empty() => Ok(list),
+        Ok(_) => Err(open_error),
+        Err(e) => Err(Some(e)),
+    }
+}
+
+/// 一覧を読めなかったときのメッセージ (`cannot read table of mounted file systems`。誤りが
+/// 分かれば `: ` と説明を付ける)。
+pub fn table_error_message(err: Option<&std::io::Error>) -> String {
+    const MSG: &str = "cannot read table of mounted file systems";
+    match err {
+        Some(e) => format!("{MSG}: {}", crate::io_error_message(e)),
+        None => MSG.to_owned(),
+    }
 }
 
 /// [`find_mount_point`] の失敗。

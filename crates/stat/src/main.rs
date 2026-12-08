@@ -1188,14 +1188,12 @@ impl App {
     fn find_bind_mount(&mut self, name: &[u8]) -> Result<Option<Vec<u8>>, Fatal> {
         use std::os::unix::fs::MetadataExt;
         if self.mounts.is_none() {
-            match fsh_common::mountlist::read_file_system_list(&mut None) {
+            // GNU と同じく、一覧が空なら読めなかったものとして扱う
+            match fsh_common::mountlist::read_nonempty_file_system_list() {
                 Ok(list) => self.mounts = Some(list),
                 Err(e) => {
                     self.mounts = Some(Vec::new());
-                    self.error(format!(
-                        "cannot read table of mounted file systems: {}",
-                        io_error_message(&e)
-                    ))?;
+                    self.error(fsh_common::mountlist::table_error_message(e.as_ref()))?;
                 }
             }
         }
