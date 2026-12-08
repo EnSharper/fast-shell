@@ -290,49 +290,10 @@ pub fn errno_unsupported(e: &io::Error) -> bool {
     ) || e.raw_os_error() == Some(libc::EOPNOTSUPP)
 }
 
-/// SELinux のセキュリティコンテキスト (`getfilecon`・`lgetfilecon`)。
-#[cfg(target_os = "linux")]
+/// SELinux のセキュリティコンテキスト (`getfilecon`・`lgetfilecon`。拡張属性の値をそのまま返す)。
+/// Linux 以外では `ENOTSUP` (GNU の代替と同じ)。
 pub fn getfilecon(name: &[u8], deref: bool) -> io::Result<Vec<u8>> {
-    let path = c_path(name)?;
-    let attr = c"security.selinux";
-    let get = |buf: &mut [u8]| {
-        let (p, n) = (buf.as_mut_ptr().cast(), buf.len());
-        // SAFETY: path・attr は NUL で終わる有効な文字列、buf は n バイト書き込める。
-        unsafe {
-            if deref {
-                libc::getxattr(path.as_ptr(), attr.as_ptr(), p, n)
-            } else {
-                libc::lgetxattr(path.as_ptr(), attr.as_ptr(), p, n)
-            }
-        }
-    };
-    let mut buf = vec![0u8; 255];
-    let mut n = get(&mut buf);
-    if n < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ERANGE) {
-        let size = get(&mut []);
-        if size < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        buf = vec![0u8; size as usize + 1];
-        n = get(&mut buf);
-    }
-    if n < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if n == 0 {
-        return Err(io::Error::from_raw_os_error(libc::ENOTSUP));
-    }
-    buf.truncate(n as usize);
-    if let Some(end) = buf.iter().position(|&b| b == 0) {
-        buf.truncate(end);
-    }
-    Ok(buf)
-}
-
-/// SELinux に対応しない (GNU の代替と同じく `ENOTSUP`)。
-#[cfg(not(target_os = "linux"))]
-pub fn getfilecon(_name: &[u8], _deref: bool) -> io::Result<Vec<u8>> {
-    Err(io::Error::from_raw_os_error(libc::ENOTSUP))
+    fsh_common::selinux::getfilecon_raw(&c_path(name)?, deref)
 }
 
 /// `getfilecon` が無いことを表すエラーか (`ENODATA`)。
@@ -527,27 +488,9 @@ fn nfs4_parse(data: &[u8]) -> Option<bool> {
 }
 
 /// SELinux が有効か (libselinux の `is_selinux_enabled` と同じく、selinuxfs が
-/// `/sys/fs/selinux` にマウントされているかで判断する)。
-#[cfg(target_os = "linux")]
+/// `/sys/fs/selinux` にマウントされているかで判断する。Linux 以外では常に偽)。
 pub fn selinux_enabled() -> bool {
-    const SELINUX_MAGIC: u32 = 0xf97c_ff8c;
-    // SAFETY: statfs64 は全フィールドが整数の構造体なので、0 で埋めた値は有効。
-    let mut sb: libc::statfs64 = unsafe { std::mem::zeroed() };
-    // SAFETY: パスは NUL で終わる有効な文字列、sb は書き込める statfs64。
-    let r = unsafe { libc::statfs64(c"/sys/fs/selinux".as_ptr(), &mut sb) };
-    // i686 では f_type が int のため、下位 32 ビットで比べる
-    #[allow(
-        clippy::unnecessary_cast,
-        reason = "f_type の幅がターゲットによって異なる"
-    )]
-    let ty = sb.f_type as u32;
-    r == 0 && ty == SELINUX_MAGIC
-}
-
-/// SELinux に対応しない。
-#[cfg(not(target_os = "linux"))]
-pub fn selinux_enabled() -> bool {
-    false
+    fsh_common::selinux::is_selinuxfs(c"/sys/fs/selinux")
 }
 
 /// ACL を調べない (macOS 等。GNU も ACL の支援が無ければ 0)。
