@@ -10,6 +10,8 @@ use std::ffi::{CString, OsStr};
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
+use fsh_common::cpath::c_path;
+
 use crate::args::Cached;
 use crate::{FileStat, FsStat, Ts};
 
@@ -18,10 +20,6 @@ use crate::{FileStat, FsStat, Ts};
 pub const STAT_NAME: &str = "statx";
 #[cfg(not(target_os = "linux"))]
 pub const STAT_NAME: &str = "stat";
-
-fn c_path(name: &OsStr) -> io::Result<CString> {
-    CString::new(name.as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::ENOENT))
-}
 
 /// ファイル (`None` は標準入力) の情報を取る。
 ///
@@ -33,7 +31,7 @@ pub fn stat(name: Option<&OsStr>, follow: bool, cached: Cached, mask: u32) -> io
         None => (0, CString::default(), libc::AT_EMPTY_PATH),
         Some(name) => (
             libc::AT_FDCWD,
-            c_path(name)?,
+            c_path(name.as_bytes(), libc::ENOENT)?,
             if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW },
         ),
     };
@@ -88,7 +86,7 @@ pub fn stat(
         // SAFETY: st は書き込める stat。
         None => unsafe { libc::fstat(0, &mut st) },
         Some(name) => {
-            let path = c_path(name)?;
+            let path = c_path(name.as_bytes(), libc::ENOENT)?;
             // SAFETY: path は NUL で終わる有効な文字列、st は書き込める stat。
             unsafe {
                 if follow {
@@ -189,7 +187,7 @@ fn fsid_value(words: [i32; 2]) -> u64 {
     reason = "statfs64 のフィールドの幅がターゲットによって異なる"
 )]
 pub fn statfs(name: &OsStr) -> io::Result<FsStat> {
-    let path = c_path(name)?;
+    let path = c_path(name.as_bytes(), libc::ENOENT)?;
     // SAFETY: statfs64 は全フィールドが整数の構造体なので、0 で埋めた値は有効。
     let mut sb: libc::statfs64 = unsafe { std::mem::zeroed() };
     // SAFETY: path は NUL で終わる有効な文字列、sb は書き込める statfs64。
@@ -228,7 +226,7 @@ pub fn statfs(name: &OsStr) -> io::Result<FsStat> {
     reason = "statfs のフィールドの幅がターゲットによって異なる"
 )]
 pub fn statfs(name: &OsStr) -> io::Result<FsStat> {
-    let path = c_path(name)?;
+    let path = c_path(name.as_bytes(), libc::ENOENT)?;
     // SAFETY: statfs は整数と文字の配列だけの構造体なので、0 で埋めた値は有効。
     let mut sb: libc::statfs = unsafe { std::mem::zeroed() };
     // SAFETY: path は NUL で終わる有効な文字列、sb は書き込める statfs。
@@ -269,7 +267,7 @@ pub fn read_link(name: &OsStr) -> io::Result<Vec<u8>> {
 /// SELinux のセキュリティコンテキスト (`getfilecon`・`lgetfilecon`。拡張属性の値をそのまま返す)。
 /// Linux 以外では `ENOTSUP` (GNU の SELinux の代替と同じ)。
 pub fn security_context(name: &OsStr, follow: bool) -> io::Result<Vec<u8>> {
-    fsh_common::selinux::getfilecon_raw(&c_path(name)?, follow)
+    fsh_common::selinux::getfilecon_raw(&c_path(name.as_bytes(), libc::ENOENT)?, follow)
 }
 
 /// SELinux が有効か (libselinux の `is_selinux_enabled` と同じく、selinuxfs が

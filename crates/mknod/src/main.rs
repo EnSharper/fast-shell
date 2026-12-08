@@ -212,9 +212,11 @@ fn parse_device(major: &OsStr, minor: &OsStr, utf8: bool) -> Option<sys::Dev> {
 
 #[cfg(unix)]
 mod sys {
-    use std::ffi::{CString, OsStr};
+    use std::ffi::OsStr;
     use std::io;
     use std::os::unix::ffi::OsStrExt;
+
+    use fsh_common::cpath::c_path;
 
     pub use fsh_common::perm::lchmod;
 
@@ -246,13 +248,9 @@ mod sys {
         (dev != -1).then_some(dev)
     }
 
-    fn c_path(name: &OsStr) -> io::Result<CString> {
-        CString::new(name.as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
-    }
-
     /// 特殊ファイルを作る (`mknod(2)`。モードには umask が掛かる)。
     pub fn mknod(name: &OsStr, mode: u32, dev: Dev) -> io::Result<()> {
-        let path = c_path(name)?;
+        let path = c_path(name.as_bytes(), libc::EINVAL)?;
         // mode は S_IFBLK・S_IFCHR と 0o777 以下の権限だけなので mode_t に収まる
         let mode = mode as libc::mode_t;
         // SAFETY: path は NUL で終わる有効な文字列。
@@ -265,7 +263,7 @@ mod sys {
 
     /// FIFO を作る (`mkfifo(3)`。モードには umask が掛かる)。
     pub fn mkfifo(name: &OsStr, mode: u32) -> io::Result<()> {
-        let path = c_path(name)?;
+        let path = c_path(name.as_bytes(), libc::EINVAL)?;
         let mode = mode as libc::mode_t;
         // SAFETY: path は NUL で終わる有効な文字列。
         if unsafe { libc::mkfifo(path.as_ptr(), mode) } == 0 {

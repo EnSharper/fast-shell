@@ -4,10 +4,17 @@
 //! モードの文字列の解析と適用は [`crate::modechange`] にある (こちらはシステムコールだけ)。
 //! mkfifo・mknod・mkdir・install の `-m`・`--mode` と、chmod の umask の読み取りで使う。
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::ffi::CString;
 #[cfg(unix)]
-use std::ffi::{CString, OsStr};
+use std::ffi::OsStr;
 #[cfg(unix)]
 use std::io;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+
+#[cfg(unix)]
+use crate::cpath::c_path;
 
 /// 現在の umask を返す (GNU と同じく `umask (0)` で読んで、すぐに元の値へ戻す)。
 ///
@@ -55,12 +62,6 @@ pub fn set_umask(mask: u32) -> u32 {
     }
 }
 
-#[cfg(unix)]
-fn c_path(name: &OsStr) -> io::Result<CString> {
-    use std::os::unix::ffi::OsStrExt;
-    CString::new(name.as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
-}
-
 /// シンボリックリンクを辿らずにモードを `mode` にする (gnulib の `lchmod`)。
 ///
 /// Linux では `name` がシンボリックリンクなら変更せずに `EOPNOTSUPP` を返す (リンクの権限を
@@ -86,7 +87,7 @@ fn c_path(name: &OsStr) -> io::Result<CString> {
 /// 各段の `fchmodat`・`open`・`chmod` が失敗した場合 (その `errno`)。
 #[cfg(unix)]
 pub fn lchmod(name: &OsStr, mode: u32) -> io::Result<()> {
-    let path = c_path(name)?;
+    let path = c_path(name.as_bytes(), libc::EINVAL)?;
     // `mode_t` は Linux では u32、macOS では u16。CHMOD_MODE_BITS の範囲に限る
     let mode = (mode & crate::modechange::CHMOD_MODE_BITS) as libc::mode_t;
     // SAFETY: path は NUL で終わる有効な文字列。
@@ -425,7 +426,7 @@ mod tests {
         let file = dir.join("f");
         std::fs::write(&file, "").unwrap();
         std::os::unix::fs::symlink("f", dir.join("l")).unwrap();
-        let cdir = CString::new(dir.as_os_str().as_bytes()).unwrap();
+        let cdir = std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap();
         // SAFETY: cdir は NUL で終わる有効な文字列。
         let raw = unsafe { libc::open(cdir.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
         assert!(raw >= 0);

@@ -1,33 +1,17 @@
 //! Unix でのファイル操作。GNU と同じシステムコール (`open`・`dup2`・`futimens`・`utimensat`・
 //! `close`) を同じ順で使う。
 
-use std::ffi::{CString, OsStr};
+use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+
+use fsh_common::cpath::with_c_path;
 
 use crate::Time;
 use fsh_common::datetime::Timespec;
 
 /// GNU の `fd_reopen (STDIN_FILENO, ...)` で開いたファイル (fd 0)。
 pub struct Opened(());
-
-/// `name` を NUL で終わる文字列にして `f` に渡す。短い名前はスタックの領域を使う
-/// (ファイルごとのメモリの確保を避ける)。
-fn with_cstr<T>(name: &OsStr, f: impl FnOnce(*const libc::c_char) -> T) -> io::Result<T> {
-    let bytes = name.as_bytes();
-    // 引数に NUL は含まれないが、念のため C と同じく無いファイルとして扱う
-    if bytes.contains(&0) {
-        return Err(io::Error::from_raw_os_error(libc::ENOENT));
-    }
-    let mut buf = [0u8; 512];
-    if bytes.len() < buf.len() {
-        buf[..bytes.len()].copy_from_slice(bytes);
-        Ok(f(buf.as_ptr().cast()))
-    } else {
-        let c = CString::new(bytes).map_err(|_| io::Error::from_raw_os_error(libc::ENOENT))?;
-        Ok(f(c.as_ptr()))
-    }
-}
 
 fn last_error() -> io::Error {
     io::Error::last_os_error()
@@ -45,8 +29,8 @@ pub fn open(name: &OsStr) -> io::Result<Opened> {
     use libc::open64 as open;
     let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NONBLOCK | libc::O_NOCTTY;
     // SAFETY: path は NUL で終わる文字列。可変長引数のモードは C の昇格後の型 (unsigned int) で渡す。
-    let fd = with_cstr(name, |path| unsafe {
-        open(path, flags, 0o666 as libc::c_uint)
+    let fd = with_c_path(name.as_bytes(), libc::ENOENT, |path| unsafe {
+        open(path.as_ptr(), flags, 0o666 as libc::c_uint)
     })?;
     if fd < 0 {
         return Err(last_error());
@@ -147,8 +131,8 @@ pub fn set_times_path(
         0
     };
     // SAFETY: path は NUL で終わる文字列、ptr(&ts) は NULL か 2 要素の timespec を指す。
-    let r = with_cstr(name, |path| unsafe {
-        libc::utimensat(libc::AT_FDCWD, path, ptr(&ts), flag)
+    let r = with_c_path(name.as_bytes(), libc::ENOENT, |path| unsafe {
+        libc::utimensat(libc::AT_FDCWD, path.as_ptr(), ptr(&ts), flag)
     })?;
     if r == 0 {
         Ok(())

@@ -177,10 +177,11 @@ fn write_stdout(data: &[u8], failure: i32) -> i32 {
 mod sys {
     //! Unix: GNU と同じく標準入出力を付け替え、SIGHUP を無視して `execvp` でコマンドに置き換わる。
 
-    use std::ffi::{c_int, CString, OsString};
+    use std::ffi::{c_int, OsString};
     use std::io;
     use std::os::unix::ffi::OsStrExt;
 
+    use fsh_common::cpath::c_path;
     use fsh_common::exec::exec_status;
 
     use crate::{appending_message, diag, home_file, run_failed_message, PROG};
@@ -190,13 +191,9 @@ mod sys {
         unsafe { libc::isatty(fd) == 1 }
     }
 
-    fn c_path(path: &[u8]) -> io::Result<CString> {
-        CString::new(path).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
-    }
-
     /// `path` を開く (`open (path, flags, mode)`)。
     fn open(path: &[u8], flags: c_int, mode: libc::mode_t) -> io::Result<c_int> {
-        let path = c_path(path)?;
+        let path = c_path(path, libc::EINVAL)?;
         // SAFETY: NUL 終端の文字列を渡す。開いた fd は呼び出し側が管理する。
         let fd = unsafe { libc::open(path.as_ptr(), flags, libc::c_uint::from(mode)) };
         if fd < 0 {
