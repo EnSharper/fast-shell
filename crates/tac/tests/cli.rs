@@ -189,8 +189,11 @@ fn usage_errors() {
         stderr_of(&out),
         "tac: option requires an argument -- 's'\nTry 'tac --help' for more information.\n"
     );
-    let help = tac(&["--help"], b"");
-    assert!(help.starts_with(b"Usage: tac [OPTION]... [FILE]...\n"));
+    fsh_testutil::assert_help(
+        env!("CARGO_BIN_EXE_tac"),
+        &["--help"],
+        "Usage: tac [OPTION]... [FILE]...\n",
+    );
     fsh_testutil::assert_version(env!("CARGO_BIN_EXE_tac"), &["--version"], "tac");
 }
 

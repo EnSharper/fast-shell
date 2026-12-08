@@ -217,7 +217,10 @@ fn usage_errors() {
         "paste: option '--delimiters' requires an argument\n\
          Try 'paste --help' for more information.\n"
     );
-    let help = ok(&dir, &["--help"], b"");
-    assert!(help.starts_with(b"Usage: paste [OPTION]... [FILE]...\n"));
+    fsh_testutil::assert_help(
+        env!("CARGO_BIN_EXE_paste"),
+        &["--help"],
+        "Usage: paste [OPTION]... [FILE]...\n",
+    );
     fsh_testutil::assert_version(env!("CARGO_BIN_EXE_paste"), &["--version"], "paste");
 }
