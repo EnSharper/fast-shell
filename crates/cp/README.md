@@ -94,7 +94,8 @@ GNU の `copy_internal`・`copy_reg`・`copy_dir`・`same_file_ok`・`do_copy`�
 - **--parents**: 途中のディレクトリを作り (`-v` では `a -> dst/a` の形)、コピーの後で属性を直す。
 - **32 ビットの glibc (i686 等)**: GNU (`_TIME_BITS 64`) と同じく 2038 年より後の時刻を扱う。`stat` は
   `statx` で取り (カーネルが対応していない `ENOSYS` か、seccomp 等で拒まれた `EPERM` なら
-  `fstatat64`)、時刻の設定は `__utimensat64`・`__futimens64` を使う (glibc 2.34 以降が要る)。
+  `fstatat64`。ただし glibc の 32 ビットの `fstatat64` も内部で `statx` を使うため、seccomp の `EPERM` では
+  GNU と同じく失敗する)、時刻の設定は `__utimensat64`・`__futimens64` を使う (glibc 2.34 以降が要る)。
 - **エラーメッセージ・終了コード**: GNU と同じ文面 (ファイル名の引用は `quoteaf`・`quotef`・`quote` の
   別まで合わせる)。`-v` の書き込みエラーは `write error`、`-i` で読んだ標準入力の後始末は ln と同じ。
 

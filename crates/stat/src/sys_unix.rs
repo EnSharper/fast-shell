@@ -3,7 +3,8 @@
 //! - Linux (glibc) はファイルの情報を GNU と同じく `statx` で取る (`--cached` に応じた
 //!   `AT_STATX_*`、`AT_NO_AUTOMOUNT`、書式から求めたマスク)。カーネルが `statx` に対応しない場合と、
 //!   seccomp などが `statx` を `EPERM` で拒む場合は、glibc の `statx_generic` と同じく `fstatat64` で
-//!   代わりに取る (生成時刻は無い。`fsh_common::stat::statx_or_fstatat`)。i686 でも 64 ビットの値を取れる。
+//!   代わりに取る (生成時刻は無い。`fsh_common::stat::statx_or_fstatat`。32 ビットの glibc の
+//!   `fstatat64` は内部で `statx` を使うので、seccomp の `EPERM` では GNU と同じく失敗する)。i686 でも 64 ビットの値を取れる。
 //! - macOS は `lstat`・`stat`・`fstat` (生成時刻は `st_birthtime`)。
 //! - ファイルシステムの情報は Linux は `statfs64`、macOS は `statfs` (GNU と同じ)。
 

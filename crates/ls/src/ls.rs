@@ -182,7 +182,7 @@ struct Ls<'a> {
     max_idx: usize,
     tabsize: u64,
     scratch: Vec<u8>,
-    /// SELinux が有効か (`is_selinux_enabled`)。
+    /// カーネルで SELinux が動いているか (selinuxfs の有無。`sys::selinux_enabled`)。
     selinux_enabled: bool,
     line: Vec<u8>,
     tmp: Vec<u8>,

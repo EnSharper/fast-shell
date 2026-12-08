@@ -74,8 +74,9 @@ GNU の `ls.c` の構造 (ファイルの表 `cwd_file`、並べた順 `sorted_f
 
 - 出力は 64 KiB のバッファに溜めて書き出す (GNU は stdio)。
 - 項目の情報はディレクトリの記述子からの相対で取る (`statx (dirfd, name)`。GNU は `dir/name` のパス)。
-- SELinux が無効なとき (起動時に `/sys/fs/selinux` が selinuxfs かを 1 回調べる。読み取り専用でも、
-  `/etc/selinux/config` が無くても有効とみなす。カーネルの LSM がラベルを返しうるため)、`-l` の拡張属性の確認を 1 回の `llistxattr` にまとめる (GNU は
+- SELinux が動いていないとき (`/sys/fs/selinux` が selinuxfs でないとき。起動時に 1 回調べる。読み取り
+  専用や `/etc/selinux/config` が無くても、カーネルの LSM がラベルを返しうるので動いているとみなす)、
+  `-l` の拡張属性の確認を 1 回の `llistxattr` にまとめる (GNU は
   `lgetxattr ("security.selinux")` と `listxattr` の 2 回)。一覧に `security.selinux` があるときだけ値を読む。
   一覧を取れなければ GNU と同じ順で個別に調べ直す (エラーの扱いを変えないため)。これで `-l` のシステムコールが
   1 項目あたり 3 回から 2 回になる。SELinux が有効なときは、FUSE・ラベルの無い NFS・CIFS・9p などで LSM が
@@ -108,8 +109,9 @@ hyperfine (`-N`、ウォームアップ 3 回・20 回) による GNU coreutils 
 
 - **Linux**: 上記のとおり。生成時刻 (`--time=birth`) は `statx` で取り、取れなければ GNU と同じく `?` を表示する。
   カーネルが `statx` に対応しなければ glibc と同じく `fstatat64` で取る。古い Docker などの seccomp が `statx` を
-  `EPERM` で拒む場合も `fstatat64` に戻す (GNU は `cannot access 'X': Operation not permitted` になる。下の
-  「GNU との差異」)。
+  `EPERM` で拒む場合も、x86-64・aarch64 などの 64 ビットでは `fstatat64` に戻す (GNU は
+  `cannot access 'X': Operation not permitted` になる。下の「GNU との差異」)。32 ビットの glibc では
+  `fstatat64` も内部で `statx` を使うため、seccomp の `EPERM` では GNU と同じく失敗する。
 - **macOS**: 項目の情報は `fstatat` (生成時刻は `st_birthtime`)。ACL と SELinux は扱わない (ACL の `+` は
   付かず、`-Z` は `?`)。
 - **`fnmatch`** (`--ignore`・`--hide`・`-B` と `TERM` の照合): glibc の Linux では GNU と同じく glibc の
@@ -148,7 +150,8 @@ hyperfine (`-N`、ウォームアップ 3 回・20 回) による GNU coreutils 
 - **SELinux**: コンテキストは拡張属性の値をそのまま表示する (mcstrans の変換をしない。SMACK は扱わない)。
 - **seccomp で拒まれた `statx`**: 古い Docker などの seccomp が `statx` を `EPERM` で拒む環境では、std と
   同じく不正な引数での `statx` が `EFAULT` にならないことで見分けて `fstatat64` に戻す (GNU は glibc の
-  `statx` が `EPERM` を返すので項目の情報を取れない)。
+  `statx` が `EPERM` を返すので項目の情報を取れない)。32 ビットの glibc では `fstatat64` も内部で `statx`
+  を使うため、GNU と同じく失敗する。`fstatat64` に戻せるのは x86-64・aarch64 などの 64 ビットだけ。
 - **`--hyperlink` の絶対パス**: gnulib の `canonicalize_filename_mode (CAN_MISSING)` と同じくシンボリックリンクを
   たどるが、20 個を超えるリンクの輪の判定は (親のパス, 残りの名前) で行う (GNU は親の (デバイス, i ノード番号))。
 - **i686 (32 ビットの `time_t`)**: 2038-01-19 03:14:07 (UTC) より後や 1901 年より前の時刻は地方時に変換

@@ -133,21 +133,37 @@ fn find_selinux_mnt() -> Option<std::ffi::CString> {
             return rw.then(|| path.to_owned());
         }
     }
-    let exists = std::fs::read("/proc/filesystems").map_or(true, |data| {
-        data.split(|&b| b == b'\n')
-            .any(|line| line.windows(9).any(|w| w == b"selinuxfs"))
-    });
+    // `/proc/filesystems` を読めなければ、あるものとして探す
+    let exists = std::fs::read("/proc/filesystems").map_or(true, |data| selinuxfs_listed(&data));
     if !exists {
         return None;
     }
     let mounts = std::fs::read("/proc/mounts").ok()?;
-    for line in mounts.split_inclusive(|&b| b == b'\n') {
+    let path = CString::new(selinuxfs_in_mounts(&mounts)?).ok()?;
+    verify_selinuxmnt(&path).unwrap_or(false).then_some(path)
+}
+
+/// `/proc/filesystems` の内容に selinuxfs があるか (libselinux の `selinuxfs_exists`。行のどこかに
+/// `selinuxfs` を含めばよい)。
+#[cfg(any(target_os = "linux", test))]
+fn selinuxfs_listed(data: &[u8]) -> bool {
+    data.split(|&b| b == b'\n')
+        .any(|line| line.windows(9).any(|w| w == b"selinuxfs"))
+}
+
+/// `/proc/mounts` の内容から、最初の selinuxfs のマウント先を探す (libselinux の
+/// `init_selinuxmnt`)。
+///
+/// 各行の 1 つ目の空白の後から 2 つ目の空白の手前までがマウント先で、その後に `selinuxfs ` が続く
+/// 行を探す。空白が 2 つ無い行に当たったら、libselinux と同じくそこで探すのをやめて `None`。
+#[cfg(any(target_os = "linux", test))]
+fn selinuxfs_in_mounts(data: &[u8]) -> Option<&[u8]> {
+    for line in data.split_inclusive(|&b| b == b'\n') {
         let first = line.iter().position(|&b| b == b' ')?;
         let rest = &line[first + 1..];
         let second = rest.iter().position(|&b| b == b' ')?;
         if rest[second + 1..].starts_with(b"selinuxfs ") {
-            let path = CString::new(&rest[..second]).ok()?;
-            return verify_selinuxmnt(&path).unwrap_or(false).then_some(path);
+            return Some(&rest[..second]);
         }
     }
     None
@@ -262,18 +278,42 @@ mod tests {
         }
     }
 
-    /// 有効かの判定は、読み書きできる selinuxfs と `/etc/selinux/config` の両方があるときだけ真。
     #[test]
-    fn enabled_needs_mount_and_config() {
-        let config = std::path::Path::new("/etc/selinux/config").exists();
+    fn filesystems_listing() {
+        assert!(selinuxfs_listed(
+            b"nodev\tsysfs\nnodev\tselinuxfs\n\text4\n"
+        ));
+        assert!(selinuxfs_listed(b"nodev\tselinuxfs"));
+        assert!(!selinuxfs_listed(b"nodev\tsysfs\n\text4\nnodev\tselinux\n"));
+        assert!(!selinuxfs_listed(b""));
+    }
+
+    #[test]
+    fn mounts_parsing() {
+        // ほかの FS の行は飛ばし、最初の selinuxfs のマウント先を返す
+        let mounts = b"sysfs /sys sysfs rw,nosuid 0 0\n\
+            proc /proc proc rw 0 0\n\
+            selinuxfs /mnt/sel selinuxfs rw,relatime 0 0\n\
+            selinuxfs /other selinuxfs rw 0 0\n";
+        assert_eq!(selinuxfs_in_mounts(mounts), Some(&b"/mnt/sel"[..]));
+        // 種類が selinuxfs で始まるだけの名前や、デバイス名だけが selinuxfs の行は違う
+        let mounts = b"none /a selinuxfs2 rw 0 0\nselinuxfs /b tmpfs rw 0 0\n";
+        assert_eq!(selinuxfs_in_mounts(mounts), None);
+        // 最後の行に改行が無くてもよい
         assert_eq!(
-            is_selinux_enabled(),
-            cfg!(target_os = "linux") && selinux_mnt().is_some() && config
+            selinuxfs_in_mounts(b"x /sys/fs/selinux selinuxfs rw 0 0"),
+            Some(&b"/sys/fs/selinux"[..])
         );
-        if let Some(mnt) = selinux_mnt() {
-            assert!(is_selinuxfs(mnt));
-            assert_eq!(is_read_only(mnt), Some(false));
-        }
+        // 空白が 2 つ無い行に当たったら、そこで探すのをやめる (libselinux と同じ)
+        assert_eq!(
+            selinuxfs_in_mounts(b"broken\nx /sel selinuxfs rw 0 0\n"),
+            None
+        );
+        assert_eq!(
+            selinuxfs_in_mounts(b"one-space only\nx /sel selinuxfs rw 0 0\n"),
+            None
+        );
+        assert_eq!(selinuxfs_in_mounts(b""), None);
     }
 
     #[test]

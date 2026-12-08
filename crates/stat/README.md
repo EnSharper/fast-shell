@@ -80,10 +80,11 @@ stat [OPTION]... FILE...
 - **Linux (glibc)**: GNU と同じく `statx` を使う (`--cached` に応じて `AT_STATX_DONT_SYNC`・
   `AT_STATX_FORCE_SYNC` を付け、`never` 以外では `AT_NO_AUTOMOUNT` を付ける。マスクは書式から GNU と同じく
   求める)。カーネルが `statx` に対応していなければ glibc が `fstatat64` で代わりに取る (生成時刻は `-`)。
-  古い Docker などの seccomp が `statx` を `EPERM` で拒む場合も、glibc と同じく `fstatat64` で取る (`--cached=always`・
-  `never` は glibc と同じく `Invalid argument` になる。GNU は
-  `cannot statx 'f': Operation not permitted` で失敗する。下の「GNU との差異」)。
-  i686 でも `statx` と `statfs64` で 64 ビットの値を取る (`fstatat64` に戻した場合は 32 ビットの時刻)。ファイルシステムの種類名 (`%T`) は GNU の
+  古い Docker などの seccomp が `statx` を `EPERM` で拒む場合も、x86-64・aarch64 などの 64 ビットでは
+  glibc と同じく `fstatat64` で取る (`--cached=always`・`never` は glibc と同じく `Invalid argument` に
+  なる。GNU は `cannot statx 'f': Operation not permitted` で失敗する。下の「GNU との差異」)。
+  32 ビットの glibc では `fstatat64` も内部で `statx` を使うため、seccomp の `EPERM` では GNU と同じく
+  失敗する。i686 でも `statx` と `statfs64` で 64 ビットの値を取る。ファイルシステムの種類名 (`%T`) は GNU の
   `human_fstype` の表 (132 種類) と同じで、無ければ `UNKNOWN (0x...)`。`%i` は `f_fsid` の 2 つの語を
   GNU と同じ順に連結する。
 - **macOS**: `lstat`・`stat`・`fstat` を使い、生成時刻は `st_birthtime` (gnulib の `get_stat_birthtime` と
@@ -145,7 +146,8 @@ hyperfine (`-N`、200 回) による GNU coreutils 9.4 との比較 (Linux x86-6
   (`getxattr`・`lgetxattr`)。libselinux の mcstrans による変換はしない。
 - **seccomp で拒まれた `statx`**: 古い Docker などの seccomp が `statx` を `EPERM` で拒む環境では、std と
   同じく不正な引数での `statx` が `EFAULT` にならないことで見分けて `fstatat64` に戻す (GNU は glibc の
-  `statx` が `EPERM` を返すので失敗する)。
+  `statx` が `EPERM` を返すので失敗する)。32 ビットの glibc では `fstatat64` も内部で `statx` を使うため、
+  GNU と同じく失敗する。`fstatat64` に戻せるのは x86-64・aarch64 などの 64 ビットだけ。
 - **i686 (32 ビットの `time_t`)**: 2038 年以降など `time_t` に収まらない時刻は地方時に変換できないため、
   `%x` 等はエポックからの秒数で表示する (GNU は 64 ビットの `time_t` でビルドされていれば変換する)。
 - **Windows・macOS**: 上記「プラットフォームごとの扱い」のとおり。

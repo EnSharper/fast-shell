@@ -2,7 +2,8 @@
 //!
 //! - ディレクトリは `opendir`・`readdir` (Linux は `readdir64`) で読み、項目の情報はディレクトリの
 //!   記述子からの相対で取る (Linux は GNU と同じく `statx`。カーネルが対応しないか seccomp に拒まれたら
-//!   `fstatat64`。それ以外は `fstatat`)。GNU は
+//!   `fstatat64`。32 ビットの glibc の `fstatat64` は内部で `statx` を使うので seccomp では失敗する。
+//!   それ以外は `fstatat`)。GNU は
 //!   `dir/name` のパスで取るが、結果は同じ。
 //! - ACL の有無は gnulib の `file_has_acl` と同じく `listxattr` で、セキュリティコンテキストは
 //!   libselinux の `getfilecon` と同じく拡張属性 `security.selinux` で調べる (Linux のみ)。

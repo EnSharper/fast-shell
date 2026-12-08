@@ -11,6 +11,11 @@
 //! seccomp の `EPERM` ではエラーにする (GNU は `Operation not permitted` を表示する)。fast-shell は
 //! std と同じく、`EPERM` のときに不正な引数での `statx` が `EFAULT` になるかで seccomp に拒まれて
 //! いるかを見分け、拒まれていれば `fstatat64` に戻す。
+//!
+//! ただし 32 ビットの glibc (2.39) では `fstatat64` も内部で `statx` を使う (`internal-stat.h` の
+//! `FSTATAT_USE_STATX`。`fstatat64` のシステムコールに戻るのは `-ENOSYS` のときだけ) ため、seccomp の
+//! `EPERM` では `fstatat64` も同じ `EPERM` で失敗し、GNU と同じ結果になる。`fstatat64` に戻して
+//! 情報を取れるのは x86-64・aarch64 などの 64 ビットだけ。
 
 #[cfg(target_os = "linux")]
 use std::ffi::{c_int, CStr};
@@ -75,7 +80,8 @@ pub fn statx(
 /// `Invalid argument` で失敗する)。
 ///
 /// glibc の `statx` はカーネルの `ENOSYS` を自分で `statx_generic` に戻すので、glibc では
-/// `fstatat64` に戻すのは seccomp の `EPERM` のときだけになる。
+/// `fstatat64` に戻すのは seccomp の `EPERM` のときだけになる。32 ビットの glibc では `fstatat64` も
+/// 内部で `statx` を使うため、戻しても同じ `EPERM` で失敗する (GNU と同じ。64 ビットでは取れる)。
 ///
 /// # Errors
 ///
@@ -94,6 +100,9 @@ pub fn statx_or_fstatat(
 }
 
 /// glibc の `statx_generic` (`fstatat64` の結果を `struct statx` に詰める)。
+///
+/// 32 ビットの glibc の `fstatat64` は内部で `statx` を呼ぶので、seccomp が `statx` を `EPERM` で
+/// 拒む環境ではここも `EPERM` で失敗する。
 #[cfg(target_os = "linux")]
 #[allow(
     clippy::unnecessary_cast,

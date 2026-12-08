@@ -773,6 +773,10 @@ pub(crate) fn copy_xattrs(
 /// libc クレートの `fstatat64`・`utimensat`・`futimens` は 32 ビットの `time_t` の版に結び付き、
 /// 範囲外の時刻で `EOVERFLOW` になる。`stat` は `statx` で取り (カーネルが対応しなければ
 /// `fstatat64` に戻す)、時刻の設定は glibc 2.34 以降の `__utimensat64`・`__futimens64` を使う。
+///
+/// seccomp が `statx` を `EPERM` で拒む場合も `fstatat64` に戻すが、glibc 2.39 の 32 ビットの
+/// `fstatat64` も内部で `statx` を使う (`ENOSYS` のときだけ `fstatat64` のシステムコールに戻る) ため、
+/// 同じ `EPERM` で失敗する (GNU と同じ)。
 #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "32"))]
 mod time64 {
     use std::ffi::{c_int, CStr};
@@ -834,7 +838,7 @@ mod time64 {
     }
 
     /// `statx` で `stat` を取る。使えなければ (`ENOSYS`、または seccomp 等で拒まれた `EPERM`)
-    /// `None` (呼び出し側は `fstatat64` に戻す)。
+    /// `None` (呼び出し側は `fstatat64` に戻す。seccomp の `EPERM` では `fstatat64` も失敗する)。
     pub fn statx(dirfd: c_int, path: &CStr, flags: c_int) -> Option<io::Result<Stat>> {
         let stx = match fsh_common::stat::statx(dirfd, path, flags, libc::STATX_BASIC_STATS)? {
             Ok(stx) => stx,
