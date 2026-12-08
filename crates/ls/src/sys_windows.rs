@@ -222,13 +222,8 @@ pub fn file_has_acl(_name: &[u8], _is_dir: bool) -> Acl {
     Acl { n: 0, errno: None }
 }
 
-pub fn user_name(_uid: u32) -> Option<Vec<u8>> {
-    None
-}
-
-pub fn group_name(_gid: u32) -> Option<Vec<u8>> {
-    None
-}
+/// ユーザー名・グループ名 (Windows にはデータベースが無いため常に `None`)。
+pub use fsh_common::ids::{group_name, user_name};
 
 pub fn major(_dev: u64) -> u64 {
     0

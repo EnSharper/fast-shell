@@ -6,7 +6,7 @@
 //! - macOS は `lstat`・`stat`・`fstat` (生成時刻は `st_birthtime`)。
 //! - ファイルシステムの情報は Linux は `statfs64`、macOS は `statfs` (GNU と同じ)。
 
-use std::ffi::{CStr, CString, OsStr};
+use std::ffi::{CString, OsStr};
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
@@ -258,23 +258,8 @@ pub fn statfs(name: &OsStr) -> io::Result<FsStat> {
     })
 }
 
-/// `uid` のユーザー名 (`getpwuid`)。
-pub fn user_name(uid: u32) -> Option<Vec<u8>> {
-    // SAFETY: getpwuid は静的な領域へのポインタか NULL を返す。次の呼び出しまでに複製する。
-    unsafe {
-        let pw = libc::getpwuid(uid as libc::uid_t);
-        (!pw.is_null()).then(|| CStr::from_ptr((*pw).pw_name).to_bytes().to_vec())
-    }
-}
-
-/// `gid` のグループ名 (`getgrgid`)。
-pub fn group_name(gid: u32) -> Option<Vec<u8>> {
-    // SAFETY: getgrgid は静的な領域へのポインタか NULL を返す。次の呼び出しまでに複製する。
-    unsafe {
-        let gr = libc::getgrgid(gid as libc::gid_t);
-        (!gr.is_null()).then(|| CStr::from_ptr((*gr).gr_name).to_bytes().to_vec())
-    }
-}
+/// `uid` のユーザー名 (`getpwuid`) と `gid` のグループ名 (`getgrgid`)。
+pub use fsh_common::ids::{group_name, user_name};
 
 /// シンボリックリンクの内容 (`areadlink_with_size`)。
 pub fn read_link(name: &OsStr) -> io::Result<Vec<u8>> {

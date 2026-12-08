@@ -2,33 +2,6 @@
 
 use std::ffi::CString;
 
-/// `name` のユーザーの UID (`getpwnam`)。
-pub fn getpwnam(name: &[u8]) -> Option<u32> {
-    let name = CString::new(name).ok()?;
-    // SAFETY: name は NUL で終わる有効な文字列。結果はすぐに値を写し、次の呼び出しの前に
-    // 使い終える (このプロセスは単一のスレッドで名前を引く)。
-    let pw = unsafe { libc::getpwnam(name.as_ptr()) };
-    if pw.is_null() {
-        return None;
-    }
-    // SAFETY: pw は getpwnam が返した NULL でないポインタで、次の呼び出しまで有効。
-    Some(unsafe { (*pw).pw_uid })
-}
-
-/// `name` のグループの GID (`getgrnam`)。
-pub fn getgrnam(name: &[u8]) -> Option<u32> {
-    let name = CString::new(name).ok()?;
-    // SAFETY: name は NUL で終わる有効な文字列。getgrnam が返す構造体は静的な領域にあり、次の
-    // getgrnam・getgrgid 等の呼び出しで上書きされるが、このプロセスは単一のスレッドで、すぐに
-    // gr_gid を写して使い終える。
-    let gr = unsafe { libc::getgrnam(name.as_ptr()) };
-    if gr.is_null() {
-        return None;
-    }
-    // SAFETY: gr は getgrnam が返した NULL でないポインタで、次の呼び出しまで有効。
-    Some(unsafe { (*gr).gr_gid })
-}
-
 /// 実ユーザー ID (`getuid`)。
 pub fn getuid() -> u32 {
     // SAFETY: getuid は常に成功する。

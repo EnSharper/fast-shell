@@ -1,10 +1,10 @@
-//! 名前の解決と所有者の変更 (Unix)。
+//! 所有者の変更 (Unix。名前の解決は [`fsh_common::ids`])。
 //!
 //! 走査 ([`fsh_common::fts`]) が渡すディレクトリの記述子からの相対名で `fchownat` する
 //! (GNU の `chownat`・`lchownat`)。`--from` では GNU の `restricted_chown` と同じく、通常の
 //! ファイルとディレクトリを開いて `fstat` で同じファイルか確かめてから `fchown` する。
 
-use std::ffi::{CStr, CString, OsStr};
+use std::ffi::{CStr, OsStr};
 use std::io;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
 
@@ -19,54 +19,6 @@ use crate::{EntryOps, FileStat, Rch, NO_ID};
 use libc::{fstat, openat, stat as stat_t};
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 use libc::{fstat64 as fstat, openat64 as openat, stat64 as stat_t};
-
-/// `name` のユーザーを引く (`getpwnam`)。見つかれば (UID, ログイングループの GID)。
-pub fn getpwnam(name: &[u8]) -> Option<(u32, u32)> {
-    let name = CString::new(name).ok()?;
-    // SAFETY: name は NUL で終わる有効な文字列。結果はすぐに値を写し、次の呼び出しの前に使い終える
-    // (このプロセスは単一のスレッドで名前を引く)。
-    let pw = unsafe { libc::getpwnam(name.as_ptr()) };
-    if pw.is_null() {
-        return None;
-    }
-    // SAFETY: pw は getpwnam が返した NULL でないポインタで、次の呼び出しまで有効。
-    let pw = unsafe { &*pw };
-    Some((pw.pw_uid, pw.pw_gid))
-}
-
-/// `name` のグループを引く (`getgrnam`)。
-pub fn getgrnam(name: &[u8]) -> Option<u32> {
-    let name = CString::new(name).ok()?;
-    // SAFETY: getpwnam と同じ。
-    let gr = unsafe { libc::getgrnam(name.as_ptr()) };
-    if gr.is_null() {
-        return None;
-    }
-    // SAFETY: gr は getgrnam が返した NULL でないポインタで、次の呼び出しまで有効。
-    Some(unsafe { (*gr).gr_gid })
-}
-
-/// UID のユーザー名 (GNU の `uid_to_name`)。無ければ 10 進数。
-pub fn uid_to_name(uid: u32) -> Vec<u8> {
-    // SAFETY: 引数は整数だけ。結果は getpwnam と同じく、すぐに写す。
-    let pw = unsafe { libc::getpwuid(uid) };
-    if pw.is_null() {
-        return uid.to_string().into_bytes();
-    }
-    // SAFETY: pw は NULL でなく、pw_name は NUL で終わる文字列を指す。
-    unsafe { CStr::from_ptr((*pw).pw_name) }.to_bytes().to_vec()
-}
-
-/// GID のグループ名 (GNU の `gid_to_name`)。無ければ 10 進数。
-pub fn gid_to_name(gid: u32) -> Vec<u8> {
-    // SAFETY: uid_to_name と同じ。
-    let gr = unsafe { libc::getgrgid(gid) };
-    if gr.is_null() {
-        return gid.to_string().into_bytes();
-    }
-    // SAFETY: gr は NULL でなく、gr_name は NUL で終わる文字列を指す。
-    unsafe { CStr::from_ptr((*gr).gr_name) }.to_bytes().to_vec()
-}
 
 /// `--reference` のファイルの (所有者, グループ) (シンボリックリンクは辿る)。
 pub fn reference_ids(name: &OsStr) -> io::Result<(u32, u32)> {

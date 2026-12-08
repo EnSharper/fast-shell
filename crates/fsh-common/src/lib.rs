@@ -25,6 +25,7 @@ pub mod fnmatch;
 pub mod fts;
 pub mod getopt;
 pub mod human;
+pub mod ids;
 pub mod locale;
 pub mod md5;
 pub mod modechange;

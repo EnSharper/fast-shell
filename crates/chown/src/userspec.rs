@@ -1,9 +1,9 @@
 //! 所有者の指定の解釈 (gnulib の `userspec.c` の `parse_user_spec_warn` と、chgrp.c の
 //! `parse_group`)。
 
+use fsh_common::ids;
 use fsh_common::xstrtol::{xstrtoumax, Status};
 
-use crate::sys;
 use crate::NO_ID;
 
 /// `[USER][:GROUP]` を解釈した結果。
@@ -32,82 +32,33 @@ pub enum Parsed {
 /// GNU の `MAXUID`・`MAXGID` (`uid_t`・`gid_t` はどのプラットフォームでも 32 ビット)。
 const MAX_ID: u64 = u32::MAX as u64;
 
-fn non_empty(s: &[u8]) -> Option<&[u8]> {
-    (!s.is_empty()).then_some(s)
-}
-
-/// 数字の ID (gnulib の `xstrtoul (s, NULL, 10, &tmp, "") == LONGINT_OK && tmp <= MAX &&
-/// tmp != -1`)。先頭の空白と `+` を許す。
-fn numeric_id(s: &[u8]) -> Option<u32> {
-    let r = xstrtoumax(s, Some(""));
-    (r.status == Status::Ok && r.value < MAX_ID).then_some(r.value as u32)
-}
-
-/// gnulib の `parse_with_separator`。`sep` は区切り (`:` か `.`) の位置。
-fn parse_with_separator(spec: &[u8], sep: Option<usize>) -> Result<UserSpec, &'static str> {
-    let (user, group) = match sep {
-        None => (non_empty(spec), None),
-        Some(i) => (non_empty(&spec[..i]), non_empty(&spec[i + 1..])),
-    };
-    let mut out = UserSpec {
-        uid: NO_ID,
-        gid: NO_ID,
-        user_name: None,
-        group_name: None,
-    };
-    if let Some(u) = user {
-        // `+` で始まれば名前を引かない
-        let pw = if u[0] == b'+' { None } else { sys::getpwnam(u) };
-        match pw {
-            None => {
-                if sep.is_some() && group.is_none() {
-                    // 区切りの後にグループが無ければログイングループを使うが、名前が無いので引けない
-                    return Err("invalid spec");
-                }
-                out.uid = numeric_id(u).ok_or("invalid user")?;
-            }
-            Some((uid, login_gid)) => {
-                out.uid = uid;
-                out.user_name = Some(u.to_vec());
-                if group.is_none() && sep.is_some() {
-                    out.gid = login_gid;
-                    out.group_name = Some(sys::gid_to_name(login_gid));
-                }
-            }
-        }
-    }
-    if let Some(g) = group {
-        let gr = if g[0] == b'+' { None } else { sys::getgrnam(g) };
-        match gr {
-            None => out.gid = numeric_id(g).ok_or("invalid group")?,
-            Some(gid) => {
-                out.gid = gid;
-                out.group_name = Some(g.to_vec());
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// `[USER][:[GROUP]]` を解釈する (gnulib の `parse_user_spec_warn`)。
+/// `[USER][:[GROUP]]` を解釈する (gnulib の `parse_user_spec_warn`。[`ids::parse_user_spec`])。
 ///
 /// `:` が無く、全体を所有者の名前として解釈できなければ、`.` を区切りとして解釈し直す
 /// (成功すれば警告付き)。
 pub fn parse_user_spec(spec: &[u8]) -> Parsed {
-    let colon = spec.iter().position(|&c| c == b':');
-    match parse_with_separator(spec, colon) {
-        Ok(spec) => Parsed::Ok { spec, warn: false },
-        Err(e) => {
-            if colon.is_none() {
-                if let Some(dot) = spec.iter().position(|&c| c == b'.') {
-                    if let Ok(spec) = parse_with_separator(spec, Some(dot)) {
-                        return Parsed::Ok { spec, warn: true };
-                    }
-                }
-            }
-            Parsed::Err(e)
-        }
+    match ids::parse_user_spec(spec) {
+        Ok((s, warn)) => Parsed::Ok {
+            spec: UserSpec {
+                uid: s.uid.unwrap_or(NO_ID),
+                gid: s.gid.unwrap_or(NO_ID),
+                user_name: s.user_name,
+                group_name: s.group_name,
+            },
+            warn,
+        },
+        Err(e) => Parsed::Err(e),
     }
+}
+
+/// UID のユーザー名 (GNU の `uid_to_name`)。無ければ 10 進数。
+pub fn uid_to_name(uid: u32) -> Vec<u8> {
+    ids::user_name(uid).unwrap_or_else(|| uid.to_string().into_bytes())
+}
+
+/// GID のグループ名 (GNU の `gid_to_name`)。無ければ 10 進数。
+pub fn gid_to_name(gid: u32) -> Vec<u8> {
+    ids::group_name(gid).unwrap_or_else(|| gid.to_string().into_bytes())
 }
 
 /// chgrp の `GROUP` を解釈する (chgrp.c の `parse_group`)。空なら [`NO_ID`]。名前でも数字でも
@@ -119,7 +70,7 @@ pub fn parse_group(name: &[u8]) -> Option<u32> {
     if name.is_empty() {
         return Some(NO_ID);
     }
-    if let Some(gid) = sys::getgrnam(name) {
+    if let Some(gid) = ids::getgrnam(name) {
         return Some(gid);
     }
     let r = xstrtoumax(name, Some(""));

@@ -25,7 +25,7 @@ use fsh_common::quote::{locale_quote_bytes, shell_quote, shell_quote_os, Style};
 use fsh_common::{io_error_message, is_broken_pipe, locale};
 
 /// 変えない ID (C の `(uid_t) -1`)。
-pub(crate) const NO_ID: u32 = u32::MAX;
+pub(crate) use fsh_common::ids::NO_ID;
 
 /// どちらのコマンドとして動くか。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,10 +313,10 @@ impl Chown {
                 Ok((u, g)) => {
                     if mode == Mode::Chown {
                         uid = u;
-                        user_name = Some(sys::uid_to_name(u));
+                        user_name = Some(userspec::uid_to_name(u));
                     }
                     gid = g;
-                    group_name = Some(sys::gid_to_name(g));
+                    group_name = Some(userspec::gid_to_name(g));
                 }
                 Err(e) => {
                     fsh_common::report_error(
@@ -701,14 +701,14 @@ impl Chown {
     fn user_name_of(&mut self, uid: u32) -> Vec<u8> {
         self.user_names
             .entry(uid)
-            .or_insert_with(|| sys::uid_to_name(uid))
+            .or_insert_with(|| userspec::uid_to_name(uid))
             .clone()
     }
 
     fn group_name_of(&mut self, gid: u32) -> Vec<u8> {
         self.group_names
             .entry(gid)
-            .or_insert_with(|| sys::gid_to_name(gid))
+            .or_insert_with(|| userspec::gid_to_name(gid))
             .clone()
     }
 

@@ -293,14 +293,16 @@ pub fn run() -> i32 {
 
     let owner_id = match &o.owner {
         None => NO_ID,
-        Some(name) => match get_id(&bytes(name), sys::getpwnam) {
+        Some(name) => match get_id(&bytes(name), |n| {
+            fsh_common::ids::getpwnam(n).map(|pw| pw.uid)
+        }) {
             Some(id) => id,
             None => return fatal(format!("invalid user {}", rep.q(&bytes(name)))),
         },
     };
     let group_id = match &o.group {
         None => NO_ID,
-        Some(name) => match get_id(&bytes(name), sys::getgrnam) {
+        Some(name) => match get_id(&bytes(name), fsh_common::ids::getgrnam) {
             Some(id) => id,
             None => return fatal(format!("invalid group {}", rep.q(&bytes(name)))),
         },

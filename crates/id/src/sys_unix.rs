@@ -112,41 +112,8 @@ pub fn process_ids() -> Ids {
     }
 }
 
-/// gnulib の `mgetgroups` の `getgrouplist` を使う部分 (ユーザーを指定した場合)。
-///
-/// 重複は取り除かない (gnulib と同じ)。
-pub fn getgrouplist(name: &[u8], gid: u32) -> io::Result<Vec<u32>> {
-    let Ok(cname) = CString::new(name) else {
-        return Ok(vec![gid]);
-    };
-    // gnulib の N_GROUPS_INIT
-    let mut max: libc::c_int = 10;
-    let mut groups: Vec<libc::gid_t> = vec![0; max as usize];
-    loop {
-        let last = max;
-        // SAFETY: cname は NUL で終わる文字列で、groups は max 要素の書き込み可能な領域。
-        // macOS の getgrouplist は int の配列を取るが、gid_t (u32) と大きさは同じ。
-        let ng = unsafe {
-            libc::getgrouplist(
-                cname.as_ptr(),
-                gid as _,
-                groups.as_mut_ptr().cast(),
-                &mut max,
-            )
-        };
-        // Darwin などは足りなくても max を増やさない
-        if ng < 0 && last == max {
-            max = max
-                .checked_mul(2)
-                .ok_or_else(|| io::Error::from_raw_os_error(libc::ENOMEM))?;
-        }
-        groups.resize(max.max(0) as usize, 0);
-        if ng >= 0 {
-            // 成功しても 0 を返すシステムがあるため、ng ではなく max を使う (gnulib と同じ)
-            return Ok(groups);
-        }
-    }
-}
+/// gnulib の `mgetgroups` の `getgrouplist` を使う部分 (ユーザーを指定した場合。重複は除かない)。
+pub use fsh_common::ids::getgrouplist;
 
 /// `getgroups` (補助グループ。実効 GID を含むかはシステムによる)。
 pub fn getgroups() -> io::Result<Vec<u32>> {
