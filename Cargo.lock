@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "b2sum"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cksum",
  "fsh-common",
@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "base32"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "basenc",
  "fsh-common",
@@ -22,7 +22,7 @@ dependencies = [
 
 [[package]]
 name = "base64"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "basenc",
  "fsh-common",
@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "basename"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "basenc"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "cat"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -79,7 +79,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "chcon"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "chgrp"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "chown",
  "fsh-common",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "chmod"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "chown"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "chroot"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "cksum"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "blake2",
  "digest",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "comm"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "cp"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "csplit"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "cut"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -193,7 +193,7 @@ dependencies = [
 
 [[package]]
 name = "date"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -202,7 +202,7 @@ dependencies = [
 
 [[package]]
 name = "dd"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "df"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "dir"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-testutil",
  "ls",
@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "dircolors"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "dirname"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "du"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -265,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "echo"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "env"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "expand"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "factor"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -299,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "fmt"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -307,7 +307,7 @@ dependencies = [
 
 [[package]]
 name = "fold"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -315,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "fsh-common"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "libc",
  "md-5",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "fsh-expr"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "fsh-false"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "fsh-test"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -352,11 +352,11 @@ dependencies = [
 
 [[package]]
 name = "fsh-testutil"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 
 [[package]]
 name = "fsh-true"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -374,7 +374,7 @@ dependencies = [
 
 [[package]]
 name = "groups"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-testutil",
  "id",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "head"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -390,7 +390,7 @@ dependencies = [
 
 [[package]]
 name = "hostid"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "hostname"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "id"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "install"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cp",
  "fsh-common",
@@ -428,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "join"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "kill"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -452,14 +452,14 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libstdbuf"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "link"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -468,7 +468,7 @@ dependencies = [
 
 [[package]]
 name = "ln"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "logname"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "ls"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -509,7 +509,7 @@ dependencies = [
 
 [[package]]
 name = "md5sum"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cksum",
  "fsh-common",
@@ -524,7 +524,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "mkdir"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -533,7 +533,7 @@ dependencies = [
 
 [[package]]
 name = "mkfifo"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "mknod"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -551,7 +551,7 @@ dependencies = [
 
 [[package]]
 name = "mktemp"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -560,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "mv"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cp",
  "fsh-common",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "nice"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -581,7 +581,7 @@ dependencies = [
 
 [[package]]
 name = "nl"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -590,7 +590,7 @@ dependencies = [
 
 [[package]]
 name = "nohup"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -600,7 +600,7 @@ dependencies = [
 
 [[package]]
 name = "nproc"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -610,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "numfmt"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -618,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "od"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "paste"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -634,7 +634,7 @@ dependencies = [
 
 [[package]]
 name = "pathchk"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -643,7 +643,7 @@ dependencies = [
 
 [[package]]
 name = "pinky"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-testutil",
  "who",
@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "pr"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "printenv"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "printf"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "ptx"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -684,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "pwd"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "readlink"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -701,7 +701,7 @@ dependencies = [
 
 [[package]]
 name = "realpath"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -710,7 +710,7 @@ dependencies = [
 
 [[package]]
 name = "rm"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -719,7 +719,7 @@ dependencies = [
 
 [[package]]
 name = "rmdir"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -728,7 +728,7 @@ dependencies = [
 
 [[package]]
 name = "runcon"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "chcon",
  "fsh-common",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "seq"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -757,7 +757,7 @@ dependencies = [
 
 [[package]]
 name = "sha1sum"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cksum",
  "fsh-common",
@@ -777,7 +777,7 @@ dependencies = [
 
 [[package]]
 name = "sha224sum"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cksum",
  "fsh-common",
@@ -786,7 +786,7 @@ dependencies = [
 
 [[package]]
 name = "sha256sum"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cksum",
  "fsh-common",
@@ -795,7 +795,7 @@ dependencies = [
 
 [[package]]
 name = "sha384sum"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cksum",
  "fsh-common",
@@ -804,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "sha512sum"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cksum",
  "fsh-common",
@@ -813,7 +813,7 @@ dependencies = [
 
 [[package]]
 name = "shred"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -823,7 +823,7 @@ dependencies = [
 
 [[package]]
 name = "shuf"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -833,7 +833,7 @@ dependencies = [
 
 [[package]]
 name = "sleep"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -850,7 +850,7 @@ dependencies = [
 
 [[package]]
 name = "sort"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -861,7 +861,7 @@ dependencies = [
 
 [[package]]
 name = "split"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -872,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "stat"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -882,7 +882,7 @@ dependencies = [
 
 [[package]]
 name = "stdbuf"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "stty"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -906,7 +906,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "sum"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -914,7 +914,7 @@ dependencies = [
 
 [[package]]
 name = "sync"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -924,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "tac"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "tail"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -943,7 +943,7 @@ dependencies = [
 
 [[package]]
 name = "tee"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "timeout"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -962,7 +962,7 @@ dependencies = [
 
 [[package]]
 name = "touch"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -971,7 +971,7 @@ dependencies = [
 
 [[package]]
 name = "tr"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -979,7 +979,7 @@ dependencies = [
 
 [[package]]
 name = "truncate"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "tsort"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -996,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "tty"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -1012,7 +1012,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "uname"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -1022,7 +1022,7 @@ dependencies = [
 
 [[package]]
 name = "unexpand"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -1036,7 +1036,7 @@ checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "uniq"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "unlink"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -1052,7 +1052,7 @@ dependencies = [
 
 [[package]]
 name = "uptime"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-testutil",
  "libc",
@@ -1061,7 +1061,7 @@ dependencies = [
 
 [[package]]
 name = "users"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-testutil",
  "libc",
@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "vdir"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-testutil",
  "ls",
@@ -1084,7 +1084,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "wc"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -1094,7 +1094,7 @@ dependencies = [
 
 [[package]]
 name = "who"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -1104,7 +1104,7 @@ dependencies = [
 
 [[package]]
 name = "whoami"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
@@ -1129,7 +1129,7 @@ dependencies = [
 
 [[package]]
 name = "yes"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",

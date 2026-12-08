@@ -204,13 +204,14 @@ fast-shell-deactivate
 
 α 版のため、GNU coreutils 9.4 と異なる点があります。詳細は各コマンドの README の「GNU との差異」を参照してください。
 
-- [cat](../crates/cat/README.md)・[head](../crates/head/README.md)・[tail](../crates/tail/README.md)・[wc](../crates/wc/README.md)
+各コマンドの README へのリンクは、ルートの [README](../README.md) の「実装済みのコマンド」の一覧にあります。
 
 主なもの:
 
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了します
-  (GNU は SIGPIPE で終了し、シェルからは終了コード 141 に見えます)。
-- **出力中の入力ファイルの書き換え** (Linux の `cat`・`head`・`tail`): 通常ファイルをパイプへ出力するとき、
+  (GNU は SIGPIPE で終了し、シェルからは終了コード 141 に見えます)。`env` (コマンドを実行するもの) と
+  `sleep` は GNU と同じくシグナルで終了します。
+- **出力中の入力ファイルの書き換え** (Linux の `cat`・`head`・`tail`・`tee`): 通常ファイルをパイプへ出力するとき、
   カーネル内でのコピー (`splice`) を使うため、パイプにはファイルの内容そのものではなくページキャッシュへの
   参照が入ります。読み手が読む前に入力ファイルがその場で書き換えられると、書き換え後の内容が出力されます
   (GNU は読んだ時点の内容を出力します)。
@@ -223,6 +224,12 @@ Rust (1.85 以降) があれば、ソースからビルドして `~/.cargo/bin` 
 `--path` で指定してください。`~/.cargo/bin` が `PATH` でシステムのコマンドより前にあると、
 シェル全体でシステムの `cat` 等が置き換わる点に注意してください。
 
+コマンドごとに `crates/<コマンド>` を指定してインストールします (例は `cat`・`head`・`tail`・`wc`)。
+
 ```bash
-git clone -b v0.1.0-alpha.1 https://github.com/EnSharper/fast-shell && for c in cat head tail wc; do cargo install --locked --path fast-shell/crates/$c; done
+git clone -b v0.1.0-alpha.2 https://github.com/EnSharper/fast-shell && for c in cat head tail wc; do cargo install --locked --path fast-shell/crates/$c; done
 ```
+
+`stdbuf` は、実行ファイルと同じフォルダに共有ライブラリ `libstdbuf.so` (macOS は `libstdbuf.dylib`) が
+必要です。`cargo install` ではライブラリがインストールされないため、`stdbuf` を使う場合は配布版の
+アーカイブを使ってください。
