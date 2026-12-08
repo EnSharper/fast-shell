@@ -113,10 +113,8 @@ impl Dir {
         if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok((
-            u64::from(info.dwVolumeSerialNumber),
-            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-        ))
+        let id = fsh_common::fileid::FileId::from_info(&info);
+        Ok((id.dev, id.ino))
     }
 
     pub fn close(self) -> io::Result<()> {

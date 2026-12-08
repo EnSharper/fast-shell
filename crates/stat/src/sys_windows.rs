@@ -111,9 +111,10 @@ pub fn stat(
         }
         m
     };
+    let id = fsh_common::fileid::FileId::from_info(&info);
     Ok(FileStat {
-        dev: u64::from(info.dwVolumeSerialNumber),
-        ino: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        dev: id.dev,
+        ino: id.ino,
         mode,
         nlink: u64::from(info.nNumberOfLinks),
         uid: 0,

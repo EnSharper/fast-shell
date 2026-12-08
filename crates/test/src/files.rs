@@ -101,6 +101,8 @@ mod sys {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
+    use fsh_common::fileid::FileId;
+
     use super::Test;
 
     #[derive(Clone, Copy)]
@@ -150,9 +152,8 @@ mod sys {
         }
     }
 
-    pub fn file_id(path: &OsStr) -> Option<(u64, u64)> {
-        let m = fs::metadata(path).ok()?;
-        Some((m.dev(), m.ino()))
+    pub fn file_id(path: &OsStr) -> Option<FileId> {
+        Some(FileId::from_metadata(&fs::metadata(path).ok()?))
     }
 
     pub fn isatty(fd: i32) -> bool {
@@ -167,12 +168,10 @@ mod sys {
     use std::fs::{File, Metadata, OpenOptions};
     use std::io::IsTerminal;
     use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
     use std::path::Path;
 
-    use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
-    };
+    use fsh_common::fileid::FileId;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
 
     use super::Test;
 
@@ -229,21 +228,14 @@ mod sys {
     }
 
     /// ボリュームのシリアル番号とファイルのインデックス (Unix のデバイスと i ノード番号に当たる)。
-    pub fn file_id(path: &OsStr) -> Option<(u64, u64)> {
+    pub fn file_id(path: &OsStr) -> Option<FileId> {
         // ディレクトリも開けるよう FILE_FLAG_BACKUP_SEMANTICS を付け、属性だけを読む (アクセス権 0)
         let file: File = OpenOptions::new()
             .access_mode(0)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
             .open(path)
             .ok()?;
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        // SAFETY: `file` が有効なハンドルを所有しており、`info` は書き込み可能な構造体。
-        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
-        if ok == 0 {
-            return None;
-        }
-        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-        Some((u64::from(info.dwVolumeSerialNumber), index))
+        fsh_common::fileid::file_id(&file)
     }
 
     /// 標準入出力 (fd 0〜2) だけを調べる。それ以外の fd は偽。
@@ -266,6 +258,8 @@ mod sys {
     use std::ffi::OsStr;
     use std::fs::Metadata;
 
+    use fsh_common::fileid::FileId;
+
     use super::Test;
 
     #[derive(Clone, Copy)]
@@ -283,7 +277,7 @@ mod sys {
         false
     }
 
-    pub fn file_id(_path: &OsStr) -> Option<(u64, u64)> {
+    pub fn file_id(_path: &OsStr) -> Option<FileId> {
         None
     }
 

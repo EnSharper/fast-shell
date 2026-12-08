@@ -15,10 +15,11 @@
 //!
 //! # Linux
 //!
-//! - 有効かどうかは libselinux の初期化と同じく判定する: `/sys/fs/selinux`、`/selinux` の順に
-//!   selinuxfs (`statfs` の `f_type` が `SELINUX_MAGIC`) を探し (どちらでもなければ
-//!   `/proc/filesystems` に selinuxfs があるときだけ `/proc/mounts` から探す)、最初に見つかった
-//!   selinuxfs が読み書きできて (`ST_RDONLY` でない)、`/etc/selinux/config` があれば有効。
+//! - 有効かどうかは libselinux の初期化と同じく判定する (`fsh_common::selinux::is_selinux_enabled`):
+//!   `/sys/fs/selinux`、`/selinux` の順に selinuxfs (`statfs` の `f_type` が `SELINUX_MAGIC`) を探し
+//!   (どちらでもなければ `/proc/filesystems` に selinuxfs があるときだけ `/proc/mounts` から探す)、
+//!   最初に見つかった selinuxfs が読み書きできて (`ST_RDONLY` でない)、`/etc/selinux/config` が
+//!   あれば有効。
 //! - ファイルのコンテキストは拡張属性 `security.selinux` (SELinux が無効でも読み書きする。
 //!   GNU と同じ)。空の値は `ENOTSUP` にする。書き込みが `ENOTSUP` で失敗しても、今の値が同じなら
 //!   成功とする (`setfilecon_raw`)。
@@ -257,7 +258,10 @@ mod linux {
 
     use fsh_common::safeio::safe_read;
     use fsh_common::savecwd::SavedCwd;
-    use fsh_common::selinux::{getfilecon_raw, is_read_only, is_selinuxfs, XATTR_NAME};
+    /// SELinux が有効か (libselinux の `is_selinux_enabled`)。
+    pub use fsh_common::selinux::is_selinux_enabled as is_enabled;
+    use fsh_common::selinux::{getfilecon_raw, selinux_mnt, XATTR_NAME};
+
     /// mcstrans のソケット (`SETRANS_UNIX_SOCKET`)。
     const SETRANS_SOCKET: &str = "/var/run/setrans/.setrans-unix";
     /// mcstrans の要求の種類。
@@ -283,61 +287,6 @@ mod linux {
         // SAFETY: 引数は定数だけで、メモリを扱わない。
         let n = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         usize::try_from(n).ok().filter(|&n| n > 1).unwrap_or(4096)
-    }
-
-    /// `path` が selinuxfs なら、読み書きできるか (libselinux の `verify_selinuxmnt`)。
-    fn verify_selinuxmnt(path: &CStr) -> Option<bool> {
-        if !is_selinuxfs(path) {
-            return None;
-        }
-        is_read_only(path).map(|ro| !ro)
-    }
-
-    /// selinuxfs の場所 (libselinux の `selinux_mnt`)。読み取り専用なら `None`。
-    fn selinux_mnt() -> Option<&'static CStr> {
-        static MNT: OnceLock<Option<CString>> = OnceLock::new();
-        MNT.get_or_init(find_selinux_mnt).as_deref()
-    }
-
-    /// libselinux の `init_selinuxmnt`。
-    fn find_selinux_mnt() -> Option<CString> {
-        for path in [c"/sys/fs/selinux", c"/selinux"] {
-            if let Some(rw) = verify_selinuxmnt(path) {
-                return rw.then(|| path.to_owned());
-            }
-        }
-        // `/proc/filesystems` を読めなければ、あるものとして探す (`selinuxfs_exists`)
-        let exists = std::fs::read("/proc/filesystems").map_or(true, |data| {
-            data.split(|&b| b == b'\n')
-                .any(|line| line.windows(9).any(|w| w == b"selinuxfs"))
-        });
-        if !exists {
-            return None;
-        }
-        let mounts = std::fs::read("/proc/mounts").ok()?;
-        for line in mounts.split_inclusive(|&b| b == b'\n') {
-            let first = line.iter().position(|&b| b == b' ')?;
-            let rest = &line[first + 1..];
-            let second = rest.iter().position(|&b| b == b' ')?;
-            if rest[second + 1..].starts_with(b"selinuxfs ") {
-                let path = CString::new(&rest[..second]).ok()?;
-                return verify_selinuxmnt(&path).unwrap_or(false).then_some(path);
-            }
-        }
-        None
-    }
-
-    /// SELinux が有効か (libselinux の `is_selinux_enabled`)。
-    pub fn is_enabled() -> bool {
-        static ENABLED: OnceLock<bool> = OnceLock::new();
-        *ENABLED.get_or_init(|| {
-            if selinux_mnt().is_none() {
-                return false;
-            }
-            // SAFETY: 引数は NUL で終わる文字列。
-            let rc = unsafe { libc::access(c"/etc/selinux/config".as_ptr(), libc::F_OK) };
-            rc == 0
-        })
     }
 
     // ---- mcstrans -------------------------------------------------------------------------

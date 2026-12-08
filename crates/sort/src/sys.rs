@@ -209,39 +209,8 @@ pub fn locale_info() -> LocaleInfo {
     }
 }
 
-/// ファイルの識別子 (GNU の `SAME_INODE` の比較に使う)。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FileId(u64, u64);
-
-/// 開いているファイルの識別子。取得できなければ `None`。
-#[cfg(unix)]
-pub fn file_id(file: &std::fs::File) -> Option<FileId> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = file.metadata().ok()?;
-    Some(FileId(meta.dev(), meta.ino()))
-}
-
-/// 開いているファイルの識別子 (ボリュームのシリアル番号とファイルインデックス)。
-#[cfg(windows)]
-pub fn file_id(file: &std::fs::File) -> Option<FileId> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-    };
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: `file` が有効なハンドルを所有しており、`info` は書き込み可能な構造体。
-    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
-    if ok == 0 {
-        return None;
-    }
-    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-    Some(FileId(u64::from(info.dwVolumeSerialNumber), index))
-}
-
-#[cfg(not(any(unix, windows)))]
-pub fn file_id(_file: &std::fs::File) -> Option<FileId> {
-    None
-}
+/// ファイルの識別子 (GNU の `SAME_INODE` の比較に使う) と、開いているファイルの識別子。
+pub use fsh_common::fileid::{file_id, FileId};
 
 /// 名前で指定したファイルの識別子 (`-` は標準入力)。取得できなければ `None`。
 pub fn file_id_of(name: &std::ffi::OsStr) -> Option<FileId> {
@@ -250,9 +219,7 @@ pub fn file_id_of(name: &std::ffi::OsStr) -> Option<FileId> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(name).ok()?;
-        Some(FileId(meta.dev(), meta.ino()))
+        Some(FileId::from_metadata(&std::fs::metadata(name).ok()?))
     }
     #[cfg(windows)]
     {

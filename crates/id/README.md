@@ -48,7 +48,7 @@ GNU と同じく、グループの一覧の表示 (GNU の `group-list.c`) を [
 
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
 - GNU は SELinux の判定のため `libselinux` (と `libpcre2-8`) を読み込む。fast-shell は libselinux の
-  `is_selinux_enabled` の主な判定 (下の「GNU との差異」) だけを自前で行い、コンテキストは
+  `is_selinux_enabled` と同じ判定 (下の「GNU との差異」) だけを自前で行い、コンテキストは
   `/proc/thread-self/attr/current` から読む (代わりに Rust の `libgcc_s` を読み込むので、読み込む
   共有ライブラリは 1 つ少ないだけ)。
 
@@ -70,10 +70,10 @@ NSS の読み込みで、処理そのものは GNU と同じ回数の検索に�
 
 - **`getpwnam_r` 等**: GNU は `getpwnam`・`getpwuid`・`getgrgid` を使う。結果は同じ (エラー番号は戻り値で
   受け取る)。名前で指定したユーザーは 1 回だけ引く (GNU は `parse_user_spec` と `id.c` で 2 回引く)。
-- **SELinux**: libselinux を使わない。libselinux 3.5 の `is_selinux_enabled` にならい、`/sys/fs/selinux`
-  か `/selinux` のうち最初に見つかった selinuxfs (`statfs` の `f_type`) が、読み取り専用 (`statvfs` の `ST_RDONLY`) でなく、
-  `/etc/selinux/config` があるときだけ有効とする。libselinux がこれらで見つからないときに読む
-  `/proc/mounts` (別の場所にマウントした selinuxfs) は調べない。コンテキストは
+- **SELinux**: libselinux を使わない。libselinux 3.5 の `is_selinux_enabled` と同じく、`/sys/fs/selinux`
+  か `/selinux` のうち最初に見つかった selinuxfs (`statfs` の `f_type`。どちらでもなければ、`/proc/filesystems`
+  に selinuxfs があるときだけ `/proc/mounts` から探す) が、読み取り専用 (`statvfs` の `ST_RDONLY`) でなく、
+  `/etc/selinux/config` があるときだけ有効とする (`fsh_common::selinux::is_selinux_enabled`)。コンテキストは
   `/proc/thread-self/attr/current` (無ければ `/proc/self/attr/current`) を読み、libselinux の
   `getcon` と違って mcstrans (`setrans.conf`) による MLS/MCS の表記の変換はしない。SMACK には対応しない
   (Ubuntu などの GNU と同じく `-Z` のメッセージは SELinux だけを挙げる)。SELinux が有効なシステムでは

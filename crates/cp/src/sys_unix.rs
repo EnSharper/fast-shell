@@ -762,6 +762,10 @@ pub(crate) fn copy_xattrs(
 /// libc クレートの `fstatat64`・`utimensat`・`futimens` は 32 ビットの `time_t` の版に結び付き、
 /// 範囲外の時刻で `EOVERFLOW` になる。`stat` は `statx` で取り (カーネルが対応しなければ
 /// `fstatat64` に戻す)、時刻の設定は glibc 2.34 以降の `__utimensat64`・`__futimens64` を使う。
+///
+/// seccomp が `statx` を `EPERM` で拒む場合も `fstatat64` に戻すが、glibc 2.39 の 32 ビットの
+/// `fstatat64` も内部で `statx` を使う (`ENOSYS` のときだけ `fstatat64` のシステムコールに戻る) ため、
+/// 同じ `EPERM` で失敗する (GNU と同じ)。
 #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "32"))]
 mod time64 {
     use std::ffi::{c_int, CStr};
@@ -822,63 +826,25 @@ mod time64 {
         check(unsafe { __futimens64(fd, ts.as_ptr()) })
     }
 
-    /// `statx (0, NULL, 0, STATX_ALL, NULL)` が `EFAULT` になるか (seccomp 等で拒まれていないか)。
-    /// 結果は覚えておく。
-    fn statx_available() -> bool {
-        use std::sync::OnceLock;
-        static AVAILABLE: OnceLock<bool> = OnceLock::new();
-        *AVAILABLE.get_or_init(|| {
-            // SAFETY: 不正な引数で呼び、カーネルが EFAULT を返すかを見るだけ (何も書き込まれない)。
-            let r = unsafe {
-                libc::statx(
-                    0,
-                    std::ptr::null(),
-                    0,
-                    libc::STATX_ALL,
-                    std::ptr::null_mut(),
-                )
-            };
-            r != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EFAULT)
-        })
-    }
-
     /// `statx` で `stat` を取る。使えなければ (`ENOSYS`、または seccomp 等で拒まれた `EPERM`)
-    /// `None` (呼び出し側は `fstatat64` に戻す)。
+    /// `None` (呼び出し側は `fstatat64` に戻す。seccomp の `EPERM` では `fstatat64` も失敗する)。
     pub fn statx(dirfd: c_int, path: &CStr, flags: c_int) -> Option<io::Result<Stat>> {
-        // SAFETY: statx は全フィールドが整数の構造体なので、0 で埋めた値は有効。
-        let mut stx: libc::statx = unsafe { std::mem::zeroed() };
-        // SAFETY: path は NUL で終わる有効な文字列、stx は書き込める statx。
-        let r = unsafe {
-            libc::statx(
-                dirfd,
-                path.as_ptr(),
-                flags,
-                libc::STATX_BASIC_STATS,
-                &mut stx,
-            )
+        let stx = match fsh_common::stat::statx(dirfd, path, flags, libc::STATX_BASIC_STATS)? {
+            Ok(stx) => stx,
+            Err(e) => return Some(Err(e)),
         };
-        if r != 0 {
-            let e = io::Error::last_os_error();
-            match e.raw_os_error() {
-                Some(libc::ENOSYS) => return None,
-                // 古い Docker・seccomp は statx を EPERM で拒むことがある。std と同じく、不正な
-                // 引数での呼び出しが EFAULT になるか (statx が本当に使えるか) で見分ける
-                Some(libc::EPERM) if !statx_available() => return None,
-                _ => return Some(Err(e)),
-            }
-        }
         let ts = |t: libc::statx_timestamp| Timespec {
             sec: t.tv_sec,
             nsec: i64::from(t.tv_nsec),
         };
         Some(Ok(Stat {
-            dev: libc::makedev(stx.stx_dev_major, stx.stx_dev_minor),
+            dev: fsh_common::stat::makedev(stx.stx_dev_major, stx.stx_dev_minor),
             ino: stx.stx_ino,
             mode: u32::from(stx.stx_mode),
             nlink: u64::from(stx.stx_nlink),
             uid: stx.stx_uid,
             gid: stx.stx_gid,
-            rdev: libc::makedev(stx.stx_rdev_major, stx.stx_rdev_minor),
+            rdev: fsh_common::stat::makedev(stx.stx_rdev_major, stx.stx_rdev_minor),
             size: stx.stx_size as i64,
             blocks: stx.stx_blocks as i64,
             blksize: i64::from(stx.stx_blksize),

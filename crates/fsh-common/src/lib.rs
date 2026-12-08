@@ -20,6 +20,7 @@ pub mod exec;
 pub mod execdiag;
 pub mod f80;
 pub mod fastcopy;
+pub mod fileid;
 pub mod filemode;
 pub mod filename;
 pub mod filevercmp;
@@ -48,6 +49,8 @@ pub mod scan;
 #[cfg(unix)]
 pub mod selinux;
 pub mod signal;
+#[cfg(unix)]
+pub mod stat;
 pub mod stdfds;
 pub mod strftime;
 pub mod sum;
