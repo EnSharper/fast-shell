@@ -756,24 +756,4 @@ mod tests {
         assert_eq!(run(&["--hel"]), Ok(Command::Help));
         assert_eq!(run(&["--vers"]), Ok(Command::Version));
     }
-
-    #[test]
-    fn signed_parse() {
-        let r = xstrtoimax(b"-8E", Some(MULTIPLIERS));
-        assert_eq!((r.value, r.status), (i64::MIN, Status::Ok));
-        let r = xstrtoimax(b"9223372036854775808", Some(""));
-        assert_eq!(
-            (r.value, r.status, r.digits_overflow),
-            (i64::MAX, Status::Overflow, true)
-        );
-        let r = xstrtoimax(b"12/3", Some(""));
-        assert_eq!(
-            (r.value, r.status, r.end),
-            (12, Status::InvalidSuffixChar, 2)
-        );
-        let r = xstrtoimax(b"K", Some(MULTIPLIERS));
-        assert_eq!((r.value, r.status), (1024, Status::Ok));
-        assert_eq!(xstrtoimax(b"-+5", Some("")).status, Status::Invalid);
-        assert_eq!(xstrtoimax(b"", Some("")).status, Status::Invalid);
-    }
 }

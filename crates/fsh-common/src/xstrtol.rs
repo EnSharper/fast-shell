@@ -7,6 +7,8 @@
 //! # 使い方
 //!
 //! エラー時に GNU と同じメッセージを出すだけなら [`xdectoumax`] と [`error_message`] を使う。
+//! 符号付きなら [`xdectoimax`]、`0x`・`0` の前置で基数を決めるなら [`xnumtoumax`] /
+//! [`xnumtoimax`] を使う。
 //!
 //! ```
 //! use fsh_common::xstrtol::{self, SIZE_SUFFIXES};
@@ -586,7 +588,7 @@ fn with_suffix<T: StrtolInt>(
     parsed(value, overflow, invalid_suffix, p)
 }
 
-/// [`xdectoumax`] のエラー。
+/// [`xdectoumax`]・[`xdectoimax`]・[`xnumtoumax`]・[`xnumtoimax`] のエラー。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NumError {
     /// 数値として不正 (不正な接尾辞を含む)。GNU は `errno` を表示しない。
@@ -1525,7 +1527,16 @@ mod tests {
             (r.value, r.status),
             (i64::MIN, Status::InvalidSuffixCharWithOverflow)
         );
+        // 数字の無い接尾辞は 1 に掛ける
+        let r = xstrtoimax(b"K", Some("bEGKkMmPQRTYZ0"));
+        assert_eq!((r.value, r.status), (1024, Status::Ok));
+        let r = xstrtoimax(b"Q", Some("bEGKkMmPQRTYZ0"));
+        assert_eq!(
+            (r.value, r.status, r.digits_overflow),
+            (i64::MAX, Status::Overflow, false)
+        );
         assert_eq!(xstrtoimax(b"-+5", Some("")).status, Status::Invalid);
+        assert_eq!(xstrtoimax(b"", Some("")).status, Status::Invalid);
         assert_eq!(xstrtoimax(b" +3", Some("")).value, 3);
         assert_eq!(
             xstrtoimax(b"-9223372036854775808", Some("")).status,
