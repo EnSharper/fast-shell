@@ -198,7 +198,6 @@ fn unquote(s: &[u8], warn: &mut dyn FnMut(String)) -> EString {
             i += 1;
             continue;
         }
-        let mut escaped = true;
         let c = match at(i + 1) {
             b'\\' => b'\\',
             b'a' => 0x07,
@@ -238,16 +237,18 @@ fn unquote(s: &[u8], warn: &mut dyn FnMut(String)) -> EString {
             }
             0 => {
                 warn("warning: an unescaped backslash at end of string is not portable".into());
-                escaped = false;
-                // 次の `i += 2` で末尾 (NUL) の位置に進む
-                i -= 1;
-                b'\\'
+                // 末尾のバックスラッシュはそれ自身を表す。次は末尾 (NUL) の位置
+                // (`i -= 1` してから `i += 2` すると、先頭の `\` で `i` が 0 のとき桁あふれする)
+                es.s.push(b'\\');
+                es.escaped.push(false);
+                i += 1;
+                continue;
             }
             other => other,
         };
         i += 2;
         es.s.push(c);
-        es.escaped.push(escaped);
+        es.escaped.push(true);
     }
     es
 }
