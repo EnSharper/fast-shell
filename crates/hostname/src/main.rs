@@ -172,41 +172,17 @@ mod sys {
 
 #[cfg(windows)]
 mod sys {
-    use std::ffi::{OsStr, OsString};
+    use std::ffi::OsStr;
     use std::io;
-    use std::os::windows::ffi::OsStringExt;
 
     use fsh_common::osstr;
-    use windows_sys::Win32::Foundation::{GetLastError, ERROR_MORE_DATA};
-    use windows_sys::Win32::System::SystemInformation::{
-        ComputerNameDnsHostname, GetComputerNameExW,
-    };
 
     /// ホスト名 (`GetComputerNameExW` の `ComputerNameDnsHostname`。ドメインを含まない DNS のホスト名)。
     ///
     /// UTF-8 にして返す (他のコマンドと同じく、表示は UTF-8)。
     pub fn get_hostname() -> io::Result<Vec<u8>> {
-        let mut buf = vec![0u16; 256];
-        loop {
-            let mut len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
-            // SAFETY: buf は len 要素の書き込み可能な領域 (len は buf.len() 以下)。len は
-            // 書き込み可能な u32 で、呼び出しの間だけ使われる。
-            if unsafe {
-                GetComputerNameExW(ComputerNameDnsHostname, buf.as_mut_ptr(), &raw mut len)
-            } != 0
-            {
-                // 成功時の len は終端の NUL を含まない
-                buf.truncate((len as usize).min(buf.len()));
-                return Ok(osstr::to_bytes(&OsString::from_wide(&buf)).into_owned());
-            }
-            // SAFETY: 引数を取らない。
-            let code = unsafe { GetLastError() };
-            // 失敗時の len は終端の NUL を含む必要な大きさ
-            if code != ERROR_MORE_DATA || len as usize <= buf.len() {
-                return Err(io::Error::from_raw_os_error(code as i32));
-            }
-            buf.resize(len as usize, 0);
-        }
+        let name = fsh_common::winhost::dns_hostname()?;
+        Ok(osstr::to_bytes(&name).into_owned())
     }
 
     /// ホスト名を設定しない。GNU (gnulib) と同じく `Operation not supported` で失敗する。
