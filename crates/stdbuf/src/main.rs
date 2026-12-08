@@ -128,12 +128,9 @@ mod sys {
 
     use fsh_common::quote::locale_quote_bytes;
 
-    use crate::{diag, Options, EXIT_CANCELED, PROG};
+    use fsh_common::filename::dir_name;
 
-    /// gnulib の `dir_name` (`mdir_name`)。
-    fn dir_name(file: &[u8]) -> Vec<u8> {
-        fsh_common::filename::dir_name(file).into_owned()
-    }
+    use crate::{diag, Options, EXIT_CANCELED, PROG};
 
     /// 共有ライブラリのファイル名 (GNU は `libstdbuf.so` に固定している。macOS の Cargo は
     /// `.dylib` で作る)。
@@ -242,10 +239,12 @@ mod sys {
         // (シンボリックリンクで bin/ に置いたインストールでも libexec を見つけるため)
         #[cfg(target_vendor = "apple")]
         let exe = exe.and_then(std::fs::canonicalize);
-        let exe_dir = exe.ok().map(|p| dir_name(p.as_os_str().as_bytes()));
+        let exe_dir = exe
+            .ok()
+            .map(|p| dir_name(p.as_os_str().as_bytes()).into_owned());
         match exe_dir {
             Some(exe_dir) => {
-                if argv0_dir.as_ref() != Some(&exe_dir) {
+                if argv0_dir.as_deref() != Some(&exe_dir[..]) {
                     if let Some(found) = lib_in(&exe_dir) {
                         return Some(found);
                     }
@@ -293,7 +292,7 @@ mod sys {
                 let c = CString::new(candidate.as_slice()).ok()?;
                 // SAFETY: NUL 終端の文字列を渡して、実行できるかを調べるだけ。
                 let executable = unsafe { libc::access(c.as_ptr(), libc::X_OK) } == 0;
-                executable.then(|| dir_name(&candidate))
+                executable.then(|| dir_name(&candidate).into_owned())
             })
     }
 }

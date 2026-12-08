@@ -18,6 +18,7 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 
 mod args;
 
+use std::borrow::Cow;
 use std::io::Write;
 
 use args::Command;
@@ -76,7 +77,7 @@ fn run() -> i32 {
             let mut out = Vec::new();
             for name in &opts.names {
                 let name = osstr::to_bytes(name);
-                out.extend_from_slice(base_name_without_suffix(&name, suffix.as_deref()));
+                out.extend_from_slice(&base_name_without_suffix(&name, suffix.as_deref()));
                 out.push(opts.line_end);
             }
             out
@@ -102,38 +103,50 @@ fn run() -> i32 {
 ///
 /// 接尾辞は名前全体と同じなら取り除かない。結果が根 (`/`) やドライブ名で始まる (Windows の `C:\`)
 /// なら接尾辞を扱わない (GNU の `IS_RELATIVE_FILE_NAME` と `FILE_SYSTEM_PREFIX_LEN`)。
-fn base_name_without_suffix<'a>(name: &'a [u8], suffix: Option<&[u8]>) -> &'a [u8] {
-    let name = strip_trailing_slashes(base_name(name));
-    match suffix {
-        Some(suffix)
-            if !name.first().copied().is_some_and(filename::is_slash)
-                && filename::prefix_len(name) == 0
-                && name.len() > suffix.len()
-                && name.ends_with(suffix) =>
+fn base_name_without_suffix<'a>(name: &'a [u8], suffix: Option<&[u8]>) -> Cow<'a, [u8]> {
+    let base = base_name(name);
+    let mut len = filename::strip_trailing_slashes_len(&base);
+    let stripped = &base[..len];
+    if let Some(suffix) = suffix {
+        if !stripped.first().copied().is_some_and(filename::is_slash)
+            && filename::prefix_len(stripped) == 0
+            && stripped.len() > suffix.len()
+            && stripped.ends_with(suffix)
         {
-            &name[..name.len() - suffix.len()]
+            len -= suffix.len();
         }
-        _ => name,
+    }
+    match base {
+        Cow::Borrowed(b) => Cow::Borrowed(&b[..len]),
+        Cow::Owned(mut v) => {
+            v.truncate(len);
+            Cow::Owned(v)
+        }
     }
 }
 
 /// gnulib の `base_name`: 最後の要素 (末尾の連続する区切りは 1 つにまとめて残す)。
 /// 最後の要素が無ければ (根・空文字列) 名前全体の `base_len` まで。
-fn base_name(name: &[u8]) -> &[u8] {
+///
+/// 最後の要素がドライブ名の形で始まる (Windows の `a\b:c`) なら、ドライブ名と紛れないよう
+/// 先頭に `./` を付ける (`./b:c`)。
+fn base_name(name: &[u8]) -> Cow<'_, [u8]> {
     let base = filename::last_component_offset(name);
     if base < name.len() {
         let rest = &name[base..];
         let len = filename::base_len(rest);
         let len = len + usize::from(rest.get(len).copied().is_some_and(filename::is_slash));
-        &rest[..len]
+        if filename::prefix_len(rest) != 0 {
+            let mut p = Vec::with_capacity(2 + len);
+            p.extend_from_slice(b"./");
+            p.extend_from_slice(&rest[..len]);
+            Cow::Owned(p)
+        } else {
+            Cow::Borrowed(&rest[..len])
+        }
     } else {
-        &name[..filename::base_len(name)]
+        Cow::Borrowed(&name[..filename::base_len(name)])
     }
-}
-
-/// gnulib の `strip_trailing_slashes`。末尾の区切りを取り除く (根の区切りは残す)。
-fn strip_trailing_slashes(name: &[u8]) -> &[u8] {
-    &name[..filename::strip_trailing_slashes_len(name)]
 }
 
 #[cfg(test)]
@@ -176,6 +189,10 @@ mod tests {
             ("C:a", "C:a", "a"),
             ("C:", "C:", "C:"),
             ("\\\\", "\\\\", "\\"),
+            // 最後の要素がドライブ名の形なら `./` を付ける (gnulib の `base_name`)
+            ("a\\b:c", "a\\b:c", "./b:c"),
+            ("a/b:c", "b:c", "./b:c"),
+            ("C:\\x\\d:e\\", "C:\\x\\d:e\\", "./d:e"),
         ];
         for &(name, unix, windows) in cases {
             let want = if cfg!(windows) { windows } else { unix };
@@ -184,6 +201,11 @@ mod tests {
         // ドライブ名で始まる結果は接尾辞を扱わない
         let want = if cfg!(windows) { "C:" } else { "C" };
         assert_eq!(basename("C:", Some(":")), want);
+        // `./` を付けた結果は相対名なので、接尾辞を取り除く
+        let want = if cfg!(windows) { "./b:" } else { "b:" };
+        assert_eq!(basename("a/b:c", Some("c")), want);
+        let want = if cfg!(windows) { "./b:c" } else { "b:c" };
+        assert_eq!(basename("a/b:c", Some("./b:c")), want);
     }
 
     #[test]
