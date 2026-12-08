@@ -255,14 +255,9 @@ mod linux {
 
     use super::CwdError;
 
-    /// 拡張属性の名前 (`XATTR_NAME_SELINUX`)。
-    const XATTR_NAME: &CStr = c"security.selinux";
-    /// selinuxfs の `f_type` (`SELINUX_MAGIC`)。
-    const SELINUX_MAGIC: u64 = 0xf97c_ff8c;
+    use fsh_common::selinux::{getfilecon_raw, is_read_only, is_selinuxfs, XATTR_NAME};
     /// mcstrans のソケット (`SETRANS_UNIX_SOCKET`)。
     const SETRANS_SOCKET: &str = "/var/run/setrans/.setrans-unix";
-    /// `getxattr` の最初のバッファの大きさ (`INITCONTEXTLEN`)。
-    const INITCONTEXTLEN: usize = 255;
     /// mcstrans の要求の種類。
     const RAW_TO_TRANS_CONTEXT: u32 = 2;
     const TRANS_TO_RAW_CONTEXT: u32 = 3;
@@ -290,27 +285,10 @@ mod linux {
 
     /// `path` が selinuxfs なら、読み書きできるか (libselinux の `verify_selinuxmnt`)。
     fn verify_selinuxmnt(path: &CStr) -> Option<bool> {
-        // SAFETY: statfs は C の構造体で、すべて 0 のビット列は有効な値。
-        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
-        let rc = loop {
-            // SAFETY: path は NUL で終わる文字列で、st は有効な書き込み先。
-            let rc = unsafe { libc::statfs(path.as_ptr(), &mut st) };
-            if rc < 0 && errno_of(&last_error()) == libc::EINTR {
-                continue;
-            }
-            break rc;
-        };
-        // f_type の型はアーキテクチャによって違う (i686 では負の i32 になる)
-        if rc != 0 || st.f_type as u64 & 0xffff_ffff != SELINUX_MAGIC {
+        if !is_selinuxfs(path) {
             return None;
         }
-        // SAFETY: statvfs は C の構造体で、すべて 0 のビット列は有効な値。
-        let mut vfs: libc::statvfs = unsafe { std::mem::zeroed() };
-        // SAFETY: path は NUL で終わる文字列で、vfs は有効な書き込み先。
-        if unsafe { libc::statvfs(path.as_ptr(), &mut vfs) } != 0 {
-            return None;
-        }
-        Some(vfs.f_flag & libc::ST_RDONLY == 0)
+        is_read_only(path).map(|ro| !ro)
     }
 
     /// selinuxfs の場所 (libselinux の `selinux_mnt`)。読み取り専用なら `None`。
@@ -451,40 +429,6 @@ mod linux {
     }
 
     // ---- ファイルのコンテキスト ----------------------------------------------------------
-
-    /// `getxattr`・`lgetxattr` (`buf` が空なら大きさを調べる)。
-    fn get_xattr(path: &CStr, follow: bool, buf: &mut [u8]) -> isize {
-        let (p, n) = (buf.as_mut_ptr().cast(), buf.len());
-        // SAFETY: path・XATTR_NAME は NUL で終わる文字列で、buf は n バイト書き込める。
-        unsafe {
-            if follow {
-                libc::getxattr(path.as_ptr(), XATTR_NAME.as_ptr(), p, n)
-            } else {
-                libc::lgetxattr(path.as_ptr(), XATTR_NAME.as_ptr(), p, n)
-            }
-        }
-    }
-
-    /// `getfilecon_raw`・`lgetfilecon_raw`。
-    fn getfilecon_raw(path: &CStr, follow: bool) -> io::Result<Vec<u8>> {
-        let mut buf = vec![0u8; INITCONTEXTLEN + 1];
-        let mut ret = get_xattr(path, follow, &mut buf[..INITCONTEXTLEN]);
-        if ret < 0 && errno_of(&last_error()) == libc::ERANGE {
-            let size = get_xattr(path, follow, &mut []);
-            let size = usize::try_from(size).map_err(|_| last_error())?;
-            buf = vec![0u8; size + 1];
-            ret = get_xattr(path, follow, &mut buf[..size]);
-        }
-        let len = match usize::try_from(ret) {
-            Err(_) => return Err(last_error()),
-            // 空の値はエラーにする
-            Ok(0) => return Err(super::not_supported()),
-            Ok(len) => len,
-        };
-        buf.truncate(len);
-        truncate_at_nul(&mut buf);
-        Ok(buf)
-    }
 
     /// `getfilecon`・`lgetfilecon` (表示用の形に変換する)。
     fn getfilecon_path(path: &CStr, follow: bool) -> io::Result<Vec<u8>> {

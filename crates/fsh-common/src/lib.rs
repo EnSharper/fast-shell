@@ -38,6 +38,8 @@ pub mod quotearg;
 pub mod regex;
 pub mod rename;
 pub mod scan;
+#[cfg(unix)]
+pub mod selinux;
 pub mod signal;
 pub mod stdfds;
 pub mod strftime;
