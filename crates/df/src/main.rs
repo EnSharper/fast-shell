@@ -17,7 +17,6 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 
 mod args;
 mod df;
-mod mounts;
 mod sys;
 
 use std::ffi::OsString;
