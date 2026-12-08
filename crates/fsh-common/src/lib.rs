@@ -8,6 +8,8 @@ pub mod argmatch;
 pub mod backup;
 pub(crate) mod bignum;
 pub mod bytes;
+#[cfg(unix)]
+pub mod cpath;
 pub mod ctype;
 pub mod datetime;
 pub mod environ;

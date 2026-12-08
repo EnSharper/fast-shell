@@ -11,11 +11,9 @@
 use std::ffi::{CStr, CString};
 use std::io;
 
-use crate::{FileKind, Stat, TimeType, Ts};
+use fsh_common::cpath::c_path;
 
-fn c_path(name: &[u8]) -> io::Result<CString> {
-    CString::new(name).map_err(|_| io::Error::from_raw_os_error(libc::ENOENT))
-}
+use crate::{FileKind, Stat, TimeType, Ts};
 
 /// 開いたディレクトリ (`DIR *`)。
 pub struct Dir {
@@ -31,7 +29,7 @@ pub struct Entry<'a> {
 impl Dir {
     /// `opendir`。
     pub fn open(name: &[u8]) -> io::Result<Dir> {
-        let path = c_path(name)?;
+        let path = c_path(name, libc::ENOENT)?;
         // SAFETY: path は NUL で終わる有効な文字列。
         let dirp = unsafe { libc::opendir(path.as_ptr()) };
         if dirp.is_null() {
@@ -148,7 +146,7 @@ fn stat_raw(
 ) -> io::Result<Stat> {
     // `name` が無ければ記述子そのもの (`fstat`)
     let (path, flags) = match name {
-        Some(name) => (c_path(name)?, flags | libc::AT_NO_AUTOMOUNT),
+        Some(name) => (c_path(name, libc::ENOENT)?, flags | libc::AT_NO_AUTOMOUNT),
         None => (CString::default(), flags | libc::AT_EMPTY_PATH),
     };
     let mask = libc::STATX_BASIC_STATS
@@ -202,7 +200,7 @@ fn stat_raw(
     // SAFETY: stat は全フィールドが整数の構造体なので、0 で埋めた値は有効。
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     let r = if let Some(name) = name {
-        let path = c_path(name)?;
+        let path = c_path(name, libc::ENOENT)?;
         // SAFETY: path は NUL で終わる有効な文字列、st は書き込める stat。
         unsafe { libc::fstatat(fd, path.as_ptr(), &mut st, flags) }
     } else {
@@ -265,7 +263,7 @@ fn birthtime(_st: &libc::stat) -> Option<Ts> {
 /// シンボリックリンクの内容 (`areadlink_with_size`)。
 pub fn read_link_at(dir: Option<&Dir>, name: &[u8]) -> io::Result<Vec<u8>> {
     let fd = dir.map_or(libc::AT_FDCWD, Dir::fd);
-    let path = c_path(name)?;
+    let path = c_path(name, libc::ENOENT)?;
     let mut buf = vec![0u8; 256];
     loop {
         // SAFETY: path は NUL で終わる有効な文字列、buf は buf.len() バイト書き込める。
@@ -293,7 +291,7 @@ pub fn errno_unsupported(e: &io::Error) -> bool {
 /// SELinux のセキュリティコンテキスト (`getfilecon`・`lgetfilecon`。拡張属性の値をそのまま返す)。
 /// Linux 以外では `ENOTSUP` (GNU の代替と同じ)。
 pub fn getfilecon(name: &[u8], deref: bool) -> io::Result<Vec<u8>> {
-    fsh_common::selinux::getfilecon_raw(&c_path(name)?, deref)
+    fsh_common::selinux::getfilecon_raw(&c_path(name, libc::ENOENT)?, deref)
 }
 
 /// `getfilecon` が無いことを表すエラーか (`ENODATA`)。
@@ -307,7 +305,7 @@ pub fn is_enodata(e: &io::Error) -> bool {
 /// 拡張属性の名前の一覧 (`listxattr`・`llistxattr`。NUL で区切った並び)。
 #[cfg(target_os = "linux")]
 pub fn list_xattr(name: &[u8], follow: bool) -> io::Result<Vec<u8>> {
-    let path = c_path(name)?;
+    let path = c_path(name, libc::ENOENT)?;
     let list = |buf: &mut [u8]| {
         let (p, n) = (buf.as_mut_ptr().cast(), buf.len());
         // SAFETY: path は NUL で終わる有効な文字列、buf は n バイト書き込める (n が 0 なら大きさだけを問い合わせる)。
@@ -389,7 +387,7 @@ impl Acl {
 #[cfg(target_os = "linux")]
 pub fn acl_from_list(list: &[u8], name: &[u8], is_dir: bool) -> Acl {
     if xattr_listed(list, b"system.nfs4_acl") {
-        return match c_path(name) {
+        return match c_path(name, libc::ENOENT) {
             Ok(p) => nfs4_acl_nontrivial(&p),
             Err(e) => Acl::from_err(e),
         };

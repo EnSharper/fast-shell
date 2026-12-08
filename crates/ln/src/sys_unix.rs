@@ -1,8 +1,10 @@
 //! ファイルシステムの操作 (Unix)。GNU と同じく、作る先のディレクトリを記述子で開き、
 //! その記述子からの相対名で `linkat`・`symlinkat`・`renameat` 等を呼ぶ。
 
-use std::ffi::{c_int, CStr, CString};
+use std::ffi::{c_int, CStr};
 use std::io;
+
+use fsh_common::cpath::{c_path, with_c_path};
 
 // 32bit の glibc では、libc クレートの `fstatat` は LFS でない版に結び付き、大きなファイル
 // (2 GiB 以上) や 32bit に収まらない i ノード番号で `EOVERFLOW` になる。GNU と同じく 64bit 版を
@@ -24,27 +26,6 @@ impl Drop for Dir {
             // SAFETY: self.fd はこの構造体が所有する、開いた記述子。
             unsafe { libc::close(self.fd) };
         }
-    }
-}
-
-fn c_path(name: &[u8]) -> io::Result<CString> {
-    CString::new(name).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
-}
-
-/// `name` を NUL で終わる文字列にして `f` を呼ぶ。短い名前はスタックの領域に写し、ファイルごとの
-/// 確保を避ける (多数のファイルを扱う場合の速さのため)。
-fn with_c<R>(name: &[u8], f: impl FnOnce(&CStr) -> R) -> io::Result<R> {
-    const SMALL: usize = 256;
-    if name.len() < SMALL {
-        let mut buf = [0u8; SMALL];
-        buf[..name.len()].copy_from_slice(name);
-        let c = CStr::from_bytes_until_nul(&buf).expect("末尾は NUL");
-        if c.to_bytes().len() != name.len() {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
-        }
-        Ok(f(c))
-    } else {
-        Ok(f(&c_path(name)?))
     }
 }
 
@@ -104,7 +85,7 @@ impl Dir {
     /// `path` をディレクトリとして開く (`O_PATHSEARCH | O_DIRECTORY`。`follow` が偽なら
     /// `O_NOFOLLOW` も付け、ディレクトリへのシンボリックリンクを開かない)。
     pub fn open(path: &[u8], follow: bool) -> io::Result<Dir> {
-        let p = c_path(path)?;
+        let p = c_path(path, libc::EINVAL)?;
         let flags = O_PATHSEARCH
             | libc::O_DIRECTORY
             | libc::O_CLOEXEC
@@ -129,7 +110,7 @@ pub struct Meta {
 
 fn fstatat(dirfd: c_int, name: &[u8], flags: c_int) -> io::Result<Meta> {
     let mut st = std::mem::MaybeUninit::<stat_t>::uninit();
-    with_c(name, |p| {
+    with_c_path(name, libc::EINVAL, |p| {
         // SAFETY: p は NUL で終わる有効な文字列、st は書き込み可能な領域。
         check(unsafe { c_fstatat(dirfd, p.as_ptr(), st.as_mut_ptr(), flags) })
     })??;
@@ -166,8 +147,8 @@ pub fn lstat_at(dir: &Dir, name: &[u8]) -> io::Result<Meta> {
 /// `AT_SYMLINK_FOLLOW`)。
 pub fn link_at(source: &[u8], dir: &Dir, name: &[u8], follow: bool) -> io::Result<()> {
     let flags = if follow { libc::AT_SYMLINK_FOLLOW } else { 0 };
-    with_c(source, |s| {
-        with_c(name, |n| {
+    with_c_path(source, libc::EINVAL, |s| {
+        with_c_path(name, libc::EINVAL, |n| {
             // SAFETY: どちらも NUL で終わる有効な文字列。
             check(unsafe { libc::linkat(libc::AT_FDCWD, s.as_ptr(), dir.fd, n.as_ptr(), flags) })
         })
@@ -176,8 +157,8 @@ pub fn link_at(source: &[u8], dir: &Dir, name: &[u8], follow: bool) -> io::Resul
 
 /// 値が `target` のシンボリックリンク `dir`/`name` を作る (`symlinkat`)。
 pub fn symlink_at(target: &[u8], dir: &Dir, name: &[u8]) -> io::Result<()> {
-    with_c(target, |t| {
-        with_c(name, |n| {
+    with_c_path(target, libc::EINVAL, |t| {
+        with_c_path(name, libc::EINVAL, |n| {
             // SAFETY: どちらも NUL で終わる有効な文字列。
             check(unsafe { libc::symlinkat(t.as_ptr(), dir.fd, n.as_ptr()) })
         })
@@ -186,8 +167,8 @@ pub fn symlink_at(target: &[u8], dir: &Dir, name: &[u8]) -> io::Result<()> {
 
 /// `dir` の中で名前を変える (`renameat`)。
 pub fn rename_at(dir: &Dir, from: &[u8], to: &[u8]) -> io::Result<()> {
-    with_c(from, |f| {
-        with_c(to, |t| {
+    with_c_path(from, libc::EINVAL, |f| {
+        with_c_path(to, libc::EINVAL, |t| {
             // SAFETY: どちらも NUL で終わる有効な文字列。
             check(unsafe { libc::renameat(dir.fd, f.as_ptr(), dir.fd, t.as_ptr()) })
         })
@@ -196,7 +177,7 @@ pub fn rename_at(dir: &Dir, from: &[u8], to: &[u8]) -> io::Result<()> {
 
 /// `dir` の中のファイルを削除する (`unlinkat`)。
 pub fn unlink_at(dir: &Dir, name: &[u8]) -> io::Result<()> {
-    with_c(name, |n| {
+    with_c_path(name, libc::EINVAL, |n| {
         // SAFETY: n は NUL で終わる有効な文字列。
         check(unsafe { libc::unlinkat(dir.fd, n.as_ptr(), 0) })
     })?
