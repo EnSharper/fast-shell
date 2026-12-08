@@ -262,25 +262,12 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let (out, err, code) = result(&["--help"], None);
-    assert!(out.starts_with("Usage: dircolors [OPTION]... [FILE]\n"));
-    assert_eq!((err.as_str(), code), ("", 0));
-    let (out, _, code) = result(&["--version"], None);
-    assert!(out.starts_with("dircolors (fast-shell) "));
-    assert_eq!(code, 0);
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: dircolors [OPTION]... [FILE]\n");
+    fsh_testutil::assert_version(BIN, &["--version"], "dircolors");
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let out = Command::new(BIN)
-        .arg("-p")
-        .stdout(std::fs::File::create("/dev/full").unwrap())
-        .output()
-        .unwrap();
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap(),
-        "dircolors: write error: No space left on device\n"
-    );
-    assert_eq!(out.status.code(), Some(1));
+    fsh_testutil::assert_write_error(BIN, &["-p"], "dircolors");
 }

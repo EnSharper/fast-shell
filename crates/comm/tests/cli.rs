@@ -2,6 +2,7 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `comm` の出力に合わせている。
 
+use fsh_testutil::stderr_of;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -12,9 +13,7 @@ const TRY: &str = "Try 'comm --help' for more information.\n";
 
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。`a`・`b` に共通の入力を置く。
 fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("comm-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fsh_testutil::workdir!(name);
     std::fs::write(dir.join("a"), b"a\nb\nc\n").unwrap();
     // 最後の行が改行で終わらない
     std::fs::write(dir.join("b"), b"b\nc\nd").unwrap();
@@ -59,10 +58,6 @@ fn comm_ok(dir: &Path, args: &[&str], stdin: &[u8]) -> Vec<u8> {
     assert_eq!(out.status.code(), Some(0), "{:?}", stderr_of(&out));
     assert!(out.stderr.is_empty(), "{:?}", stderr_of(&out));
     out.stdout
-}
-
-fn stderr_of(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
 }
 
 /// 終了コード 1 と標準出力・標準エラーの内容を確認する。
@@ -324,11 +319,12 @@ fn posix_environment() {
 
 #[test]
 fn help_and_version() {
-    let dir = workdir("help");
-    let out = comm_ok(&dir, &["--help", "--bogus"], b"");
-    assert!(out.starts_with(b"Usage: comm [OPTION]... FILE1 FILE2\n"));
-    let out = comm_ok(&dir, &["-1", "a", "--version"], b"");
-    assert!(out.starts_with(b"comm (fast-shell) "));
+    fsh_testutil::assert_help(
+        BIN,
+        &["--help", "--bogus"],
+        "Usage: comm [OPTION]... FILE1 FILE2\n",
+    );
+    fsh_testutil::assert_version(BIN, &["-1", "a", "--version"], "comm");
 }
 
 /// 書き込みエラーが他のエラーと重なった場合は、元のメッセージの後に `write error` を表示する。
@@ -338,10 +334,7 @@ fn write_error_after_other_errors() {
     let dir = workdir("full");
     std::fs::write(dir.join("u"), b"b\na\n").unwrap();
     let run = |args: &[&str], stdin: &[u8]| {
-        let full = std::fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .unwrap();
+        let full = fsh_testutil::dev_full();
         let out = Command::new(BIN)
             .args(args)
             .current_dir(&dir)

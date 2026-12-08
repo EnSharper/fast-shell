@@ -72,36 +72,16 @@ fn help_and_version() {
         &["a", "--help"],
         &["a", "b", "--help", "--foo"],
     ] {
-        let (out, err, code) = result(run(args));
-        assert_eq!((err.as_str(), code), ("", 0), "{args:?}");
-        assert!(
-            out.starts_with(
-                "Usage: hostname [NAME]\n  or:  hostname OPTION\nPrint or set the hostname of the current system.\n\n"
-            ),
-            "{out}"
-        );
+        fsh_testutil::assert_help(BIN, args, "Usage: hostname [NAME]\n  or:  hostname OPTION\nPrint or set the hostname of the current system.\n\n");
     }
-    assert_eq!(
-        result(run(&["--v", "--help"])).0,
-        format!("hostname (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
-    );
+    fsh_testutil::assert_version(BIN, &["--v", "--help"], "hostname");
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
     for args in [&["--help"][..], &[]] {
-        let full = std::fs::File::create("/dev/full").unwrap();
-        let out = Command::new(BIN).args(args).stdout(full).output().unwrap();
-        assert_eq!(
-            result(out),
-            (
-                String::new(),
-                "hostname: write error: No space left on device\n".into(),
-                1
-            ),
-            "{args:?}"
-        );
+        fsh_testutil::assert_write_error(BIN, args, "hostname");
     }
 }
 

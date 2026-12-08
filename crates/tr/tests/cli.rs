@@ -249,11 +249,16 @@ fn quotes_depend_on_locale() {
 
 #[test]
 fn help_and_version() {
-    let help = String::from_utf8(stdout(&["--help"], b"")).unwrap();
-    assert!(help.starts_with("Usage: tr [OPTION]... STRING1 [STRING2]\n"));
-    assert!(help.contains("  -c, -C, --complement    use the complement of ARRAY1\n"));
-    let version = String::from_utf8(stdout(&["--version"], b"")).unwrap();
-    assert!(version.starts_with("tr (fast-shell) "));
+    let help = fsh_testutil::assert_help(
+        BIN,
+        &["--help"],
+        "Usage: tr [OPTION]... STRING1 [STRING2]\n",
+    );
+    assert!(
+        help.contains("  -c, -C, --complement    use the complement of ARRAY1\n"),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "tr");
 }
 
 #[cfg(target_os = "linux")]
@@ -262,7 +267,7 @@ fn write_error() {
     let mut child = Command::new(BIN)
         .args(["a", "b"])
         .stdin(Stdio::piped())
-        .stdout(std::fs::File::create("/dev/full").unwrap())
+        .stdout(fsh_testutil::dev_full())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -280,7 +285,7 @@ fn write_error() {
 #[test]
 fn stderr_write_failure() {
     for err in [
-        std::fs::File::create("/dev/full").unwrap(),
+        fsh_testutil::dev_full(),
         std::fs::File::open("/dev/null").unwrap(),
     ] {
         let mut child = Command::new(BIN)

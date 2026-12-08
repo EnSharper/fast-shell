@@ -2,19 +2,12 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `sort` の出力 (`LC_ALL=C`) に合わせている。
 
+use fsh_testutil::workdir;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_sort");
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("sort-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn sort_env(dir: &Path, args: &[&str], stdin: &[u8], env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(BIN);
@@ -451,7 +444,7 @@ fn bad_batch_size() {
 /// 小さいメモリの上限で一時ファイルを使ったマージになる。
 #[test]
 fn external_merge() {
-    let dir = workdir("external");
+    let dir = workdir!("external");
     let input: Vec<u8> = (0..20000u32)
         .flat_map(|i| format!("{}\n", (i * 7919) % 10007).into_bytes())
         .collect();
@@ -474,7 +467,7 @@ fn external_merge() {
 #[cfg(unix)]
 #[test]
 fn external_merge_with_few_descriptors() {
-    let dir = workdir("fewfds");
+    let dir = workdir!("fewfds");
     let input: Vec<u8> = (0..60000u32)
         .flat_map(|i| format!("{:08}\n", i.wrapping_mul(2_654_435_761) % 1_000_000).into_bytes())
         .collect();
@@ -568,7 +561,7 @@ fn external_merge_with_few_descriptors() {
 /// 無くてもよい。GNU と同じ)。
 #[test]
 fn merge_without_temp_dir() {
-    let dir = workdir("mergenotmp");
+    let dir = workdir!("mergenotmp");
     std::fs::write(dir.join("a"), "1\n3\n5\n").unwrap();
     std::fs::write(dir.join("b"), "2\n4\n6\n").unwrap();
     let missing = dir.join("nonexistent");
@@ -627,7 +620,7 @@ fn parallel() {
 
 #[test]
 fn random_source() {
-    let dir = workdir("random");
+    let dir = workdir!("random");
     let src: Vec<u8> = (0..4096u32).map(|i| ((i * 37 + 11) % 256) as u8).collect();
     std::fs::write(dir.join("src"), src).unwrap();
     let input = b"a\nb\nc\nd\ne\nA\na\n";
@@ -643,7 +636,7 @@ fn random_source() {
 
 #[test]
 fn output_same_as_input() {
-    let dir = workdir("same");
+    let dir = workdir!("same");
     std::fs::write(dir.join("f1"), b"3\n1\n").unwrap();
     std::fs::write(dir.join("f2"), b"2\n").unwrap();
     let out = sort_in(&dir, &["-o", "f1", "f1", "f2"], b"");
@@ -657,7 +650,7 @@ fn output_same_as_input() {
 
 #[test]
 fn merge() {
-    let dir = workdir("merge");
+    let dir = workdir!("merge");
     std::fs::write(dir.join("a"), b"1\n3\n5\n").unwrap();
     std::fs::write(dir.join("b"), b"2\n3\n4\n").unwrap();
     let out = sort_in(&dir, &["-m", "a", "b"], b"");
@@ -668,7 +661,7 @@ fn merge() {
 
 #[test]
 fn check_file() {
-    let dir = workdir("check");
+    let dir = workdir!("check");
     std::fs::write(dir.join("f1"), b"3\n1\n").unwrap();
     let out = sort_in(&dir, &["-c", "f1"], b"");
     assert_eq!(out.stderr, b"sort: f1:2: disorder: 1\n");
@@ -677,7 +670,7 @@ fn check_file() {
 
 #[test]
 fn files0_from() {
-    let dir = workdir("files0");
+    let dir = workdir!("files0");
     std::fs::write(dir.join("f1"), b"3\n1\n").unwrap();
     std::fs::write(dir.join("f2"), b"2\n").unwrap();
     std::fs::write(dir.join("list"), b"f1\0f2\0").unwrap();
@@ -728,14 +721,8 @@ fn posix2_obsolete_key() {
 
 #[test]
 fn version_and_help() {
-    let out = sort_in(Path::new("."), &["--version"], b"");
-    assert_eq!(out.status.code(), Some(0));
-    assert!(out.stdout.starts_with(b"sort (fast-shell) "));
-    let out = sort_in(Path::new("."), &["--help"], b"");
-    assert_eq!(out.status.code(), Some(0));
-    assert!(out
-        .stdout
-        .starts_with(b"Usage: sort [OPTION]... [FILE]...\n"));
+    fsh_testutil::assert_version(BIN, &["--version"], "sort");
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: sort [OPTION]... [FILE]...\n");
 }
 
 /// 標準エラーに書けなければ、GNU の `close_stdout` と同じく終了コードは `SORT_FAILURE` (2)。
@@ -743,7 +730,7 @@ fn version_and_help() {
 #[test]
 fn stderr_write_failure() {
     for err in [
-        std::fs::File::create("/dev/full").unwrap(),
+        fsh_testutil::dev_full(),
         std::fs::File::open("/dev/null").unwrap(),
     ] {
         let mut child = Command::new(BIN)

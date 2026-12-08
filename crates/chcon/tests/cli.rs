@@ -157,27 +157,17 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let dir = temp_dir("help");
     for args in [&["--help"][..], &["--help", "-f"], &["x", "--he"]] {
-        let (out, e, code) = result(run_in(&dir, args));
-        assert_eq!((e.as_str(), code), ("", 0), "{args:?}");
+        let help =
+            fsh_testutil::assert_help(BIN, args, "Usage: chcon [OPTION]... CONTEXT FILE...\n");
         assert!(
-            out.starts_with("Usage: chcon [OPTION]... CONTEXT FILE...\n"),
-            "{out}"
+            help.contains(
+                "  -l, --range=RANGE      set range RANGE in the target security context\n"
+            ),
+            "{help}"
         );
-        assert!(out
-            .contains("  -l, --range=RANGE      set range RANGE in the target security context\n"));
     }
-    let (out, e, code) = result(run_in(&dir, &["--vers"]));
-    assert_eq!(
-        (out, e, code),
-        (
-            format!("chcon (fast-shell) {}\n", env!("CARGO_PKG_VERSION")),
-            String::new(),
-            0
-        )
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
+    fsh_testutil::assert_version(BIN, &["--vers"], "chcon");
 }
 
 #[test]

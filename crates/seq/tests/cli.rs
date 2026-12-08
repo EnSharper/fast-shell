@@ -325,12 +325,12 @@ fn posixly_correct_and_options_after_operands() {
 
 #[test]
 fn help_and_version() {
-    let help = seq(&["--help"]);
-    assert!(help.starts_with("Usage: seq [OPTION]... LAST\n"));
+    let help = fsh_testutil::assert_help(BIN, &["--help"], "Usage: seq [OPTION]... LAST\n");
     assert!(
-        help.contains("  -w, --equal-width        equalize width by padding with leading zeroes\n")
+        help.contains("  -w, --equal-width        equalize width by padding with leading zeroes\n"),
+        "{help}"
     );
-    assert!(seq(&["--version"]).starts_with("seq (fast-shell) "));
+    fsh_testutil::assert_version(BIN, &["--version"], "seq");
 }
 
 #[test]

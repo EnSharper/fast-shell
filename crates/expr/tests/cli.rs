@@ -221,32 +221,18 @@ fn errors() {
 
 #[test]
 fn help_and_version() {
-    for arg in ["--help", "--he", "--version", "--v"] {
-        let out = run_with(&[arg], "C");
-        assert_eq!(out.status.code(), Some(0));
-        assert!(out.stderr.is_empty());
-        let text = String::from_utf8(out.stdout).unwrap();
-        if arg.starts_with("--h") {
-            assert!(text.starts_with("Usage: expr EXPRESSION\n"), "{text}");
-        } else {
-            assert!(text.starts_with("expr (fast-shell) "), "{text}");
-        }
+    for arg in ["--help", "--he"] {
+        fsh_testutil::assert_help(EXPR, &[arg], "Usage: expr EXPRESSION\n");
+    }
+    for arg in ["--version", "--v"] {
+        fsh_testutil::assert_version(EXPR, &[arg], "expr");
     }
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let out = Command::new(EXPR)
-        .arg("1")
-        .stdout(std::fs::File::create("/dev/full").unwrap())
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(3));
-    assert_eq!(
-        String::from_utf8_lossy(&out.stderr),
-        "expr: write error: No space left on device\n"
-    );
+    fsh_testutil::assert_write_error_status(EXPR, &["1"], "expr", 3);
 }
 
 /// 深い入れ子 (GNU は 8 MiB のスタックで括弧 1 万 2 千段程度で異常終了する) も評価できる。
@@ -276,7 +262,7 @@ fn stderr_write_failure() {
     for (args, stdout) in [(&["1", "+", "a"][..], ""), (&[][..], "")] {
         // /dev/full (ENOSPC) と、読み込み専用の /dev/null (EBADF。閉じた標準エラーに当たる)
         for err in [
-            std::fs::File::create("/dev/full").unwrap(),
+            fsh_testutil::dev_full(),
             std::fs::File::open("/dev/null").unwrap(),
         ] {
             let out = Command::new(EXPR)

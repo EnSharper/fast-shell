@@ -44,16 +44,16 @@ fn usage(msg: &str, code: i32) -> (String, String, i32) {
 
 #[test]
 fn help_and_version() {
-    let (out, err, code) = result(&["--help", "--foo"]);
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(out.starts_with(
-        "Usage: nohup COMMAND [ARG]...\n  or:  nohup OPTION\nRun COMMAND, ignoring hangup signals.\n"
-    ));
-    assert!(out.contains("To save output to FILE, use 'nohup COMMAND > FILE'.\n"));
-    assert!(out.contains("  125  if the nohup command itself fails\n"));
-    let (out, err, code) = result(&["--v"]);
-    assert_eq!((err.as_str(), code), ("", 0));
-    assert!(out.starts_with("nohup (fast-shell) "), "{out}");
+    let help = fsh_testutil::assert_help(BIN, &["--help", "--foo"], "Usage: nohup COMMAND [ARG]...\n  or:  nohup OPTION\nRun COMMAND, ignoring hangup signals.\n");
+    assert!(
+        help.contains("To save output to FILE, use 'nohup COMMAND > FILE'.\n"),
+        "{help}"
+    );
+    assert!(
+        help.contains("  125  if the nohup command itself fails\n"),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--v"], "nohup");
 }
 
 #[test]
@@ -394,7 +394,7 @@ mod tty {
             .env_remove("POSIXLY_CORRECT")
             .stdin(Stdio::null())
             .stdout(Stdio::from(slave))
-            .stderr(File::create("/dev/full").unwrap())
+            .stderr(fsh_testutil::dev_full())
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(125));

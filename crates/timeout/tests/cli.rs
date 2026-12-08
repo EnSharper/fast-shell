@@ -78,9 +78,11 @@ fn invalid_arguments() {
 
 #[test]
 fn help() {
-    let (out, err, code) = result(&["--help"]);
-    assert!(out.starts_with("Usage: timeout [OPTION] DURATION COMMAND [ARG]...\n"));
-    assert_eq!((err.as_str(), code), ("", 0));
+    fsh_testutil::assert_help(
+        BIN,
+        &["--help"],
+        "Usage: timeout [OPTION] DURATION COMMAND [ARG]...\n",
+    );
     // DURATION の後ろの --help はコマンドの引数
     #[cfg(unix)]
     assert_eq!(

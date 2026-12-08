@@ -19,3 +19,4 @@ cksum = { path = "../cksum" }
 [dev-dependencies]
 # テストの期待値 (OS のエラーメッセージ) を組み立てる
 fsh-common = { path = "../fsh-common" }
+fsh-testutil = { path = "../fsh-testutil" }

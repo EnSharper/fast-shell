@@ -2,19 +2,12 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `dd` の出力に合わせている (経過時間と速度は除く)。
 
+use fsh_testutil::workdir;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_dd");
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("dd-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(BIN);
@@ -67,7 +60,7 @@ fn stats(r_full: u64, r_part: u64, w_full: u64, w_part: u64, bytes: &str) -> Str
 
 #[test]
 fn copies_stdin_to_stdout() {
-    let dir = workdir("copy");
+    let dir = workdir!("copy");
     let out = dd_in(&dir, &[], b"hello world\n");
     assert_eq!(out.stdout, b"hello world\n");
     assert_eq!(stderr_of(&out), stats(0, 1, 0, 1, "12 bytes"));
@@ -83,7 +76,7 @@ fn copies_stdin_to_stdout() {
 
 #[test]
 fn statistics_units() {
-    let dir = workdir("units");
+    let dir = workdir!("units");
     let data = vec![b'a'; 1_048_576];
     let out = dd_in(&dir, &["bs=1k"], &data);
     assert_eq!(out.stdout.len(), data.len());
@@ -101,7 +94,7 @@ fn statistics_units() {
 
 #[test]
 fn conversions() {
-    let dir = workdir("conv");
+    let dir = workdir!("conv");
     let run = |args: &[&str], input: &[u8]| dd_in(&dir, args, input).stdout;
     assert_eq!(
         run(&["conv=ucase", "status=none"], b"Hello, World\n"),
@@ -162,7 +155,7 @@ fn conversions() {
 
 #[test]
 fn skip_seek_count() {
-    let dir = workdir("skip");
+    let dir = workdir!("skip");
     let run = |args: &[&str]| dd_in(&dir, args, b"0123456789").stdout;
     assert_eq!(run(&["skip=2", "bs=3", "status=none"]), b"6789");
     assert_eq!(run(&["skip=3B", "count=4B", "status=none"]), b"3456");
@@ -221,7 +214,7 @@ fn skip_seek_count() {
 
 #[test]
 fn input_position_is_left_after_count() {
-    let dir = workdir("position");
+    let dir = workdir!("position");
     std::fs::write(dir.join("in"), b"0123456789").unwrap();
     let file = std::fs::File::open(dir.join("in")).unwrap();
     let mut probe = file.try_clone().unwrap();
@@ -236,7 +229,7 @@ fn input_position_is_left_after_count() {
 
 #[test]
 fn output_file_modes() {
-    let dir = workdir("outfile");
+    let dir = workdir!("outfile");
     let path = dir.join("out");
     std::fs::write(&path, b"previous contents\n").unwrap();
     dd_in(&dir, &["of=out", "status=none"], b"new\n");
@@ -272,7 +265,7 @@ fn output_file_modes() {
 
 #[test]
 fn sparse_output() {
-    let dir = workdir("sparse");
+    let dir = workdir!("sparse");
     let mut data = vec![0u8; 8192];
     data.extend_from_slice(b"x");
     data.extend_from_slice(&[0u8; 4096]);
@@ -288,7 +281,7 @@ fn sparse_output() {
 
 #[test]
 fn operand_errors() {
-    let dir = workdir("errors");
+    let dir = workdir!("errors");
     let check = |args: &[&str], expected: &str| {
         let out = dd(&dir, args);
         assert_eq!(stderr_of(&out), expected, "{args:?}");
@@ -404,22 +397,18 @@ fn operand_errors() {
 
 #[test]
 fn help_and_version() {
-    let dir = workdir("help");
-    let out = dd(&dir, &["--help"]);
-    let help = String::from_utf8(out.stdout).unwrap();
-    assert!(help.starts_with("Usage: dd [OPERAND]...\n  or:  dd OPTION\n"));
+    let help = fsh_testutil::assert_help(
+        BIN,
+        &["--help"],
+        "Usage: dd [OPERAND]...\n  or:  dd OPTION\n",
+    );
     assert!(help.contains("  fullblock  accumulate full blocks of input (iflag only)\n"));
     assert!(help.ends_with("      --version     output version information and exit\n\nfast-shell: <https://github.com/EnSharper/fast-shell>\n"));
-    assert_eq!(out.status.code(), Some(0));
     // 最初のオプションだけを扱う (オペランドは解釈しない)
-    let out = dd(&dir, &["if=missing", "--he", "--foo"]);
-    assert!(out.stdout.starts_with(b"Usage: dd"));
-    let out = dd(&dir, &["--version"]);
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        format!("dd (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
-    );
+    fsh_testutil::assert_help(BIN, &["if=missing", "--he", "--foo"], "Usage: dd");
+    fsh_testutil::assert_version(BIN, &["--version"], "dd");
     // -- の後ろはオペランド
+    let dir = workdir!("help");
     let out = dd(&dir, &["--", "--help"]);
     assert_eq!(
         stderr_of(&out),
@@ -430,7 +419,7 @@ fn help_and_version() {
 #[cfg(target_os = "linux")]
 #[test]
 fn write_errors() {
-    let dir = workdir("full");
+    let dir = workdir!("full");
     let out = dd_in(&dir, &["of=/dev/full", "bs=1", "count=3"], b"hello");
     assert_eq!(
         stderr_of(&out),
@@ -463,7 +452,7 @@ fn write_errors() {
 #[cfg(unix)]
 #[test]
 fn directory_input() {
-    let dir = workdir("dir");
+    let dir = workdir!("dir");
     std::fs::create_dir(dir.join("sub")).unwrap();
     let out = dd(&dir, &["if=sub"]);
     assert_eq!(
@@ -497,7 +486,7 @@ fn directory_input() {
 
 #[test]
 fn large_copy_matches_input() {
-    let dir = workdir("large");
+    let dir = workdir!("large");
     let data: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7 % 251) as u8).collect();
     std::fs::write(dir.join("in"), &data).unwrap();
     for args in [
@@ -536,7 +525,7 @@ fn large_copy_matches_input() {
 #[cfg(target_os = "linux")]
 #[test]
 fn procfs_short_reads() {
-    let dir = workdir("procfs");
+    let dir = workdir!("procfs");
     for args in [
         &["if=/proc/self/maps", "bs=4096"][..],
         &["if=/proc/self/maps", "bs=4096", "of=/dev/null"],
@@ -567,7 +556,7 @@ fn signals_while_output_pipe_is_blocked() {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    let dir = workdir("fifo");
+    let dir = workdir!("fifo");
     std::fs::write(dir.join("in"), vec![0u8; 8 << 20]).unwrap();
     let fifo = dir.join("fifo");
     let cpath = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();

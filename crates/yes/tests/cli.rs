@@ -79,22 +79,14 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let out = run(&["a", "--he"]);
-    assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8(out.stdout)
-        .unwrap()
-        .starts_with("Usage: yes [STRING]...\n"));
-    let out = run(&["--vers"]);
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        format!("yes (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
-    );
+    fsh_testutil::assert_help(BIN, &["a", "--he"], "Usage: yes [STRING]...\n");
+    fsh_testutil::assert_version(BIN, &["--vers"], "yes");
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let full = std::fs::File::create("/dev/full").unwrap();
+    let full = fsh_testutil::dev_full();
     let out = Command::new(BIN).stdout(full).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(

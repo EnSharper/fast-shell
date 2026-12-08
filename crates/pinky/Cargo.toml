@@ -21,3 +21,6 @@ workspace = true
 [dependencies]
 # 処理はすべて who のライブラリと共有する (GNU の readutmp.c に当たる部分を含む)
 who = { path = "../who" }
+
+[dev-dependencies]
+fsh-testutil = { path = "../fsh-testutil" }

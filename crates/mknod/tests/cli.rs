@@ -193,22 +193,10 @@ fn nodev_apple() {
 
 #[test]
 fn help_and_version() {
-    let dir = temp_dir("help");
     for args in [&["--he"][..], &["-m", "x", "--help"], &["--help", "--foo"]] {
-        let (out, err, code) = result(run_in(&dir, args, false));
-        assert_eq!((err.as_str(), code), ("", 0), "{args:?}");
-        assert!(
-            out.starts_with(
-                "Usage: mknod [OPTION]... NAME TYPE [MAJOR MINOR]\nCreate the special file NAME of the given TYPE.\n\n"
-            ),
-            "{out}"
-        );
+        fsh_testutil::assert_help(BIN, args, "Usage: mknod [OPTION]... NAME TYPE [MAJOR MINOR]\nCreate the special file NAME of the given TYPE.\n\n");
     }
-    assert_eq!(
-        result(run_in(&dir, &["--v", "--help"], false)).0,
-        format!("mknod (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
+    fsh_testutil::assert_version(BIN, &["--v", "--help"], "mknod");
 }
 
 #[cfg(unix)]
@@ -386,19 +374,5 @@ fn unsupported_on_windows() {
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let full = std::fs::File::create("/dev/full").unwrap();
-    let out = Command::new(BIN)
-        .arg("--help")
-        .env("LC_ALL", "C")
-        .stdout(full)
-        .output()
-        .unwrap();
-    assert_eq!(
-        result(out),
-        (
-            String::new(),
-            "mknod: write error: No space left on device\n".to_owned(),
-            1
-        )
-    );
+    fsh_testutil::assert_write_error(BIN, &["--help"], "mknod");
 }

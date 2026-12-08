@@ -2,19 +2,12 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `cut` の出力に合わせている。
 
+use fsh_testutil::workdir;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_cut");
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cut-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn cut_env(dir: &Path, args: &[&str], stdin: &[u8], env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(BIN);
@@ -261,7 +254,7 @@ fn not_found() -> String {
 
 #[test]
 fn file_errors() {
-    let dir = workdir("files");
+    let dir = workdir!("files");
     std::fs::write(dir.join("a"), b"1\t2\n").unwrap();
     std::fs::create_dir(dir.join("sub")).unwrap();
     let out = cut_env(
@@ -285,7 +278,7 @@ fn file_errors() {
 
 #[test]
 fn posixly_correct() {
-    let dir = workdir("posix");
+    let dir = workdir!("posix");
     std::fs::write(dir.join("a"), b"1\t2\n").unwrap();
     let out = cut_env(&dir, &["-f1", "a", "-s"], b"", &[("POSIXLY_CORRECT", "1")]);
     assert_eq!(out.stdout, b"1\n");
@@ -300,25 +293,23 @@ fn posixly_correct() {
 
 #[test]
 fn help_and_version() {
-    let help = cut(&["--help"], b"");
-    assert!(help.starts_with(b"Usage: cut OPTION... [FILE]...\n"));
+    let help = fsh_testutil::assert_help(BIN, &["--help"], "Usage: cut OPTION... [FILE]...\n");
     // --help は他の引数の誤りより先に処理する (GNU と同じ)
-    assert_eq!(cut(&["--he", "-f0"], b""), help);
-    let version = String::from_utf8(cut(&["--version"], b"")).unwrap();
-    assert!(version.starts_with("cut (fast-shell) "), "{version}");
+    assert_eq!(fsh_testutil::assert_help(BIN, &["--he", "-f0"], ""), help);
+    fsh_testutil::assert_version(BIN, &["--version"], "cut");
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let dir = workdir("full");
+    let dir = workdir!("full");
     std::fs::write(dir.join("a"), b"1\t2\n").unwrap();
     let run = |args: &[&str]| {
         let out = Command::new(BIN)
             .args(args)
             .current_dir(&dir)
             .env("LC_ALL", "C")
-            .stdout(std::fs::File::create("/dev/full").unwrap())
+            .stdout(fsh_testutil::dev_full())
             .output()
             .unwrap();
         (String::from_utf8(out.stderr).unwrap(), out.status.code())

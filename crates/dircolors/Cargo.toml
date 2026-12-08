@@ -22,3 +22,4 @@ memchr = "2.7"
 [dev-dependencies]
 # エラーメッセージの期待値 (OS の文言) を作る
 fsh-common = { path = "../fsh-common" }
+fsh-testutil = { path = "../fsh-testutil" }

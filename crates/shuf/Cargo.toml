@@ -18,3 +18,6 @@ memchr = "2.7"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+fsh-testutil = { path = "../fsh-testutil" }

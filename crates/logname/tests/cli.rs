@@ -62,36 +62,19 @@ fn usage_errors() {
 fn help_and_version() {
     // 最初のオプションだけを解釈する (オペランドの後ろのオプションも解釈する)
     for args in [&["--he"][..], &["a", "--help"], &["--help", "--foo"]] {
-        let (out, err, code) = result(run(args));
-        assert_eq!((err.as_str(), code), ("", 0), "{args:?}");
-        assert!(
-            out.starts_with("Usage: logname [OPTION]\nPrint the user's login name.\n\n"),
-            "{out}"
+        fsh_testutil::assert_help(
+            BIN,
+            args,
+            "Usage: logname [OPTION]\nPrint the user's login name.\n\n",
         );
     }
-    assert_eq!(
-        result(run(&["--v", "--help"])).0,
-        format!("logname (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
-    );
+    fsh_testutil::assert_version(BIN, &["--v", "--help"], "logname");
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let full = std::fs::File::create("/dev/full").unwrap();
-    let out = Command::new(BIN)
-        .arg("--help")
-        .stdout(full)
-        .output()
-        .unwrap();
-    assert_eq!(
-        result(out),
-        (
-            String::new(),
-            "logname: write error: No space left on device\n".into(),
-            1
-        )
-    );
+    fsh_testutil::assert_write_error(BIN, &["--help"], "logname");
 }
 
 /// ログイン名が無ければ `no login name` で終了コード 1。

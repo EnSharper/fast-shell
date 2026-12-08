@@ -8,6 +8,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "cksum",
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -16,6 +17,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "basenc",
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -24,6 +26,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "basenc",
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -31,6 +34,7 @@ name = "basename"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -38,6 +42,7 @@ name = "basenc"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -63,6 +68,7 @@ name = "cat"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -76,6 +82,7 @@ name = "chcon"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -85,6 +92,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "chown",
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -93,6 +101,7 @@ name = "chmod"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -101,6 +110,7 @@ name = "chown"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -109,6 +119,7 @@ name = "chroot"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -119,6 +130,7 @@ dependencies = [
  "blake2",
  "digest",
  "fsh-common",
+ "fsh-testutil",
  "sha1",
  "sha2",
  "sm3",
@@ -129,6 +141,7 @@ name = "comm"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -136,6 +149,7 @@ name = "cp"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -164,6 +178,7 @@ name = "csplit"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "memchr",
 ]
@@ -173,6 +188,7 @@ name = "cut"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -180,6 +196,7 @@ name = "date"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -188,6 +205,7 @@ name = "dd"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -196,6 +214,7 @@ name = "df"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -223,6 +242,7 @@ name = "dircolors"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "memchr",
 ]
 
@@ -231,6 +251,7 @@ name = "dirname"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -238,6 +259,7 @@ name = "du"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -245,6 +267,7 @@ name = "echo"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -253,6 +276,7 @@ name = "env"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -261,6 +285,7 @@ name = "expand"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -268,6 +293,7 @@ name = "factor"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -275,6 +301,7 @@ name = "fmt"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -282,6 +309,7 @@ name = "fold"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -300,6 +328,7 @@ name = "fsh-expr"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -307,6 +336,7 @@ name = "fsh-false"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -314,15 +344,21 @@ name = "fsh-test"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
+
+[[package]]
+name = "fsh-testutil"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "fsh-true"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -339,6 +375,7 @@ dependencies = [
 name = "groups"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "fsh-testutil",
  "id",
 ]
 
@@ -347,6 +384,7 @@ name = "head"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -354,6 +392,7 @@ name = "hostid"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -362,6 +401,7 @@ name = "hostname"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -370,6 +410,7 @@ name = "id"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -380,6 +421,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "cp",
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -388,6 +430,7 @@ name = "join"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -395,6 +438,7 @@ name = "kill"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -417,6 +461,7 @@ name = "link"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -425,6 +470,7 @@ name = "ln"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "realpath",
  "windows-sys",
@@ -435,6 +481,7 @@ name = "logname"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -444,6 +491,7 @@ name = "ls"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -464,6 +512,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "cksum",
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -477,6 +526,7 @@ name = "mkdir"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -485,6 +535,7 @@ name = "mkfifo"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -493,6 +544,7 @@ name = "mknod"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -501,6 +553,7 @@ name = "mktemp"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -510,6 +563,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "cp",
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "rm",
 ]
@@ -519,6 +573,7 @@ name = "nice"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -528,6 +583,7 @@ name = "nl"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "memchr",
 ]
 
@@ -536,6 +592,7 @@ name = "nohup"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -545,6 +602,7 @@ name = "nproc"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -554,6 +612,7 @@ name = "numfmt"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -561,6 +620,7 @@ name = "od"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -568,6 +628,7 @@ name = "paste"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -575,6 +636,7 @@ name = "pathchk"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -582,6 +644,7 @@ dependencies = [
 name = "pinky"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "fsh-testutil",
  "who",
 ]
 
@@ -590,6 +653,7 @@ name = "pr"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -597,6 +661,7 @@ name = "printenv"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -604,6 +669,7 @@ name = "printf"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -611,6 +677,7 @@ name = "ptx"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "memchr",
 ]
 
@@ -619,6 +686,7 @@ name = "pwd"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -626,6 +694,7 @@ name = "readlink"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "realpath",
 ]
 
@@ -634,6 +703,7 @@ name = "realpath"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -642,6 +712,7 @@ name = "rm"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -650,6 +721,7 @@ name = "rmdir"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -659,6 +731,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "chcon",
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -667,6 +740,7 @@ name = "seq"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -686,6 +760,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "cksum",
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -705,6 +780,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "cksum",
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -713,6 +789,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "cksum",
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -721,6 +798,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "cksum",
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -729,6 +807,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "cksum",
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -736,6 +815,7 @@ name = "shred"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -745,6 +825,7 @@ name = "shuf"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "memchr",
 ]
@@ -754,6 +835,7 @@ name = "sleep"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -770,6 +852,7 @@ name = "sort"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "memchr",
  "windows-sys",
@@ -780,6 +863,7 @@ name = "split"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "memchr",
  "windows-sys",
@@ -790,6 +874,7 @@ name = "stat"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -799,6 +884,7 @@ name = "stdbuf"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -807,6 +893,7 @@ name = "stty"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -821,6 +908,7 @@ name = "sum"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -828,6 +916,7 @@ name = "sync"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -837,6 +926,7 @@ name = "tac"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "memchr",
 ]
 
@@ -845,6 +935,7 @@ name = "tail"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -854,6 +945,7 @@ name = "tee"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -862,6 +954,7 @@ name = "timeout"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -871,6 +964,7 @@ name = "touch"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -879,6 +973,7 @@ name = "tr"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -886,6 +981,7 @@ name = "truncate"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]
 
@@ -894,6 +990,7 @@ name = "tsort"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -901,6 +998,7 @@ name = "tty"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -916,6 +1014,7 @@ name = "uname"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -925,6 +1024,7 @@ name = "unexpand"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -938,6 +1038,7 @@ name = "uniq"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
@@ -945,12 +1046,14 @@ name = "unlink"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
 ]
 
 [[package]]
 name = "uptime"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "fsh-testutil",
  "libc",
  "who",
 ]
@@ -959,6 +1062,7 @@ dependencies = [
 name = "users"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "fsh-testutil",
  "libc",
  "who",
 ]
@@ -981,6 +1085,7 @@ name = "wc"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "unicode-width",
 ]
@@ -990,6 +1095,7 @@ name = "who"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -999,6 +1105,7 @@ name = "whoami"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
  "windows-sys",
 ]
@@ -1023,5 +1130,6 @@ name = "yes"
 version = "0.1.0-alpha.1"
 dependencies = [
  "fsh-common",
+ "fsh-testutil",
  "libc",
 ]

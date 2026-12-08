@@ -80,22 +80,13 @@ fn help_and_version() {
         &["--help", "-r", "a", "-r", "b"],
         &["--he"],
     ] {
-        let (out, e, code) = result(run(args));
-        assert_eq!((e.as_str(), code), ("", 0), "{args:?}");
+        let help = fsh_testutil::assert_help(BIN, args, "Usage: runcon CONTEXT COMMAND [args]\n");
         assert!(
-            out.starts_with("Usage: runcon CONTEXT COMMAND [args]\n"),
-            "{out}"
+            help.contains("  127  if COMMAND cannot be found\n"),
+            "{help}"
         );
-        assert!(out.contains("  127  if COMMAND cannot be found\n"));
     }
-    assert_eq!(
-        result(run(&["--vers"])),
-        (
-            format!("runcon (fast-shell) {}\n", env!("CARGO_PKG_VERSION")),
-            String::new(),
-            0
-        )
-    );
+    fsh_testutil::assert_version(BIN, &["--vers"], "runcon");
     // オペランドの後ろのオプションは解釈しない
     if !selinux_present() {
         assert_eq!(

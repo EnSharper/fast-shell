@@ -162,18 +162,13 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let dir = temp_dir("help");
-    let (out, err, code) = result(run_in(&dir, &["--help", "--bogus"]));
-    assert!(
-        out.starts_with("Usage: rm [OPTION]... [FILE]...\n"),
-        "{out}"
+    let help = fsh_testutil::assert_help(
+        BIN,
+        &["--help", "--bogus"],
+        "Usage: rm [OPTION]... [FILE]...\n",
     );
-    assert!(out.contains("  -r, -R, --recursive"), "{out}");
-    assert_eq!((err.as_str(), code), ("", 0));
-    let (out, _, code) = result(run_in(&dir, &["--vers"]));
-    assert!(out.starts_with("rm (fast-shell) "), "{out}");
-    assert_eq!(code, 0);
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(help.contains("  -r, -R, --recursive"), "{help}");
+    fsh_testutil::assert_version(BIN, &["--vers"], "rm");
 }
 
 #[test]

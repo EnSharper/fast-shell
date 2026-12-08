@@ -2,21 +2,14 @@
 //!
 //! 期待値は GNU coreutils 9.4 の `nl` の出力に合わせている。
 
+use fsh_testutil::{stderr_of, workdir};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_nl");
 
 const TRY: &str = "Try 'nl --help' for more information.\n";
-
-/// テストごとの作業ディレクトリ (`target/tmp` 以下)。
-fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("nl-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn nl_env(dir: &Path, args: &[&str], stdin: &[u8], env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(BIN);
@@ -54,10 +47,6 @@ fn nl(args: &[&str], stdin: &[u8]) -> Vec<u8> {
     assert_eq!(out.status.code(), Some(0), "{:?}", stderr_of(&out));
     assert!(out.stderr.is_empty(), "{:?}", stderr_of(&out));
     out.stdout
-}
-
-fn stderr_of(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
 }
 
 /// 終了コード 1 と標準エラーの内容を確認する (標準出力は空)。
@@ -289,7 +278,7 @@ fn line_number_overflow() {
 
 #[test]
 fn files_and_numbering_continues() {
-    let dir = workdir("files");
+    let dir = workdir!("files");
     std::fs::write(dir.join("a"), b"a1\na2").unwrap();
     std::fs::write(dir.join("b"), b"b1\n").unwrap();
     let out = nl_in(&dir, &["-w1", "a", "-", "b"], b"s1\n");
@@ -299,7 +288,7 @@ fn files_and_numbering_continues() {
 
 #[test]
 fn missing_files_and_directories() {
-    let dir = workdir("missing");
+    let dir = workdir!("missing");
     std::fs::write(dir.join("a"), b"x\n").unwrap();
     std::fs::create_dir(dir.join("sub")).unwrap();
     let enoent = fsh_common::io_error_message(&std::io::Error::from_raw_os_error(2));
@@ -317,7 +306,7 @@ fn missing_files_and_directories() {
 
 #[test]
 fn posixly_correct_stops_at_first_operand() {
-    let dir = workdir("posix");
+    let dir = workdir!("posix");
     std::fs::write(dir.join("a"), b"x\n").unwrap();
     let out = nl_in(&dir, &["a", "-ba"], b"");
     assert_eq!(out.status.code(), Some(0));
@@ -341,8 +330,6 @@ fn long_lines() {
 
 #[test]
 fn help_and_version() {
-    let out = nl(&["--help"], b"");
-    assert!(out.starts_with(b"Usage: nl [OPTION]... [FILE]...\n"));
-    let out = nl(&["--vers"], b"");
-    assert!(out.starts_with(b"nl (fast-shell) "));
+    fsh_testutil::assert_help(BIN, &["--help"], "Usage: nl [OPTION]... [FILE]...\n");
+    fsh_testutil::assert_version(BIN, &["--vers"], "nl");
 }

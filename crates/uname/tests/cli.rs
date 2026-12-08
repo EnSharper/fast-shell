@@ -247,45 +247,22 @@ fn operand_and_help_order() {
 
 #[test]
 fn help_and_version() {
-    let (out, _, code) = result(UNAME, &["--help"]);
-    assert!(out.starts_with("Usage: uname [OPTION]...\n"));
-    assert!(out.contains("  -o, --operating-system   print the operating system\n"));
-    assert_eq!(code, 0);
-    let (out, _, code) = result(ARCH, &["--he"]);
-    assert!(out.starts_with("Usage: arch [OPTION]...\nPrint machine architecture.\n"));
-    assert_eq!(code, 0);
+    let help = fsh_testutil::assert_help(UNAME, &["--help"], "Usage: uname [OPTION]...\n");
+    assert!(help.contains("  -o, --operating-system   print the operating system\n"));
+    fsh_testutil::assert_help(
+        ARCH,
+        &["--he"],
+        "Usage: arch [OPTION]...\nPrint machine architecture.\n",
+    );
     for (bin, name) in [(UNAME, "uname"), (ARCH, "arch")] {
-        let (out, _, code) = result(bin, &["--version"]);
-        assert_eq!(
-            (out, code),
-            (
-                format!("{name} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")),
-                0
-            )
-        );
+        fsh_testutil::assert_version(bin, &["--version"], name);
     }
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn write_error() {
-    let full = std::fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/full")
-        .unwrap();
-    for bin in [UNAME, ARCH] {
-        let out = Command::new(bin)
-            .env("LC_ALL", "C")
-            .stdout(full.try_clone().unwrap())
-            .output()
-            .unwrap();
-        let name = if bin == UNAME { "uname" } else { "arch" };
-        assert_eq!(
-            (String::from_utf8(out.stderr).unwrap(), out.status.code()),
-            (
-                format!("{name}: write error: No space left on device\n"),
-                Some(1)
-            )
-        );
+    for (bin, name) in [(UNAME, "uname"), (ARCH, "arch")] {
+        fsh_testutil::assert_write_error(bin, &[], name);
     }
 }

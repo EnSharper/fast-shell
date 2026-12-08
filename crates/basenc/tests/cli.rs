@@ -10,8 +10,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_basenc");
 
 /// テストごとの作業ディレクトリ (`target/tmp` 以下)。
 fn workdir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("basenc-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = fsh_testutil::workdir!(name);
     std::fs::create_dir_all(dir.join("d")).unwrap();
     dir
 }
@@ -213,9 +212,10 @@ fn files() {
 
 #[test]
 fn help_and_version() {
-    let help = String::from_utf8(ok(&["--help"], b"")).unwrap();
-    assert!(help.starts_with("Usage: basenc [OPTION]... [FILE]\n"));
-    assert!(help.contains("      --z85             ascii85-like encoding"));
-    let version = String::from_utf8(ok(&["--version"], b"")).unwrap();
-    assert!(version.starts_with("basenc (fast-shell) "));
+    let help = fsh_testutil::assert_help(BIN, &["--help"], "Usage: basenc [OPTION]... [FILE]\n");
+    assert!(
+        help.contains("      --z85             ascii85-like encoding"),
+        "{help}"
+    );
+    fsh_testutil::assert_version(BIN, &["--version"], "basenc");
 }

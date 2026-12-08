@@ -179,27 +179,19 @@ fn usage_errors() {
 
 #[test]
 fn help_and_version() {
-    let dir = temp_dir("help");
     for args in [&["--help"][..], &["--help", "-y"], &["0", "--he"]] {
-        let (out, err, code) = result(run_in(&dir, args));
-        assert_eq!((err.as_str(), code), ("", 0), "{args:?}");
-        assert!(
-            out.starts_with(
-                "Usage: chown [OPTION]... [OWNER][:[GROUP]] FILE...\n  \
-                 or:  chown [OPTION]... --reference=RFILE FILE...\n"
-            ),
-            "{out}"
+        let help = fsh_testutil::assert_help(
+            BIN,
+            args,
+            "Usage: chown [OPTION]... [OWNER][:[GROUP]] FILE...\n  \
+         or:  chown [OPTION]... --reference=RFILE FILE...\n",
         );
-        assert!(out.contains("      --from=CURRENT_OWNER:CURRENT_GROUP\n"));
+        assert!(
+            help.contains("      --from=CURRENT_OWNER:CURRENT_GROUP\n"),
+            "{help}"
+        );
     }
-    assert_eq!(
-        result(run_in(&dir, &["--vers"])),
-        ok(&format!(
-            "chown (fast-shell) {}\n",
-            env!("CARGO_PKG_VERSION")
-        ))
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
+    fsh_testutil::assert_version(BIN, &["--vers"], "chown");
 }
 
 #[test]
@@ -516,12 +508,12 @@ fn posixly_correct() {
 fn write_errors() {
     let dir = temp_dir("write");
     std::fs::write(dir.join("f"), "").unwrap();
-    if Path::new("/dev/full").exists() {
+    if fsh_testutil::has_dev_full() {
         let out = Command::new(BIN)
             .args(["-v", ":", "f"])
             .current_dir(&dir)
             .env("LC_ALL", "C")
-            .stdout(std::fs::File::create("/dev/full").unwrap())
+            .stdout(fsh_testutil::dev_full())
             .output()
             .unwrap();
         assert_eq!(

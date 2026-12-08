@@ -38,3 +38,6 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_SystemInformation",
     "Wdk_System_SystemServices",
 ] }
+
+[dev-dependencies]
+fsh-testutil = { path = "../fsh-testutil" }

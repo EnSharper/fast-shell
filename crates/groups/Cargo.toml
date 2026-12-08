@@ -21,3 +21,6 @@ workspace = true
 [dependencies]
 # 処理はすべて id のライブラリと共有する (GNU の group-list.c に当たる)
 id = { path = "../id" }
+
+[dev-dependencies]
+fsh-testutil = { path = "../fsh-testutil" }

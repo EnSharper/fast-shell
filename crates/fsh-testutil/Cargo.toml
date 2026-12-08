@@ -1,0 +1,14 @@
+[package]
+name = "fsh-testutil"
+description = "fast-shell の各コマンドの統合テストで共有する補助関数 (dev-dependency 専用)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+# テスト専用のクレートなので、ワークスペースの設定によらず公開しない
+publish = false
+repository.workspace = true
+
+[lints]
+workspace = true
