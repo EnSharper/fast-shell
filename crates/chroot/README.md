@@ -37,7 +37,9 @@ GNU の `chroot.c` と同じ順に処理する。
      引かない)、それ以外は名前として引く。空の要素は飛ばす。手順 2 で引けていなければ、引けない要素を
      すべて `invalid group 'X'` と表示して終了する (1 つも無ければ `invalid group list 'X'`)。手順 2 で引けていれば、
      黙って手順 2 の結果を使う。
-   - `--groups` が無く、ユーザーの名前が分かれば、補助グループを `getgrouplist` で引く (引けなければ手順 2 の結果)。
+   - `--groups` が無く、ユーザーの名前が分かれば、補助グループを chroot の中で `getgrouplist` で引く (引けなければ
+     手順 2 の結果)。ユーザーの名前は chroot の中の `getpwuid` で引き直し、中で引けなければ手順 2 (chroot の前) で
+     引いた名前を持ち越して使う (UID が chroot の外の passwd にだけある場合。GNU との差異を参照)。
 5. `--userspec` で UID を指定したか `--groups` を指定したら `setgroups` (空の `--groups=` なら補助グループを空にする)、
    続けて `setgid`・`setuid` の順に変え、`execvp` でコマンドに置き換わる。
 - 終了コード: chroot 自体のエラーは 125、COMMAND を実行できなければ 126、見つからなければ 127、それ以外は COMMAND の
@@ -77,5 +79,11 @@ hyperfine (`-N`、3000 回) による GNU coreutils 9.4 との比較 (Linux x86-
   指定すると `chroot: cannot change root directory to 'NEWROOT': Function not implemented` で終了コード 125。
   NEWROOT が元の `/` かは判定できないため、`--skip-chdir` は常に `option --skip-chdir only permitted if NEWROOT is old '/'`
   になる。
+- **chroot の外にだけあるユーザーの補助グループ**: UID が chroot の外の passwd にだけあり、`--groups` が無い場合、
+  fast-shell は chroot の前に引いたユーザー名で、chroot の中の補助グループを `getgrouplist` で引く。GNU 9.4 は
+  chroot の前に引いた名前を `getpwuid` の静的な領域を指したまま持ち、chroot の中での `getpwuid` の失敗で
+  nss_files がその領域を上書きするため、別のユーザー (中の passwd の最後の行など) の補助グループになることがある
+  (例: `--userspec=65534 ROOT id` で GNU は `groups=65534,5000(zgrp)`、fast-shell は `groups=65534,3002(extra2)`)。
+  GNU 側の不具合なので再現しない。
 - **SIGPIPE**: `--help` 等の出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
 - **プログラム名**: GNU のメッセージは `argv[0]` をそのまま表示する。本実装は常に `chroot` と表示する。

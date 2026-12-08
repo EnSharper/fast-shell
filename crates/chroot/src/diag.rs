@@ -1,8 +1,8 @@
 //! 標準エラーへのメッセージの表示と、その書き込みの失敗の記録。
 //!
 //! GNU は `error ()` の書き込みに失敗すると `stderr` のエラー表示 (`ferror`) が立ち、
-//! 終了時の `close_stdout` が終了コードを `exit_failure` に変える。また、`exec` の前に
-//! `ferror (stderr)` を確かめて終了する。`std::io::stderr()` は `EBADF` を握りつぶすため、
+//! 終了時の `close_stdout` が終了コードを `exit_failure` に変える (chroot.c は `exec` の前には
+//! `ferror (stderr)` を確かめない)。`std::io::stderr()` は `EBADF` を握りつぶすため、
 //! ここでは fd 2 の複製に直接書いて失敗を記録する。
 
 use std::io::{self, Write};
