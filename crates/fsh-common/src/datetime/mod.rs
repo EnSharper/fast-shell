@@ -73,6 +73,43 @@ impl Timespec {
             Err(e) => negative(e.duration()),
         }
     }
+
+    /// ファイルの最終更新時刻 (gnulib の `get_stat_mtime`)。
+    ///
+    /// Unix では `st_mtim` をそのまま使い、失敗しない。Windows では
+    /// [`Metadata::modified`](std::fs::Metadata::modified) (1970 年より前は負の時刻) で、取れなければ
+    /// そのエラーを返す。
+    pub fn mtime(meta: &std::fs::Metadata) -> std::io::Result<Timespec> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // ナノ秒は 0〜999999999
+            Ok(Timespec {
+                sec: meta.mtime(),
+                nsec: meta.mtime_nsec() as i32,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            meta.modified().map(Timespec::from_system_time)
+        }
+    }
+
+    /// ファイルの最終アクセス時刻 (gnulib の `get_stat_atime`)。扱いは [`Timespec::mtime`] と同じ。
+    pub fn atime(meta: &std::fs::Metadata) -> std::io::Result<Timespec> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Ok(Timespec {
+                sec: meta.atime(),
+                nsec: meta.atime_nsec() as i32,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            meta.accessed().map(Timespec::from_system_time)
+        }
+    }
 }
 
 /// エポックより `d` だけ前の時刻。

@@ -10,6 +10,7 @@
 
 use std::collections::HashSet;
 
+use fsh_common::bytes::until_nul;
 use fsh_common::ctype::is_space;
 use fsh_common::fnmatch::Pattern;
 
@@ -100,13 +101,6 @@ impl Exclude {
         // 末尾の `/` の後の空の部分とも比べる (gnulib と同じ)
         (0..f.len())
             .any(|i| f[i] == b'/' && f.get(i + 1) != Some(&b'/') && pattern.matches(&f[i + 1..]))
-    }
-}
-
-fn until_nul(s: &[u8]) -> &[u8] {
-    match s.iter().position(|&c| c == 0) {
-        Some(n) => &s[..n],
-        None => s,
     }
 }
 

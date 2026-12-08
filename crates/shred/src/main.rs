@@ -389,7 +389,7 @@ impl Shredder<'_> {
             }
             None => {
                 // lseek の結果が正ならデバイスの大きさ。分からなければ最初のパスで調べる
-                match sys::seek_end(file) {
+                match fsh_common::seek_end(file) {
                     Ok(s) if s > 0 => s,
                     _ => -1,
                 }

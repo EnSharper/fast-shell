@@ -8,6 +8,7 @@
 
 use std::io::{self, Read, Write};
 
+use fsh_common::ctype::field_sep;
 use fsh_common::safeio::safe_read;
 use fsh_common::scan::find;
 use fsh_common::IN_BUF_SIZE;
@@ -53,10 +54,10 @@ impl Config {
         let mut i = 0;
         let mut count = 0;
         while count < self.skip_fields && i < size {
-            while i < size && is_field_sep(line[i]) {
+            while i < size && field_sep(line[i]) {
                 i += 1;
             }
-            while i < size && !is_field_sep(line[i]) {
+            while i < size && !field_sep(line[i]) {
                 i += 1;
             }
             count += 1;
@@ -75,11 +76,6 @@ impl Config {
             self.output_later_repeated
         }
     }
-}
-
-/// GNU の `field_sep`: `isblank` (C / C.UTF-8 では空白とタブ) と改行。
-fn is_field_sep(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n')
 }
 
 /// 処理を打ち切るエラー。

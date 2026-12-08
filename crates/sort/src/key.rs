@@ -3,6 +3,9 @@
 //! 文字の分類は C ロケールの規則で行う (glibc の C.UTF-8 も 0x80 以上のバイトの分類は
 //! C と同じ)。
 
+// フィールドを区切る空白 (GNU の `blanks` 表) は `field_sep` (`isblank` と改行)
+use fsh_common::ctype::field_sep;
+
 /// `-d` / `-i` で無視する文字の種類 (GNU の `key->ignore`)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ignore {
@@ -164,12 +167,6 @@ impl Key {
     }
 }
 
-/// フィールドを区切る空白か (GNU の `blanks` 表。`isblank` と改行)。
-#[inline]
-pub fn is_blank(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n')
-}
-
 /// `-i` で無視する文字か (`! isprint`)。
 #[inline]
 pub fn is_nonprinting(c: u8) -> bool {
@@ -179,7 +176,7 @@ pub fn is_nonprinting(c: u8) -> bool {
 /// `-d` で無視する文字か (`! isalnum && ! blank`)。
 #[inline]
 pub fn is_nondictionary(c: u8) -> bool {
-    !c.is_ascii_alphanumeric() && !is_blank(c)
+    !c.is_ascii_alphanumeric() && !field_sep(c)
 }
 
 impl Ignore {
@@ -214,17 +211,17 @@ pub fn begfield(line: &[u8], key: &Key, tab: Tab) -> usize {
         None => {
             while ptr < lim && sword > 0 {
                 sword -= 1;
-                while ptr < lim && is_blank(line[ptr]) {
+                while ptr < lim && field_sep(line[ptr]) {
                     ptr += 1;
                 }
-                while ptr < lim && !is_blank(line[ptr]) {
+                while ptr < lim && !field_sep(line[ptr]) {
                     ptr += 1;
                 }
             }
         }
     }
     if key.skipsblanks {
-        while ptr < lim && is_blank(line[ptr]) {
+        while ptr < lim && field_sep(line[ptr]) {
             ptr += 1;
         }
     }
@@ -258,10 +255,10 @@ pub fn limfield(line: &[u8], key: &Key, tab: Tab) -> usize {
         None => {
             while ptr < lim && eword > 0 {
                 eword -= 1;
-                while ptr < lim && is_blank(line[ptr]) {
+                while ptr < lim && field_sep(line[ptr]) {
                     ptr += 1;
                 }
-                while ptr < lim && !is_blank(line[ptr]) {
+                while ptr < lim && !field_sep(line[ptr]) {
                     ptr += 1;
                 }
             }
@@ -269,7 +266,7 @@ pub fn limfield(line: &[u8], key: &Key, tab: Tab) -> usize {
     }
     if echar != 0 {
         if key.skipeblanks {
-            while ptr < lim && is_blank(line[ptr]) {
+            while ptr < lim && field_sep(line[ptr]) {
                 ptr += 1;
             }
         }
@@ -295,7 +292,7 @@ pub fn key_bounds(line: &[u8], key: &Key, tab: Tab) -> (usize, usize) {
         // 最初のキーでは行末まで、2 番目以降のキーでは終了位置まで読み飛ばすが、
         // 終了位置より後ろになった場合はどちらも空のキーになるので結果は同じ
         let mut p = 0;
-        while p < lim && is_blank(line[p]) {
+        while p < lim && field_sep(line[p]) {
             p += 1;
         }
         p

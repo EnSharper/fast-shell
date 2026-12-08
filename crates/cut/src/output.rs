@@ -21,6 +21,7 @@
 use std::fs::File;
 use std::io::{self, Write};
 
+use fsh_common::out::stdio_block_size;
 use fsh_common::{is_broken_pipe, OUT_BUF_SIZE};
 
 /// 書き込みエラーで処理を打ち切る理由。
@@ -172,22 +173,5 @@ impl Out {
     #[cfg(test)]
     pub fn failed(&self) -> bool {
         self.failed.is_some() || self.broken_pipe
-    }
-}
-
-/// GNU (glibc) の stdout のバッファの大きさ (`st_blksize`)。
-fn stdio_block_size(file: &File) -> u64 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        match file.metadata() {
-            Ok(m) if m.blksize() > 0 && m.blksize() <= (usize::MAX / 8 + 1) as u64 => m.blksize(),
-            _ => 512,
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-        4096
     }
 }

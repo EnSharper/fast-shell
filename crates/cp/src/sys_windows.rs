@@ -12,7 +12,7 @@
 //! - エラーは C の実行時ライブラリの `errno` の値に対応付け、GNU と同じ判定ができるようにする。
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Seek, SeekFrom};
+use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
@@ -589,10 +589,6 @@ pub(crate) fn close(f: File) -> io::Result<()> {
 
 pub(crate) fn clone_file(_dst: &File, _src: &File) -> io::Result<()> {
     Err(from_errno(ENOTSUP))
-}
-
-pub(crate) fn seek_end(mut f: &File) -> io::Result<i64> {
-    f.seek(SeekFrom::End(0)).map(|p| p as i64)
 }
 
 pub fn umask() -> u32 {

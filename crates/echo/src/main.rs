@@ -18,6 +18,7 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 use std::borrow::Cow;
 use std::io::Write;
 
+use fsh_common::ctype::hex_value;
 use fsh_common::{io_error_message, is_broken_pipe, osstr};
 
 const PROG: &str = "echo";
@@ -234,16 +235,6 @@ fn unescape(s: &[u8], out: &mut Vec<u8>) -> bool {
         out.push(byte);
     }
     false
-}
-
-/// 16 進数の 1 桁の値。
-fn hex_value(c: u8) -> Option<u8> {
-    match c {
-        b'0'..=b'9' => Some(c - b'0'),
-        b'a'..=b'f' => Some(c - b'a' + 10),
-        b'A'..=b'F' => Some(c - b'A' + 10),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

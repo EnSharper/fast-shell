@@ -14,6 +14,7 @@
 
 use super::tm::{getenv_tz, localtime_rz, mktime_z, Tm, Tz};
 use super::Timespec;
+use crate::ctype::is_space;
 use crate::strftime;
 
 /// 整数と、その文字列の桁数 (`textint`)。
@@ -889,11 +890,6 @@ impl Pc<'_> {
             }
         }
     }
-}
-
-/// `c_isspace`。
-fn is_space(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
 }
 
 /// 字句の番号を記号の番号にする (`YYTRANSLATE`)。

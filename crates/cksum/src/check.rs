@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 
 use fsh_common::argmatch::argmatch_exact;
+use fsh_common::ctype::is_blank;
 use fsh_common::osstr;
 use fsh_common::out::LineOut;
 use fsh_common::quote::{shell_quote, shell_quote_os, Style};
@@ -24,10 +25,6 @@ const MAX_TAG_LEN: usize = 7;
 
 /// `cksum`・`b2sum` で有効な行の最小の長さ (GNU の `MIN_DIGEST_LINE_LENGTH`、`-l 8` の場合)。
 const MIN_DIGEST_LINE_LENGTH: usize = 3;
-
-fn is_white(c: u8) -> bool {
-    c == b' ' || c == b'\t'
-}
 
 fn is_base64(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'+' || c == b'/'
@@ -307,7 +304,7 @@ impl<'a> Checker<'a> {
         let at = |s: &[u8], i: usize| s.get(i).copied().unwrap_or(0);
         let mut escaped = false;
         let mut i = 0;
-        while is_white(at(s, i)) {
+        while is_blank(at(s, i)) {
             i += 1;
         }
         if at(s, i) == b'\\' {
@@ -353,7 +350,7 @@ impl<'a> Checker<'a> {
             self.digest_bits = hex * 4;
         }
 
-        while at(s, i) != 0 && !is_white(at(s, i)) {
+        while at(s, i) != 0 && !is_blank(at(s, i)) {
             i += 1;
         }
         if i == s_len {
@@ -438,14 +435,14 @@ impl<'a> Checker<'a> {
         };
         let at = |i: usize| s.get(base + i).copied().unwrap_or(0);
         let mut i = j + 1;
-        while is_white(at(i)) {
+        while is_blank(at(i)) {
             i += 1;
         }
         if at(i) != b'=' {
             return None;
         }
         i += 1;
-        while is_white(at(i)) {
+        while is_blank(at(i)) {
             i += 1;
         }
         let d_len = len.checked_sub(i)?;
@@ -487,7 +484,7 @@ impl<'a> Checker<'a> {
 fn algorithm_from_tag(s: &[u8]) -> Option<Algo> {
     let at = |i: usize| s.get(i).copied().unwrap_or(0);
     let mut i = 0;
-    while i <= MAX_TAG_LEN && at(i) != 0 && !is_white(at(i)) && at(i) != b'-' && at(i) != b'(' {
+    while i <= MAX_TAG_LEN && at(i) != 0 && !is_blank(at(i)) && at(i) != b'-' && at(i) != b'(' {
         i += 1;
     }
     if i > MAX_TAG_LEN {

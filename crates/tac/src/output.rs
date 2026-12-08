@@ -13,6 +13,7 @@ use std::fs::File;
 use std::io::{self, Write};
 
 use fsh_common::is_broken_pipe;
+use fsh_common::out::stdio_block_size;
 
 /// GNU tac の出力バッファの大きさ (`WRITESIZE`)。
 const GNU_WRITESIZE: u64 = 8192;
@@ -168,23 +169,6 @@ fn gnu_reports_errno(total: u64, block: u64) -> bool {
         fill = remaining;
     }
     fill > 0
-}
-
-/// GNU (glibc) の stdout のバッファの大きさ (`st_blksize`)。
-fn stdio_block_size(file: &File) -> u64 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        match file.metadata() {
-            Ok(m) if m.blksize() > 0 && m.blksize() <= (usize::MAX / 8 + 1) as u64 => m.blksize(),
-            _ => 512,
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-        4096
-    }
 }
 
 #[cfg(test)]

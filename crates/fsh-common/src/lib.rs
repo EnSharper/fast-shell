@@ -260,6 +260,17 @@ pub fn regular_file_metadata(file: &File) -> io::Result<Option<Metadata>> {
     Ok(Some(meta))
 }
 
+/// `lseek (fd, 0, SEEK_END)`: 末尾へ移し、その位置 (C の `off_t` と同じく符号付き) を返す。
+///
+/// `lseek` は負の位置を返さない (失敗は -1 で、std がエラーにしている) ので、`i64` に収まる。
+/// Windows ではパイプなどでも失敗しないことがある (Unix の `ESPIPE` にしたい
+/// 呼び出し側は先に種類を確かめる)。
+pub fn seek_end(file: &File) -> io::Result<i64> {
+    use std::io::Seek;
+    let mut f = file;
+    f.seek(io::SeekFrom::End(0)).map(|n| n as i64)
+}
+
 /// I/O エラーを GNU coreutils と同じ形式のメッセージ (`strerror` の文字列) にする。
 ///
 /// Rust の `io::Error` の `Display` は OS エラーに ` (os error N)` を付けるため、それを取り除く。

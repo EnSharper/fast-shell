@@ -83,12 +83,6 @@ pub fn rewind(file: &File, _kind: FileKind) -> io::Result<()> {
     f.seek(SeekFrom::Start(0)).map(drop)
 }
 
-/// 末尾の位置。
-pub fn seek_end(file: &File) -> io::Result<i64> {
-    let mut f = file;
-    f.seek(SeekFrom::End(0)).map(|n| n as i64)
-}
-
 /// 位置を移す。
 pub fn seek_to(file: &File, offset: u64) -> io::Result<()> {
     let mut f = file;

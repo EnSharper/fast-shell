@@ -306,8 +306,7 @@ pub fn seek_cur(file: &File, offset: i64) -> io::Result<i64> {
 /// `lseek (fd, 0, SEEK_END)`。
 pub fn seek_end(file: &File) -> io::Result<i64> {
     check_seekable(file)?;
-    let mut f = file;
-    f.seek(SeekFrom::End(0)).map(|p| p as i64)
+    fsh_common::seek_end(file)
 }
 
 /// `lseek (fd, 0, SEEK_CUR)`。

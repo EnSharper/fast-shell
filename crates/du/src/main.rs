@@ -11,6 +11,7 @@ use std::io::{BufRead, BufReader};
 use std::process::ExitCode;
 
 use args::{Command, Env, Options};
+use fsh_common::environ::getenv;
 use fsh_common::fts::Follow;
 use fsh_common::quote::{shell_quote, Style};
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
@@ -79,10 +80,6 @@ Binary prefixes can be used, too: KiB=K, MiB=M, and so on.
 
 fast-shell: <https://github.com/EnSharper/fast-shell>
 ";
-
-fn getenv(name: &str) -> Option<Vec<u8>> {
-    std::env::var_os(name).map(|v| osstr::to_bytes(&v).into_owned())
-}
 
 /// `--help`・`--version` を標準出力に書く (失敗したら GNU と同じく原因付きの `write error`)。
 fn write_out(data: &[u8]) -> ExitCode {

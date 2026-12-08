@@ -30,6 +30,7 @@ use std::fs::File;
 use std::io::{self, Write};
 
 use args::{Command, Options};
+use fsh_common::ctype::hex_value;
 use fsh_common::filemode::{self, S_IFMT};
 use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
 use fsh_common::quotearg::{quotearg, QuotingStyle, QUOTING_STYLE_ARGS};
@@ -869,10 +870,11 @@ impl App {
                         }
                         Some(b'x') if format.get(i + 1).is_some_and(u8::is_ascii_hexdigit) => {
                             i += 1;
-                            let mut v = hex_value(format[i]);
-                            if format.get(i + 1).is_some_and(u8::is_ascii_hexdigit) {
+                            // 上で 16 進数の桁か確かめた
+                            let mut v = hex_value(format[i]).unwrap_or_default();
+                            if let Some(d) = format.get(i + 1).copied().and_then(hex_value) {
                                 i += 1;
-                                v = v * 16 + hex_value(format[i]);
+                                v = v * 16 + d;
                             }
                             self.out.put(&[v]);
                         }
@@ -1230,15 +1232,6 @@ impl App {
             FindMountPointError::Report(f) => f,
             FindMountPointError::Restore(m) => Fatal::Message(m),
         })
-    }
-}
-
-/// 16 進数の 1 文字の値。
-fn hex_value(c: u8) -> u8 {
-    match c {
-        b'a'..=b'f' => c - b'a' + 10,
-        b'A'..=b'F' => c - b'A' + 10,
-        _ => c - b'0',
     }
 }
 

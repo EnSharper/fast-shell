@@ -11,7 +11,6 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
 
 use fsh_common::io_error_message;
 use fsh_common::osstr;
@@ -84,11 +83,6 @@ pub fn canonicalize(p: &[u8]) -> Option<Vec<u8>> {
     } else {
         b
     })
-}
-
-/// `IS_ABSOLUTE_FILE_NAME`。
-pub fn is_absolute(p: &[u8]) -> bool {
-    Path::new(&osstr::from_bytes(p)).is_absolute()
 }
 
 /// アクセスできない (存在しない・権限が無い・媒体が無い) か。

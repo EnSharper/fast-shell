@@ -100,18 +100,6 @@ impl Utmp<'_> {
     }
 }
 
-/// NUL の手前まで (`strnlen`)。
-#[cfg_attr(
-    not(any(target_os = "linux", target_vendor = "apple")),
-    expect(dead_code, reason = "utmp を読む Unix でだけ使う")
-)]
-fn until_nul(s: &[u8]) -> &[u8] {
-    match s.iter().position(|&b| b == 0) {
-        Some(n) => &s[..n],
-        None => s,
-    }
-}
-
 /// 呼び出し側の指定 `options` で残す記録か (gnulib の `desirable_utmp_entry`)。
 #[cfg_attr(
     all(not(any(target_os = "linux", target_vendor = "apple")), not(test)),
@@ -168,7 +156,7 @@ pub fn read_utmp_errno<'a>(
     let errno = read_errno.or(access_errno);
     let size = size_of::<utmpx>();
     let field = |rec: &'a [u8], off: usize, len: usize| -> Cow<'a, [u8]> {
-        Cow::Borrowed(until_nul(&rec[off..off + len]))
+        Cow::Borrowed(fsh_common::bytes::until_nul(&rec[off..off + len]))
     };
     let mut entries = Vec::new();
     let mut runlevel_sec = 0;
@@ -317,7 +305,7 @@ pub fn read_utmp_errno<'a>(
             let bytes = |s: &[libc::c_char]| -> Cow<'a, [u8]> {
                 // c_char は i8 か u8 で、バイトとして読む
                 let s: &[u8] = std::slice::from_raw_parts(s.as_ptr().cast(), s.len());
-                Cow::Owned(until_nul(s).to_vec())
+                Cow::Owned(fsh_common::bytes::until_nul(s).to_vec())
             };
             let entry = Utmp {
                 user: bytes(&ut.ut_user),
