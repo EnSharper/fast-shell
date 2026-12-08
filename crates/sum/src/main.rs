@@ -2,12 +2,13 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::out::LineOut;
 use fsh_common::quote::{shell_quote_os, Style};
+use fsh_common::safeio::safe_read;
 use fsh_common::{io_error_message, locale, IN_BUF_SIZE};
 use fsh_common::{osstr, sum};
 
@@ -187,10 +188,9 @@ fn sum_file(name: &OsStr, sysv: bool, buf: &mut [u8]) -> io::Result<(u16, u64)> 
     let mut sysv_sum = 0u32;
     let mut length = 0u64;
     loop {
-        let n = match file.read(buf) {
+        let n = match safe_read(&mut file, buf) {
             Ok(0) => break,
             Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         };
         if sysv {

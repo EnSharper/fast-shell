@@ -7,7 +7,9 @@
 
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
+
+use fsh_common::safeio::safe_read;
 
 /// 1 回に読む量。
 const CHUNK: usize = 1 << 20;
@@ -82,7 +84,7 @@ impl Input {
             self.make_room(flush)?;
             let start = self.filled;
             let n = match &mut self.file {
-                Some(f) => read_retry(f, &mut self.buf[start..]),
+                Some(f) => safe_read(f, &mut self.buf[start..]),
                 None => Err(fsh_common::is_a_directory()),
             }
             .map_err(LoadError::Read)?;
@@ -242,14 +244,4 @@ pub enum LoadError {
     NoMemory,
     /// 溜めていた書き込みに失敗した。
     Exit(crate::split::Exit),
-}
-
-/// `EINTR` なら読み直す (GNU の `safe_read`)。
-fn read_retry(f: &mut File, buf: &mut [u8]) -> io::Result<usize> {
-    loop {
-        match f.read(buf) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            r => return r,
-        }
-    }
 }

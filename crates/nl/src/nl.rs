@@ -2,6 +2,8 @@
 
 use std::io::{self, Read, Write};
 
+use fsh_common::safeio::safe_read;
+
 use crate::args::{Format, Options, Style};
 
 /// 処理中のエラー。
@@ -130,13 +132,10 @@ impl<'a> Numberer<'a> {
             if flush_before_read {
                 out.flush()?;
             }
-            let n = loop {
-                match input.read(&mut buf[end..]) {
-                    Ok(n) => break n,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    // GNU と同じく、読み込みに失敗したら途中の行は出力しない
-                    Err(e) => return Err(Error::Read(e)),
-                }
+            let n = match safe_read(input, &mut buf[end..]) {
+                Ok(n) => n,
+                // GNU と同じく、読み込みに失敗したら途中の行は出力しない
+                Err(e) => return Err(Error::Read(e)),
             };
             if n == 0 {
                 if end > start {

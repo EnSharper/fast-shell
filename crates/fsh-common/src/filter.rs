@@ -6,10 +6,11 @@
 //! `PROG: FILE: エラー` を表示して次のファイルに進み、終了コードを 1 にする。
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read};
+use std::io;
 
 use crate::out::Out;
 use crate::quote::{shell_quote_os, Style};
+use crate::safeio::safe_read;
 use crate::{io_error_message, is_a_directory, open_input, regular_file_metadata, IN_BUF_SIZE};
 
 /// 変換を止める理由。
@@ -99,12 +100,7 @@ pub fn run(
             }
             let result = match file.as_mut() {
                 None => Err(is_a_directory()),
-                Some(f) => loop {
-                    match f.read(&mut buf) {
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                        r => break r,
-                    }
-                },
+                Some(f) => safe_read(f, &mut buf),
             };
             match result {
                 Ok(0) => break None,

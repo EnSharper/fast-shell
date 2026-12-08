@@ -12,9 +12,10 @@
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{Seek, SeekFrom};
 
 use fsh_common::bytes::count_byte;
+use fsh_common::safeio::safe_read;
 use fsh_common::{io_error_message, IN_BUF_SIZE};
 
 use crate::output::{Fatal, Limit, Out};
@@ -102,16 +103,6 @@ fn try_seek(file: &mut File, pos: SeekFrom, st: &Stat) -> Option<u64> {
         return None;
     }
     file.seek(pos).ok()
-}
-
-/// 割り込みなら読み直す `read`。
-fn read_retry(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
-    loop {
-        match file.read(buf) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            r => return r,
-        }
-    }
 }
 
 fn tail_bytes(
@@ -421,7 +412,7 @@ fn read_chunks(
             chunks.push_back(spare.take().map_or_else(Chunk::new, Chunk::reset));
             continue;
         }
-        let got = match read_retry(file, &mut last.data[last.len..]) {
+        let got = match safe_read(file, &mut last.data[last.len..]) {
             Ok(0) => break,
             Ok(got) => got,
             Err(e) => {
@@ -539,7 +530,7 @@ fn start_bytes(
     }
     let mut buf = vec![0u8; IN_BUF_SIZE];
     while n > 0 {
-        let got = match read_retry(file, &mut buf) {
+        let got = match safe_read(file, &mut buf) {
             Ok(0) => return Ok(Start::Eof),
             Ok(got) => got,
             Err(e) => {
@@ -576,7 +567,7 @@ fn start_lines(
     }
     let mut buf = vec![0u8; IN_BUF_SIZE];
     loop {
-        let got = match read_retry(file, &mut buf) {
+        let got = match safe_read(file, &mut buf) {
             Ok(0) => return Ok(Start::Eof),
             Ok(got) => got,
             Err(e) => {

@@ -11,9 +11,10 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Seek, SeekFrom};
 
 use fsh_common::quote::{shell_quote, Style};
+use fsh_common::safeio::safe_read;
 use fsh_common::{io_error_message, osstr};
 
 /// 読み込みバッファの大きさ。
@@ -148,7 +149,7 @@ impl Input {
             if self.buf.len() < want {
                 self.buf.resize(want, 0);
             }
-            match read_retry(&mut cur.file, &mut self.buf[..want]) {
+            match safe_read(&mut cur.file, &mut self.buf[..want]) {
                 Ok(0) => cur.eof = true,
                 Ok(n) => {
                     if let Some(l) = self.limit.as_mut() {
@@ -259,7 +260,7 @@ impl Input {
                         let mut scratch = vec![0u8; SKIP_CHUNK];
                         while n > 0 {
                             let want = n.min(SKIP_CHUNK as u64) as usize;
-                            match read_retry(&mut cur.file, &mut scratch[..want]) {
+                            match safe_read(&mut cur.file, &mut scratch[..want]) {
                                 Ok(0) => break,
                                 Ok(got) => n -= got as u64,
                                 Err(_) => {
@@ -324,14 +325,4 @@ fn block_size(meta: &std::fs::Metadata) -> u64 {
 fn seek_forward(file: &mut File, n: u64) -> io::Result<()> {
     let off = i64::try_from(n).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     file.seek(SeekFrom::Current(off)).map(|_| ())
-}
-
-/// EINTR を再試行する `read`。
-fn read_retry(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
-    loop {
-        match file.read(buf) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            r => return r,
-        }
-    }
 }

@@ -3,13 +3,14 @@
 use std::ffi::OsStr;
 use std::fmt::Display;
 use std::fs::File;
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Write};
 
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::{io_error_message, is_broken_pipe, IN_BUF_SIZE, OUT_BUF_SIZE};
 
 use crate::{sys, PROG};
 use fsh_common::fastcopy;
+use fsh_common::safeio::safe_read;
 
 /// 処理を打ち切るエラー。
 #[derive(Debug)]
@@ -160,9 +161,8 @@ impl Out {
         let mut header = header;
         while remaining > 0 {
             let want = remaining.min(self.buf.len() as u64) as usize;
-            let n = match input.read(&mut self.buf[..want]) {
+            let n = match safe_read(input, &mut self.buf[..want]) {
                 Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) if sys::is_eagain(&e) => break,
                 Err(e) => {
                     self.read_error(pretty, &e)?;

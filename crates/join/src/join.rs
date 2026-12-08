@@ -6,6 +6,7 @@
 
 use std::io::{self, Read, Write};
 
+use fsh_common::safeio::safe_read;
 use fsh_common::scan::find;
 
 use crate::args::{CheckOrder, OutField};
@@ -310,19 +311,16 @@ impl<R: Read> Reader<R> {
             let new_len = self.buf.len() * 2;
             self.buf.resize(new_len, 0);
         }
-        loop {
-            match self.src.read(&mut self.buf[self.len..]) {
-                Ok(0) => {
-                    self.eof = true;
-                    return Ok(());
-                }
-                Ok(n) => {
-                    self.len += n;
-                    return Ok(());
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
+        match safe_read(&mut self.src, &mut self.buf[self.len..]) {
+            Ok(0) => {
+                self.eof = true;
+                Ok(())
             }
+            Ok(n) => {
+                self.len += n;
+                Ok(())
+            }
+            Err(e) => Err(e),
         }
     }
 }

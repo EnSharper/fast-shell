@@ -6,13 +6,14 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Seek, SeekFrom};
 use std::process::{Command, Stdio};
 
 use fsh_common::fastcopy::{self, Outcome};
 use fsh_common::io_error_message;
 use fsh_common::osstr;
 use fsh_common::quote::{shell_quote, Style};
+use fsh_common::safeio::safe_read;
 
 use crate::args::Options;
 use crate::names::{NameError, NameGen};
@@ -76,16 +77,6 @@ pub struct Splitter<'a> {
     epipe_seen: bool,
     /// 入力から出力ファイルへカーネル内でコピーできるか。
     fast_copy: bool,
-}
-
-/// `read` (EINTR は再試行する)。
-fn read_retry(input: &mut File, buf: &mut [u8]) -> io::Result<usize> {
-    loop {
-        match input.read(buf) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            r => return r,
-        }
-    }
 }
 
 /// `bytes` の最初の `NUL` までを `OsStr` にする (環境変数の値に使う)。
@@ -158,7 +149,7 @@ impl<'a> Splitter<'a> {
 
     fn read_input(&mut self, len: usize) -> Result<usize, Fatal> {
         let len = len.min(self.buf.len());
-        read_retry(&mut self.input, &mut self.buf[..len]).map_err(|e| self.input_error(&e))
+        safe_read(&mut self.input, &mut self.buf[..len]).map_err(|e| self.input_error(&e))
     }
 
     /// 標準出力に直接書く (`full_write (STDOUT_FILENO, ...)`)。
@@ -441,7 +432,7 @@ impl<'a> Splitter<'a> {
         let bufsize = self.buf.len();
         let mut size = 0usize;
         loop {
-            let n = read_retry(&mut self.input, &mut self.buf[size..])?;
+            let n = safe_read(&mut self.input, &mut self.buf[size..])?;
             if n == 0 {
                 return Ok((size as i64, Some(size)));
             }
@@ -501,7 +492,7 @@ impl<'a> Splitter<'a> {
             copied += tmp.stream_position()?;
             let mut buf = vec![0u8; self.buf.len()];
             loop {
-                let n = read_retry(&mut self.input, &mut buf)?;
+                let n = safe_read(&mut self.input, &mut buf)?;
                 if n == 0 {
                     break;
                 }

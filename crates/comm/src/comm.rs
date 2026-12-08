@@ -14,10 +14,11 @@
 use std::cmp::Ordering;
 use std::io::{self, Read, Write};
 
+use fsh_common::safeio::safe_read;
+use fsh_common::scan::find;
 use fsh_common::{is_broken_pipe, IN_BUF_SIZE};
 
 use crate::args::CheckOrder;
-use fsh_common::scan::find;
 
 /// 突き合わせと出力の設定。
 #[derive(Clone, Debug)]
@@ -300,19 +301,16 @@ impl<R: Read, W: Write> Comm<R, W> {
         }
         let rd = &mut self.readers[r];
         let limit = rd.buf.len() - 1;
-        loop {
-            match rd.src.read(&mut rd.buf[rd.end..limit]) {
-                Ok(0) => {
-                    rd.eof = true;
-                    return Ok(());
-                }
-                Ok(n) => {
-                    rd.end += n;
-                    return Ok(());
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(FillError::Read(e)),
+        match safe_read(&mut rd.src, &mut rd.buf[rd.end..limit]) {
+            Ok(0) => {
+                rd.eof = true;
+                Ok(())
             }
+            Ok(n) => {
+                rd.end += n;
+                Ok(())
+            }
+            Err(e) => Err(FillError::Read(e)),
         }
     }
 

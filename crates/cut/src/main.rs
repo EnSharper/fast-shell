@@ -6,12 +6,13 @@ mod list;
 mod output;
 
 use std::ffi::OsStr;
-use std::io::{self, Read};
+use std::io;
 use std::process::ExitCode;
 
 use args::{Command, Mode, Options};
 use cut::{Cutter, Spec};
 use fsh_common::quote::{shell_quote_os, Style};
+use fsh_common::safeio::safe_read;
 use fsh_common::{io_error_message, locale, IN_BUF_SIZE};
 use output::{Out, WriteFailure};
 
@@ -159,14 +160,13 @@ fn cut_file(
         Err(e) => return Ok(Err(e)),
     };
     let result = loop {
-        match file.read(buf) {
+        match safe_read(&mut file, buf) {
             Ok(0) => break Ok(()),
             Ok(n) => {
                 cutter.chunk(&buf[..n], out);
                 out.flush();
                 out.check()?;
             }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             // GNU と同じく、読み込みエラーは入力の終わりとして処理してから報告する
             Err(e) => break Err(e),
         }

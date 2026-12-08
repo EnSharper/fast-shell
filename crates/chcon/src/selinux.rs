@@ -255,6 +255,7 @@ mod linux {
 
     use super::CwdError;
 
+    use fsh_common::safeio::safe_read;
     use fsh_common::savecwd::SavedCwd;
     use fsh_common::selinux::{getfilecon_raw, is_read_only, is_selinuxfs, XATTR_NAME};
     /// mcstrans のソケット (`SETRANS_UNIX_SOCKET`)。
@@ -347,16 +348,6 @@ mod linux {
         *HAS.get_or_init(|| std::fs::metadata(SETRANS_SOCKET).is_ok())
     }
 
-    /// 読み込みを 1 回行う (`EINTR` ならやり直す)。
-    fn read_once(r: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
-        loop {
-            match r.read(buf) {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                r => return r,
-            }
-        }
-    }
-
     /// mcstrans に変換を頼む (libselinux の `raw_to_trans_context`・`trans_to_raw_context`)。
     /// 失敗したら `None`。
     fn setrans_request(function: u32, data: &[u8]) -> Option<Vec<u8>> {
@@ -389,7 +380,7 @@ mod linux {
             return None;
         }
         let mut hdr = [0u8; 12];
-        if read_once(&mut stream, &mut hdr).ok()? != hdr.len() {
+        if safe_read(&mut stream, &mut hdr).ok()? != hdr.len() {
             return None;
         }
         let word = |i: usize| u32::from_ne_bytes([hdr[i], hdr[i + 1], hdr[i + 2], hdr[i + 3]]);
@@ -398,7 +389,7 @@ mod linux {
             return None;
         }
         let mut out = vec![0u8; size as usize];
-        let n = read_once(&mut stream, &mut out).ok()?;
+        let n = safe_read(&mut stream, &mut out).ok()?;
         if n != out.len() || out[out.len() - 1] != 0 || ret_val != 0 {
             return None;
         }
@@ -602,7 +593,7 @@ mod linux {
     pub fn getcon() -> io::Result<Option<Vec<u8>>> {
         let mut file = open_attr("current", false)?;
         let mut buf = vec![0u8; page_size() - 1];
-        let n = read_once(&mut file, &mut buf)?;
+        let n = safe_read(&mut file, &mut buf)?;
         if n == 0 {
             return Ok(None);
         }
@@ -636,7 +627,7 @@ mod linux {
             return 0;
         };
         let mut buf = [0u8; 20];
-        let Ok(n) = read_once(&mut file, &mut buf[..19]) else {
+        let Ok(n) = safe_read(&mut file, &mut buf[..19]) else {
             return 0;
         };
         // sscanf の "%hu"

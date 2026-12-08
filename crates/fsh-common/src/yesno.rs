@@ -14,7 +14,9 @@
 //! 他の読み手は見られないため)。
 
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{Seek, SeekFrom};
+
+use crate::safeio::safe_read;
 
 /// 一度に読む大きさ (glibc の stdio のバッファの既定の大きさ)。
 const BUF_SIZE: usize = 4096;
@@ -100,23 +102,20 @@ impl Input {
         let file = self.file.as_mut().expect("上で開いた");
         self.buf.resize(BUF_SIZE, 0);
         self.pos = 0;
-        loop {
-            match file.read(&mut self.buf) {
-                Ok(0) => {
-                    self.buf.clear();
-                    self.eof = true;
-                    return false;
-                }
-                Ok(n) => {
-                    self.buf.truncate(n);
-                    return true;
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => {
-                    self.buf.clear();
-                    self.error = true;
-                    return false;
-                }
+        match safe_read(file, &mut self.buf) {
+            Ok(0) => {
+                self.buf.clear();
+                self.eof = true;
+                false
+            }
+            Ok(n) => {
+                self.buf.truncate(n);
+                true
+            }
+            Err(_) => {
+                self.buf.clear();
+                self.error = true;
+                false
             }
         }
     }

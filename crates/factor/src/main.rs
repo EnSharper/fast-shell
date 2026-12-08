@@ -9,11 +9,12 @@ mod primes;
 mod sieve;
 
 use std::fs::File;
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
 use args::{Command, Config};
 use fsh_common::quote::locale_quote_bytes;
+use fsh_common::safeio::safe_read;
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
 
 const PROG: &str = "factor";
@@ -150,9 +151,8 @@ impl Factorer {
         // buf[..len] が読み込み済みで、そのうち buf[..start] は処理済み
         let mut len = 0;
         loop {
-            let n = match file.read(&mut buf[len..]) {
+            let n = match safe_read(&mut file, &mut buf[len..]) {
                 Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => {
                     // 読めた部分のトークンを処理してからエラーにする
                     for tok in buf[..len].split(|&b| is_delim(b)) {

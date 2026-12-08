@@ -14,7 +14,7 @@ mod dirs;
 mod sys;
 
 use std::ffi::OsString;
-use std::io::{self, Read};
+use std::io;
 
 use args::{Command, ParseError};
 use cp::copy::{Copier, DstState, Reporter};
@@ -808,18 +808,13 @@ fn have_same_content(mut a: std::fs::File, mut b: std::fs::File) -> bool {
 }
 
 /// gnulib の `full_read`: 終わりかエラーまで読む。
+///
+/// 途中で誤りが起きたら、それまでに読んだ分を返す (最初の読み込みの誤りだけを失敗とする)。
 fn full_read(f: &mut std::fs::File, buf: &mut [u8]) -> io::Result<usize> {
-    let mut n = 0;
-    while n < buf.len() {
-        match f.read(&mut buf[n..]) {
-            Ok(0) => break,
-            Ok(k) => n += k,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) if n == 0 => return Err(e),
-            Err(_) => break,
-        }
+    match fsh_common::safeio::full_read(f, buf) {
+        (0, Some(e)) => Err(e),
+        (n, _) => Ok(n),
     }
-    Ok(n)
 }
 
 #[cfg(test)]

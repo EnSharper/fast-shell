@@ -21,10 +21,11 @@ mod parse;
 
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 
 use args::{Command, Mode, Syntax};
 use fsh_common::quote::{shell_quote, Style};
+use fsh_common::safeio::safe_read;
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr, stdfds};
 
 pub(crate) const PROG: &str = "dircolors";
@@ -220,9 +221,8 @@ fn read_lines(mut file: File, parser: &mut parse::Parser<'_>) -> io::Result<()> 
         if len == buf.len() {
             buf.resize(buf.len() * 2, 0);
         }
-        let n = match file.read(&mut buf[len..]) {
+        let n = match safe_read(&mut file, &mut buf[len..]) {
             Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => {
                 if len > 0 {
                     parser.line(&buf[..len]);
