@@ -91,6 +91,7 @@ Linux の標準シェルコマンドを Rust で高速に再実装するプロ�
 - 32bit ターゲットがあるため、ファイルサイズやオフセットは `usize` ではなく `u64` で扱う。
 - 出力は `fsh_common::OUT_BUF_SIZE` の `BufWriter` 経由で行い、EPIPE は静かに終了する。
 - 標準入出力の読み書きに `io::stdout()`・`io::stdin()`・`print!`・`println!` を使わない (EBADF などのエラーを握りつぶすため。`clippy.toml` の `disallowed-methods`・`disallowed-macros` で禁止している)。`fsh_common` の `stdout_file`・`stdin_file`・`write_stdout` などを使う。閉じた標準入出力で起動したときの扱いは `fsh_common::stdfds` を参照。
+- 標準エラーにも `io::stderr()`・`eprint!`・`eprintln!` を使わず、終了には `std::process::exit` を使わない (`clippy.toml` で禁止している)。標準エラーへの書き込みは `fsh_common::report_error` 系か `fsh_common::closeout::write_stderr` で行い、終了は `fsh_common::closeout::exit` か main から戻る形にする。GNU の `close_stdout` と同じく、標準エラーに書けなかったら終了コードを `exit_failure` にするため。
 - PR 前に `cargo fmt --all`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` を通す。
 - プラットフォーム依存のコードを変更した場合は `cargo check --workspace --target <target>` で各ターゲットのビルドを確認する (`rustup target add <target>` が必要)。
 - 高速化を謳う変更は hyperfine による GNU 版との比較結果を PR に記載する。
