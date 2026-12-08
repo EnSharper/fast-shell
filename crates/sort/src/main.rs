@@ -119,11 +119,7 @@ fn main() -> ExitCode {
     let opts = match args::parse(std::env::args_os().skip(1), env) {
         Ok(Command::Run(o)) => o,
         Ok(Command::Help) => return write_stdout(HELP.as_bytes()),
-        Ok(Command::Version) => {
-            return write_stdout(
-                format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
-            )
-        }
+        Ok(Command::Version) => return write_stdout(fsh_common::version_text(PROG).as_bytes()),
         Err(ArgError::Usage(e)) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
             return ExitCode::from(SORT_FAILURE);
@@ -148,13 +144,10 @@ fn main() -> ExitCode {
 }
 
 fn write_stdout(data: &[u8]) -> ExitCode {
-    match fsh_common::write_stdout(data) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) if fsh_common::is_broken_pipe(&e) => ExitCode::SUCCESS,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            ExitCode::from(SORT_FAILURE)
-        }
+    if fsh_common::write_info(PROG, data) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(SORT_FAILURE)
     }
 }
 

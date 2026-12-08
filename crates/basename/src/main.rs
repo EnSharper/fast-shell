@@ -19,10 +19,9 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 mod args;
 
 use std::borrow::Cow;
-use std::io::Write;
 
 use args::Command;
-use fsh_common::{filename, io_error_message, is_broken_pipe, locale, osstr};
+use fsh_common::{filename, locale, osstr};
 
 const PROG: &str = "basename";
 
@@ -69,9 +68,7 @@ fn run() -> i32 {
     // ロケールはエラーメッセージ (extra operand) の引用符にだけ使う
     let out = match args::parse(std::env::args_os().skip(1), locale::ctype_is_utf8()) {
         Ok(Command::Help) => HELP.as_bytes().to_vec(),
-        Ok(Command::Version) => {
-            format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).into_bytes()
-        }
+        Ok(Command::Version) => fsh_common::version_text(PROG).into_bytes(),
         Ok(Command::Run(opts)) => {
             let suffix = opts.suffix.as_deref().map(osstr::to_bytes);
             let mut out = Vec::new();
@@ -88,14 +85,10 @@ fn run() -> i32 {
         }
     };
     // GNU の close_stdout と同じく、書き込みに失敗したら終了コード 1
-    match fsh_common::stdout_file().and_then(|mut f| f.write_all(&out)) {
-        Ok(()) => 0,
-        // 読み手が先に終了した場合は静かに終了する (SIGPIPE が無視されている場合だけ起きる)
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, &out) {
+        0
+    } else {
+        1
     }
 }
 

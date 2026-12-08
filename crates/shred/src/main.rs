@@ -33,7 +33,7 @@ use std::path::Path;
 use args::{ArgError, Command, Options, Remove};
 use fsh_common::human::{human_readable, AUTOSCALE, B, BASE_1024, FLOOR, SI};
 use fsh_common::quote::{shell_quote_os, Style};
-use fsh_common::{filename, io_error_message, is_broken_pipe, locale, osstr};
+use fsh_common::{filename, io_error_message, locale, osstr};
 use rng::{RandError, Rng};
 
 const PROG: &str = "shred";
@@ -131,7 +131,7 @@ fn run() -> i32 {
     let text = match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {
         Ok(Command::Run(opts)) => return shred_all(opts, utf8),
         Ok(Command::Help) => HELP.to_owned(),
-        Ok(Command::Version) => format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")),
+        Ok(Command::Version) => fsh_common::version_text(PROG),
         Err(ArgError::Usage(msg)) => {
             fsh_common::getopt::report_usage_error(PROG, &fsh_common::getopt::UsageError(msg));
             return 1;
@@ -143,13 +143,10 @@ fn run() -> i32 {
     };
     fsh_common::signal::ignore_sigpipe();
     // GNU の close_stdout と同じく、書き込みに失敗したら終了コード 1
-    match fsh_common::write_stdout(text.as_bytes()) {
-        Ok(()) => 0,
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, text.as_bytes()) {
+        0
+    } else {
+        1
     }
 }
 

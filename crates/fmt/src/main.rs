@@ -3,14 +3,14 @@
 mod args;
 mod fmt;
 
-use std::io::{self};
+use std::io;
 use std::process::ExitCode;
 
 use args::{ArgError, Command};
 use fmt::{Fmt, Outcome};
 use fsh_common::out::StickyOut;
 use fsh_common::quote::{shell_quote_os, Style};
-use fsh_common::{io_error_message, is_broken_pipe, locale};
+use fsh_common::{io_error_message, locale};
 
 const PROG: &str = "fmt";
 
@@ -42,11 +42,7 @@ fn main() -> ExitCode {
     let opts = match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {
         Ok(Command::Run(opts)) => opts,
         Ok(Command::Help) => return write_stdout(HELP.as_bytes()),
-        Ok(Command::Version) => {
-            return write_stdout(
-                format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
-            )
-        }
+        Ok(Command::Version) => return write_stdout(fsh_common::version_text(PROG).as_bytes()),
         Err(ArgError::Usage(e)) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
             return ExitCode::FAILURE;
@@ -105,10 +101,9 @@ fn write_stdout(data: &[u8]) -> ExitCode {
 
 /// 書き込みエラーの終了処理 (GNU の `close_stdout`)。
 fn write_failure(e: &io::Error) -> ExitCode {
-    // `fmt ... | head` のように読み手が先に終了した場合は静かに終了する
-    if is_broken_pipe(e) {
-        return ExitCode::SUCCESS;
+    if fsh_common::report_write_failure(PROG, e) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
-    fsh_common::report_error(PROG, format!("write error: {}", io_error_message(e)));
-    ExitCode::FAILURE
 }

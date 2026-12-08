@@ -63,12 +63,7 @@ fn run() -> i32 {
     let operands = match args::parse(std::env::args_os().skip(1), posixly_correct) {
         Ok(Command::Run(operands)) => operands,
         Ok(Command::Help) => return write_text(HELP),
-        Ok(Command::Version) => {
-            return write_text(&format!(
-                "{PROG} (fast-shell) {}\n",
-                env!("CARGO_PKG_VERSION")
-            ))
-        }
+        Ok(Command::Version) => return write_text(&fsh_common::version_text(PROG)),
         Err(e) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
             return 1;
@@ -92,13 +87,10 @@ fn run() -> i32 {
 
 /// `--help` / `--version` の文面を出力する。
 fn write_text(text: &str) -> i32 {
-    match fsh_common::stdout_file().and_then(|mut f| f.write_all(text.as_bytes())) {
-        Ok(()) => 0,
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, text.as_bytes()) {
+        0
+    } else {
+        1
     }
 }
 

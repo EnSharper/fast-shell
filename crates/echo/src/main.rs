@@ -16,10 +16,9 @@
 compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 use std::borrow::Cow;
-use std::io::Write;
 
 use fsh_common::ctype::hex_value;
-use fsh_common::{io_error_message, is_broken_pipe, osstr};
+use fsh_common::osstr;
 
 const PROG: &str = "echo";
 
@@ -82,20 +81,14 @@ fn run() -> i32 {
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let out = match render(&args, posixly_correct) {
         Rendered::Help => Cow::Borrowed(HELP.as_bytes()),
-        Rendered::Version => {
-            Cow::Owned(format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).into_bytes())
-        }
+        Rendered::Version => Cow::Owned(fsh_common::version_text(PROG).into_bytes()),
         Rendered::Text(text) => Cow::Owned(text),
     };
     // GNU の close_stdout と同じく、書き込みに失敗したら終了コード 1
-    match fsh_common::stdout_file().and_then(|mut f| f.write_all(&out)) {
-        Ok(()) => 0,
-        // 読み手が先に終了した場合は静かに終了する (SIGPIPE が無視されている場合だけ起きる)
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, &out) {
+        0
+    } else {
+        1
     }
 }
 

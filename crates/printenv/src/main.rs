@@ -17,10 +17,8 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 
 mod args;
 
-use std::io::Write;
-
 use args::{Command, Options};
-use fsh_common::{environ, io_error_message, is_broken_pipe, osstr};
+use fsh_common::{environ, osstr};
 
 const PROG: &str = "printenv";
 
@@ -65,10 +63,7 @@ fn run() -> i32 {
     fsh_common::signal::ignore_sigpipe();
     let (out, status) = match args::parse(std::env::args_os().skip(1)) {
         Ok(Command::Help) => (HELP.as_bytes().to_vec(), 0),
-        Ok(Command::Version) => (
-            format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).into_bytes(),
-            0,
-        ),
+        Ok(Command::Version) => (fsh_common::version_text(PROG).into_bytes(), 0),
         Ok(Command::Run(opts)) => print_env(&opts),
         Ok(Command::TryHelp) => {
             // `-i`・`-u NAME`: GNU は getopt のメッセージ無しで usage を呼ぶ
@@ -81,14 +76,10 @@ fn run() -> i32 {
         }
     };
     // GNU の close_stdout と同じく、書き込みに失敗したら終了コード 2 (exit_failure)
-    match fsh_common::stdout_file().and_then(|mut f| f.write_all(&out)) {
-        Ok(()) => status,
-        // 読み手が先に終了した場合は静かに終了する (SIGPIPE が無視されている場合だけ起きる)
-        Err(e) if is_broken_pipe(&e) => status,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            EXIT_TROUBLE
-        }
+    if fsh_common::write_info(PROG, &out) {
+        status
+    } else {
+        EXIT_TROUBLE
     }
 }
 

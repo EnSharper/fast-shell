@@ -73,8 +73,7 @@ fn main() -> ExitCode {
             true
         }
         Command::Version => {
-            let _ = out
-                .write(format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes());
+            let _ = out.write(fsh_common::version_text(PROG).as_bytes());
             true
         }
         Command::Fatal(msg) => {
@@ -94,7 +93,7 @@ fn main() -> ExitCode {
         // 読み手が先に終了した場合は静かに終了する
         Err(e) if fsh_common::is_broken_pipe(&e) => ExitCode::from(if ok { 0 } else { 1 }),
         Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            fsh_common::report_write_error(PROG, &e);
             ExitCode::FAILURE
         }
     }

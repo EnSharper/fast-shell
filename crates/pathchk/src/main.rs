@@ -20,10 +20,9 @@ mod check;
 mod sys;
 
 use std::borrow::Cow;
-use std::io::{self, Write};
+use std::io;
 
 use args::Command;
-use fsh_common::{io_error_message, is_broken_pipe};
 
 const PROG: &str = "pathchk";
 
@@ -125,7 +124,7 @@ fn run<N: Name>(args: &[N]) -> i32 {
         .map(|a| fsh_common::osstr::from_bytes(&a.bytes()));
     let text = match args::parse(opts_part, n < args.len()) {
         Ok(Command::Help) => HELP.to_owned(),
-        Ok(Command::Version) => format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")),
+        Ok(Command::Version) => fsh_common::version_text(PROG),
         Ok(Command::Run(opts)) => {
             let utf8 = fsh_common::locale::ctype_is_utf8();
             let mut ok = true;
@@ -146,13 +145,9 @@ fn run<N: Name>(args: &[N]) -> i32 {
         }
     };
     // GNU の close_stdout と同じく、書き込みに失敗したら終了コード 1
-    match fsh_common::stdout_file().and_then(|mut f| f.write_all(text.as_bytes())) {
-        Ok(()) => 0,
-        // 読み手が先に終了した場合は静かに終了する (SIGPIPE が無視されている場合だけ起きる)
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, text.as_bytes()) {
+        0
+    } else {
+        1
     }
 }

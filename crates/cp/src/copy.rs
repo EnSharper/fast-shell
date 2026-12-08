@@ -231,11 +231,7 @@ impl Reporter {
     }
 
     fn write_failure(&self, e: &io::Error) -> bool {
-        if is_broken_pipe(e) {
-            return true;
-        }
-        fsh_common::report_error(self.prog, format!("write error: {}", io_error_message(e)));
-        false
+        !fsh_common::report_write_failure(self.prog, e)
     }
 }
 

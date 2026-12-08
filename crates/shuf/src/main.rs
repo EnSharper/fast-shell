@@ -82,7 +82,7 @@ fn main() -> ExitCode {
             let text = if cmd == Command::Help {
                 HELP.to_owned()
             } else {
-                format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
+                fsh_common::version_text(PROG)
             };
             let file = match fsh_common::stdout_file() {
                 Ok(file) => file,
@@ -143,11 +143,11 @@ fn exit_code(r: Result<(), Fatal>) -> ExitCode {
 
 /// 書き込みエラーを報告する。読み手が終了した (EPIPE) なら静かに終える。
 fn write_error(e: &io::Error) -> ExitCode {
-    if fsh_common::is_broken_pipe(e) {
-        return ExitCode::SUCCESS;
+    if fsh_common::report_write_failure(PROG, e) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
-    fsh_common::report_error(PROG, format!("write error: {}", io_error_message(e)));
-    ExitCode::FAILURE
 }
 
 /// `quotef` (必要なときだけシェル形式で引用する)。

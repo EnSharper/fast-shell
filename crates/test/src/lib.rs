@@ -11,8 +11,8 @@ use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
 
 use fsh_common::ctype::is_blank;
+use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
-use fsh_common::{io_error_message, is_broken_pipe, osstr};
 
 /// 式が真のときの終了コード。
 const TEST_TRUE: i32 = 0;
@@ -124,15 +124,7 @@ pub fn run(mode: Mode) -> i32 {
         Ok(Outcome::Value(true)) => TEST_TRUE,
         Ok(Outcome::Value(false)) => TEST_FALSE,
         Ok(Outcome::Help) => write_info(mode, HELP.as_bytes()),
-        Ok(Outcome::Version) => write_info(
-            mode,
-            format!(
-                "{} (fast-shell) {}\n",
-                mode.prog(),
-                env!("CARGO_PKG_VERSION")
-            )
-            .as_bytes(),
-        ),
+        Ok(Outcome::Version) => write_info(mode, fsh_common::version_text(mode.prog()).as_bytes()),
         Err(SyntaxError(msg)) => {
             fsh_common::report_error_bytes(mode.prog(), msg.as_bytes());
             TEST_FAILURE
@@ -144,18 +136,11 @@ pub fn run(mode: Mode) -> i32 {
 fn write_info(mode: Mode, text: &[u8]) -> i32 {
     // 書くときだけ設定する (式を評価する通常の場合にシステムコールを増やさない)
     fsh_common::signal::ignore_sigpipe();
-    match fsh_common::write_stdout(text) {
-        Ok(()) => TEST_TRUE,
-        // 読み手が先に終了した場合は静かに終了する (SIGPIPE が無視されている場合だけ起きる)
-        Err(e) if is_broken_pipe(&e) => TEST_TRUE,
-        // GNU は initialize_exit_failure (TEST_FAILURE) により close_stdout の失敗も 2 で終了する
-        Err(e) => {
-            fsh_common::report_error(
-                mode.prog(),
-                format!("write error: {}", io_error_message(&e)),
-            );
-            TEST_FAILURE
-        }
+    // GNU は initialize_exit_failure (TEST_FAILURE) により close_stdout の失敗も 2 で終了する
+    if fsh_common::write_info(mode.prog(), text) {
+        TEST_TRUE
+    } else {
+        TEST_FAILURE
     }
 }
 

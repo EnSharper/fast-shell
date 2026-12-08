@@ -55,10 +55,7 @@ fn main() -> ExitCode {
     };
     let result = match cmd {
         Command::Help => write_stdout(HELP.as_bytes()).map(|()| true),
-        Command::Version => {
-            write_stdout(format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes())
-                .map(|()| true)
-        }
+        Command::Version => write_stdout(fsh_common::version_text(PROG).as_bytes()).map(|()| true),
         Command::Run(opts) => run(opts, utf8, posixly_correct),
     };
     match result {

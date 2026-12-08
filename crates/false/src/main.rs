@@ -21,9 +21,6 @@
 compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 use std::ffi::OsStr;
-use std::io::Write;
-
-use fsh_common::{io_error_message, is_broken_pipe};
 
 const PROG: &str = "false";
 
@@ -67,21 +64,17 @@ fn run(arg: &OsStr) -> i32 {
     let text = if arg == "--help" {
         HELP.to_owned()
     } else if arg == "--version" {
-        format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
+        fsh_common::version_text(PROG)
     } else {
         return EXIT_STATUS;
     };
     // 書き込むときだけ設定する (引数を無視する通常の場合にシステムコールを増やさない)
     fsh_common::signal::ignore_sigpipe();
     // GNU の close_stdout と同じく、書き込みに失敗したら EXIT_FAILURE (1) で終了する
-    match fsh_common::stdout_file().and_then(|mut out| out.write_all(text.as_bytes())) {
-        Ok(()) => EXIT_STATUS,
-        // 読み手が先に終了した場合は静かに終了する (SIGPIPE が無視されている場合だけ起きる)
-        Err(e) if is_broken_pipe(&e) => EXIT_STATUS,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, text.as_bytes()) {
+        EXIT_STATUS
+    } else {
+        1
     }
 }
 

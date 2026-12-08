@@ -23,7 +23,7 @@ use std::io::Write;
 
 use args::{Command, Options};
 use fsh_common::quote::locale_quote_bytes;
-use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
+use fsh_common::{io_error_message, locale, osstr};
 use tempname::Kind;
 
 const PROG: &str = "mktemp";
@@ -74,7 +74,7 @@ fn run() -> i32 {
     let text = match args::parse(std::env::args_os().skip(1), posixly_correct) {
         Ok(Command::Run(opts)) => return mktemp(&opts),
         Ok(Command::Help) => HELP.to_owned(),
-        Ok(Command::Version) => format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")),
+        Ok(Command::Version) => fsh_common::version_text(PROG),
         Err(e) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
             return 1;
@@ -82,13 +82,10 @@ fn run() -> i32 {
     };
     fsh_common::signal::ignore_sigpipe();
     // GNU の close_stdout と同じく、書き込みに失敗したら終了コード 1
-    match fsh_common::write_stdout(text.as_bytes()) {
-        Ok(()) => 0,
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, text.as_bytes()) {
+        0
+    } else {
+        1
     }
 }
 
@@ -135,7 +132,7 @@ fn mktemp(opts: &Options) -> i32 {
     };
     if opts.dry_run {
         // GNU は終了時の close_stdout で報告する (-q でも表示する)
-        fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+        fsh_common::report_write_error(PROG, &e);
     } else {
         // 名前を伝えられなかったので、作ったものを消す
         let _ = if opts.directory {
@@ -144,7 +141,7 @@ fn mktemp(opts: &Options) -> i32 {
             std::fs::remove_file(&name)
         };
         if !opts.quiet {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            fsh_common::report_write_error(PROG, &e);
         }
     }
     1

@@ -144,11 +144,7 @@ fn main() -> ExitCode {
     let settings = match parsed {
         Ok(Command::Run(s)) => s,
         Ok(Command::Help) => return write_info(help_text().as_bytes()),
-        Ok(Command::Version) => {
-            return write_info(
-                format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
-            )
-        }
+        Ok(Command::Version) => return write_info(fsh_common::version_text(PROG).as_bytes()),
         Err(ArgError::Usage(msg)) => {
             fsh_common::getopt::report_usage_error(PROG, &fsh_common::getopt::UsageError(msg));
             return ExitCode::FAILURE;
@@ -166,13 +162,10 @@ fn main() -> ExitCode {
 
 /// `--help`・`--version` を表示する (GNU の `close_stdout` と同じく書き込みエラーを報告する)。
 fn write_info(data: &[u8]) -> ExitCode {
-    match fsh_common::write_stdout(data) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) if fsh_common::is_broken_pipe(&e) => ExitCode::SUCCESS,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            ExitCode::FAILURE
-        }
+    if fsh_common::write_info(PROG, data) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 

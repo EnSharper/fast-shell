@@ -87,10 +87,7 @@ impl Stdout {
         self.flush();
         match self.error {
             Some(e) => {
-                fsh_common::report_error(
-                    self.prog,
-                    format!("write error: {}", io_error_message(&e)),
-                );
+                fsh_common::report_write_error(self.prog, &e);
                 1
             }
             None => 0,
@@ -126,7 +123,7 @@ fn print_text(prog: &'static str, text: &[u8]) -> i32 {
 
 /// `--version` の文面。
 fn version_text(prog: &str) -> String {
-    format!("{prog} (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
+    fsh_common::version_text(prog)
 }
 
 /// ログイン時刻の書式 (`time_format`・`time_format_width`)。

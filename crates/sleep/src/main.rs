@@ -17,11 +17,10 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 
 mod args;
 
-use std::io::Write;
 use std::time::Duration;
 
 use args::{ArgError, Command};
-use fsh_common::{io_error_message, is_broken_pipe, locale};
+use fsh_common::locale;
 
 const PROG: &str = "sleep";
 
@@ -67,7 +66,7 @@ fn run() -> i32 {
             return 0;
         }
         Ok(Command::Help) => HELP.to_owned(),
-        Ok(Command::Version) => format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")),
+        Ok(Command::Version) => fsh_common::version_text(PROG),
         Err(ArgError(messages)) => {
             let (last, rest) = messages
                 .split_last()
@@ -86,14 +85,10 @@ fn run() -> i32 {
     // 待つ間は無視しない (GNU と同じく、待っている間に SIGPIPE を受けたら既定の動作で終了する)
     fsh_common::signal::ignore_sigpipe();
     // GNU の close_stdout と同じく、書き込みに失敗したら終了コード 1
-    match fsh_common::stdout_file().and_then(|mut f| f.write_all(text.as_bytes())) {
-        Ok(()) => 0,
-        // 読み手が先に終了した場合は静かに終了する
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, text.as_bytes()) {
+        0
+    } else {
+        1
     }
 }
 

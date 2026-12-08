@@ -18,10 +18,8 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 mod args;
 mod nproc;
 
-use std::io::Write;
-
 use args::{ArgError, Command};
-use fsh_common::{io_error_message, is_broken_pipe, locale};
+use fsh_common::locale;
 
 const PROG: &str = "nproc";
 
@@ -65,9 +63,7 @@ fn run() -> i32 {
     );
     let out = match parsed {
         Ok(Command::Help) => HELP.as_bytes().to_vec(),
-        Ok(Command::Version) => {
-            format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).into_bytes()
-        }
+        Ok(Command::Version) => fsh_common::version_text(PROG).into_bytes(),
         Ok(Command::Run(opts)) => {
             let nprocs = nproc::num_processors(opts.query, |name| std::env::var_os(name));
             // 除いた結果が 1 未満になるなら 1
@@ -88,13 +84,9 @@ fn run() -> i32 {
         }
     };
     // GNU の close_stdout と同じく、書き込みに失敗したら終了コード 1
-    match fsh_common::stdout_file().and_then(|mut f| f.write_all(&out)) {
-        Ok(()) => 0,
-        // 読み手が先に終了した場合は静かに終了する (SIGPIPE が無視されている場合だけ起きる)
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, &out) {
+        0
+    } else {
+        1
     }
 }

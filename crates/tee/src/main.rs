@@ -60,15 +60,12 @@ fn main() -> ExitCode {
             };
         }
         Command::Help => HELP.to_owned(),
-        Command::Version => format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")),
+        Command::Version => fsh_common::version_text(PROG),
     };
-    match fsh_common::write_stdout(text.as_bytes()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) if is_broken_pipe(&e) => ExitCode::SUCCESS,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            ExitCode::FAILURE
-        }
+    if fsh_common::write_info(PROG, text.as_bytes()) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 

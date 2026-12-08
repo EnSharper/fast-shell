@@ -70,13 +70,10 @@ fn bytes(s: &std::ffi::OsStr) -> Vec<u8> {
 }
 
 fn write_stdout(data: &[u8]) -> i32 {
-    match fsh_common::write_stdout(data) {
-        Ok(()) => 0,
-        Err(e) if fsh_common::is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, data) {
+        0
+    } else {
+        1
     }
 }
 
@@ -151,11 +148,7 @@ pub fn run() -> i32 {
     let mut o = match args::parse(std::env::args_os().skip(1), posixly_correct, warn) {
         Ok(Command::Run(o)) => *o,
         Ok(Command::Help) => return write_stdout(HELP.as_bytes()),
-        Ok(Command::Version) => {
-            return write_stdout(
-                format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
-            )
-        }
+        Ok(Command::Version) => return write_stdout(fsh_common::version_text(PROG).as_bytes()),
         Err(ParseError::Usage(e)) => {
             report_usage_error(PROG, &e);
             return 1;

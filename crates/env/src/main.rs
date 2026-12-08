@@ -126,7 +126,7 @@ fn run() -> i32 {
         Ok(Command::Run(opts)) => opts,
         Ok(Command::Help) => return write_stdout(HELP.as_bytes()),
         Ok(Command::Version) => {
-            let v = format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION"));
+            let v = fsh_common::version_text(PROG);
             return write_stdout(v.as_bytes());
         }
         Err(args::Error::Usage(lines)) => return usage_error(&lines),

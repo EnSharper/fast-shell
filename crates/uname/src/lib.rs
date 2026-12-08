@@ -7,13 +7,11 @@
 mod args;
 mod sys;
 
-use std::io::Write;
-
 use args::{
     Command, ALL, HARDWARE_PLATFORM, KERNEL_NAME, KERNEL_RELEASE, KERNEL_VERSION, MACHINE,
     NODENAME, OPERATING_SYSTEM, PROCESSOR,
 };
-use fsh_common::{io_error_message, is_broken_pipe, locale};
+use fsh_common::{io_error_message, locale};
 
 /// どちらの実行ファイルとして動くか (GNU の `uname_mode`)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,9 +82,7 @@ pub fn run(mode: Mode) -> i32 {
     );
     let out = match parsed {
         Ok(Command::Help) => mode.help().as_bytes().to_vec(),
-        Ok(Command::Version) => {
-            format!("{prog} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).into_bytes()
-        }
+        Ok(Command::Version) => fsh_common::version_text(prog).into_bytes(),
         Ok(Command::Run(toprint)) => match format_info(toprint) {
             Ok(out) => out,
             Err(e) => {
@@ -103,14 +99,10 @@ pub fn run(mode: Mode) -> i32 {
         }
     };
     // GNU の close_stdout と同じく、書き込みに失敗したら終了コード 1
-    match fsh_common::stdout_file().and_then(|mut f| f.write_all(&out)) {
-        Ok(()) => 0,
-        // 読み手が先に終了した場合は静かに終了する (SIGPIPE が無視されている場合だけ起きる)
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(prog, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(prog, &out) {
+        0
+    } else {
+        1
     }
 }
 

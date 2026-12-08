@@ -119,7 +119,7 @@ fn main() -> ExitCode {
         Ok(Command::Run(opts)) => opts,
         Ok(Command::Help) => return print_and_exit(HELP.as_bytes()),
         Ok(Command::Version) => {
-            let v = format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION"));
+            let v = fsh_common::version_text(PROG);
             return print_and_exit(v.as_bytes());
         }
         Err(e) => return report_arg_error(&e),
@@ -151,7 +151,7 @@ fn main() -> ExitCode {
         // `od ... | head` のように読み手が先に終了した場合は静かに終了する
         Err(Exit::Output(Fatal::BrokenPipe)) => ExitCode::SUCCESS,
         Err(Exit::Output(Fatal::Write(e))) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            fsh_common::report_write_error(PROG, &e);
             ExitCode::FAILURE
         }
     }
@@ -167,7 +167,7 @@ fn print_and_exit(text: &[u8]) -> ExitCode {
     match out.flush() {
         Ok(()) | Err(Fatal::BrokenPipe) => ExitCode::SUCCESS,
         Err(Fatal::Write(e)) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            fsh_common::report_write_error(PROG, &e);
             ExitCode::FAILURE
         }
     }

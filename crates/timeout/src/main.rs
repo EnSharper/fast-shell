@@ -22,11 +22,9 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
-use std::io::Write;
-
 use args::{ArgError, Command};
 use fsh_common::exec::{exec_status, EXIT_CANCELED};
-use fsh_common::{io_error_message, is_broken_pipe, locale};
+use fsh_common::{io_error_message, locale};
 
 #[cfg(unix)]
 use unix as platform;
@@ -105,7 +103,7 @@ fn run() -> i32 {
         Ok(Command::Run(opts)) => platform::run(&opts, utf8),
         Ok(Command::Help) => write_stdout(HELP.as_bytes()),
         Ok(Command::Version) => {
-            let v = format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION"));
+            let v = fsh_common::version_text(PROG);
             write_stdout(v.as_bytes())
         }
         Err(ArgError(msg)) => {
@@ -122,13 +120,10 @@ fn run() -> i32 {
 fn write_stdout(data: &[u8]) -> i32 {
     // コマンドを実行しないので、他のコマンドと同じく SIGPIPE を無視して EPIPE で静かに終了する
     fsh_common::signal::ignore_sigpipe();
-    match fsh_common::stdout_file().and_then(|mut f| f.write_all(data)) {
-        Ok(()) => 0,
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            EXIT_CANCELED
-        }
+    if fsh_common::write_info(PROG, data) {
+        0
+    } else {
+        EXIT_CANCELED
     }
 }
 

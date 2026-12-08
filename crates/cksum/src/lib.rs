@@ -55,7 +55,7 @@ pub fn main(mode: Mode) -> ExitCode {
             true
         }
         Command::Version => {
-            out.write(format!("{prog} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes());
+            out.write(fsh_common::version_text(prog).as_bytes());
             true
         }
         Command::Run(opts) => run(&opts, &mut out, utf8),

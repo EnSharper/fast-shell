@@ -139,10 +139,7 @@ impl Stdout {
     fn close(mut self) -> bool {
         match self.flush_inner() {
             Err(e) => {
-                fsh_common::report_error(
-                    self.prog,
-                    format!("write error: {}", io_error_message(&e)),
-                );
+                fsh_common::report_write_error(self.prog, &e);
                 false
             }
             Ok(()) if self.failed => {
@@ -506,7 +503,7 @@ impl Id {
 
 /// `--version` の出力。
 fn version(prog: &str) -> String {
-    format!("{prog} (fast-shell) {}\n", env!("CARGO_PKG_VERSION"))
+    fsh_common::version_text(prog)
 }
 
 fn args() -> impl Iterator<Item = OsString> {

@@ -77,11 +77,7 @@ pub fn run() -> i32 {
     let opts = match args::parse(args.iter().cloned(), posixly_correct, utf8) {
         Ok(Command::Run(opts)) => opts,
         Ok(Command::Help) => return write_stdout(HELP.as_bytes()),
-        Ok(Command::Version) => {
-            return write_stdout(
-                format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
-            )
-        }
+        Ok(Command::Version) => return write_stdout(fsh_common::version_text(PROG).as_bytes()),
         Err(ParseError::Usage { error, hint }) => {
             fsh_common::report_error(PROG, &error.0);
             if hint {
@@ -983,12 +979,11 @@ fn write_stdout(data: &[u8]) -> i32 {
 
 /// 書き込みエラーの終了処理 (GNU の `close_stdout`)。終了コードを返す。
 fn write_failure(prog: &str, e: &io::Error) -> i32 {
-    // 読み手が先に終了した場合は静かに終了する (SIGPIPE が無視されている場合だけ起きる)
-    if is_broken_pipe(e) {
-        return 0;
+    if fsh_common::report_write_failure(prog, e) {
+        1
+    } else {
+        0
     }
-    fsh_common::report_error(prog, format!("write error: {}", io_error_message(e)));
-    1
 }
 
 #[cfg(test)]

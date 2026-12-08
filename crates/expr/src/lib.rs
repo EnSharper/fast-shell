@@ -14,7 +14,7 @@ use std::ffi::OsString;
 
 use fsh_common::quote::locale_quote_bytes;
 use fsh_common::regex::{Regex, Syntax};
-use fsh_common::{io_error_message, is_broken_pipe, osstr};
+use fsh_common::{io_error_message, osstr};
 
 use num::Num;
 
@@ -132,10 +132,7 @@ fn run_args(args: &[Cow<'_, [u8]>], utf8: bool) -> i32 {
             write_output(&out, status)
         }
         Ok(Outcome::Help) => write_output(HELP.as_bytes(), EXIT_TRUE),
-        Ok(Outcome::Version) => write_output(
-            format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
-            EXIT_TRUE,
-        ),
+        Ok(Outcome::Version) => write_output(fsh_common::version_text(PROG).as_bytes(), EXIT_TRUE),
         Err(Error::MissingOperand) => {
             fsh_common::getopt::report_usage_error(
                 PROG,
@@ -158,14 +155,11 @@ fn run_args(args: &[Cow<'_, [u8]>], utf8: bool) -> i32 {
 fn write_output(data: &[u8], status: i32) -> i32 {
     // 読み手が先に終了した場合は、シグナルで終了せずに静かに終了する
     fsh_common::signal::ignore_sigpipe();
-    match fsh_common::write_stdout(data) {
-        Ok(()) => status,
-        Err(e) if is_broken_pipe(&e) => status,
-        // GNU は initialize_exit_failure (EXPR_FAILURE) により close_stdout の失敗を 3 で終了する
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            EXPR_FAILURE
-        }
+    // GNU は initialize_exit_failure (EXPR_FAILURE) により close_stdout の失敗を 3 で終了する
+    if fsh_common::write_info(PROG, data) {
+        status
+    } else {
+        EXPR_FAILURE
     }
 }
 

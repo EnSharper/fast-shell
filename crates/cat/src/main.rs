@@ -72,10 +72,7 @@ fn main() -> ExitCode {
     };
     let result = match cmd {
         Command::Help => write_stdout(HELP.as_bytes()).map(|()| true),
-        Command::Version => {
-            write_stdout(format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes())
-                .map(|()| true)
-        }
+        Command::Version => write_stdout(fsh_common::version_text(PROG).as_bytes()).map(|()| true),
         Command::Run(opts) => run(opts, locale::ctype_is_utf8()),
     };
     match result {
@@ -84,7 +81,7 @@ fn main() -> ExitCode {
         // `cat ... | head` のように読み手が先に終了した場合は静かに終了する
         Err(Fatal::BrokenPipe) => ExitCode::SUCCESS,
         Err(Fatal::Write(e)) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            fsh_common::report_write_error(PROG, &e);
             ExitCode::FAILURE
         }
     }
