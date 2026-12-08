@@ -11,10 +11,12 @@
     reason = "libc の型はプラットフォームによって異なる"
 )]
 
-use std::ffi::{c_int, CStr, CString};
+use std::ffi::{c_int, CStr};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
+
+use fsh_common::cpath::{c_path, with_c_path};
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub(crate) use libc::{
@@ -46,29 +48,6 @@ pub fn from_errno(code: i32) -> io::Error {
 /// gnulib の `is_ENOTSUP`。
 pub fn is_enotsup(code: i32) -> bool {
     code == ENOTSUP || code == EOPNOTSUPP
-}
-
-fn c_path(name: &[u8]) -> io::Result<CString> {
-    CString::new(name).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
-}
-
-/// `name` を NUL で終わる文字列にして `f` を呼ぶ。短い名前はスタックの領域に写し、ファイルごとの
-/// 確保を避ける (多数のファイルを扱う場合の速さのため)。再帰するコピーの各段のスタックに
-/// バッファが積まれないよう、インライン展開しない。
-#[inline(never)]
-fn with_c<R>(name: &[u8], f: impl FnOnce(&CStr) -> R) -> io::Result<R> {
-    const SMALL: usize = 256;
-    if name.len() < SMALL {
-        let mut buf = [0u8; SMALL];
-        buf[..name.len()].copy_from_slice(name);
-        let c = CStr::from_bytes_until_nul(&buf).expect("末尾は NUL");
-        if c.to_bytes().len() != name.len() {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
-        }
-        Ok(f(c))
-    } else {
-        Ok(f(&c_path(name)?))
-    }
 }
 
 fn check(r: c_int) -> io::Result<()> {
@@ -121,7 +100,7 @@ impl Dir {
         if must_be_working_directory(file) {
             return Ok(Dir::cwd());
         }
-        let p = c_path(file)?;
+        let p = c_path(file, libc::EINVAL)?;
         let flags = O_PATHSEARCH | libc::O_DIRECTORY | libc::O_CLOEXEC;
         // SAFETY: p は NUL で終わる有効な文字列。
         let fd = unsafe { libc::open(p.as_ptr(), flags) };
@@ -259,11 +238,11 @@ fn to_stat(st: &stat_t) -> Stat {
 
 fn fstatat_raw(dirfd: c_int, name: &[u8], flags: c_int) -> io::Result<Stat> {
     #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "32"))]
-    if let Some(r) = with_c(name, |p| time64::statx(dirfd, p, flags))? {
+    if let Some(r) = with_c_path(name, libc::EINVAL, |p| time64::statx(dirfd, p, flags))? {
         return r;
     }
     let mut st = std::mem::MaybeUninit::<stat_t>::uninit();
-    with_c(name, |p| {
+    with_c_path(name, libc::EINVAL, |p| {
         // SAFETY: p は NUL で終わる有効な文字列、st は書き込み可能な領域。
         check(unsafe { c_fstatat(dirfd, p.as_ptr(), st.as_mut_ptr(), flags) })
     })??;
@@ -296,14 +275,14 @@ pub fn fstat(f: &File) -> io::Result<Stat> {
 }
 
 pub fn mkdirat(dir: &Dir, name: &[u8], mode: u32) -> io::Result<()> {
-    with_c(name, |p| {
+    with_c_path(name, libc::EINVAL, |p| {
         // SAFETY: p は NUL で終わる有効な文字列。
         check(unsafe { libc::mkdirat(dir.fd, p.as_ptr(), mode as libc::mode_t) })
     })?
 }
 
 pub fn mknodat(dir: &Dir, name: &[u8], mode: u32, rdev: u64) -> io::Result<()> {
-    with_c(name, |p| {
+    with_c_path(name, libc::EINVAL, |p| {
         // SAFETY: p は NUL で終わる有効な文字列。
         check(unsafe {
             libc::mknodat(
@@ -317,15 +296,15 @@ pub fn mknodat(dir: &Dir, name: &[u8], mode: u32, rdev: u64) -> io::Result<()> {
 }
 
 pub fn mkfifoat(dir: &Dir, name: &[u8], mode: u32) -> io::Result<()> {
-    with_c(name, |p| {
+    with_c_path(name, libc::EINVAL, |p| {
         // SAFETY: p は NUL で終わる有効な文字列。
         check(unsafe { libc::mkfifoat(dir.fd, p.as_ptr(), mode as libc::mode_t) })
     })?
 }
 
 pub fn symlinkat(target: &[u8], dir: &Dir, name: &[u8]) -> io::Result<()> {
-    with_c(target, |t| {
-        with_c(name, |n| {
+    with_c_path(target, libc::EINVAL, |t| {
+        with_c_path(name, libc::EINVAL, |n| {
             // SAFETY: どちらも NUL で終わる有効な文字列。
             check(unsafe { libc::symlinkat(t.as_ptr(), dir.fd, n.as_ptr()) })
         })
@@ -335,8 +314,8 @@ pub fn symlinkat(target: &[u8], dir: &Dir, name: &[u8]) -> io::Result<()> {
 /// `linkat (sdir, sname, ddir, dname, follow ? AT_SYMLINK_FOLLOW : 0)`。
 pub fn linkat(sdir: &Dir, sname: &[u8], ddir: &Dir, dname: &[u8], follow: bool) -> io::Result<()> {
     let flags = if follow { libc::AT_SYMLINK_FOLLOW } else { 0 };
-    with_c(sname, |s| {
-        with_c(dname, |d| {
+    with_c_path(sname, libc::EINVAL, |s| {
+        with_c_path(dname, libc::EINVAL, |d| {
             // SAFETY: どちらも NUL で終わる有効な文字列。
             check(unsafe { libc::linkat(sdir.fd, s.as_ptr(), ddir.fd, d.as_ptr(), flags) })
         })
@@ -346,15 +325,15 @@ pub fn linkat(sdir: &Dir, sname: &[u8], ddir: &Dir, dname: &[u8], follow: bool) 
 /// `unlinkat` (`rmdir` なら `AT_REMOVEDIR`)。
 pub fn unlinkat(dir: &Dir, name: &[u8], rmdir: bool) -> io::Result<()> {
     let flags = if rmdir { libc::AT_REMOVEDIR } else { 0 };
-    with_c(name, |p| {
+    with_c_path(name, libc::EINVAL, |p| {
         // SAFETY: p は NUL で終わる有効な文字列。
         check(unsafe { libc::unlinkat(dir.fd, p.as_ptr(), flags) })
     })?
 }
 
 pub fn renameat(sdir: &Dir, sname: &[u8], ddir: &Dir, dname: &[u8]) -> io::Result<()> {
-    with_c(sname, |s| {
-        with_c(dname, |d| {
+    with_c_path(sname, libc::EINVAL, |s| {
+        with_c_path(dname, libc::EINVAL, |d| {
             // SAFETY: どちらも NUL で終わる有効な文字列。
             check(unsafe { libc::renameat(sdir.fd, s.as_ptr(), ddir.fd, d.as_ptr()) })
         })
@@ -367,8 +346,8 @@ pub fn renameat_noreplace(sdir: &Dir, sname: &[u8], ddir: &Dir, dname: &[u8]) ->
         // SAFETY: d.fd は Dir が所有する開いた記述子で、呼び出しの間は閉じない。
         (d.fd != libc::AT_FDCWD).then(|| unsafe { std::os::fd::BorrowedFd::borrow_raw(d.fd) })
     };
-    let s = c_path(sname)?;
-    let d = c_path(dname)?;
+    let s = c_path(sname, libc::EINVAL)?;
+    let d = c_path(dname, libc::EINVAL)?;
     fsh_common::rename::renameatu(borrow(sdir), &s, borrow(ddir), &d, true)
 }
 
@@ -380,7 +359,7 @@ pub fn readlinkat(dir: &Dir, name: &[u8], size_hint: i64) -> io::Result<Vec<u8>>
         .map_or(128, |s| s + 1);
     loop {
         let mut buf = vec![0u8; size];
-        let n = with_c(name, |p| {
+        let n = with_c_path(name, libc::EINVAL, |p| {
             // SAFETY: p は NUL で終わる有効な文字列、buf は size バイトの書き込み可能な領域。
             unsafe { libc::readlinkat(dir.fd, p.as_ptr(), buf.as_mut_ptr().cast(), size) }
         })?;
@@ -399,7 +378,7 @@ pub fn readlinkat(dir: &Dir, name: &[u8], size_hint: i64) -> io::Result<Vec<u8>>
 /// `dir` からの `name` がシンボリックリンクか (GNU の `readlinkat (..., dummy, 1)` の成功)。
 pub(crate) fn is_symlink_at(dir: &Dir, name: &[u8]) -> bool {
     let mut dummy = [0u8; 1];
-    with_c(name, |p| {
+    with_c_path(name, libc::EINVAL, |p| {
         // SAFETY: p は NUL で終わる有効な文字列、dummy は 1 バイトの書き込み可能な領域。
         unsafe { libc::readlinkat(dir.fd, p.as_ptr(), dummy.as_mut_ptr().cast(), 1) >= 0 }
     })
@@ -411,7 +390,7 @@ pub const NO_ID: u32 = u32::MAX;
 
 /// gnulib の `lchownat` (`fchownat (..., AT_SYMLINK_NOFOLLOW)`)。
 pub fn lchownat(dir: &Dir, name: &[u8], uid: u32, gid: u32) -> io::Result<()> {
-    with_c(name, |p| {
+    with_c_path(name, libc::EINVAL, |p| {
         // SAFETY: p は NUL で終わる有効な文字列。
         check(unsafe {
             libc::fchownat(
@@ -432,7 +411,7 @@ pub fn fchown(f: &File, uid: u32, gid: u32) -> io::Result<()> {
 
 /// gnulib の `lchmodat` (シンボリックリンクなら変えずに失敗する)。
 pub fn lchmodat(dir: &Dir, name: &[u8], mode: u32) -> io::Result<()> {
-    let p = c_path(name)?;
+    let p = c_path(name, libc::EINVAL)?;
     fsh_common::perm::fchmodat_nofollow(dir.fd, &p, mode & 0o7777)
 }
 
@@ -443,7 +422,7 @@ pub fn fchmod(f: &File, mode: u32) -> io::Result<()> {
 
 /// 名前で `chmod` する (gnulib の `chmod_or_fchmod` の名前の場合。シンボリックリンクは辿る)。
 pub(crate) fn chmod_name(name: &[u8], mode: u32) -> io::Result<()> {
-    with_c(name, |p| {
+    with_c_path(name, libc::EINVAL, |p| {
         // SAFETY: p は NUL で終わる有効な文字列。
         check(unsafe { libc::chmod(p.as_ptr(), (mode & 0o7777) as libc::mode_t) })
     })?
@@ -480,10 +459,12 @@ pub fn utimensat(
     #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "32"))]
     {
         let _ = ts;
-        with_c(name, |p| time64::utimensat(dir.fd, p, times, flags))?
+        with_c_path(name, libc::EINVAL, |p| {
+            time64::utimensat(dir.fd, p, times, flags)
+        })?
     }
     #[cfg(not(all(target_os = "linux", target_env = "gnu", target_pointer_width = "32")))]
-    with_c(name, |p| {
+    with_c_path(name, libc::EINVAL, |p| {
         // SAFETY: p は NUL で終わる有効な文字列、ts は 2 要素の配列。
         check(unsafe { libc::utimensat(dir.fd, p.as_ptr(), ts.as_ptr(), flags) })
     })?
@@ -501,7 +482,7 @@ pub fn futimens(f: &File, times: [Timespec; 2]) -> io::Result<()> {
 
 /// `faccessat (dir, name, W_OK, AT_EACCESS) == 0`。
 pub(crate) fn writable(dir: &Dir, name: &[u8]) -> bool {
-    with_c(name, |p| {
+    with_c_path(name, libc::EINVAL, |p| {
         // SAFETY: p は NUL で終わる有効な文字列。
         unsafe { libc::faccessat(dir.fd, p.as_ptr(), libc::W_OK, libc::AT_EACCESS) == 0 }
     })
@@ -527,7 +508,7 @@ pub(crate) fn savedir(name: &[u8]) -> io::Result<Vec<Vec<u8>>> {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     use libc::readdir64 as readdir;
 
-    let p = c_path(name)?;
+    let p = c_path(name, libc::EINVAL)?;
     // SAFETY: p は NUL で終わる有効な文字列。
     let dirp = unsafe { libc::opendir(p.as_ptr()) };
     if dirp.is_null() {
@@ -594,7 +575,7 @@ pub(crate) fn open_write(dir: &Dir, name: &[u8], how: WriteOpen, mode: u32) -> i
 }
 
 fn open_at(dir: &Dir, name: &[u8], flags: c_int, mode: u32) -> io::Result<File> {
-    let fd = with_c(name, |p| {
+    let fd = with_c_path(name, libc::EINVAL, |p| {
         // SAFETY: p は NUL で終わる有効な文字列。
         unsafe { c_openat(dir.fd, p.as_ptr(), flags, mode as libc::c_uint) }
     })?;
@@ -692,7 +673,7 @@ pub(crate) fn qset_acl(name: &[u8], f: Option<&File>, mode: u32) -> io::Result<(
         match f {
             Some(f) => remove_access_acl(Target::Fd(f))?,
             None => {
-                let c = c_path(name)?;
+                let c = c_path(name, libc::EINVAL)?;
                 remove_access_acl(Target::Name(&c))?;
             }
         }
@@ -722,8 +703,8 @@ pub(crate) fn qcopy_acl(
                 &mut |e| last = Some(e),
             ),
             _ => {
-                let s = c_path(src_name)?;
-                let d = c_path(dst_name)?;
+                let s = c_path(src_name, libc::EINVAL)?;
+                let d = c_path(dst_name, libc::EINVAL)?;
                 copy(
                     Target::Name(&s),
                     Target::Name(&d),
@@ -765,7 +746,10 @@ pub(crate) fn copy_xattrs(
                 copy(Target::Fd(s), Target::Fd(d), Filter::NonPermissions, report)
             }
             _ => {
-                let (Ok(s), Ok(d)) = (c_path(src_name), c_path(dst_name)) else {
+                let (Ok(s), Ok(d)) = (
+                    c_path(src_name, libc::EINVAL),
+                    c_path(dst_name, libc::EINVAL),
+                ) else {
                     return false;
                 };
                 copy(

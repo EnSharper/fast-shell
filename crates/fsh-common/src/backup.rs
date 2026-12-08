@@ -389,12 +389,13 @@ pub use windows::DirFs;
 
 #[cfg(unix)]
 mod unix {
-    use std::ffi::{c_int, CStr, CString};
+    use std::ffi::{c_int, CStr};
     use std::io;
     use std::marker::PhantomData;
     use std::os::fd::{AsRawFd, BorrowedFd};
 
     use super::{BackupFs, NameMax};
+    use crate::cpath::c_path;
     use crate::errno::{errno, set_errno};
 
     // 32bit の glibc では、libc クレートの `readdir` は LFS でない版に結び付き、32bit に収まらない
@@ -404,10 +405,6 @@ mod unix {
     use libc::readdir;
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     use libc::readdir64 as readdir;
-
-    fn c_path(name: &[u8]) -> io::Result<CString> {
-        CString::new(name).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
-    }
 
     /// 実際のディレクトリでの [`BackupFs`]。名前は起点のディレクトリの記述子 (`None` は現在の
     /// ディレクトリ `AT_FDCWD`) からの相対名。
@@ -461,7 +458,7 @@ mod unix {
 
         /// gnulib の `opendirat`。
         fn open(&mut self, parent: &[u8]) -> bool {
-            let Ok(p) = c_path(parent) else {
+            let Ok(p) = c_path(parent, libc::EINVAL) else {
                 return false;
             };
             let flags = libc::O_RDONLY
@@ -518,7 +515,7 @@ mod unix {
                     unsafe { libc::fpathconf(fd, libc::_PC_NAME_MAX) }
                 }
                 None => {
-                    let Ok(p) = c_path(parent) else {
+                    let Ok(p) = c_path(parent, libc::EINVAL) else {
                         return NameMax::Error;
                     };
                     set_errno(0);
@@ -545,7 +542,7 @@ mod unix {
                 Some(fd) => (fd, &from[base_offset..], &to[base_offset..]),
                 None => (self.dir_fd, from, to),
             };
-            let (from, to) = (c_path(from)?, c_path(to)?);
+            let (from, to) = (c_path(from, libc::EINVAL)?, c_path(to, libc::EINVAL)?);
             // SAFETY: fd は AT_FDCWD か、この構造体が借りている (または所有している) 開いた記述子で、
             // 呼び出しの間は閉じない。
             let fd = (fd != libc::AT_FDCWD).then(|| unsafe { BorrowedFd::borrow_raw(fd) });

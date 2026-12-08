@@ -97,19 +97,17 @@ fn run() -> i32 {
 
 #[cfg(unix)]
 mod sys {
-    use std::ffi::{CString, OsStr};
+    use std::ffi::OsStr;
     use std::io;
     use std::os::unix::ffi::OsStrExt;
 
-    fn c_path(name: &OsStr) -> io::Result<CString> {
-        CString::new(name.as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
-    }
+    use fsh_common::cpath::c_path;
 
     /// GNU と同じく `link(2)` を呼ぶ。`target` がシンボリックリンクの場合、Linux では辿らずに
     /// リンクそのものへのハードリンクを作り、macOS では辿った先へのハードリンクを作る。
     pub fn link(target: &OsStr, link_name: &OsStr) -> io::Result<()> {
-        let target = c_path(target)?;
-        let link_name = c_path(link_name)?;
+        let target = c_path(target.as_bytes(), libc::EINVAL)?;
+        let link_name = c_path(link_name.as_bytes(), libc::EINVAL)?;
         // SAFETY: どちらも NUL で終わる有効な文字列。
         if unsafe { libc::link(target.as_ptr(), link_name.as_ptr()) } == 0 {
             Ok(())
