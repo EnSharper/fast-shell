@@ -97,13 +97,7 @@ mod sys {
 
 #[cfg(windows)]
 mod sys {
-    use std::ffi::OsString;
     use std::net::{SocketAddr, ToSocketAddrs};
-    use std::os::windows::ffi::OsStringExt;
-
-    use windows_sys::Win32::System::SystemInformation::{
-        ComputerNameDnsHostname, GetComputerNameExW,
-    };
 
     /// ホストの識別子。Windows には `gethostid` が無いため、glibc の `gethostid` で
     /// `/etc/hostid` が無い場合と同じく、ホスト名を名前解決した最初の IPv4 アドレスの
@@ -115,14 +109,7 @@ mod sys {
     /// ホスト名を名前解決した最初の IPv4 アドレス (`in_addr.s_addr` と同じくネットワークバイト順の
     /// バイト列をそのまま読んだ値)。
     fn host_address() -> Option<u32> {
-        let mut buf = [0u16; 256];
-        let mut len = buf.len() as u32;
-        // SAFETY: buf は len 要素の書き込み可能な領域。
-        if unsafe { GetComputerNameExW(ComputerNameDnsHostname, buf.as_mut_ptr(), &mut len) } == 0 {
-            return None;
-        }
-        // 成功時の len は終端の NUL を含まない
-        let name = OsString::from_wide(&buf[..(len as usize).min(buf.len())]);
+        let name = fsh_common::winhost::dns_hostname().ok()?;
         let name = name.into_string().ok().filter(|n| !n.is_empty())?;
         (name.as_str(), 0)
             .to_socket_addrs()
