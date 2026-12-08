@@ -25,6 +25,7 @@ mod windows;
 use std::io::Write;
 
 use args::{ArgError, Command};
+use fsh_common::exec::{exec_status, EXIT_CANCELED};
 use fsh_common::{io_error_message, is_broken_pipe, locale};
 
 #[cfg(unix)]
@@ -34,14 +35,8 @@ use windows as platform;
 
 const PROG: &str = "timeout";
 
-/// timeout 自体のエラー (GNU の `EXIT_CANCELED`)。
-const EXIT_CANCELED: i32 = 125;
 /// 時間切れ (`EXIT_TIMEDOUT`)。
 const EXIT_TIMEDOUT: i32 = 124;
-/// コマンドが見つかったが実行できない (`EXIT_CANNOT_INVOKE`)。
-const EXIT_CANNOT_INVOKE: i32 = 126;
-/// コマンドが見つからない (`EXIT_ENOENT`)。
-const EXIT_ENOENT: i32 = 127;
 
 const HELP: &str = "\
 Usage: timeout [OPTION] DURATION COMMAND [ARG]...
@@ -146,12 +141,7 @@ fn exec_failure(command: &std::ffi::OsStr, err: &std::io::Error, utf8: bool) -> 
     msg.extend_from_slice(fsh_common::quote::locale_quote_bytes(&name, utf8).as_bytes());
     msg.extend_from_slice(b": ");
     msg.extend_from_slice(io_error_message(err).as_bytes());
-    let status = if err.kind() == std::io::ErrorKind::NotFound {
-        EXIT_ENOENT
-    } else {
-        EXIT_CANNOT_INVOKE
-    };
-    (msg, status)
+    (msg, exec_status(err))
 }
 
 /// `sending signal NAME to command 'X'` (`-v` の表示。`timeout: ` と改行を含む)。

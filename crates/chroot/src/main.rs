@@ -17,7 +17,6 @@
 compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
-mod diag;
 #[cfg(unix)]
 mod ids;
 
@@ -25,17 +24,12 @@ use std::ffi::OsString;
 use std::io;
 
 use args::{Command, Options};
+use fsh_common::exec::EXIT_CANCELED;
+use fsh_common::execdiag as diag;
 use fsh_common::quote::{locale_quote_bytes, shell_quote_os, Style};
-use fsh_common::{is_broken_pipe, locale, osstr};
+use fsh_common::{locale, osstr};
 
 const PROG: &str = "chroot";
-
-/// chroot 自体のエラー (GNU の `EXIT_CANCELED`)。
-const EXIT_CANCELED: i32 = 125;
-/// コマンドが見つかったが実行できない (`EXIT_CANNOT_INVOKE`)。
-const EXIT_CANNOT_INVOKE: i32 = 126;
-/// コマンドが見つからない (`EXIT_ENOENT`)。
-const EXIT_ENOENT: i32 = 127;
 
 const HELP: &str = "\
 Usage: chroot [OPTION] NEWROOT [COMMAND [ARG]...]
@@ -66,13 +60,8 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
-    let status = run();
     // GNU の close_stdout と同じく、標準エラーへの書き込みに失敗していたら EXIT_CANCELED
-    if diag::failed() {
-        EXIT_CANCELED
-    } else {
-        status
-    }
+    diag::exit_status(run(), EXIT_CANCELED)
 }
 
 /// `prog: msg: <errno の説明>` を表示して `EXIT_CANCELED` を返す (GNU の
@@ -132,17 +121,11 @@ fn command_line(opts: &Options) -> Vec<OsString> {
     expect(dead_code, reason = "Windows では chroot が必ず失敗するので使わない")
 )]
 fn exec_failed(name: &OsString, err: &io::Error, utf8: bool) -> i32 {
-    let status = if err.kind() == io::ErrorKind::NotFound {
-        EXIT_ENOENT
-    } else {
-        EXIT_CANNOT_INVOKE
-    };
     let msg = format!(
         "failed to run command {}",
         locale_quote_bytes(&osstr::to_bytes(name), utf8)
     );
-    diag::error_with(PROG, msg.as_bytes(), err);
-    status
+    diag::exec_failed(PROG, msg.as_bytes(), err)
 }
 
 /// `cannot change root directory to 'NEWROOT'` で終了する。
@@ -158,11 +141,7 @@ fn chroot_failed(newroot: &OsString, err: &io::Error, utf8: bool) -> i32 {
 fn write_stdout(data: &[u8]) -> i32 {
     // コマンドを実行しないので、他のコマンドと同じく SIGPIPE を無視して EPIPE で静かに終了する
     fsh_common::signal::ignore_sigpipe();
-    match fsh_common::write_stdout(data) {
-        Ok(()) => 0,
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => fail(b"write error", &e),
-    }
+    diag::write_help(PROG, data, EXIT_CANCELED)
 }
 
 #[cfg(unix)]
@@ -175,11 +154,11 @@ mod sys {
     //! 3. chroot の中でユーザーとグループを引き直す (失敗したら 1 の結果を使う)。
     //! 4. `setgroups` → `setgid` → `setuid` の順に変え、`execvp` でコマンドに置き換わる。
 
-    use std::ffi::{c_char, CString, OsStr, OsString};
+    use std::ffi::{CString, OsStr};
     use std::io;
     use std::os::unix::ffi::OsStrExt;
 
-    use fsh_common::errno::{errno, set_errno};
+    use fsh_common::errno::errno;
     use fsh_common::quote::locale_quote_bytes;
 
     use crate::ids::{self, GroupsError, NO_ID};
@@ -355,32 +334,11 @@ mod sys {
             return fail(b"failed to set user-ID", &io::Error::last_os_error());
         }
 
-        let err = exec(&command);
-        exec_failed(&command[0], &err, utf8)
-    }
-
-    /// `execvp` でコマンドに置き換わる。戻るのは失敗したときだけ。
-    fn exec(command: &[OsString]) -> io::Error {
-        // C の文字列なので、NUL を含む引数は NUL の手前までになる
-        let args: Vec<CString> = command
-            .iter()
-            .map(|a| {
-                let b = a.as_bytes();
-                let b = b.split(|&c| c == 0).next().unwrap_or_default();
-                CString::new(b).expect("NUL の手前まで切り詰めた")
-            })
-            .collect();
-        let mut argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
-        argv.push(std::ptr::null());
         // 起動時に閉じていた標準入出力は、GNU と同じく閉じたままコマンドに渡す
-        // SAFETY: chroot は fd 0〜2 を所有する値を作らず (書き込みは複製した fd に行う)、
-        // この直後に exec する。
-        unsafe { fsh_common::stdfds::reclose() };
-        set_errno(0);
-        // SAFETY: argv は NUL 終端の文字列へのポインタの、ヌルポインタで終わる配列で、
-        // 呼び出しの間は `args` が保持する。
-        unsafe { libc::execvp(argv[0], argv.as_ptr()) };
-        io::Error::last_os_error()
+        // SAFETY: chroot は fd 0〜2 を所有する値を作らない。失敗した後のメッセージは、
+        // 0〜2 の番号を取りうる fd を作らずに、fd 2 の複製 (3 以上の番号) へ書く (execdiag)。
+        let err = unsafe { fsh_common::exec::execvp(&command) };
+        exec_failed(&command[0], &err, utf8)
     }
 }
 

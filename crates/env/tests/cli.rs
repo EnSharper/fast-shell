@@ -325,6 +325,52 @@ fn write_error_exits_with_125() {
     );
 }
 
+/// 標準エラーに書けなければ、GNU の close_stdout と同じく終了コードは 125 (書かなければ影響しない。
+/// exec に成功すればコマンドの終了コード)。
+#[cfg(target_os = "linux")]
+#[test]
+fn stderr_write_error_exits_with_125() {
+    use std::process::Stdio;
+    let status = |args: &[&str]| {
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        Command::new(BIN)
+            .args(args)
+            .env("LC_ALL", "C")
+            .stdout(Stdio::null())
+            .stderr(full)
+            .status()
+            .unwrap()
+            .code()
+    };
+    assert_eq!(status(&["fsh-no-such-command"]), Some(125));
+    assert_eq!(status(&["/"]), Some(125));
+    assert_eq!(status(&["--bogus"]), Some(125));
+    // -v の出力 (GNU の devmsg) に失敗しても、終了時に 125
+    assert_eq!(status(&["-i", "-v"]), Some(125));
+    // 標準エラーに何も書かなければ影響しない
+    assert_eq!(status(&["-i"]), Some(0));
+    assert_eq!(status(&["sh", "-c", "exit 3"]), Some(3));
+    // -v でも exec に成功すればコマンドの終了コード
+    assert_eq!(status(&["-v", "sh", "-c", "exit 4"]), Some(4));
+
+    // 閉じた標準エラー (`2>&-`) でも同じ
+    let closed = |cmd: &str| {
+        Command::new("sh")
+            .args(["-c", &format!("exec \"$0\" {cmd} 2>&-"), BIN])
+            .env("LC_ALL", "C")
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .code()
+    };
+    assert_eq!(closed("fsh-no-such-command"), Some(125));
+    assert_eq!(closed("-i -v"), Some(125));
+    assert_eq!(closed("-i"), Some(0));
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_commands() {

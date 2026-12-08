@@ -17,23 +17,17 @@
 compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
-mod diag;
 
 use std::ffi::OsString;
 
 use args::Command;
+use fsh_common::exec::EXIT_CANCELED;
+use fsh_common::execdiag as diag;
 use fsh_common::quote::locale_quote_bytes;
 use fsh_common::xstrtol::{xstrtoimax, Status};
-use fsh_common::{is_broken_pipe, locale, osstr};
+use fsh_common::{locale, osstr};
 
 const PROG: &str = "nice";
-
-/// nice 自体のエラー (GNU の `EXIT_CANCELED`)。
-const EXIT_CANCELED: i32 = 125;
-/// コマンドが見つかったが実行できない (`EXIT_CANNOT_INVOKE`)。
-const EXIT_CANNOT_INVOKE: i32 = 126;
-/// コマンドが見つからない (`EXIT_ENOENT`)。
-const EXIT_ENOENT: i32 = 127;
 
 /// nice 値の範囲を決める値 (GNU の `NZERO`)。nice 値は `-NZERO`〜`NZERO - 1`。
 const NZERO: i64 = 20;
@@ -71,13 +65,8 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
-    let status = run();
     // GNU の close_stdout と同じく、標準エラーへの書き込みに失敗していたら EXIT_CANCELED
-    if diag::failed() {
-        EXIT_CANCELED
-    } else {
-        status
-    }
+    diag::exit_status(run(), EXIT_CANCELED)
 }
 
 /// コマンド本体。終了コードを返す (コマンドを実行できたら戻らない)。
@@ -189,26 +178,13 @@ fn parse_adjustment(arg: &[u8]) -> Option<i32> {
 
 /// コマンドを実行できなかったときのメッセージを表示し、終了コードを返す。
 fn exec_failed(command: &[OsString], err: std::io::Error, utf8: bool) -> i32 {
-    let status = if err.kind() == std::io::ErrorKind::NotFound {
-        EXIT_ENOENT
-    } else {
-        EXIT_CANNOT_INVOKE
-    };
     let name = locale_quote_bytes(&osstr::to_bytes(&command[0]), utf8);
-    diag::error_with(PROG, name.as_bytes(), &err);
-    status
+    diag::exec_failed(PROG, name.as_bytes(), &err)
 }
 
 /// 標準出力に `data` を書く。GNU の close_stdout と同じく、失敗したら終了コード 125。
 fn write_stdout(data: &[u8]) -> i32 {
-    match fsh_common::write_stdout(data) {
-        Ok(()) => 0,
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            diag::error_with(PROG, b"write error", &e);
-            EXIT_CANCELED
-        }
-    }
+    diag::write_help(PROG, data, EXIT_CANCELED)
 }
 
 #[cfg(unix)]
@@ -220,9 +196,8 @@ mod sys {
     //! (configure.ac の `HAVE_NICE` を定義しない)。glibc・Apple の libc の `nice ()` は `EACCES` を
     //! `EPERM` に変えるため、使うと警告の文面が GNU と変わる。
 
-    use std::ffi::{c_char, CString, OsString};
+    use std::ffi::OsString;
     use std::io;
-    use std::os::unix::ffi::OsStrExt;
 
     use crate::AdjustError;
 
@@ -281,25 +256,11 @@ mod sys {
 
         /// `execvp` でコマンドに置き換わる。戻るのは失敗したときだけ。
         pub fn exec(self, command: &[OsString]) -> io::Error {
-            let args = match command
-                .iter()
-                .map(|a| CString::new(a.as_bytes()))
-                .collect::<Result<Vec<_>, _>>()
-            {
-                Ok(args) => args,
-                Err(_) => return io::Error::from_raw_os_error(libc::EINVAL),
-            };
-            let mut argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
-            argv.push(std::ptr::null());
             // 起動時に閉じていた標準入出力は、GNU と同じく閉じたままコマンドに渡す
             // (exec に失敗した後のエラーメッセージも、GNU と同じく閉じた fd に書いて失敗する)
-            // SAFETY: nice は fd 0〜2 を所有する値を作らず (書き込みは複製した fd に行う)、
-            // この直後に exec する。
-            unsafe { fsh_common::stdfds::reclose() };
-            // SAFETY: argv は NUL 終端の文字列へのポインタの、ヌルポインタで終わる配列で、
-            // 呼び出しの間は `args` が保持する。
-            unsafe { libc::execvp(argv[0], argv.as_ptr()) };
-            io::Error::last_os_error()
+            // SAFETY: nice は fd 0〜2 を所有する値を作らない。失敗した後のメッセージは、
+            // 0〜2 の番号を取りうる fd を作らずに、fd 2 の複製 (3 以上の番号) へ書く (execdiag)。
+            unsafe { fsh_common::exec::execvp(command) }
         }
     }
 }
@@ -393,7 +354,7 @@ mod sys {
             fsh_common::signal::ignore_interrupts();
             let code = match child.wait() {
                 Ok(status) => status.code().unwrap_or(1),
-                Err(_) => super::EXIT_CANCELED,
+                Err(_) => fsh_common::exec::EXIT_CANCELED,
             };
             std::process::exit(code)
         }
