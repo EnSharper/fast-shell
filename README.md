@@ -7,6 +7,7 @@ Linux の標準シェルコマンド (coreutils 等) を、より高速に動作
 - **高速性優先**: 大きなバッファでの I/O、不要なアロケーションの削減、SIMD (`memchr` 等) の活用、必要に応じた並列化。
 - **互換性**: 主要なオプションと出力形式は GNU 版と互換にする。非互換な点は各コマンドのドキュメントに明記する。
 - **計測で判断**: 高速化の効果は必ず [hyperfine](https://github.com/sharkdp/hyperfine) で既存実装と比較する ([benches/README.md](benches/README.md))。
+- **計測結果**: 全コマンドの GNU coreutils 9.4 との比較は [docs/benchmarks.md](docs/benchmarks.md) を参照。
 
 ## 導入
 
