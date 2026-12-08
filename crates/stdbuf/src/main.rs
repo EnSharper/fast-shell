@@ -119,39 +119,6 @@ fn write_stdout(data: &[u8]) -> i32 {
     diag::write_help(PROG, data, EXIT_CANCELED)
 }
 
-/// gnulib の `last_component`: 先頭の `/` を飛ばし、最後の要素の先頭の位置を返す。
-#[cfg(unix)]
-fn last_component(file: &[u8]) -> usize {
-    let mut base = file.iter().take_while(|&&b| b == b'/').count();
-    let mut after_slash = false;
-    for (i, &b) in file.iter().enumerate().skip(base) {
-        if b == b'/' {
-            after_slash = true;
-        } else if after_slash {
-            base = i;
-            after_slash = false;
-        }
-    }
-    base
-}
-
-/// gnulib の `dir_name` (`mdir_name`): `file` のディレクトリ部分。
-///
-/// 最後の要素とその前の `/` の並びを除く (先頭の `/` は 1 つ残す)。何も残らなければ `.`。
-#[cfg(unix)]
-fn dir_name(file: &[u8]) -> Vec<u8> {
-    let prefix = usize::from(file.first() == Some(&b'/'));
-    let mut len = last_component(file);
-    while prefix < len && file[len - 1] == b'/' {
-        len -= 1;
-    }
-    if len == 0 {
-        b".".to_vec()
-    } else {
-        file[..len].to_vec()
-    }
-}
-
 #[cfg(unix)]
 mod sys {
     //! Unix: 環境変数を設定し、`execvp` でコマンドに置き換わる。
@@ -161,7 +128,12 @@ mod sys {
 
     use fsh_common::quote::locale_quote_bytes;
 
-    use crate::{diag, dir_name, Options, EXIT_CANCELED, PROG};
+    use crate::{diag, Options, EXIT_CANCELED, PROG};
+
+    /// gnulib の `dir_name` (`mdir_name`)。
+    fn dir_name(file: &[u8]) -> Vec<u8> {
+        fsh_common::filename::dir_name(file).into_owned()
+    }
 
     /// 共有ライブラリのファイル名 (GNU は `libstdbuf.so` に固定している。macOS の Cargo は
     /// `.dylib` で作る)。
@@ -339,25 +311,5 @@ mod sys {
             b"changing the buffering of standard streams is not supported on this platform",
         );
         EXIT_CANCELED
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dir_name_like_gnulib() {
-        let f = |s: &str| String::from_utf8(dir_name(s.as_bytes())).unwrap();
-        assert_eq!(f("/usr/bin/stdbuf"), "/usr/bin");
-        assert_eq!(f("./stdbuf"), ".");
-        assert_eq!(f("stdbuf"), ".");
-        assert_eq!(f("/stdbuf"), "/");
-        assert_eq!(f("//stdbuf"), "/");
-        assert_eq!(f("a//b"), "a");
-        assert_eq!(f("a/b/"), "a");
-        assert_eq!(f("a/b//c//"), "a/b");
-        assert_eq!(f("/"), "/");
-        assert_eq!(f(""), ".");
     }
 }

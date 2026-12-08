@@ -21,7 +21,7 @@ mod args;
 use std::io::Write;
 
 use args::Command;
-use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
+use fsh_common::{filename, io_error_message, is_broken_pipe, locale, osstr};
 
 const PROG: &str = "basename";
 
@@ -98,14 +98,16 @@ fn run() -> i32 {
     }
 }
 
-/// GNU の `perform_basename`: 最後の要素を取り出し、末尾の `/` を除き、接尾辞を取り除く。
+/// GNU の `perform_basename`: 最後の要素を取り出し、末尾の区切りを除き、接尾辞を取り除く。
 ///
-/// 接尾辞は名前全体と同じなら取り除かない。結果が根 (`/`) なら接尾辞を扱わない。
+/// 接尾辞は名前全体と同じなら取り除かない。結果が根 (`/`) やドライブ名で始まる (Windows の `C:\`)
+/// なら接尾辞を扱わない (GNU の `IS_RELATIVE_FILE_NAME` と `FILE_SYSTEM_PREFIX_LEN`)。
 fn base_name_without_suffix<'a>(name: &'a [u8], suffix: Option<&[u8]>) -> &'a [u8] {
     let name = strip_trailing_slashes(base_name(name));
     match suffix {
         Some(suffix)
-            if name.first() != Some(&b'/')
+            if !name.first().copied().is_some_and(filename::is_slash)
+                && filename::prefix_len(name) == 0
                 && name.len() > suffix.len()
                 && name.ends_with(suffix) =>
         {
@@ -115,54 +117,23 @@ fn base_name_without_suffix<'a>(name: &'a [u8], suffix: Option<&[u8]>) -> &'a [u
     }
 }
 
-/// gnulib の `base_name` (POSIX のファイル名。`/` だけを区切りとし、`//` を特別な根としない)。
-///
-/// 最後の要素 (末尾の連続する `/` は 1 つにまとめて残す)。根なら `/`、空文字列なら空。
+/// gnulib の `base_name`: 最後の要素 (末尾の連続する区切りは 1 つにまとめて残す)。
+/// 最後の要素が無ければ (根・空文字列) 名前全体の `base_len` まで。
 fn base_name(name: &[u8]) -> &[u8] {
-    let base = last_component(name);
+    let base = filename::last_component_offset(name);
     if base < name.len() {
         let rest = &name[base..];
-        let len = base_len(rest);
-        let len = len + usize::from(rest.get(len) == Some(&b'/'));
+        let len = filename::base_len(rest);
+        let len = len + usize::from(rest.get(len).copied().is_some_and(filename::is_slash));
         &rest[..len]
     } else {
-        &name[..base_len(name)]
+        &name[..filename::base_len(name)]
     }
 }
 
-/// gnulib の `strip_trailing_slashes`。末尾の `/` を取り除く (根の `/` は残す)。
+/// gnulib の `strip_trailing_slashes`。末尾の区切りを取り除く (根の区切りは残す)。
 fn strip_trailing_slashes(name: &[u8]) -> &[u8] {
-    let base = match last_component(name) {
-        b if b == name.len() => 0,
-        b => b,
-    };
-    &name[..base + base_len(&name[base..])]
-}
-
-/// gnulib の `base_len`。末尾の `/` を除いた長さ (ただし 1 文字は残す)。
-fn base_len(name: &[u8]) -> usize {
-    let mut len = name.len();
-    while len > 1 && name[len - 1] == b'/' {
-        len -= 1;
-    }
-    len
-}
-
-/// gnulib の `last_component`。最後の要素の開始位置 (末尾の `/` は要素に含める)。
-///
-/// 根 (`/`、`///`) や空文字列では末尾の位置を返す。
-fn last_component(name: &[u8]) -> usize {
-    let mut base = name.iter().position(|&c| c != b'/').unwrap_or(name.len());
-    let mut last_was_slash = false;
-    for (i, &c) in name.iter().enumerate().skip(base) {
-        if c == b'/' {
-            last_was_slash = true;
-        } else if last_was_slash {
-            base = i;
-            last_was_slash = false;
-        }
-    }
-    base
+    &name[..filename::strip_trailing_slashes_len(name)]
 }
 
 #[cfg(test)]
@@ -191,11 +162,28 @@ mod tests {
             ("/usr/bin/sort", "sort"),
             ("./", "."),
             ("a/.", "."),
-            ("dir\\file", "dir\\file"),
         ];
         for &(name, want) in cases {
             assert_eq!(basename(name, None), want, "{name:?}");
         }
+        // Windows では gnulib と同じく `\` も区切りとし、ドライブ名を飛ばす
+        let cases: &[(&str, &str, &str)] = &[
+            // (名前, Unix, Windows)
+            ("dir\\file", "dir\\file", "file"),
+            ("C:\\a\\b.h", "C:\\a\\b.h", "b.h"),
+            ("C:\\a\\", "C:\\a\\", "a"),
+            ("C:\\", "C:\\", "C:\\"),
+            ("C:a", "C:a", "a"),
+            ("C:", "C:", "C:"),
+            ("\\\\", "\\\\", "\\"),
+        ];
+        for &(name, unix, windows) in cases {
+            let want = if cfg!(windows) { windows } else { unix };
+            assert_eq!(basename(name, None), want, "{name:?}");
+        }
+        // ドライブ名で始まる結果は接尾辞を扱わない
+        let want = if cfg!(windows) { "C:" } else { "C" };
+        assert_eq!(basename("C:", Some(":")), want);
     }
 
     #[test]

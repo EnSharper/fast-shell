@@ -24,6 +24,16 @@ pub fn prefix_len(name: &[u8]) -> usize {
     }
 }
 
+/// gnulib の `IS_ABSOLUTE_FILE_NAME`: カレントディレクトリに依らない名前か。
+///
+/// Windows ではドライブの接頭辞の後が区切りで始まるもの (`C:\x`・`\x`)。`C:x` はドライブごとの
+/// カレントディレクトリからの相対名なので、絶対名ではない (gnulib の
+/// `FILE_SYSTEM_DRIVE_PREFIX_CAN_BE_RELATIVE`)。
+#[inline]
+pub fn is_absolute(name: &[u8]) -> bool {
+    name.get(prefix_len(name)).copied().is_some_and(is_slash)
+}
+
 /// gnulib の `last_component` の位置: ドライブの接頭辞と先頭の区切りを飛ばした後の、最後の要素の
 /// 先頭 (末尾の区切りは要素に含める)。要素が無ければ `name.len()`。
 pub fn last_component_offset(name: &[u8]) -> usize {
@@ -166,6 +176,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn absolute_names() {
+        assert!(is_absolute(b"/a"));
+        assert!(is_absolute(b"/"));
+        assert!(!is_absolute(b"a/b"));
+        assert!(!is_absolute(b""));
+        assert_eq!(is_absolute(b"\\a"), cfg!(windows));
+        assert_eq!(is_absolute(b"C:\\a"), cfg!(windows));
+        assert_eq!(is_absolute(b"C:/a"), cfg!(windows));
+        // ドライブごとのカレントディレクトリからの相対名
+        assert!(!is_absolute(b"C:a"));
+        assert!(!is_absolute(b"C:"));
+    }
+
+    #[test]
     fn last_component_like_gnulib() {
         assert_eq!(last_component(b"a/b"), b"b");
         assert_eq!(last_component(b"a/b/"), b"b/");
@@ -174,6 +198,28 @@ mod tests {
         assert_eq!(last_component(b"."), b".");
         assert_eq!(last_component(b""), b"");
         assert_eq!(last_component_offset(b"d/f"), 2);
+        assert_eq!(last_component_offset(b"x/y/z"), 4);
+        assert_eq!(last_component_offset(b"/a"), 1);
+        assert_eq!(last_component_offset(b"a/b/"), 2);
+        assert_eq!(last_component_offset(b"///"), 3);
+    }
+
+    #[test]
+    fn dir_len_like_gnulib() {
+        assert_eq!(dir_len(b"a"), 0);
+        assert_eq!(dir_len(b"x/y/z"), 3);
+        assert_eq!(dir_len(b"x//y"), 1);
+        assert_eq!(dir_len(b"/a"), 1);
+        assert_eq!(dir_len(b"//a"), 1);
+        assert_eq!(dir_len(b"/"), 1);
+        assert_eq!(dir_len(b"a/b//"), 1);
+        assert_eq!(dir_len(b""), 0);
+        // Windows のドライブ名と `\`
+        let w = |unix: usize, windows: usize| if cfg!(windows) { windows } else { unix };
+        assert_eq!(dir_len(b"C:\\a\\b"), w(0, 4));
+        assert_eq!(dir_len(b"C:\\a"), w(0, 3));
+        assert_eq!(dir_len(b"C:a"), w(0, 2));
+        assert_eq!(dir_len(b"a\\b"), w(0, 1));
     }
 
     #[test]

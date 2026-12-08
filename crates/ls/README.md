@@ -124,6 +124,9 @@ hyperfine (`-N`、ウォームアップ 3 回・20 回) による GNU coreutils 
   - 色はエスケープシーケンスをそのまま出力する (Windows 10 以降のコンソール・Windows Terminal で表示できる)。
     端末の幅は `GetConsoleScreenBufferInfo` で取る。ハイパーリンクのホスト名は `COMPUTERNAME`。
   - タイムゾーンは `TZ` ではなく OS の設定に従う (`fsh_common::datetime` の Windows の実装)。
+  - `-R` で辿るディレクトリの名前の組み立て (`file_name_concat`) と `.`・`..` の判定は、GNU を Windows 向けに
+    ビルドした場合と同じく `\` も区切りとし、ドライブ名 (`C:`) を飛ばす (`fsh_common::filename`)。表示する名前を
+    つなぐ区切りは GNU と同じく `/`。
 
 ## GNU との差異
 
