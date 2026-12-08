@@ -219,7 +219,11 @@ fn run(opts: &Options, out: &mut Out, utf8: bool) -> Result<bool, Stop> {
         match conv.process_line(&mut line, newline, out) {
             Ok(v) => valid &= v,
             Err(stop) => {
-                reader.unread(&mut input);
+                // 書き込みエラー (EPIPE・ENOSPC 等) では GNU は位置を戻さない
+                // (EPIPE は SIGPIPE で終わり、ENOSPC は最後まで読んでから `_exit` で終わる)
+                if matches!(stop, Stop::Exit(_)) {
+                    reader.unread(&mut input);
+                }
                 return Err(stop);
             }
         }

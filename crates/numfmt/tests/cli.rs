@@ -589,20 +589,19 @@ fn abort_restores_stdin_position() {
         .output()
         .unwrap();
     let pos = file.stream_position().unwrap();
-    // 正常に最後まで読んだ場合は終わりの位置になる
+    // 正常に最後まで読んだ場合は終わりの位置 (ファイルの長さ) になる
+    file.seek(SeekFrom::Start(7)).unwrap();
     let out_ok = Command::new(BIN)
         .env("LC_ALL", "C")
-        .stdin(Stdio::from({
-            let mut f = std::fs::File::open(&path).unwrap();
-            f.seek(SeekFrom::Start(7)).unwrap();
-            f
-        }))
+        .stdin(Stdio::from(file.try_clone().unwrap()))
         .output()
         .unwrap();
+    let pos_ok = file.stream_position().unwrap();
     std::fs::remove_file(&path).unwrap();
     assert_eq!(out.stdout, b"1.0K\n");
     assert_eq!(out.stderr, b"numfmt: invalid number: 'x'\n");
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(pos, 7);
     assert_eq!(out_ok.stdout, b"2000\n3000\n");
+    assert_eq!(pos_ok, 17);
 }
