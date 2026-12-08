@@ -73,7 +73,7 @@ impl Stdout {
             };
             if let Err(e) = r {
                 if is_broken_pipe(&e) {
-                    std::process::exit(0);
+                    fsh_common::closeout::exit(0);
                 }
                 self.error = Some(e);
             }

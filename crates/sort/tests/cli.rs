@@ -737,3 +737,25 @@ fn version_and_help() {
         .stdout
         .starts_with(b"Usage: sort [OPTION]... [FILE]...\n"));
 }
+
+/// 標準エラーに書けなければ、GNU の `close_stdout` と同じく終了コードは `SORT_FAILURE` (2)。
+#[cfg(target_os = "linux")]
+#[test]
+fn stderr_write_failure() {
+    for err in [
+        std::fs::File::create("/dev/full").unwrap(),
+        std::fs::File::open("/dev/null").unwrap(),
+    ] {
+        let mut child = Command::new(BIN)
+            .arg("-c")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(err)
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"b\na\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+    }
+}

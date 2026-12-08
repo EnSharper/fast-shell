@@ -110,7 +110,7 @@ fn main() -> ExitCode {
             Some(line) => {
                 let mut line = line.to_vec();
                 line.push(b'\n');
-                let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), &line);
+                fsh_common::closeout::write_stderr(&line);
             }
             None => fsh_common::report_error_bytes(PROG, m),
         }
@@ -123,10 +123,7 @@ fn main() -> ExitCode {
             return write_out(v.as_bytes());
         }
         Command::Usage => {
-            let _ = std::io::Write::write_all(
-                &mut std::io::stderr().lock(),
-                format!("Try '{PROG} --help' for more information.\n").as_bytes(),
-            );
+            fsh_common::report_try_help(PROG);
             return ExitCode::FAILURE;
         }
         Command::Fatal => return ExitCode::FAILURE,

@@ -160,7 +160,7 @@ pub fn run(opts: &Options, utf8: bool) -> i32 {
         report_error(format!("unknown status from command ({status})"));
         1
     };
-    if STDERR_FAILED.load(Ordering::SeqCst) {
+    if STDERR_FAILED.load(Ordering::SeqCst) || fsh_common::closeout::stderr_failed() {
         // GNU の close_stdout が標準エラーのエラーで _exit (EXIT_CANCELED) する
         EXIT_CANCELED
     } else if timed_out && !preserve_status {
@@ -189,7 +189,7 @@ fn exec_child(argv: &[*const c_char], opts: &Options, utf8: bool) -> ! {
     let (msg, status) = crate::exec_failure(&opts.command[0], &err, utf8);
     report_error(msg);
     // 標準エラーに書けなければ、GNU の close_stdout と同じく 125
-    let status = if STDERR_FAILED.load(Ordering::SeqCst) {
+    let status = if STDERR_FAILED.load(Ordering::SeqCst) || fsh_common::closeout::stderr_failed() {
         EXIT_CANCELED
     } else {
         status

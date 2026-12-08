@@ -12,8 +12,6 @@
 //! 地方時の変換は [`super::tm`] (gnulib の `time_rz.c`) を使い、`TZ="..."` で始まる文字列では
 //! そのタイムゾーンで解釈する。
 
-use std::io::Write;
-
 use super::tm::{getenv_tz, localtime_rz, mktime_z, Tm, Tz};
 use super::Timespec;
 use crate::strftime;
@@ -360,7 +358,7 @@ fn dbg(prog: &str, msg: &[u8]) {
     line.extend_from_slice(prog.as_bytes());
     line.extend_from_slice(b": ");
     line.extend_from_slice(msg);
-    let _ = std::io::stderr().write_all(&line);
+    crate::closeout::write_stderr(&line);
 }
 
 /// `time_zone_str`: `+09`・`-03:30`・`+05:45:30`。

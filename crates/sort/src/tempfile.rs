@@ -279,9 +279,8 @@ impl TempFactory {
             Err(e) if crate::input::too_many_files(&e) => Ok(None),
             Err(e) => {
                 let errno = e.raw_os_error().unwrap_or(0);
-                let _ = writeln!(
-                    io::stderr(),
-                    "couldn't execute compress program: errno {errno}"
+                fsh_common::closeout::write_stderr(
+                    format!("couldn't execute compress program: errno {errno}\n").as_bytes(),
                 );
                 Err(self.abnormal())
             }

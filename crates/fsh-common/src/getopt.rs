@@ -17,7 +17,6 @@
 //! エラーメッセージは glibc の `getopt_long` と同じ文面にする。
 
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
 
 use crate::osstr;
 
@@ -67,11 +66,7 @@ pub struct UsageError(pub String);
 /// 呼び出し側は終了コード 1 で終了すること。
 pub fn report_usage_error(prog: &str, err: &UsageError) {
     crate::report_error(prog, &err.0);
-    // 標準エラーに書けなくても panic せず、終了コード 1 で終了できるようにする
-    let _ = writeln!(
-        std::io::stderr().lock(),
-        "Try '{prog} --help' for more information."
-    );
+    crate::report_try_help(prog);
 }
 
 /// 引数の解析器。[`Iterator`] として 1 要素ずつ返す。

@@ -76,7 +76,7 @@ impl Output {
             } else if let Some(f) = self.file.as_mut() {
                 if let Err(e) = f.write_all(&self.buf) {
                     if fsh_common::is_broken_pipe(&e) {
-                        std::process::exit(0);
+                        fsh_common::closeout::exit(0);
                     }
                     self.error = Some(e);
                 }

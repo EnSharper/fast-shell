@@ -268,3 +268,25 @@ fn deep_nesting() {
     args.push("abc");
     assert_out(&args, "C", "1\n", 0);
 }
+
+/// 標準エラーに書けなければ、GNU の `close_stdout` と同じく終了コードは `EXPR_FAILURE` (3)。
+#[cfg(target_os = "linux")]
+#[test]
+fn stderr_write_failure() {
+    for (args, stdout) in [(&["1", "+", "a"][..], ""), (&[][..], "")] {
+        // /dev/full (ENOSPC) と、読み込み専用の /dev/null (EBADF。閉じた標準エラーに当たる)
+        for err in [
+            std::fs::File::create("/dev/full").unwrap(),
+            std::fs::File::open("/dev/null").unwrap(),
+        ] {
+            let out = Command::new(EXPR)
+                .args(args)
+                .env("LC_ALL", "C")
+                .stderr(err)
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), stdout, "{args:?}");
+            assert_eq!(out.status.code(), Some(3), "{args:?}");
+        }
+    }
+}

@@ -2,13 +2,18 @@
 # 握りつぶし、成功 (読み込みは 0 バイト) として扱う。`cmd >&-` が黙って成功してしまうため、
 # 標準入出力の読み書きには fsh-common の関数を使う (詳細は crates/fsh-common/src/stdfds.rs)。
 # `print!`・`println!` も内部で `std::io::stdout()` を使うため禁止する。
-# 標準エラー出力 (`std::io::stderr()`・`eprintln!`) は対象外 (GNU もエラーメッセージの
-# 書き込みの失敗では処理を止めない)。
+# 標準エラー出力 (`std::io::stderr()`・`eprint!`・`eprintln!`) も、書き込みの失敗を終了コードに
+# 反映するため (GNU の `close_stdout`) 禁止する。`fsh_common::closeout` を使う。
+# `std::process::exit` は Windows で終了時のフック (標準エラーの失敗の反映) を動かさないため禁止する。
 disallowed-methods = [
     { path = "std::io::stdout", reason = "EBADF を握りつぶすため。fsh_common::stdout_file・write_stdout を使う" },
     { path = "std::io::stdin", reason = "EBADF を握りつぶすため。fsh_common::stdin_file・open_input を使う" },
+    { path = "std::io::stderr", reason = "EBADF を握りつぶし、書き込みの失敗も記録しないため。fsh_common::closeout の write_stderr・Stderr を使う" },
+    { path = "std::process::exit", reason = "Windows で標準エラーの失敗を終了コードに反映しないため。fsh_common::closeout::exit を使う" },
 ]
 disallowed-macros = [
     { path = "std::print", reason = "内部で io::stdout() を使い EBADF を握りつぶすため。fsh_common::write_stdout などを使う" },
     { path = "std::println", reason = "内部で io::stdout() を使い EBADF を握りつぶすため。fsh_common::write_stdout などを使う" },
+    { path = "std::eprint", reason = "書き込みの失敗を記録しないため。fsh_common::report_error・closeout::write_stderr などを使う" },
+    { path = "std::eprintln", reason = "書き込みの失敗を記録しないため。fsh_common::report_error・closeout::write_stderr などを使う" },
 ]

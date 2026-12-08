@@ -115,6 +115,8 @@ fast-shell: <https://github.com/EnSharper/fast-shell>
 
 /// コマンド本体。プロセスの引数を評価して終了コードを返す。
 pub fn run(mode: Mode) -> i32 {
+    // GNU の initialize_exit_failure: 標準エラーへの書き込みに失敗したときの終了コード
+    fsh_common::closeout::set_exit_failure(TEST_FAILURE);
     let argv: Vec<OsString> = std::env::args_os().collect();
     let utf8 = fsh_common::locale::ctype_is_utf8();
     match evaluate(mode, &argv, utf8) {

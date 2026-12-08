@@ -116,8 +116,6 @@ pub struct Dd {
     o_pending: i64,
     /// 出力のファイル位置 (`invalidate_cache` 用。-2 は未取得、-1 は不明)。
     output_offset: i64,
-    /// 標準エラーへの書き込みに失敗したか (終了コードを 1 にする)。
-    pub stderr_failed: bool,
 }
 
 /// 最小公倍数 (あふれたら `None`)。
@@ -190,7 +188,6 @@ impl Dd {
             i_pending: 0,
             o_pending: 0,
             output_offset: -2,
-            stderr_failed: false,
         };
         dd.apply_translations();
         dd
@@ -287,27 +284,9 @@ impl Dd {
         shell_quote(name, Style::IfNeeded, self.utf8)
     }
 
-    /// 標準エラーに書く (失敗は記録して、終了コードを 1 にする)。
-    ///
-    /// `std::io::Stderr` は `EBADF` を握りつぶすため、Unix では fd 2 に直接書く
-    /// (GNU と同じく、閉じた標準エラーへの書き込みの失敗で終了コードが 1 になる)。
+    /// 標準エラーに書く (失敗は記録して、終了コードを 1 にする。[`fsh_common::closeout`])。
     fn eprint(&mut self, data: &[u8]) {
-        #[cfg(unix)]
-        let r = {
-            use std::os::fd::FromRawFd;
-            // SAFETY: fd 2 は起動時から開いている (閉じていれば stdfds が /dev/null を開く)。
-            // ManuallyDrop で包み、借りた記述子を閉じない。
-            let mut f = std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(2) });
-            f.write_all(data)
-        };
-        #[cfg(not(unix))]
-        let r = {
-            let mut err = io::stderr().lock();
-            err.write_all(data).and_then(|()| err.flush())
-        };
-        if r.is_err() {
-            self.stderr_failed = true;
-        }
+        fsh_common::closeout::write_stderr(data);
     }
 
     /// GNU の `diagnose`: 進捗の行があれば改行してから `dd: MSG[: ERR]` を表示する。
@@ -434,7 +413,7 @@ impl Dd {
     /// 終了する (標準エラーへの書き込みに失敗していれば終了コードを 1 にする。GNU の
     /// `maybe_close_stdout`)。
     pub fn exit(&self, code: i32) -> ! {
-        std::process::exit(if self.stderr_failed { 1 } else { code })
+        fsh_common::closeout::exit(code)
     }
 
     /// 後始末 (GNU の `cleanup`)。失敗したら終了コードを返す (呼び出し側はすぐに終了する)。

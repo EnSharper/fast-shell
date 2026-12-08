@@ -293,6 +293,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "robust_getcwd_matches_getcwd が子プロセスで実行する"]
+    #[expect(clippy::disallowed_macros, reason = "テストで省いた確認を表示する")]
     fn robust_getcwd_in_child() {
         if std::env::var_os(CHILD_ENV).is_none() {
             return;

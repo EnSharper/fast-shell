@@ -5,7 +5,7 @@ mod graph;
 
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::process::ExitCode;
 
 use args::Command;
@@ -155,7 +155,7 @@ impl Output {
     #[cold]
     fn fail(&mut self, e: io::Error) {
         if is_broken_pipe(&e) {
-            std::process::exit(0);
+            fsh_common::closeout::exit(0);
         }
         self.error = Some(e);
     }
@@ -180,7 +180,7 @@ impl Output {
     fn write_err(&mut self) {
         self.flush();
         // 標準エラーに書けなくても処理は続ける (GNU の error() と同じ)
-        let _ = io::stderr().lock().write_all(&self.err);
+        fsh_common::closeout::write_stderr(&self.err);
         self.err.clear();
     }
 

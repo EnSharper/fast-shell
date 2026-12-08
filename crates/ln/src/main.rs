@@ -28,7 +28,7 @@ mod sys;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Write};
+use std::io;
 
 use args::{Command, Options, ParseError};
 use fsh_common::backup::{self, BackupType};
@@ -569,7 +569,7 @@ impl Ln {
                         if exists {
                             if self.interactive {
                                 let prompt = format!("{PROG}: replace {}? ", self.quote(dest));
-                                let _ = io::stderr().lock().write_all(prompt.as_bytes());
+                                fsh_common::closeout::write_stderr(prompt.as_bytes());
                                 if !self.input.yesno() {
                                     return false;
                                 }

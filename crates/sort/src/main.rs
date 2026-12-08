@@ -11,7 +11,7 @@ mod tempfile;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::process::ExitCode;
 
 use args::{ArgError, Command, Env, Options};
@@ -103,6 +103,8 @@ fast-shell: <https://github.com/EnSharper/fast-shell>
 ";
 
 fn main() -> ExitCode {
+    // GNU の initialize_exit_failure: 標準エラーへの書き込みに失敗したときの終了コード
+    fsh_common::closeout::set_exit_failure(i32::from(SORT_FAILURE));
     sys::limit_malloc_arenas();
     let utf8 = locale::ctype_is_utf8();
     let loc = sys::locale_info();
@@ -165,11 +167,10 @@ fn read_files0(name: &OsStr, files: &[OsString], utf8: bool) -> Result<Vec<OsStr
                 shell_quote_os(first, Style::Always, utf8)
             ),
         );
-        let _ = writeln!(
-            io::stderr(),
-            "file operands cannot be combined with --files0-from\n\
-             Try '{PROG} --help' for more information."
+        fsh_common::closeout::write_stderr(
+            b"file operands cannot be combined with --files0-from\n",
         );
+        fsh_common::report_try_help(PROG);
         return Err(Failure::Fatal(Vec::new()));
     }
     let mut inp = input::open(name, utf8)?;

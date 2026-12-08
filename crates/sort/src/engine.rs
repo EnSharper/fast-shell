@@ -1234,7 +1234,7 @@ impl Settings<'_> {
                         msg.extend_from_slice(format!(":{lineno}: disorder: ").as_bytes());
                         msg.extend_from_slice(line);
                         msg.push(self.eol);
-                        let _ = io::stderr().write_all(&msg);
+                        fsh_common::closeout::write_stderr(&msg);
                     }
                     return Ok(false);
                 }

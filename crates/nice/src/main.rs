@@ -65,6 +65,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::set_exit_failure(EXIT_CANCELED);
     // GNU の close_stdout と同じく、標準エラーへの書き込みに失敗していたら EXIT_CANCELED
     diag::exit_status(run(), EXIT_CANCELED)
 }
@@ -356,6 +357,10 @@ mod sys {
                 Ok(status) => status.code().unwrap_or(1),
                 Err(_) => fsh_common::exec::EXIT_CANCELED,
             };
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "exec の代わりなので、標準エラーの失敗を反映せずに子の終了コードで終了する"
+            )]
             std::process::exit(code)
         }
     }

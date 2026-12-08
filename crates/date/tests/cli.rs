@@ -36,6 +36,7 @@ fn zoneinfo_missing(tz: &str) -> bool {
 }
 
 /// 標準出力・標準エラー・終了コードを確かめる。
+#[expect(clippy::disallowed_macros, reason = "テストで省いた確認を表示する")]
 fn check(args: &[&str], tz: &str, stdout: &[u8], stderr: &[u8], code: i32) {
     if zoneinfo_missing(tz) {
         eprintln!("skip: no zoneinfo for {tz}");

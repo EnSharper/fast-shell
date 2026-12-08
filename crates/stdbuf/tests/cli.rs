@@ -366,6 +366,7 @@ mod linux {
     /// `libstdbuf.so` をシステムの `sh` に読み込めるか。64 ビットの OS で 32 ビットのターゲット
     /// (i686) をテストする場合は、ELF のクラスが違うので読み込めない (GNU も同じ。ld.so が
     /// `wrong ELF class` を表示して無視する)。その場合はバッファリングの確認を省く。
+    #[expect(clippy::disallowed_macros, reason = "テストで省いた確認を表示する")]
     fn preload_works() -> bool {
         let out = run_env(&["-oL", "sh", "-c", ":"], &[]);
         let err = String::from_utf8_lossy(&out.stderr);
