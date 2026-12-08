@@ -90,6 +90,7 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
   直前に `stdfds::reclose` で閉じ直し、GNU と同じ fd の状態にする。そのため `touch /dev/stdin <&-` は GNU と同じく
   `No such file or directory` で失敗し (`/dev/null` の時刻を変えない)、閉じた標準出力での `-` は `Bad file descriptor`
   (`-c` なら黙って成功) になる。GNU と同じく fd 0 に開き直すので、`/dev/stdin` を 2 回指定したときなどの結果も同じ。
-- **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示する (GNU は生のバイト)。
+- **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示し、
+  非 UTF-8 の長いオプション名は U+FFFD に置き換えて表示する (GNU は生のバイトを出力する)。
 - **ヘルプ・バージョン**: 文面は独自 (`touch (fast-shell) <バージョン>`)。`Usage:` の行のプログラム名は
   常に `touch` (GNU は起動時の名前)。メッセージの翻訳には対応しない。
