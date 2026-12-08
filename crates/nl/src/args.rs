@@ -14,7 +14,7 @@ use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
 use fsh_common::regex::{Regex, Syntax};
-use fsh_common::xstrtol::{error_message_with_errno, EOVERFLOW_MESSAGE, ERANGE_MESSAGE};
+use fsh_common::xstrtol::{error_message, xdectoimax};
 
 /// 行の番号付けの方式 (`-b` `-h` `-f` の STYLE)。
 #[derive(Debug)]
@@ -150,100 +150,10 @@ pub struct Env {
     pub utf8: bool,
 }
 
-/// 数値の誤りの種類 (gnulib の `xnumtoint` が表示する `errno`)。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NumError {
-    Invalid,
-    Overflow,
-    OutOfRange,
-}
-
-/// glibc の `strtoimax(s, &end, 10)`。(値, 数字を読んだか, 終端の位置, あふれたか)。
-fn strtoimax(s: &[u8]) -> (i64, bool, usize, bool) {
-    let mut i = 0;
-    while matches!(s.get(i), Some(b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')) {
-        i += 1;
-    }
-    let negative = match s.get(i) {
-        Some(b'-') => {
-            i += 1;
-            true
-        }
-        Some(b'+') => {
-            i += 1;
-            false
-        }
-        _ => false,
-    };
-    let digits_start = i;
-    // 絶対値を u64 で数え、最後に符号を付けて範囲を確かめる
-    let mut mag: u64 = 0;
-    let mut overflow = false;
-    while let Some(&c) = s.get(i) {
-        if !c.is_ascii_digit() {
-            break;
-        }
-        match mag
-            .checked_mul(10)
-            .and_then(|v| v.checked_add(u64::from(c - b'0')))
-        {
-            Some(v) => mag = v,
-            None => overflow = true,
-        }
-        i += 1;
-    }
-    if i == digits_start {
-        return (0, false, 0, false);
-    }
-    let limit = if negative {
-        i64::MIN.unsigned_abs()
-    } else {
-        i64::MAX as u64
-    };
-    if overflow || mag > limit {
-        let v = if negative { i64::MIN } else { i64::MAX };
-        return (v, true, i, true);
-    }
-    let v = if negative {
-        0i64.wrapping_sub_unsigned(mag)
-    } else {
-        mag as i64
-    };
-    (v, true, i, false)
-}
-
-/// gnulib の `xdectoimax(s, min, max, "", ...)` の判定。
-fn xdectoimax(s: &[u8], min: i64, max: i64) -> Result<i64, NumError> {
-    // C 文字列と同じく NUL 以降は無視する
-    let s = &s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())];
-    let (v, ok, end, overflow) = strtoimax(s);
-    if !ok || end != s.len() {
-        // 数字が無い、または後ろに余分な文字がある (接尾辞は許さない)
-        return Err(NumError::Invalid);
-    }
-    if overflow {
-        return Err(NumError::Overflow);
-    }
-    if v < min || max < v {
-        // gnulib は int の範囲を目安に、型のあふれと範囲外を区別する
-        if v > i64::from(i32::MAX / 2) || v < i64::from(i32::MIN / 2) {
-            return Err(NumError::Overflow);
-        }
-        return Err(NumError::OutOfRange);
-    }
-    Ok(v)
-}
-
+/// gnulib の `xdectoimax (optarg, min, max, "", desc, 0)`。誤りならメッセージ。
 fn number(value: &OsString, min: i64, max: i64, desc: &str, utf8: bool) -> Result<i64, Vec<u8>> {
     let bytes = osstr::to_bytes(value);
-    xdectoimax(&bytes, min, max).map_err(|e| {
-        let errno = match e {
-            NumError::Invalid => None,
-            NumError::Overflow => Some(EOVERFLOW_MESSAGE),
-            NumError::OutOfRange => Some(ERANGE_MESSAGE),
-        };
-        error_message_with_errno(desc, &bytes, errno, utf8).into_bytes()
-    })
+    xdectoimax(&bytes, min, max, "").map_err(|e| error_message(desc, &bytes, e, utf8).into_bytes())
 }
 
 /// GNU の `build_type_arg`。`Ok(None)` は不正な方式 (呼び出し側がメッセージを出す)。

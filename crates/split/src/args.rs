@@ -4,16 +4,18 @@
 //!   つなげて 1 つの数として読む。別の要素に現れた数字は前の数を捨てて読み直す
 //!   (GNU の `this_optind` の比較。`split FILE -12` のように前にオペランドがあると、
 //!   `1` と `2` が別の要素とみなされる GNU の挙動も再現する)。
-//! - 数値は gnulib の `xstrtoimax` (符号付き) と同じ規則で解析する ([`xstrtoimax`])。
+//! - 数値は gnulib の `xstrtoimax` (符号付き) と同じ規則で解析する
+//!   ([`fsh_common::xstrtol::xstrtoimax`])。
 
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::rc::Rc;
 
+use fsh_common::ctype::is_space;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
-use fsh_common::xstrtol::{self, NumError, Status};
+use fsh_common::xstrtol::{self, xstrtoimax, NumError, Parsed, Status};
 
 /// `-b` / `-C` / `---io-blksize` の倍率の接尾辞 (GNU の `"bEGKkMmPQRTYZ0"`)。
 const MULTIPLIERS: &str = "bEGKkMmPQRTYZ0";
@@ -258,37 +260,10 @@ where
 
         match opt {
             Opt::SuffixLength => {
-                let max = isize::MAX as u64;
-                suffix_length = match xstrtoimax(value_ref, Some("")) {
-                    r if r.status == Status::Ok => {
-                        if r.value < 0 || r.value as u64 > max {
-                            let err = if r.value > i64::from(i32::MAX / 2)
-                                || r.value < i64::from(i32::MIN / 2)
-                            {
-                                NumError::Overflow
-                            } else {
-                                NumError::OutOfRange
-                            };
-                            return Err(num_error("invalid suffix length", value_ref, err, utf8));
-                        }
-                        r.value as u64
-                    }
-                    r if r.status == Status::Overflow => {
-                        return Err(num_error(
-                            "invalid suffix length",
-                            value_ref,
-                            NumError::Overflow,
-                            utf8,
-                        ));
-                    }
-                    _ => {
-                        return Err(num_error(
-                            "invalid suffix length",
-                            value_ref,
-                            NumError::Invalid,
-                            utf8,
-                        ));
-                    }
+                // xdectoimax (optarg, 0, IDX_MAX, "", _("invalid suffix length"), 0)
+                suffix_length = match xstrtol::xdectoimax(value_ref, 0, isize::MAX as i64, "") {
+                    Ok(n) => n as u64,
+                    Err(e) => return Err(num_error("invalid suffix length", value_ref, e, utf8)),
                 };
             }
             Opt::AdditionalSuffix => {
@@ -318,7 +293,7 @@ where
                 }
                 let mut s = value_ref;
                 while let [c, rest @ ..] = s {
-                    if !is_c_space(*c) {
+                    if !is_space(*c) {
                         break;
                     }
                     s = rest;
@@ -546,7 +521,7 @@ fn parse_n_units(arg: &[u8], multipliers: &str, msg: &str, utf8: bool) -> Result
 }
 
 /// GNU の `strtoint_die`。`errno` は直前の `strtoimax` の `ERANGE` だけが残る。
-fn strtoint_die(msg: &str, arg: &[u8], r: &Imax, utf8: bool) -> ArgError {
+fn strtoint_die(msg: &str, arg: &[u8], r: &Parsed<i64>, utf8: bool) -> ArgError {
     ArgError::Fatal(xstrtol::error_message_with_errno(
         msg,
         c_str(arg),
@@ -579,98 +554,12 @@ fn num_error(desc: &str, arg: &[u8], err: NumError, utf8: bool) -> ArgError {
     ArgError::Fatal(xstrtol::error_message(desc, c_str(arg), err, utf8))
 }
 
-/// [`xstrtoimax`] の結果。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Imax {
-    /// 値。あふれた場合は `i64::MAX` か `i64::MIN`。
-    pub value: i64,
-    pub status: Status,
-    /// 解析を終えた位置 (不正な接尾辞の位置)。[`Status::Invalid`] なら 0。
-    pub end: usize,
-    /// 数字列そのものが `i64` に収まらなかったか (`strtoimax` の `ERANGE`)。
-    pub digits_overflow: bool,
-}
-
-/// gnulib の `xstrtoimax(s, &end, 10, &val, valid_suffixes)` (符号付き)。
-///
-/// 先頭の空白と `+` / `-` を 1 個だけ許す。数字列があふれた場合は `i64::MAX` / `i64::MIN` に
-/// 飽和して [`Status::Overflow`] になる (倍率であふれた場合も同じ)。
-pub fn xstrtoimax(s: &[u8], valid_suffixes: Option<&str>) -> Imax {
-    let s = c_str(s);
-    let invalid = Imax {
-        value: 0,
-        status: Status::Invalid,
-        end: 0,
-        digits_overflow: false,
-    };
-    let mut i = 0;
-    while i < s.len() && is_c_space(s[i]) {
-        i += 1;
-    }
-    let negative = s.get(i) == Some(&b'-');
-    if matches!(s.get(i), Some(b'-' | b'+')) {
-        i += 1;
-    }
-    if !s.get(i).is_some_and(u8::is_ascii_digit) {
-        // 数字が無くても先頭文字が有効な接尾辞なら 1 とみなす (符号なし版と同じ処理になる)
-        return match valid_suffixes {
-            Some(v) if !s.is_empty() && v.as_bytes().contains(&s[0]) => {
-                let r = xstrtol::xstrtoumax(s, Some(v));
-                let overflow = r.status.has_overflow() || r.value > i64::MAX as u64;
-                Imax {
-                    value: if overflow { i64::MAX } else { r.value as i64 },
-                    status: with_overflow(r.status, overflow),
-                    end: r.end,
-                    digits_overflow: false,
-                }
-            }
-            _ => invalid,
-        };
-    }
-    let digits = xstrtol::strtoumax(&s[i..], 10);
-    let limit = if negative {
-        1u64 << 63
-    } else {
-        i64::MAX as u64
-    };
-    let digits_overflow = digits.overflow || digits.value > limit;
-    let r = xstrtol::xstrtoumax(&s[i..], valid_suffixes);
-    let overflow = digits_overflow || r.status.has_overflow() || r.value > limit;
-    let value = match (overflow, negative) {
-        (true, false) => i64::MAX,
-        (true, true) => i64::MIN,
-        (false, false) => r.value as i64,
-        (false, true) => (r.value as i64).wrapping_neg(),
-    };
-    Imax {
-        value,
-        status: with_overflow(r.status, overflow),
-        end: i + r.end,
-        digits_overflow,
-    }
-}
-
-fn with_overflow(status: Status, overflow: bool) -> Status {
-    match (status, overflow) {
-        (Status::Ok | Status::Overflow, true) => Status::Overflow,
-        (Status::InvalidSuffixChar | Status::InvalidSuffixCharWithOverflow, true) => {
-            Status::InvalidSuffixCharWithOverflow
-        }
-        (s, _) => s,
-    }
-}
-
 /// C 文字列として見た `s` (最初の NUL まで)。
 fn c_str(s: &[u8]) -> &[u8] {
     match s.iter().position(|&c| c == 0) {
         Some(n) => &s[..n],
         None => s,
     }
-}
-
-/// C ロケールの `isspace`。
-fn is_c_space(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
 }
 
 /// ディレクトリの区切り文字か (GNU の `ISSLASH`)。
