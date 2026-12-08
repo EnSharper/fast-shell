@@ -136,6 +136,9 @@ pub fn report_close_stdout_write_error(prog: &str) {
 }
 
 /// fast-shell の版 (各コマンドのクレートはワークスペースの版を継承しているので、どのコマンドでも同じ)。
+///
+/// 各クレートは `version.workspace = true` を必須とし、個別に版を変えない (変えても `--version` に
+/// 反映されず、テストでも検出できない)。
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// `--version` の出力 (`prog (fast-shell) 版` と改行)。
@@ -151,11 +154,16 @@ pub fn report_write_error(prog: &str, err: &io::Error) {
     report_error(prog, format_args!("write error: {}", io_error_message(err)));
 }
 
-/// 標準出力への書き込みの失敗 `err` を報告する。
+/// 標準出力への書き込みの失敗 `err` を報告し、**報告した (失敗として終了すべき) なら真**を返す。
+///
+/// [`write_info`] とは真偽の意味が逆なので注意する。
 ///
 /// EPIPE (`cmd | head` のように読み手が先に終了した) なら何も表示せずに偽を返す。それ以外は
 /// [`report_write_error`] で表示して真を返す。終了コードは呼び出し側で決める (コマンドの
 /// `exit_failure` は 1 とは限らない)。
+///
+/// EPIPE は SIGPIPE を無視しているときだけ起きる。既定のままなら、書き込んだ時点でシグナルで
+/// 終了する。
 ///
 /// ```no_run
 /// # fn f(e: std::io::Error) -> std::process::ExitCode {
@@ -166,6 +174,7 @@ pub fn report_write_error(prog: &str, err: &io::Error) {
 /// }
 /// # }
 /// ```
+#[must_use]
 pub fn report_write_failure(prog: &str, err: &io::Error) -> bool {
     if is_broken_pipe(err) {
         return false;
@@ -174,11 +183,19 @@ pub fn report_write_failure(prog: &str, err: &io::Error) -> bool {
     true
 }
 
-/// `--help`・`--version` の出力など、1 回で書き終える出力 `data` を標準出力に書く
-/// ([`write_stdout`])。
+/// 標準出力に `data` を書き、**成功として扱えるなら真**を返す。
+///
+/// [`report_write_failure`] とは真偽の意味が逆なので注意する。
+///
+/// 出力全体を組み立て終えてから、1 回の `write_all` で書く ([`write_stdout`]。`BufWriter` を通さない)。
+/// `--help`・`--version` のほか、basename・echo・uname などの本来の出力にも使う。
 ///
 /// 書けたか、EPIPE で書けなかった (静かに扱う) なら真。それ以外の失敗は [`report_write_error`] で
 /// 表示して偽を返す。終了コードは呼び出し側で決める ([`report_write_failure`] と同じ)。
+///
+/// EPIPE は SIGPIPE を無視しているときだけ起きる。既定のままなら、書き込んだ時点でシグナルで
+/// 終了する。
+#[must_use]
 pub fn write_info(prog: &str, data: &[u8]) -> bool {
     match write_stdout(data) {
         Ok(()) => true,

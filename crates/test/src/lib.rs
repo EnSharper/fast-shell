@@ -123,8 +123,10 @@ pub fn run(mode: Mode) -> i32 {
     match evaluate(mode, &argv, utf8) {
         Ok(Outcome::Value(true)) => TEST_TRUE,
         Ok(Outcome::Value(false)) => TEST_FALSE,
-        Ok(Outcome::Help) => write_info(mode, HELP.as_bytes()),
-        Ok(Outcome::Version) => write_info(mode, fsh_common::version_text(mode.prog()).as_bytes()),
+        Ok(Outcome::Help) => write_help_or_version(mode, HELP.as_bytes()),
+        Ok(Outcome::Version) => {
+            write_help_or_version(mode, fsh_common::version_text(mode.prog()).as_bytes())
+        }
         Err(SyntaxError(msg)) => {
             fsh_common::report_error_bytes(mode.prog(), msg.as_bytes());
             TEST_FAILURE
@@ -133,7 +135,7 @@ pub fn run(mode: Mode) -> i32 {
 }
 
 /// `--help`・`--version` の出力を書く。
-fn write_info(mode: Mode, text: &[u8]) -> i32 {
+fn write_help_or_version(mode: Mode, text: &[u8]) -> i32 {
     // 書くときだけ設定する (式を評価する通常の場合にシステムコールを増やさない)
     fsh_common::signal::ignore_sigpipe();
     // GNU は initialize_exit_failure (TEST_FAILURE) により close_stdout の失敗も 2 で終了する
