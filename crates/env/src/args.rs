@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::rc::Rc;
 
+use fsh_common::ctype::is_space;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt};
 use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
@@ -226,11 +227,6 @@ where
     Ok(Command::Run(opts))
 }
 
-/// C ロケールの空白類 (`" \t\n\v\f\r"`)。
-fn is_c_space(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
-}
-
 /// `-S` の文字列を引数に分割する (GNU の `build_argv`)。
 ///
 /// - 空白類で区切る。`'…'`・`"…"` の中では区切らない (`''` は空の引数になる)。
@@ -272,9 +268,9 @@ fn split_string<W: Write>(
                 i += 1;
                 continue;
             }
-            c if is_c_space(c) && !sq && !dq => {
+            c if is_space(c) && !sq && !dq => {
                 sep = true;
-                while i < s.len() && is_c_space(s[i]) {
+                while i < s.len() && is_space(s[i]) {
                     i += 1;
                 }
                 continue;

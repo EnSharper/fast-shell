@@ -6,6 +6,7 @@
 
 use std::io::{self, Read, Write};
 
+use fsh_common::ctype::field_sep;
 use fsh_common::safeio::safe_read;
 use fsh_common::scan::find;
 
@@ -58,19 +59,13 @@ struct Line {
     key_end: u64,
 }
 
-/// フィールドの区切りの空白 (GNU の `field_sep`。C・C.UTF-8 の `isblank` と改行)。
-#[inline]
-fn is_blank(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n')
-}
-
 /// 空白で区切った行が、先頭が空白でなく区切りがすべて 1 つの空白か
 /// (フィールドを 1 つの空白でつなぎ直しても変わらないか)。
 fn blanks_normalized(line: &[u8]) -> bool {
     let Some((&first, rest)) = line.split_first() else {
         return true;
     };
-    if is_blank(first) {
+    if field_sep(first) {
         return false;
     }
     // 分岐の無い畳み込みにして自動ベクトル化させる
@@ -119,7 +114,7 @@ impl Split {
             Split::Blanks => {
                 let n = line.len();
                 let mut p = 0;
-                while is_blank(line[p]) {
+                while field_sep(line[p]) {
                     p += 1;
                     if p == n {
                         return;
@@ -127,7 +122,7 @@ impl Split {
                 }
                 loop {
                     let mut sep = p + 1;
-                    while sep != n && !is_blank(line[sep]) {
+                    while sep != n && !field_sep(line[sep]) {
                         sep += 1;
                     }
                     out.push((p, sep));
@@ -135,7 +130,7 @@ impl Split {
                         return;
                     }
                     p = sep + 1;
-                    while p != n && is_blank(line[p]) {
+                    while p != n && field_sep(line[p]) {
                         p += 1;
                     }
                     if p == n {
@@ -176,7 +171,7 @@ impl Split {
                 let mut p = 0;
                 let mut idx = 0;
                 loop {
-                    while p < n && is_blank(line[p]) {
+                    while p < n && field_sep(line[p]) {
                         p += 1;
                     }
                     // 末尾の空白の後ろは空のフィールド (範囲は空)
@@ -184,7 +179,7 @@ impl Split {
                         return (0, 0);
                     }
                     let start = p;
-                    while p < n && !is_blank(line[p]) {
+                    while p < n && !field_sep(line[p]) {
                         p += 1;
                     }
                     if idx == k {

@@ -119,7 +119,7 @@ fn windows_machine(arch: u16) -> &'static str {
 /// GNU は macOS でだけ受け付ける (`print_element_env`)。
 #[cfg(target_vendor = "apple")]
 pub fn env_override(env: &str) -> Option<Vec<u8>> {
-    std::env::var_os(env).map(|v| fsh_common::osstr::to_bytes(&v).into_owned())
+    fsh_common::environ::getenv(env)
 }
 
 /// 環境変数 `env` (`UNAME_SYSNAME` 等) による値の上書き (macOS 以外では行わない)。

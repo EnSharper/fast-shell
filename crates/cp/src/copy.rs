@@ -2025,7 +2025,8 @@ impl Copier {
         }
         if new_dst
             && always
-            && (!report_failure || dest.is_some_and(|f| sys::seek_end(f).is_ok_and(|p| p == 0)))
+            && (!report_failure
+                || dest.is_some_and(|f| fsh_common::seek_end(f).is_ok_and(|p| p == 0)))
         {
             if let Err(e) = sys::unlinkat(dst_dir, dst_relname, false) {
                 if sys::errno(&e) != sys::ENOENT {

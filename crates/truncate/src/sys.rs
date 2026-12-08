@@ -6,7 +6,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata, OpenOptions};
-use std::io::{self, Seek, SeekFrom};
+use std::io;
 
 /// gnulib の `DEV_BSIZE` (`st_blksize` が使えないときの IO ブロックの大きさ)。
 const DEV_BSIZE: i64 = 512;
@@ -20,13 +20,6 @@ pub fn usable_size(meta: &Metadata) -> bool {
 pub fn st_size(meta: &Metadata) -> i64 {
     // off_t の値を符号無しで受け取っているので、ビットをそのまま戻す
     meta.len() as i64
-}
-
-/// `lseek (fd, 0, SEEK_END)` の結果。
-pub fn seek_end(file: &File) -> io::Result<i64> {
-    let mut f = file;
-    // lseek は負の off_t を返さない (失敗は -1 で、std がエラーにしている)
-    f.seek(SeekFrom::End(0)).map(|n| n as i64)
 }
 
 /// 大きさを変えるファイルを書き込み用に開く。`no_create` が偽なら無ければ作る。

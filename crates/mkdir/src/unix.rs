@@ -17,6 +17,7 @@ use std::io;
 use libc::{c_int, pid_t};
 
 use fsh_common::filemode::{self, S_IRWXUGO, S_ISGID, S_ISUID, S_ISVTX, S_IWGRP, S_IWOTH};
+use fsh_common::filename::is_absolute;
 use fsh_common::modechange::CHMOD_MODE_BITS;
 use fsh_common::{osstr, perm};
 
@@ -74,10 +75,6 @@ fn errno() -> i32 {
 
 fn cpath(bytes: &[u8]) -> Result<CString, i32> {
     CString::new(bytes).map_err(|_| libc::EINVAL)
-}
-
-fn is_absolute(name: &[u8]) -> bool {
-    name.first() == Some(&b'/')
 }
 
 /// `mkdir (name, mode)` (モードには umask が掛かる)。

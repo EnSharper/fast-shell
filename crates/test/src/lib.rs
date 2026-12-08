@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
 
+use fsh_common::ctype::is_blank;
 use fsh_common::quote::locale_quote_bytes;
 use fsh_common::{io_error_message, is_broken_pipe, osstr};
 
@@ -588,11 +589,6 @@ fn binop(s: &[u8]) -> bool {
             | b"-gt"
             | b"-ge"
     )
-}
-
-/// 空白 (`isblank`: 空白とタブ)。
-fn is_blank(c: u8) -> bool {
-    c == b' ' || c == b'\t'
 }
 
 /// GNU の `find_int`。`[空白]* [+|-]? 数字+ [空白]*` なら、先頭の空白と `+` を除いた

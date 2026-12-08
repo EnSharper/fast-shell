@@ -17,6 +17,7 @@ use std::ffi::OsStr;
 use std::io;
 
 use crate::args::{Options, TAB_WIDTH};
+use fsh_common::ctype::is_blank;
 use fsh_common::out::Out;
 use fsh_common::safeio::safe_read;
 use fsh_common::scan;
@@ -49,12 +50,6 @@ fn adjust_column(column: usize, c: u8, count_bytes: bool) -> usize {
         b'\t' => column + TAB_WIDTH - column % TAB_WIDTH,
         _ => column + 1,
     }
-}
-
-/// `isblank` (C ロケールと UTF-8 ロケールの 1 バイト)。
-#[inline(always)]
-fn is_blank(c: u8) -> bool {
-    c == b' ' || c == b'\t'
 }
 
 /// 読み込みバッファの上の折り返しの状態。

@@ -571,7 +571,7 @@ fn single(
                 io_error_message(&e)
             ))
         })?;
-        when = Some(mtime(&meta));
+        when = Some(Timespec::mtime(&meta).unwrap_or_default());
     } else if opts.get_resolution {
         let res = gettime_res();
         when = Some(Timespec {
@@ -604,24 +604,6 @@ fn single(
     }
     ok &= app.show_date(format, when, tz);
     Ok(ok)
-}
-
-/// ファイルの更新時刻。
-fn mtime(meta: &std::fs::Metadata) -> Timespec {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Timespec {
-            sec: meta.mtime(),
-            nsec: meta.mtime_nsec() as i32,
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        // 1970 年より前は負の時刻にする
-        meta.modified()
-            .map_or_else(|_| Timespec::default(), Timespec::from_system_time)
-    }
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@
 //! - 未知のキーワードは、使う区間 (一致した `TERM` の後ろ) にあるときだけエラーにする
 //!   (最初の `TERM` の行より前や、一致しなかった区間では黙って無視する。GNU と同じ)。
 
+use fsh_common::ctype::is_space;
 use fsh_common::fnmatch::fnmatch;
 
 /// GNU の `slack_codes` と、対応する `ls_codes`。
@@ -248,11 +249,6 @@ fn append_quoted(out: &mut Vec<u8>, s: &[u8]) {
         }
         out.push(c);
     }
-}
-
-/// C ロケールの `isspace`。
-fn is_space(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
 }
 
 /// GNU の `parse_line`。空の行・コメントなら `None`、値が無ければ `Some((keyword, None))`。

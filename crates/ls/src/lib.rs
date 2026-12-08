@@ -17,7 +17,8 @@ mod timefmt;
 
 use std::process::ExitCode;
 
-use fsh_common::{io_error_message, is_broken_pipe, osstr};
+use fsh_common::environ::getenv;
+use fsh_common::{io_error_message, is_broken_pipe};
 
 /// どのコマンドとして動くか (GNU の `ls_mode`)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,10 +92,6 @@ pub enum FileKind {
 }
 
 const HELP: &str = include_str!("help.txt");
-
-fn getenv(name: &str) -> Option<Vec<u8>> {
-    std::env::var_os(name).map(|v| osstr::to_bytes(&v).into_owned())
-}
 
 /// `--help`・`--version` を標準出力に書く。
 fn write_out(prog: &str, data: &[u8]) -> ExitCode {

@@ -7,6 +7,8 @@
 use std::ffi::OsString;
 
 use fsh_common::argmatch::xargmatch;
+use fsh_common::bytes::until_nul;
+use fsh_common::ctype::hex_value;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
@@ -172,19 +174,10 @@ const LONG_OPTS: [LongOpt<Opt>; 18] = [
 
 const FORMATS: [(&str, Format); 2] = [("roff", Format::Roff), ("tex", Format::Tex)];
 
-/// 16 進数の 1 桁の値 (GNU の `HEXTOBIN`)。
-fn hex_value(c: u8) -> u32 {
-    match c {
-        b'a'..=b'f' => u32::from(c - b'a') + 10,
-        b'A'..=b'F' => u32::from(c - b'A') + 10,
-        _ => u32::from(c - b'0'),
-    }
-}
-
 /// GNU の `unescape_string`。結果は C 文字列として扱われるので、最初の NUL より後ろは捨てる。
 pub fn unescape(s: &[u8]) -> Vec<u8> {
     // C の引数は NUL を含まないが、念のため NUL で切る
-    let s = &s[..memchr::memchr(0, s).unwrap_or(s.len())];
+    let s = until_nul(s);
     let mut out = Vec::with_capacity(s.len());
     let mut i = 0;
     while i < s.len() {
@@ -204,8 +197,11 @@ pub fn unescape(s: &[u8]) -> Vec<u8> {
                 i += 1;
                 let mut value = 0u32;
                 let mut len = 0;
-                while len < 3 && s.get(i).is_some_and(u8::is_ascii_hexdigit) {
-                    value = value * 16 + hex_value(s[i]);
+                while len < 3 {
+                    let Some(d) = s.get(i).copied().and_then(hex_value) else {
+                        break;
+                    };
+                    value = value * 16 + u32::from(d);
                     len += 1;
                     i += 1;
                 }
@@ -308,7 +304,7 @@ where
             Opt::Auto => opts.auto_reference = true,
             Opt::Truncation => opts.truncation = unescape(&bytes),
             Opt::Macro => {
-                let b = &bytes[..memchr::memchr(0, &bytes).unwrap_or(bytes.len())];
+                let b = until_nul(&bytes);
                 opts.macro_name = b.to_vec();
             }
             Opt::Roff => opts.format = Some(Format::Roff),

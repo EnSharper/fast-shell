@@ -297,32 +297,20 @@ pub fn hard_time_locale() -> bool {
 /// 地方時を初期化する (`TZ` を読み込む)。最初の変換の前に 1 回呼ぶ。
 pub fn tzset() {
     #[cfg(unix)]
-    {
-        extern "C" {
-            fn tzset();
-        }
-        // SAFETY: 引数を取らず、他のスレッドが時刻の関数を呼んでいない起動時に呼ぶ。
-        unsafe { tzset() };
-    }
+    fsh_common::datetime::tzset();
 }
 
 /// UNIX 時刻 `t` を地方時に分解する (`localtime`)。変換できなければ `None`。
 #[cfg(unix)]
 pub fn localtime(t: i64) -> Option<LocalTime> {
-    let tt = libc::time_t::try_from(t).ok()?;
-    // SAFETY: `libc::tm` は整数とポインタだけの構造体で、0 埋めは有効な値。
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: `tt` と `tm` は有効な領域を指し、`localtime_r` はスレッド安全。
-    if unsafe { libc::localtime_r(&tt, &mut tm) }.is_null() {
-        return None;
-    }
+    let tm = fsh_common::datetime::localtime(t)?;
     Some(LocalTime {
-        year: i64::from(tm.tm_year) + 1900,
-        mon: tm.tm_mon,
-        mday: tm.tm_mday,
-        hour: tm.tm_hour,
-        min: tm.tm_min,
-        sec: tm.tm_sec,
+        year: i64::from(tm.year) + 1900,
+        mon: tm.mon,
+        mday: tm.mday,
+        hour: tm.hour,
+        min: tm.min,
+        sec: tm.sec,
     })
 }
 

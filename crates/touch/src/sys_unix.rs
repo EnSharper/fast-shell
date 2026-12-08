@@ -161,31 +161,17 @@ pub fn is_ebadf(e: &io::Error) -> bool {
 }
 
 /// `-r` のファイルのアクセス時刻と更新時刻 (`-h` なら `lstat`)。
-#[allow(
-    clippy::useless_conversion,
-    reason = "st_atime_nsec の幅がターゲットによって異なる"
-)]
 pub fn reference_times(name: &OsStr, no_dereference: bool) -> io::Result<[Timespec; 2]> {
-    use std::os::unix::fs::MetadataExt;
     let meta = if no_dereference {
         std::fs::symlink_metadata(name)?
     } else {
         std::fs::metadata(name)?
     };
     // 32 ビットの time_t に収まらない時刻は、GNU (stat の EOVERFLOW) と同じく参照の失敗とする
+    let times = [Timespec::atime(&meta)?, Timespec::mtime(&meta)?];
     let range = fsh_common::datetime::TIME_T_MIN..=fsh_common::datetime::TIME_T_MAX;
-    if !range.contains(&meta.atime()) || !range.contains(&meta.mtime()) {
+    if !times.iter().all(|t| range.contains(&t.sec)) {
         return Err(io::Error::from_raw_os_error(libc::EOVERFLOW));
     }
-    // ナノ秒は 0〜999999999
-    Ok([
-        Timespec {
-            sec: meta.atime(),
-            nsec: meta.atime_nsec() as i32,
-        },
-        Timespec {
-            sec: meta.mtime(),
-            nsec: meta.mtime_nsec() as i32,
-        },
-    ])
+    Ok(times)
 }

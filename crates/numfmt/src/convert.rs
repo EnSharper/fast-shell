@@ -7,6 +7,7 @@
 
 use std::io;
 
+use fsh_common::ctype::{field_sep, is_blank};
 use fsh_common::f80::printf::{Formatter, Spec};
 use fsh_common::f80::{Kind, F80};
 use fsh_common::out::Out;
@@ -53,10 +54,6 @@ impl Sse {
     fn is_ok(self) -> bool {
         matches!(self, Sse::Ok | Sse::PrecisionLoss)
     }
-}
-
-fn is_blank(c: u8) -> bool {
-    c == b' ' || c == b'\t'
 }
 
 /// `buf[i]` (範囲外は NUL)。
@@ -195,11 +192,10 @@ impl<'a> Converter<'a> {
                 }
             }
             None => {
-                let sep = |c: u8| is_blank(c) || c == b'\n';
-                while buf[end] != 0 && sep(buf[end]) {
+                while buf[end] != 0 && field_sep(buf[end]) {
                     end += 1;
                 }
-                while buf[end] != 0 && !sep(buf[end]) {
+                while buf[end] != 0 && !field_sep(buf[end]) {
                     end += 1;
                 }
             }

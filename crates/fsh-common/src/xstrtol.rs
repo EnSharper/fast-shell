@@ -67,6 +67,7 @@
 //!   `Numerical result out of range`) に固定している。macOS / Windows の GNU 版が出す
 //!   `strerror` の文言とは異なる場合がある。
 
+use crate::bytes::until_nul;
 use crate::ctype::is_space;
 use crate::getopt::OptionName;
 use crate::quote;
@@ -424,14 +425,6 @@ pub fn xstrtoimax_base(s: &[u8], base: u32, valid_suffixes: Option<&str>) -> Par
         (r.end != 0).then_some((r.value, r.end, r.overflow)),
         valid_suffixes,
     )
-}
-
-/// C 文字列として見た部分 (NUL より前)。
-fn until_nul(s: &[u8]) -> &[u8] {
-    match s.iter().position(|&c| c == 0) {
-        Some(n) => &s[..n],
-        None => s,
-    }
 }
 
 /// [`xstrtoumax_base`] と [`xstrtoimax_base`] が扱う整数 (gnulib の `__strtol_t`)。
