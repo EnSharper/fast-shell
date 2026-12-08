@@ -126,6 +126,8 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
   終了コードは同じ)。シバンの無い実行ファイルは、glibc の `execvp` と同じく `/bin/sh` で実行し直す
   (`Command` は `posix_spawnp` を使うことがあり、その場合は `ENOEXEC` で失敗するため)。`-s` では GNU と
   同じく `SIGCHLD` を既定の動作に戻す。
+- **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示し、
+  非 UTF-8 の長いオプション名は U+FFFD に置き換えて表示する (GNU は生のバイトを出力する)。
 - **プログラム名**: エラーメッセージ・`creating directory` の先頭は常に `install:` (GNU は起動時のパス
   `argv[0]`)。
 - **ヘルプ・バージョン**: 文面は独自 (`install (fast-shell) <バージョン>`)。メッセージの翻訳には

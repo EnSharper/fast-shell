@@ -101,6 +101,7 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
   - 空き容量が無いことは `ERROR_DISK_FULL`・`ERROR_HANDLE_DISK_FULL` で判断する。ハンドルを閉じるときのエラーは報告しない。
 - **閉じた標準出力**: `shred - >&-` は GNU と同じく `-: fcntl failed: Bad file descriptor`。
 - **`O_CLOEXEC`**: Unix では std が開くファイルに `O_CLOEXEC` を付ける (動作には影響しない)。
-- **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示する (GNU は生のバイト)。
+- **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示し、
+  非 UTF-8 の長いオプション名は U+FFFD に置き換えて表示する (GNU は生のバイトを出力する)。
 - **ヘルプ・バージョン**: 文面は独自 (`shred (fast-shell) <バージョン>`)。`Usage:` の行のプログラム名は
   常に `shred` (GNU は起動時の名前)。メッセージの翻訳には対応しない。

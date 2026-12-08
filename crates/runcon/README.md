@@ -61,6 +61,8 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
   異常終了する (SIGSEGV)。ここでは `failed to get current context: Invalid argument` (終了コード 125) にする。
 - **macOS・Windows**: GNU を libselinux 無しでビルドした場合と同じく SELinux は無効で、引数が無ければ
   `failed to get current context: Operation not supported`、コマンドを指定すれば `runcon may be used only on a SELinux kernel`。
+- **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示し、
+  非 UTF-8 の長いオプション名は U+FFFD に置き換えて表示する (GNU は生のバイトを出力する)。
 - **プログラム名**: エラーメッセージの先頭と `may be used only on a SELinux kernel` の前の名前は常に `runcon`
   (GNU は起動時のパス `argv[0]`)。
 - **ヘルプ・バージョン**: 文面の末尾とバージョンの表示は独自 (`runcon (fast-shell) <バージョン>`)。メッセージの翻訳には対応しない。
