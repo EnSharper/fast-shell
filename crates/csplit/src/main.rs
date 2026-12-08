@@ -3,7 +3,6 @@
 mod args;
 mod format;
 mod input;
-mod num;
 mod signals;
 mod split;
 
@@ -14,7 +13,7 @@ use format::Suffix;
 use fsh_common::out::Out;
 use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
 use fsh_common::regex::{Regex, Syntax};
-use fsh_common::xstrtol::{xstrtoumax, Status};
+use fsh_common::xstrtol::{xstrtoimax, xstrtoumax, Status};
 use fsh_common::{io_error_message, locale, osstr};
 use input::Input;
 use split::{Control, Exit, Naming, Splitter};
@@ -208,14 +207,15 @@ fn parse_patterns(args: &[Vec<u8>], utf8: bool, out: &mut Out) -> Result<Vec<Con
             }
             let rest = &arg[close + 1..];
             if !rest.is_empty() {
-                let (v, status) = num::xstrtoimax(rest);
-                if status != Status::Ok {
+                // xstrtoimax (num, nullptr, 10, &p->offset, "") != LONGINT_OK
+                let r = xstrtoimax(rest, Some(""));
+                if r.status != Status::Ok {
                     return fail(format!(
                         "{}: integer expected after delimiter",
                         locale_quote_bytes(arg, utf8)
                     ));
                 }
-                c.offset = v;
+                c.offset = r.value;
             }
         } else {
             let r = xstrtoumax(arg, Some(""));

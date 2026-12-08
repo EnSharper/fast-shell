@@ -14,7 +14,7 @@ use std::ffi::OsString;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
-use fsh_common::xstrtol::{self, Status, EOVERFLOW_MESSAGE, ERANGE_MESSAGE};
+use fsh_common::xstrtol::{self, Status, EOVERFLOW_MESSAGE};
 
 /// 解析済みのオプション (GNU の大域変数に対応する)。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -593,99 +593,14 @@ fn parse_column_count(o: &mut Options, s: &[u8], utf8: bool) -> Result<(), ArgEr
     Ok(())
 }
 
-/// [`xstrtol`] の結果の状態。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LongStatus {
-    Ok,
-    Overflow,
-    InvalidSuffix { overflow: bool },
-    Invalid,
-}
-
-/// 10 進数の符号付き整数を `i64` で解析する (gnulib の `xstrtoimax (s, NULL, 10, &val, "")`)。
-///
-/// `getoptnum` が使う `xdectoimax` (`intmax_t`) と、`getoptarg` が使う `xstrtol` (`long`。
-/// GNU の比較対象の x86-64 Linux では 64 ビット) の両方の結果をこれで再現する。
-fn xstrtol(s: &[u8]) -> (LongStatus, i64) {
-    let s = match s.iter().position(|&b| b == 0) {
-        Some(n) => &s[..n],
-        None => s,
-    };
-    let at = |i: usize| s.get(i).copied().unwrap_or(0);
-    let mut i = 0;
-    while matches!(at(i), b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
-        i += 1;
-    }
-    let negative = at(i) == b'-';
-    if matches!(at(i), b'+' | b'-') {
-        i += 1;
-    }
-    let start = i;
-    // 絶対値を u64 で数え、i64 の範囲に飽和させる
-    let mut mag: u64 = 0;
-    let mut overflow = false;
-    while at(i).is_ascii_digit() {
-        match mag
-            .checked_mul(10)
-            .and_then(|v| v.checked_add(u64::from(at(i) - b'0')))
-        {
-            Some(v) => mag = v,
-            None => overflow = true,
-        }
-        i += 1;
-    }
-    if i == start {
-        return (LongStatus::Invalid, 0);
-    }
-    let limit = if negative {
-        i64::MIN.unsigned_abs()
-    } else {
-        i64::MAX as u64
-    };
-    if mag > limit {
-        overflow = true;
-    }
-    let value = if overflow {
-        if negative {
-            i64::MIN
-        } else {
-            i64::MAX
-        }
-    } else if negative {
-        0i64.wrapping_sub_unsigned(mag)
-    } else {
-        mag as i64
-    };
-    if i < s.len() {
-        return (LongStatus::InvalidSuffix { overflow }, value);
-    }
-    if overflow {
-        (LongStatus::Overflow, value)
-    } else {
-        (LongStatus::Ok, value)
-    }
-}
-
 /// GNU の `getoptnum` (gnulib の `xdectoimax (s, min, INT_MAX, "", err, 0)`)。
 fn getoptnum(s: &[u8], min: i32, err: &str, utf8: bool) -> Result<i32, ArgError> {
-    let (status, value) = xstrtol(s);
-    let errno = match status {
-        LongStatus::Ok => {
-            if value < i64::from(min) || value > i64::from(i32::MAX) {
-                if value > i64::from(i32::MAX / 2) || value < i64::from(i32::MIN / 2) {
-                    Some(EOVERFLOW_MESSAGE)
-                } else {
-                    Some(ERANGE_MESSAGE)
-                }
-            } else {
-                return Ok(value as i32);
-            }
-        }
-        LongStatus::Overflow => Some(EOVERFLOW_MESSAGE),
-        LongStatus::InvalidSuffix { .. } | LongStatus::Invalid => None,
-    };
-    let msg = xstrtol::error_message_with_errno(err, s, errno, utf8);
-    Err(ArgError::Fatal(msg.into_bytes()))
+    match xstrtol::xdectoimax(s, i64::from(min), i64::from(i32::MAX), "") {
+        Ok(v) => Ok(i32::try_from(v).expect("xdectoimax checks the range")),
+        Err(e) => Err(ArgError::Fatal(
+            xstrtol::error_message(err, s, e, utf8).into_bytes(),
+        )),
+    }
 }
 
 /// GNU の `getoptarg`: `-e`・`-i`・`-n` の引数 `[CHAR][NUMBER]` を解析する。
@@ -709,28 +624,27 @@ fn getoptarg(
     }
     let mut number = None;
     if !rest.is_empty() {
-        let (status, value) = xstrtol(rest);
-        let status = match status {
-            LongStatus::Ok if value <= 0 => LongStatus::Invalid,
-            LongStatus::Ok if value > i64::from(i32::MAX) => LongStatus::Overflow,
+        // GNU は `long` の xstrtol を使う。比較対象の x86-64 Linux の `long` (64 ビット) と同じく
+        // intmax_t の範囲で読む
+        let r = xstrtol::xstrtoimax(rest, Some(""));
+        let status = match r.status {
+            Status::Ok if r.value <= 0 => Status::Invalid,
+            Status::Ok if r.value > i64::from(i32::MAX) => Status::Overflow,
             s => s,
         };
-        if status != LongStatus::Ok {
-            let overflow = matches!(
-                status,
-                LongStatus::Overflow | LongStatus::InvalidSuffix { overflow: true }
-            );
+        if status != Status::Ok {
             let mut msg = format!(
                 "'-{sw}' extra characters or invalid number in the argument: {}",
                 locale_quote_bytes(rest, utf8)
             );
-            if overflow {
+            // `e & LONGINT_OVERFLOW ? EOVERFLOW : 0`
+            if status.has_overflow() {
                 msg.push_str(": ");
                 msg.push_str(EOVERFLOW_MESSAGE);
             }
             return Err(ArgError::Usage(UsageError(msg)));
         }
-        number = Some(value as i32);
+        number = Some(i32::try_from(r.value).expect("checked above"));
     }
     Ok((character, number))
 }
