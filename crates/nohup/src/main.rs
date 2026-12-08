@@ -335,7 +335,9 @@ mod sys {
         // 起動時に閉じていた標準入出力は、GNU と同じく閉じたままコマンドに渡す (付け替えるのは
         // 端末だった fd だけなので、閉じ直す fd は stdfds が埋めた `/dev/null` のまま)
         // SAFETY: nohup は fd 0〜2 を所有する値を作らない。失敗した後は、exec の前に複製しておいた
-        // `saved_stderr` を fd 2 に戻し (新しい fd は開かない)、その複製へメッセージを書く (execdiag)。
+        // `saved_stderr` を fd 2 に戻す (fd 2 が起動時に端末として開いていた場合だけで、閉じ直した fd では
+        // ない。閉じていた場合は `saved_stderr` が 2 のままで、dup2 は EBADF で何もしない)。メッセージは
+        // 0〜2 の番号を取りうる fd を作らずに、fd 2 の複製 (3 以上の番号) へ書く (execdiag)。
         let err = unsafe { fsh_common::exec::execvp(command) };
         // 元の標準エラーに戻せた場合だけメッセージを表示する (GNU と同じ)
         // SAFETY: fd 2 を付け替えるだけ。`saved_stderr` が無効なら失敗して何もしない。

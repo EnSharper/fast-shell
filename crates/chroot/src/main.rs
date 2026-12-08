@@ -336,7 +336,7 @@ mod sys {
 
         // 起動時に閉じていた標準入出力は、GNU と同じく閉じたままコマンドに渡す
         // SAFETY: chroot は fd 0〜2 を所有する値を作らない。失敗した後のメッセージは、
-        // 新しい fd を開かずに fd 2 の複製へ書く (execdiag)。
+        // 0〜2 の番号を取りうる fd を作らずに、fd 2 の複製 (3 以上の番号) へ書く (execdiag)。
         let err = unsafe { fsh_common::exec::execvp(&command) };
         exec_failed(&command[0], &err, utf8)
     }

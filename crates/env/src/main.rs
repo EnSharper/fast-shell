@@ -325,7 +325,7 @@ mod platform {
             // 起動時に閉じていた標準入出力は、GNU と同じく閉じたままコマンドに渡す
             // (exec に失敗した後のエラーメッセージも、GNU と同じく閉じた fd に書いて失われる)
             // SAFETY: env は fd 0〜2 を所有する値を作らない。失敗した後のメッセージは、
-            // 新しい fd を開かずに fd 2 の複製へ書く (execdiag)。
+            // 0〜2 の番号を取りうる fd を作らずに、fd 2 の複製 (3 以上の番号) へ書く (execdiag)。
             Err(unsafe { fsh_common::exec::execvp(command) })
         }
     }
@@ -511,7 +511,10 @@ mod platform {
             // 終了コードはコマンドのものになる)。無視する設定は子プロセスに引き継がれるため、起動の後で行う
             fsh_common::signal::ignore_interrupts();
             let status = child.wait()?;
-            Ok(status.code().unwrap_or(1))
+            // Unix で exec したときと同じく、子の終了コードで直接終了する (main の
+            // `diag::exit_status` を通すと、`-v` の出力の失敗で 125 に変わってしまう)。env の出力は
+            // どれもバッファを通さずに書いているので、終了の前に書き出すものは無い
+            std::process::exit(status.code().unwrap_or(1))
         }
     }
 
