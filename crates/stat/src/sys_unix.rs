@@ -1,8 +1,9 @@
 //! Unix (Linux・macOS) のファイル情報の取得。
 //!
 //! - Linux (glibc) はファイルの情報を GNU と同じく `statx` で取る (`--cached` に応じた
-//!   `AT_STATX_*`、`AT_NO_AUTOMOUNT`、書式から求めたマスク)。カーネルが `statx` に対応しない場合は
-//!   glibc が `fstatat64` で代わりに取る (生成時刻は無い)。i686 でも 64 ビットの値を取れる。
+//!   `AT_STATX_*`、`AT_NO_AUTOMOUNT`、書式から求めたマスク)。カーネルが `statx` に対応しない場合と、
+//!   seccomp などが `statx` を `EPERM` で拒む場合は、glibc の `statx_generic` と同じく `fstatat64` で
+//!   代わりに取る (生成時刻は無い。`fsh_common::stat::statx_or_fstatat`)。i686 でも 64 ビットの値を取れる。
 //! - macOS は `lstat`・`stat`・`fstat` (生成時刻は `st_birthtime`)。
 //! - ファイルシステムの情報は Linux は `statfs64`、macOS は `statfs` (GNU と同じ)。
 
@@ -43,12 +44,8 @@ pub fn stat(name: Option<&OsStr>, follow: bool, cached: Cached, mask: u32) -> io
     if cached != Cached::Never {
         flags |= libc::AT_NO_AUTOMOUNT;
     }
-    // SAFETY: statx は全フィールドが整数の構造体なので、0 で埋めた値は有効。
-    let mut stx: libc::statx = unsafe { std::mem::zeroed() };
-    // SAFETY: path は NUL で終わる有効な文字列、stx は書き込める statx。
-    if unsafe { libc::statx(fd, path.as_ptr(), flags, mask, &mut stx) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    // statx を使えなければ (ENOSYS・seccomp の EPERM) glibc の statx_generic と同じく fstatat64 で取る
+    let stx = fsh_common::stat::statx_or_fstatat(fd, &path, flags, mask)?;
     let ts = |t: libc::statx_timestamp| Ts {
         sec: t.tv_sec,
         nsec: i64::from(t.tv_nsec),
@@ -142,37 +139,10 @@ pub fn stat(
     Ok(fs)
 }
 
-/// glibc の `makedev`。
 #[cfg(target_os = "linux")]
-fn makedev(major: u32, minor: u32) -> u64 {
-    libc::makedev(major, minor)
-}
-
-/// デバイス番号の major (`major (dev)`)。
-#[allow(
-    clippy::unnecessary_cast,
-    clippy::useless_conversion,
-    reason = "dev_t の幅がターゲットによって異なる"
-)]
-pub fn major(dev: u64) -> u64 {
-    #[cfg(target_os = "linux")]
-    return u64::from(libc::major(dev as libc::dev_t));
-    #[cfg(not(target_os = "linux"))]
-    return u64::from(libc::major(dev as libc::dev_t) as u32);
-}
-
-/// デバイス番号の minor (`minor (dev)`)。
-#[allow(
-    clippy::unnecessary_cast,
-    clippy::useless_conversion,
-    reason = "dev_t の幅がターゲットによって異なる"
-)]
-pub fn minor(dev: u64) -> u64 {
-    #[cfg(target_os = "linux")]
-    return u64::from(libc::minor(dev as libc::dev_t));
-    #[cfg(not(target_os = "linux"))]
-    return u64::from(libc::minor(dev as libc::dev_t) as u32);
-}
+use fsh_common::stat::makedev;
+/// デバイス番号の major・minor (`major (dev)`・`minor (dev)`)。
+pub use fsh_common::stat::{major, minor};
 
 /// `fsid_t` (`int` 2 つ) を GNU と同じく 1 つの整数にする (`val[0]` が上位)。
 fn fsid_value(words: [i32; 2]) -> u64 {
@@ -270,8 +240,5 @@ pub fn security_context(name: &OsStr, follow: bool) -> io::Result<Vec<u8>> {
     fsh_common::selinux::getfilecon_raw(&c_path(name.as_bytes(), libc::ENOENT)?, follow)
 }
 
-/// SELinux が有効か (libselinux の `is_selinux_enabled` と同じく、selinuxfs が
-/// `/sys/fs/selinux` にマウントされているかで判断する。Linux 以外では常に偽)。
-pub fn selinux_enabled() -> bool {
-    fsh_common::selinux::is_selinuxfs(c"/sys/fs/selinux")
-}
+/// SELinux が有効か (libselinux の `is_selinux_enabled`。Linux 以外では常に偽)。
+pub use fsh_common::selinux::is_selinux_enabled as selinux_enabled;

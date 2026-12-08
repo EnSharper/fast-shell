@@ -282,11 +282,10 @@ fn meta_to_stat(m: &std::fs::Metadata, f: Option<&File>) -> Stat {
         0o100000 | if ro { 0o444 } else { 0o666 }
     };
     let (dev, ino, nlink) = match f.and_then(info) {
-        Some(i) => (
-            u64::from(i.dwVolumeSerialNumber),
-            (u64::from(i.nFileIndexHigh) << 32) | u64::from(i.nFileIndexLow),
-            u64::from(i.nNumberOfLinks),
-        ),
+        Some(i) => {
+            let id = fsh_common::fileid::FileId::from_info(&i);
+            (id.dev, id.ino, u64::from(i.nNumberOfLinks))
+        }
         // i ノード番号が分からなければ、プロセスの中で一意な値にする (別のファイルを同じファイルと
         // みなしたり、`-a` で無関係なファイルどうしをハードリンクにしたりしない)
         None => (UNKNOWN_DEV, unique_ino(), 1),

@@ -1,9 +1,11 @@
 //! SELinux の低い層の処理 (libselinux 3.5 の一部の代わり。Unix のみ)。
 //!
 //! chcon・runcon (`chcon::selinux`)・id・ls・stat が同じ手順で行っていた部分だけを置く。
-//! 「SELinux が有効か」の判定と、プロセスのコンテキストの読み方はコマンドごとに違う (README の
-//! 「GNU との差異」に書いた近似の度合いが違う) ので、ここでは判定の部品だけを提供する。
+//! プロセスのコンテキストの読み方はコマンドごとに違う (README の「GNU との差異」に書いた近似の度合いが
+//! 違う) ので、ここには置かない。
 //!
+//! - [`is_selinux_enabled`]・[`selinux_mnt`]: libselinux の `is_selinux_enabled` と、その初期化
+//!   (`init_selinuxmnt`) が探す selinuxfs の場所。
 //! - [`getfilecon_raw`]: libselinux の `getfilecon_raw`・`lgetfilecon_raw` (拡張属性
 //!   `security.selinux` を読む。mcstrans による変換はしない)。
 //! - [`is_selinuxfs`]・[`is_read_only`]: libselinux の `verify_selinuxmnt` の部品 (`statfs` の
@@ -108,6 +110,87 @@ pub fn is_selinuxfs(path: &CStr) -> bool {
     }
 }
 
+/// `path` が selinuxfs なら、読み書きできるか (libselinux の `verify_selinuxmnt`)。selinuxfs でなければ
+/// `None`。
+#[cfg(target_os = "linux")]
+fn verify_selinuxmnt(path: &CStr) -> Option<bool> {
+    if !is_selinuxfs(path) {
+        return None;
+    }
+    is_read_only(path).map(|ro| !ro)
+}
+
+/// libselinux の `init_selinuxmnt`。
+///
+/// `/sys/fs/selinux`、`/selinux` の順に selinuxfs を探し、どちらでもなければ `/proc/filesystems` に
+/// selinuxfs があるとき (読めなければあるものとする。`selinuxfs_exists`) だけ `/proc/mounts` から
+/// 探す。最初に見つかった selinuxfs が読み取り専用なら `None` (次の候補は見ない)。
+#[cfg(target_os = "linux")]
+fn find_selinux_mnt() -> Option<std::ffi::CString> {
+    use std::ffi::CString;
+    for path in [c"/sys/fs/selinux", c"/selinux"] {
+        if let Some(rw) = verify_selinuxmnt(path) {
+            return rw.then(|| path.to_owned());
+        }
+    }
+    let exists = std::fs::read("/proc/filesystems").map_or(true, |data| {
+        data.split(|&b| b == b'\n')
+            .any(|line| line.windows(9).any(|w| w == b"selinuxfs"))
+    });
+    if !exists {
+        return None;
+    }
+    let mounts = std::fs::read("/proc/mounts").ok()?;
+    for line in mounts.split_inclusive(|&b| b == b'\n') {
+        let first = line.iter().position(|&b| b == b' ')?;
+        let rest = &line[first + 1..];
+        let second = rest.iter().position(|&b| b == b' ')?;
+        if rest[second + 1..].starts_with(b"selinuxfs ") {
+            let path = CString::new(&rest[..second]).ok()?;
+            return verify_selinuxmnt(&path).unwrap_or(false).then_some(path);
+        }
+    }
+    None
+}
+
+/// selinuxfs の場所 (libselinux の `selinux_mnt`)。見つからないか読み取り専用なら `None`。
+///
+/// 最初の呼び出しで探し、結果を覚えておく (libselinux はライブラリの読み込み時に 1 回探す)。
+/// Linux 以外では常に `None`。
+pub fn selinux_mnt() -> Option<&'static CStr> {
+    #[cfg(target_os = "linux")]
+    {
+        static MNT: std::sync::OnceLock<Option<std::ffi::CString>> = std::sync::OnceLock::new();
+        MNT.get_or_init(find_selinux_mnt).as_deref()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// SELinux が有効か (libselinux 3.5 の `is_selinux_enabled`)。
+///
+/// 読み書きできる selinuxfs があり ([`selinux_mnt`])、`/etc/selinux/config` があれば有効。結果は
+/// 覚えておく。Linux 以外では常に偽 (GNU を libselinux 無しでビルドした場合と同じ)。
+pub fn is_selinux_enabled() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| {
+            if selinux_mnt().is_none() {
+                return false;
+            }
+            // SAFETY: 引数は NUL で終わる文字列。
+            unsafe { libc::access(c"/etc/selinux/config".as_ptr(), libc::F_OK) == 0 }
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 /// `path` のファイルシステムが読み取り専用か (`statvfs` の `ST_RDONLY`)。調べられなければ `None`。
 /// Linux 以外では常に `None`。
 ///
@@ -176,6 +259,20 @@ mod tests {
         assert_eq!(is_read_only(c"/nonexistent-fsh-selinux"), None);
         if cfg!(target_os = "linux") {
             assert!(is_read_only(c"/").is_some());
+        }
+    }
+
+    /// 有効かの判定は、読み書きできる selinuxfs と `/etc/selinux/config` の両方があるときだけ真。
+    #[test]
+    fn enabled_needs_mount_and_config() {
+        let config = std::path::Path::new("/etc/selinux/config").exists();
+        assert_eq!(
+            is_selinux_enabled(),
+            cfg!(target_os = "linux") && selinux_mnt().is_some() && config
+        );
+        if let Some(mnt) = selinux_mnt() {
+            assert!(is_selinuxfs(mnt));
+            assert_eq!(is_read_only(mnt), Some(false));
         }
     }
 

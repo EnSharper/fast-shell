@@ -94,9 +94,10 @@ fn meta(path: &Path, follow: bool) -> io::Result<Meta> {
         return Err(io::Error::last_os_error());
     }
     let link = !follow && std::fs::symlink_metadata(path)?.file_type().is_symlink();
+    let id = fsh_common::fileid::FileId::from_info(&info);
     Ok(Meta {
-        dev: u64::from(info.dwVolumeSerialNumber),
-        ino: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        dev: id.dev,
+        ino: id.ino,
         nlink: u64::from(info.nNumberOfLinks),
         is_dir: !link && info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
     })

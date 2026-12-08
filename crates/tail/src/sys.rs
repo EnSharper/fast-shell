@@ -132,8 +132,8 @@ pub fn fstat(file: &File) -> io::Result<Stat> {
         let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: 有効なハンドルと書き込み可能な構造体を渡す。
         if unsafe { GetFileInformationByHandle(handle, &mut info) } != 0 {
-            dev = u64::from(info.dwVolumeSerialNumber);
-            ino = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+            let id = fsh_common::fileid::FileId::from_info(&info);
+            (dev, ino) = (id.dev, id.ino);
         }
     }
     let size = if kind == Kind::Regular { meta.len() } else { 0 };

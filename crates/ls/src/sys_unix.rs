@@ -1,7 +1,8 @@
 //! Unix (Linux・macOS) のシステムの呼び出し。
 //!
 //! - ディレクトリは `opendir`・`readdir` (Linux は `readdir64`) で読み、項目の情報はディレクトリの
-//!   記述子からの相対で取る (Linux は GNU と同じく `statx`、それ以外は `fstatat`)。GNU は
+//!   記述子からの相対で取る (Linux は GNU と同じく `statx`。カーネルが対応しないか seccomp に拒まれたら
+//!   `fstatat64`。それ以外は `fstatat`)。GNU は
 //!   `dir/name` のパスで取るが、結果は同じ。
 //! - ACL の有無は gnulib の `file_has_acl` と同じく `listxattr` で、セキュリティコンテキストは
 //!   libselinux の `getfilecon` と同じく拡張属性 `security.selinux` で調べる (Linux のみ)。
@@ -155,12 +156,8 @@ fn stat_raw(
         } else {
             0
         };
-    // SAFETY: statx は全フィールドが整数の構造体なので、0 で埋めた値は有効。
-    let mut stx: libc::statx = unsafe { std::mem::zeroed() };
-    // SAFETY: path は NUL で終わる有効な文字列、stx は書き込める statx。
-    if unsafe { libc::statx(fd, path.as_ptr(), flags, mask, &mut stx) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    // statx を使えなければ (ENOSYS・seccomp の EPERM) glibc の statx_generic と同じく fstatat64 で取る
+    let stx = fsh_common::stat::statx_or_fstatat(fd, &path, flags, mask)?;
     let ts = |t: libc::statx_timestamp| Ts {
         sec: t.tv_sec,
         nsec: t.tv_nsec as i32,
@@ -172,13 +169,13 @@ fn stat_raw(
         TimeType::Btime => (stx.stx_mask & libc::STATX_BTIME != 0).then(|| ts(stx.stx_btime)),
     };
     Ok(Stat {
-        dev: libc::makedev(stx.stx_dev_major, stx.stx_dev_minor),
+        dev: fsh_common::stat::makedev(stx.stx_dev_major, stx.stx_dev_minor),
         ino: stx.stx_ino,
         mode: u32::from(stx.stx_mode),
         nlink: u64::from(stx.stx_nlink),
         uid: stx.stx_uid,
         gid: stx.stx_gid,
-        rdev: libc::makedev(stx.stx_rdev_major, stx.stx_rdev_minor),
+        rdev: fsh_common::stat::makedev(stx.stx_rdev_major, stx.stx_rdev_minor),
         size: stx.stx_size as i64,
         blocks: stx.stx_blocks,
         when,
@@ -485,8 +482,14 @@ fn nfs4_parse(data: &[u8]) -> Option<bool> {
     Some(false)
 }
 
-/// SELinux が有効か (libselinux の `is_selinux_enabled` と同じく、selinuxfs が
-/// `/sys/fs/selinux` にマウントされているかで判断する。Linux 以外では常に偽)。
+/// カーネルで SELinux が動いているか (selinuxfs が `/sys/fs/selinux` にマウントされているか。Linux
+/// 以外では常に偽)。
+///
+/// GNU の ls は `is_selinux_enabled` を呼ばない。これは `-l` の拡張属性の一覧から `security.selinux`
+/// の有無を判断してよいか (LSM が一覧に無いラベルを返しえないか) を決めるためだけに使う。読み取り専用の
+/// selinuxfs や `/etc/selinux/config` の無いコンテナ (libselinux の `is_selinux_enabled` は偽) でも
+/// カーネルはラベルを返すので、`fsh_common::selinux::is_selinux_enabled` ではなく selinuxfs の有無で
+/// 判断する。
 pub fn selinux_enabled() -> bool {
     fsh_common::selinux::is_selinuxfs(c"/sys/fs/selinux")
 }
@@ -500,25 +503,8 @@ pub fn file_has_acl(_name: &[u8], _is_dir: bool) -> Acl {
 /// `uid` のユーザー名 (`getpwuid`) と `gid` のグループ名 (`getgrgid`)。
 pub use fsh_common::ids::{group_name, user_name};
 
-/// デバイス番号の major。
-#[allow(
-    clippy::unnecessary_cast,
-    clippy::useless_conversion,
-    reason = "dev_t の幅がターゲットによって異なる"
-)]
-pub fn major(dev: u64) -> u64 {
-    u64::from(libc::major(dev as libc::dev_t) as u32)
-}
-
-/// デバイス番号の minor。
-#[allow(
-    clippy::unnecessary_cast,
-    clippy::useless_conversion,
-    reason = "dev_t の幅がターゲットによって異なる"
-)]
-pub fn minor(dev: u64) -> u64 {
-    u64::from(libc::minor(dev as libc::dev_t) as u32)
-}
+/// デバイス番号の major・minor。
+pub use fsh_common::stat::{major, minor};
 
 /// 標準出力の端末の幅 (`TIOCGWINSZ`)。端末でないか取れなければ `None`。
 pub fn terminal_width() -> Option<u64> {

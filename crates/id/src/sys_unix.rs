@@ -139,31 +139,8 @@ pub fn getgroups() -> io::Result<Vec<u32>> {
     }
 }
 
-/// SELinux が有効か (libselinux 3.5 の `is_selinux_enabled` の主な判定)。
-///
-/// `/sys/fs/selinux` か `/selinux` が selinuxfs (`statfs` の `f_type` が `SELINUX_MAGIC`) で、
-/// 読み取り専用 (`statvfs` の `ST_RDONLY`) でなく、`/etc/selinux/config` があれば有効とする。
-/// libselinux がこれらで見つからないときに読む `/proc/mounts` は調べない (README の差異)。
-#[cfg(target_os = "linux")]
-pub fn selinux_enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        use fsh_common::selinux::{is_read_only, is_selinuxfs};
-        // 最初に見つかった selinuxfs で決める (読み取り専用でも次の候補は見ない。libselinux の
-        // verify_selinuxmnt と同じ)
-        let selinuxfs = [c"/sys/fs/selinux", c"/selinux"]
-            .into_iter()
-            .find(|path| is_selinuxfs(path));
-        let mounted = selinuxfs.is_some_and(|path| is_read_only(path) == Some(false));
-        // SAFETY: 引数は NUL で終わる文字列。
-        mounted && unsafe { libc::access(c"/etc/selinux/config".as_ptr(), libc::F_OK) } == 0
-    })
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn selinux_enabled() -> bool {
-    false
-}
+/// SELinux が有効か (libselinux 3.5 の `is_selinux_enabled`。Linux 以外では常に偽)。
+pub use fsh_common::selinux::is_selinux_enabled as selinux_enabled;
 
 /// プロセスのセキュリティコンテキスト (libselinux の `getcon`)。取得できなければ `None`。
 #[cfg(target_os = "linux")]

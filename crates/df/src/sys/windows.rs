@@ -58,9 +58,10 @@ pub fn stat(p: &[u8]) -> io::Result<Stat> {
     if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
+    let id = fsh_common::fileid::FileId::from_info(&info);
     Ok(Stat {
-        dev: u64::from(info.dwVolumeSerialNumber),
-        ino: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        dev: id.dev,
+        ino: id.ino,
         is_dir: info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
         is_device: false,
     })
