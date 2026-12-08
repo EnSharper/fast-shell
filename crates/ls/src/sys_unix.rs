@@ -556,23 +556,8 @@ pub fn file_has_acl(_name: &[u8], _is_dir: bool) -> Acl {
     Acl::yes(false)
 }
 
-/// `uid` のユーザー名 (`getpwuid`)。
-pub fn user_name(uid: u32) -> Option<Vec<u8>> {
-    // SAFETY: getpwuid は静的な領域へのポインタか NULL を返す。次の呼び出しまでに複製する。
-    unsafe {
-        let pw = libc::getpwuid(uid as libc::uid_t);
-        (!pw.is_null()).then(|| CStr::from_ptr((*pw).pw_name).to_bytes().to_vec())
-    }
-}
-
-/// `gid` のグループ名 (`getgrgid`)。
-pub fn group_name(gid: u32) -> Option<Vec<u8>> {
-    // SAFETY: getgrgid は静的な領域へのポインタか NULL を返す。次の呼び出しまでに複製する。
-    unsafe {
-        let gr = libc::getgrgid(gid as libc::gid_t);
-        (!gr.is_null()).then(|| CStr::from_ptr((*gr).gr_name).to_bytes().to_vec())
-    }
-}
+/// `uid` のユーザー名 (`getpwuid`) と `gid` のグループ名 (`getgrgid`)。
+pub use fsh_common::ids::{group_name, user_name};
 
 /// デバイス番号の major。
 #[allow(

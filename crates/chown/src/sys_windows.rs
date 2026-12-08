@@ -1,4 +1,4 @@
-//! 名前の解決と所有者の変更 (Windows)。
+//! 所有者の変更 (Windows。名前の解決は [`fsh_common::ids`] で、常に見つからない)。
 //!
 //! Windows には POSIX の所有者 (UID・GID) とユーザー・グループのデータベースが無いため、
 //! GNU を MinGW でビルドした場合 (gnulib の `chown` の代わりの関数は常に `ENOSYS` で失敗する) と
@@ -18,22 +18,6 @@ use crate::{EntryOps, FileStat, Rch, NO_ID};
 
 /// `ERROR_CALL_NOT_IMPLEMENTED` (`This function is not supported on this system.`)。
 const ERROR_CALL_NOT_IMPLEMENTED: i32 = 120;
-
-pub fn getpwnam(_name: &[u8]) -> Option<(u32, u32)> {
-    None
-}
-
-pub fn getgrnam(_name: &[u8]) -> Option<u32> {
-    None
-}
-
-pub fn uid_to_name(uid: u32) -> Vec<u8> {
-    uid.to_string().into_bytes()
-}
-
-pub fn gid_to_name(gid: u32) -> Vec<u8> {
-    gid.to_string().into_bytes()
-}
 
 /// `--reference` のファイルの (所有者, グループ) (存在を確かめるだけで、常に 0)。
 pub fn reference_ids(name: &OsStr) -> io::Result<(u32, u32)> {
