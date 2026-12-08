@@ -260,8 +260,11 @@ fn as_root() {
             0
         )
     );
+    // 前提: 外側の chroot だけで補助グループ 777 が付く (以下の入れ子の chroot のテストで使う)
+    assert_eq!(result(&["--groups=777", "/", "id", "-G"]).0, "0 777\n");
+    // 空の --groups は補助グループを空にする (外側の chroot で補助グループ 777 を持たせてから確かめる)
     assert_eq!(
-        result(&["--groups=", "/", "id", "-G"]).0,
+        result(&["--groups=777", "/", BIN, "--groups=", "/", "id", "-G"]).0,
         "0\n",
         "空の --groups は補助グループを空にする"
     );
@@ -272,8 +275,6 @@ fn as_root() {
     // グループが加わるので飛ばす
     // SAFETY: 引数は整数だけで、結果のポインタは NULL かどうかだけを見る。
     if unsafe { libc::getpwuid(4_294_967_294) }.is_null() {
-        // 前提: 外側だけで補助グループが付く
-        assert_eq!(result(&["--groups=777", "/", "id", "-G"]).0, "0 777\n");
         assert_eq!(
             result(&[
                 "--groups=777",
