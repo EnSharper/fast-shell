@@ -48,8 +48,9 @@ fn single_name() {
     assert_eq!(ok(&[""]), "\n");
     assert_eq!(ok(&["./"]), ".\n");
     assert_eq!(ok(&["--", "-a"]), "-a\n");
-    // `\` は区切りではない
-    assert_eq!(ok(&["c:\\x\\y"]), "c:\\x\\y\n");
+    // Windows では gnulib と同じく `\` も区切りとし、ドライブ名を飛ばす。Unix では `\` は区切りではない
+    let want = if cfg!(windows) { "y\n" } else { "c:\\x\\y\n" };
+    assert_eq!(ok(&["c:\\x\\y"]), want);
 }
 
 #[test]

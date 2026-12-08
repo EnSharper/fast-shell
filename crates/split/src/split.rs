@@ -249,7 +249,7 @@ impl<'a> Splitter<'a> {
         {
             use std::os::unix::process::CommandExt;
             let shell_bytes = osstr::to_bytes(&shell);
-            let base = last_component(&shell_bytes);
+            let base = fsh_common::filename::last_component(&shell_bytes);
             cmd.arg0(os_from_bytes(base));
         }
         cmd.arg("-c")
@@ -1299,27 +1299,6 @@ fn shell_program() -> OsString {
     }
 }
 
-/// gnulib の `last_component` (末尾の `/` は残す)。
-#[cfg_attr(not(unix), allow(dead_code))]
-fn last_component(name: &[u8]) -> &[u8] {
-    let mut base = 0;
-    while base < name.len() && name[base] == b'/' {
-        base += 1;
-    }
-    let mut p = base;
-    let mut saw_slash = false;
-    while p < name.len() {
-        if name[p] == b'/' {
-            saw_slash = true;
-        } else if saw_slash {
-            base = p;
-            saw_slash = false;
-        }
-        p += 1;
-    }
-    &name[base..]
-}
-
 /// `hay` の中で `needle` の `k` 個目 (k ≥ 1) の位置を返す。無ければ個数を `Err` で返す。
 ///
 /// 64 バイトごとに一致する位置のビットマスクを作り (自動ベクトル化される)、
@@ -1484,13 +1463,5 @@ mod tests {
             assert_eq!(eq_mask64_swar(&chunk, needle), naive);
             assert_eq!(eq_mask(&chunk[..37], needle), naive & ((1 << 37) - 1));
         }
-    }
-
-    #[test]
-    fn last_component_works() {
-        assert_eq!(last_component(b"/bin/sh"), b"sh");
-        assert_eq!(last_component(b"sh"), b"sh");
-        assert_eq!(last_component(b"/usr/bin/"), b"bin/");
-        assert_eq!(last_component(b"///"), b"");
     }
 }

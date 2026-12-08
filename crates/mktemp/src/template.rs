@@ -10,6 +10,7 @@
 
 use std::ffi::OsStr;
 
+use fsh_common::filename::{file_name_concat, is_absolute, last_component_offset};
 use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
 
@@ -22,83 +23,6 @@ pub struct Template {
     pub name: Vec<u8>,
     pub x_len: usize,
     pub suffix_len: usize,
-}
-
-/// 区切り文字か (gnulib の `ISSLASH`。Windows では `\` も)。
-fn is_slash(b: u8) -> bool {
-    b == b'/' || (cfg!(windows) && b == b'\\')
-}
-
-/// gnulib の `FILE_SYSTEM_PREFIX_LEN`: Windows のドライブ名 (`C:`) の長さ。
-fn prefix_len(name: &[u8]) -> usize {
-    if cfg!(windows) && name.len() >= 2 && name[0].is_ascii_alphabetic() && name[1] == b':' {
-        2
-    } else {
-        0
-    }
-}
-
-/// gnulib の `IS_ABSOLUTE_FILE_NAME`。
-fn is_absolute(name: &[u8]) -> bool {
-    name.first().is_some_and(|&b| is_slash(b)) || prefix_len(name) != 0
-}
-
-/// gnulib の `last_component`: 最後の要素の開始位置 (先頭の区切りは読み飛ばす。
-/// 末尾の区切りは要素に含める)。
-pub fn last_component(name: &[u8]) -> usize {
-    let mut base = prefix_len(name);
-    while base < name.len() && is_slash(name[base]) {
-        base += 1;
-    }
-    let mut last_was_slash = false;
-    for (i, &b) in name.iter().enumerate().skip(base) {
-        if is_slash(b) {
-            last_was_slash = true;
-        } else if last_was_slash {
-            base = i;
-            last_was_slash = false;
-        }
-    }
-    base
-}
-
-/// gnulib の `base_len`: 末尾の区切りを除いた長さ (ただし 1 未満にはしない)。
-fn base_len(name: &[u8]) -> usize {
-    let mut len = name.len();
-    while len > 1 && is_slash(name[len - 1]) {
-        len -= 1;
-    }
-    // DOUBLE_SLASH_IS_DISTINCT_ROOT (Windows の `//`)
-    if cfg!(windows) && len == 1 && name.len() == 2 && is_slash(name[0]) && is_slash(name[1]) {
-        return 2;
-    }
-    let plen = prefix_len(name);
-    if plen != 0 && len == plen && name.get(plen).is_some_and(|&b| is_slash(b)) {
-        return plen + 1;
-    }
-    len
-}
-
-/// gnulib の `file_name_concat`: `dir` と `base` を区切りを 1 つ挟んでつなぐ。
-pub fn file_name_concat(dir: &[u8], base: &[u8]) -> Vec<u8> {
-    let dirbase = last_component(dir);
-    let dirbaselen = base_len(&dir[dirbase..]);
-    let dirlen = dirbase + dirbaselen;
-    let base_starts_with_slash = base.first().is_some_and(|&b| is_slash(b));
-    let sep = if dirbaselen != 0 {
-        // dir がルートでなければ、必要なら / で区切る
-        (!is_slash(dir[dirlen - 1]) && !base_starts_with_slash).then_some(b'/')
-    } else if base_starts_with_slash {
-        // ルートと / で始まる base は "/./foo" のように . で区切る
-        Some(b'.')
-    } else {
-        None
-    };
-    let mut out = Vec::with_capacity(dirlen + 1 + base.len());
-    out.extend_from_slice(&dir[..dirlen]);
-    out.extend(sep);
-    out.extend_from_slice(base);
-    out
 }
 
 /// TEMPLATE を省略したときの雛形。
@@ -153,7 +77,7 @@ pub fn build(opts: &Options, tmpdir_env: Option<&OsStr>, utf8: bool) -> Result<T
     };
     let suffix_start = name.len() - suffix_len;
     let suffix = &name[suffix_start..];
-    if !suffix.is_empty() && last_component(suffix) != 0 {
+    if !suffix.is_empty() && last_component_offset(suffix) != 0 {
         return Err(format!(
             "invalid suffix {}, contains directory separator",
             q(suffix)
@@ -172,7 +96,7 @@ pub fn build(opts: &Options, tmpdir_env: Option<&OsStr>, utf8: bool) -> Result<T
         let dir_arg = non_empty(opts.tmpdir.as_deref());
         let env = non_empty(tmpdir_env);
         let dir = if opts.deprecated_t {
-            if last_component(&name) != 0 {
+            if last_component_offset(&name) != 0 {
                 return Err(format!(
                     "invalid template, {}, contains directory separator",
                     q(&name)
@@ -202,31 +126,6 @@ pub fn build(opts: &Options, tmpdir_env: Option<&OsStr>, utf8: bool) -> Result<T
 mod tests {
     use super::*;
     use std::ffi::OsString;
-
-    #[test]
-    fn components() {
-        assert_eq!(last_component(b"a/b"), 2);
-        assert_eq!(last_component(b"/b"), 1);
-        assert_eq!(last_component(b"b/"), 0);
-        assert_eq!(last_component(b"/"), 1);
-        assert_eq!(last_component(b"a//b//"), 3);
-        assert_eq!(last_component(b""), 0);
-    }
-
-    #[test]
-    fn concat() {
-        assert_eq!(file_name_concat(b"/tmp", b"a"), b"/tmp/a");
-        assert_eq!(file_name_concat(b"/tmp/", b"a"), b"/tmp/a");
-        assert_eq!(file_name_concat(b"/tmp//", b"a"), b"/tmp/a");
-        assert_eq!(file_name_concat(b".", b"a/b"), b"./a/b");
-        assert_eq!(file_name_concat(b"/", b"a"), b"/a");
-        assert_eq!(file_name_concat(b"//", b"a"), b"//a");
-        assert_eq!(file_name_concat(b"d", b"/a"), b"d/a");
-        if !cfg!(windows) {
-            assert_eq!(file_name_concat(b"/", b"/a"), b"/./a");
-            assert_eq!(file_name_concat(b"", b"a"), b"a");
-        }
-    }
 
     fn build_with(
         template: Option<&str>,
@@ -310,5 +209,19 @@ mod tests {
             t.unwrap_err(),
             "invalid template, '/bXXX'; with --tmpdir, it may not be absolute"
         );
+        // Windows では gnulib と同じく `\` も区切りとし、ドライブ名の後が区切りなら絶対パス
+        let t = build_with(Some("C:\\bXXX"), None, |o| o.use_dest_dir = true);
+        assert_eq!(t.is_err(), cfg!(windows));
+        let t = build_with(Some("\\bXXX"), None, |o| o.use_dest_dir = true);
+        assert_eq!(t.is_err(), cfg!(windows));
+        // `C:bXXX` はドライブごとのカレントディレクトリからの相対名 (絶対パスではない)
+        assert!(build_with(Some("C:bXXX"), None, |o| o.use_dest_dir = true).is_ok());
+        let t = build_with(Some("C:bXXX"), None, |o| {
+            o.use_dest_dir = true;
+            o.deprecated_t = true;
+        });
+        assert_eq!(t.is_err(), cfg!(windows));
+        let t = build_with(Some("aXXX"), Some("\\b"), |_| {});
+        assert_eq!(t.is_err(), cfg!(windows));
     }
 }

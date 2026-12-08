@@ -42,8 +42,9 @@ fn dir_names() {
         ok(&["", "/", "//", "///", "a/", "//a", "a//b//c//", "a/."]),
         ".\n/\n/\n/\n.\n/\na//b\na\n"
     );
-    // `\` は区切りではない
-    assert_eq!(ok(&["c:\\x\\y"]), ".\n");
+    // Windows では gnulib と同じく `\` も区切りとし、ドライブ名を残す。Unix では `\` は区切りではない
+    let want = if cfg!(windows) { "c:\\x\n" } else { ".\n" };
+    assert_eq!(ok(&["c:\\x\\y"]), want);
 }
 
 #[test]

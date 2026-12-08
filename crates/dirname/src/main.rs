@@ -20,7 +20,7 @@ mod args;
 use std::io::Write;
 
 use args::Command;
-use fsh_common::{io_error_message, is_broken_pipe};
+use fsh_common::{filename, io_error_message, is_broken_pipe};
 
 const PROG: &str = "dirname";
 
@@ -91,41 +91,14 @@ fn run() -> i32 {
     }
 }
 
-/// `name` のディレクトリ部分。無ければ `.`。
+/// `name` のディレクトリ部分 (GNU の `dir_len` までの部分)。無ければ `.`。
+///
+/// GNU と同じく `mdir_name` ではなく `dir_len` を使うので、Windows の `C:x` は `C:` になる。
 fn dir_name(name: &[u8]) -> &[u8] {
-    match dir_len(name) {
+    match filename::dir_len(name) {
         0 => b".",
         len => &name[..len],
     }
-}
-
-/// gnulib の `dir_len` (POSIX のファイル名。`/` だけを区切りとし、`//` を特別な根としない)。
-///
-/// 最後の要素とその前の余分な `/` を除いた長さ。先頭の `/` (根) は残す。
-fn dir_len(name: &[u8]) -> usize {
-    let prefix_len = usize::from(name.first() == Some(&b'/'));
-    let mut len = last_component(name);
-    while prefix_len < len && name[len - 1] == b'/' {
-        len -= 1;
-    }
-    len
-}
-
-/// gnulib の `last_component`。最後の要素の開始位置 (末尾の `/` は要素に含める)。
-///
-/// 根 (`/`、`///`) や空文字列では末尾の位置を返す。
-fn last_component(name: &[u8]) -> usize {
-    let mut base = name.iter().position(|&c| c != b'/').unwrap_or(name.len());
-    let mut last_was_slash = false;
-    for (i, &c) in name.iter().enumerate().skip(base) {
-        if c == b'/' {
-            last_was_slash = true;
-        } else if last_was_slash {
-            base = i;
-            last_was_slash = false;
-        }
-    }
-    base
 }
 
 #[cfg(test)]
@@ -154,9 +127,24 @@ mod tests {
             ("a/.", "a"),
             ("..", "."),
             ("../x", ".."),
-            ("dir\\file", "."),
         ];
         for &(name, want) in cases {
+            assert_eq!(dir_name(name.as_bytes()), want.as_bytes(), "{name:?}");
+        }
+        // Windows では gnulib と同じく `\` も区切りとし、ドライブ名を残す
+        let cases: &[(&str, &str, &str)] = &[
+            // (名前, Unix, Windows)
+            ("dir\\file", ".", "dir"),
+            ("C:\\a\\b", ".", "C:\\a"),
+            ("C:\\a", ".", "C:\\"),
+            ("C:\\", ".", "C:\\"),
+            ("C:/a/b/", "C:/a", "C:/a"),
+            ("C:a", ".", "C:"),
+            ("C:", ".", "C:"),
+            ("\\a", ".", "\\"),
+        ];
+        for &(name, unix, windows) in cases {
+            let want = if cfg!(windows) { windows } else { unix };
             assert_eq!(dir_name(name.as_bytes()), want.as_bytes(), "{name:?}");
         }
     }

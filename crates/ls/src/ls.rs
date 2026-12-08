@@ -16,6 +16,7 @@ use fsh_common::filemode::{
     filemodestring, s_isblk, s_ischr, s_isdir, s_isfifo, s_islnk, s_isreg, s_issock, S_ISGID,
     S_ISUID, S_ISVTX, S_IWOTH, S_IXUGO,
 };
+use fsh_common::filename;
 use fsh_common::human::human_readable_to;
 
 use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
@@ -195,69 +196,9 @@ struct ColumnInfo {
     col_arr: Vec<usize>,
 }
 
-/// GNU の `file_name_concat (dir, base, NULL)`。
-fn file_name_concat(dir: &[u8], base: &[u8]) -> Vec<u8> {
-    let dirbase_start = last_component_start(dir);
-    let dirbase = &dir[dirbase_start..];
-    let dirbaselen = base_len(dirbase);
-    let dirlen = dirbase_start + dirbaselen;
-    let mut out = Vec::with_capacity(dirlen + 1 + base.len());
-    out.extend_from_slice(&dir[..dirlen]);
-    let mut base = base;
-    if dirbaselen != 0 {
-        if dir[dirlen - 1] != b'/' && base.first() != Some(&b'/') {
-            out.push(b'/');
-        }
-    } else {
-        while base.first() == Some(&b'/') {
-            base = &base[1..];
-        }
-    }
-    out.extend_from_slice(base);
-    out
-}
-
-/// gnulib の `last_component` の位置。
-fn last_component_start(name: &[u8]) -> usize {
-    let mut i = 0;
-    while i < name.len() && name[i] == b'/' {
-        i += 1;
-    }
-    let mut base = i;
-    let mut saw_slash = false;
-    while i < name.len() {
-        if name[i] == b'/' {
-            saw_slash = true;
-        } else if saw_slash {
-            base = i;
-            saw_slash = false;
-        }
-        i += 1;
-    }
-    base
-}
-
-/// gnulib の `base_len`。
-fn base_len(name: &[u8]) -> usize {
-    let mut len = name.len();
-    while len > 1 && name[len - 1] == b'/' {
-        len -= 1;
-    }
-    len
-}
-
-/// gnulib の `dot_or_dotdot` を `last_component` に使ったもの。
+/// GNU の `basename_is_dot_or_dotdot`。
 fn basename_is_dot_or_dotdot(name: &[u8]) -> bool {
-    let base = &name[last_component_start(name)..];
-    if base.first() == Some(&b'.') {
-        let i = 1 + usize::from(base.get(1) == Some(&b'.'));
-        match base.get(i) {
-            None => true,
-            Some(&c) => c == b'/',
-        }
-    } else {
-        false
-    }
+    filename::dot_or_dotdot(filename::last_component(name))
 }
 
 /// `attach (dest, dirname, name)`。
@@ -1187,7 +1128,9 @@ impl Ls<'_> {
             if f.is_directory() && (!ignore_dot_and_dot_dot || !basename_is_dot_or_dotdot(&f.name))
             {
                 let name = match dirname {
-                    Some(d) if f.name.first() != Some(&b'/') => file_name_concat(d, &f.name),
+                    Some(d) if f.name.first() != Some(&b'/') => {
+                        filename::file_name_concat(d, &f.name)
+                    }
                     _ => f.name.clone(),
                 };
                 let realname = f.linkname.clone();
@@ -2330,22 +2273,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn concat() {
-        assert_eq!(file_name_concat(b"a", b"b"), b"a/b");
-        assert_eq!(file_name_concat(b"a/", b"b"), b"a/b");
-        assert_eq!(file_name_concat(b"a//", b"b"), b"a/b");
-        assert_eq!(file_name_concat(b"/", b"b"), b"/b");
-        assert_eq!(file_name_concat(b"//", b"b"), b"//b");
-        assert_eq!(file_name_concat(b".", b"b"), b"./b");
-    }
-
-    #[test]
     fn dots() {
         assert!(basename_is_dot_or_dotdot(b"."));
         assert!(basename_is_dot_or_dotdot(b"a/.."));
         assert!(basename_is_dot_or_dotdot(b"./"));
         assert!(!basename_is_dot_or_dotdot(b"..."));
         assert!(!basename_is_dot_or_dotdot(b".a"));
+        // Windows では gnulib と同じく `\` も区切り
+        assert_eq!(basename_is_dot_or_dotdot(b"a\\.."), cfg!(windows));
+        assert_eq!(basename_is_dot_or_dotdot(b"C:.."), cfg!(windows));
     }
 
     #[test]
