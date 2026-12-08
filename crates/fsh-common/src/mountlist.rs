@@ -1,13 +1,13 @@
-//! マウントされたファイルシステムの一覧 (gnulib の `mountlist.c`)。
+//! マウントされたファイルシステムの一覧 (gnulib の `mountlist.c`) と、ファイルを含むマウント
+//! ポイントの探索 (coreutils の `find-mount-point.c`)。
 //!
 //! Linux の `/proc/self/mountinfo` と `/etc/mtab` (`getmntent`) の形式の解析と、
 //! ダミー・リモートのファイルシステムの判定 (`ME_DUMMY`・`ME_REMOTE`) はどの環境でも同じ
-//! 関数で行う (単体テストのため)。
+//! 関数で行う (単体テストのため)。一覧の読み込み ([`read_file_system_list`]) と
+//! [`find_mount_point`] は Unix だけ。
 
-#![cfg_attr(
-    all(not(any(target_os = "linux", target_os = "android")), not(test)),
-    expect(dead_code, reason = "mountinfo と mtab の解析は Linux だけで使う")
-)]
+#[cfg(unix)]
+use std::io;
 
 /// 装置番号が分からない (`(dev_t) -1`)。
 pub const DEV_UNKNOWN: u64 = u64::MAX;
@@ -305,6 +305,223 @@ pub fn parse_mtab(data: &[u8]) -> Vec<MountEntry> {
     list
 }
 
+/// マウントされたファイルシステムの一覧 (`read_file_system_list`)。
+///
+/// Linux では gnulib と同じく `/proc/self/mountinfo` を読み、開けなければ `/etc/mtab`
+/// (glibc の `MOUNTED`) を `getmntent` の形式で読む。mountinfo を開けなかったときの誤りは
+/// `open_error` に残す (df は `/etc/mtab` の一覧が空のときにこれを表示する)。読み込みの誤りは
+/// 失敗とする。
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn read_file_system_list(open_error: &mut Option<io::Error>) -> io::Result<Vec<MountEntry>> {
+    use std::io::Read;
+    let makedev = |maj: u32, min: u32| libc::makedev(maj, min);
+    match std::fs::File::open("/proc/self/mountinfo") {
+        Ok(mut f) => {
+            // /proc のファイルは大きさが 0 と報告されるため、read_to_end の大きさの推定
+            // (statx・lseek と小さな読み込みの繰り返し) を避けて大きな単位で読む
+            let mut data = vec![0; 16 * 1024];
+            let mut len = 0;
+            loop {
+                if len == data.len() {
+                    data.resize(len * 2, 0);
+                }
+                match f.read(&mut data[len..]) {
+                    Ok(0) => break,
+                    Ok(n) => len += n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(parse_mountinfo(&data[..len], makedev))
+        }
+        Err(e) => {
+            *open_error = Some(e);
+            std::fs::read("/etc/mtab").map(|data| parse_mtab(&data))
+        }
+    }
+}
+
+/// マウントされたファイルシステムの一覧 (`read_file_system_list`。`getmntinfo (MNT_NOWAIT)`)。
+///
+/// gnulib と同じく装置番号は分からず ([`DEV_UNKNOWN`])、bind mount の区別も無い
+/// (`none` は常にダミー)。
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+pub fn read_file_system_list(_open_error: &mut Option<io::Error>) -> io::Result<Vec<MountEntry>> {
+    use std::ffi::CStr;
+    let mut buf: *mut libc::statfs = std::ptr::null_mut();
+    // SAFETY: getmntinfo は内部の領域へのポインタを `buf` に書く
+    let n = unsafe { libc::getmntinfo(&mut buf, libc::MNT_NOWAIT) };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut list = Vec::with_capacity(n as usize);
+    for i in 0..n as usize {
+        // SAFETY: getmntinfo が返した `n` 個の要素の範囲内
+        let fs = unsafe { &*buf.add(i) };
+        // 名前は固定長の配列。NUL が無くても配列の範囲の中だけを読む
+        let s = |a: &[libc::c_char]| {
+            let b: Vec<u8> = a.iter().map(|&c| c as u8).collect();
+            match CStr::from_bytes_until_nul(&b) {
+                Ok(c) => c.to_bytes().to_vec(),
+                Err(_) => b,
+            }
+        };
+        list.push(MountEntry::new(
+            s(&fs.f_mntfromname),
+            s(&fs.f_mntonname),
+            None,
+            s(&fs.f_fstypename),
+            false,
+            DEV_UNKNOWN,
+        ));
+    }
+    Ok(list)
+}
+
+/// [`read_file_system_list`] を呼び、gnulib が `NULL` を返す場合 (読めない、または一覧が空) を
+/// `Err` にする。`Err` の値は GNU が表示する `errno` に当たる誤り (読み込みの誤りか、一覧が空なら
+/// mountinfo を開けなかったときの誤り)。分からなければ `None`。
+#[cfg(unix)]
+pub fn read_nonempty_file_system_list() -> Result<Vec<MountEntry>, Option<io::Error>> {
+    let mut open_error = None;
+    match read_file_system_list(&mut open_error) {
+        Ok(list) if !list.is_empty() => Ok(list),
+        Ok(_) => Err(open_error),
+        Err(e) => Err(Some(e)),
+    }
+}
+
+/// 一覧を読めなかったときのメッセージ (`cannot read table of mounted file systems`。誤りが
+/// 分かれば `: ` と説明を付ける)。
+pub fn table_error_message(err: Option<&std::io::Error>) -> String {
+    const MSG: &str = "cannot read table of mounted file systems";
+    match err {
+        Some(e) => format!("{MSG}: {}", crate::io_error_message(e)),
+        None => MSG.to_owned(),
+    }
+}
+
+/// [`find_mount_point`] の失敗。
+#[cfg(unix)]
+#[derive(Debug)]
+pub enum FindMountPointError<E> {
+    /// `report` が返した誤り。
+    Report(E),
+    /// 元の作業ディレクトリへ戻れなかった。値は表示するメッセージ (GNU はこれを表示して
+    /// 終了コード 1 で終了する)。
+    Restore(String),
+}
+
+/// `find_mount_point (file, file_stat)`: `file` (装置番号 `dev`・i ノード番号 `ino`、
+/// ディレクトリなら `is_dir`) を含むマウントポイント。
+///
+/// GNU と同じく、親ディレクトリへ `chdir` しながら装置番号が変わる位置を探し、最後に元の
+/// ディレクトリへ戻る。途中の誤りは GNU と同じメッセージ (名前は `quoteaf` で引用する) を
+/// `report` に渡して `None` を返す。`report` が `Err` を返したら、作業ディレクトリを戻してから
+/// その誤りを返す。
+#[cfg(unix)]
+pub fn find_mount_point<E>(
+    file: &[u8],
+    dev: u64,
+    ino: u64,
+    is_dir: bool,
+    utf8: bool,
+    report: &mut dyn FnMut(String) -> Result<(), E>,
+) -> Result<Option<Vec<u8>>, FindMountPointError<E>> {
+    use crate::quote::{shell_quote, Style};
+    use crate::savecwd::SavedCwd;
+    use std::os::unix::fs::MetadataExt;
+
+    let q = |s: &[u8]| shell_quote(s, Style::Always, utf8);
+    let msg = crate::io_error_message;
+    let path = crate::osstr::from_bytes;
+    let cwd = match SavedCwd::save() {
+        Ok(c) => c,
+        Err(e) => {
+            report(format!("cannot get current directory: {}", msg(&e)))
+                .map_err(FindMountPointError::Report)?;
+            return Ok(None);
+        }
+    };
+    let chdir = |p: &[u8]| std::env::set_current_dir(path(p));
+    let mut last = (dev, ino);
+    let mut mp = None;
+    let mut failed = None;
+    'walk: {
+        if is_dir {
+            if let Err(e) = chdir(file) {
+                // まだ作業ディレクトリを移していない
+                report(format!(
+                    "cannot change to directory {}: {}",
+                    q(file),
+                    msg(&e)
+                ))
+                .map_err(FindMountPointError::Report)?;
+                return Ok(None);
+            }
+        } else {
+            let dir = crate::filename::dir_name(file);
+            if let Err(e) = chdir(&dir) {
+                report(format!(
+                    "cannot change to directory {}: {}",
+                    q(&dir),
+                    msg(&e)
+                ))
+                .map_err(FindMountPointError::Report)?;
+                return Ok(None);
+            }
+            match std::fs::metadata(".") {
+                Ok(m) => last = (m.dev(), m.ino()),
+                Err(e) => {
+                    failed = Some(format!(
+                        "cannot stat current directory (now {}): {}",
+                        q(&dir),
+                        msg(&e)
+                    ));
+                    break 'walk;
+                }
+            }
+        }
+        loop {
+            let m = match std::fs::metadata("..") {
+                Ok(m) => m,
+                Err(e) => {
+                    failed = Some(format!("cannot stat {}: {}", q(b".."), msg(&e)));
+                    break 'walk;
+                }
+            };
+            if m.dev() != last.0 || m.ino() == last.1 {
+                break;
+            }
+            if let Err(e) = chdir(b"..") {
+                failed = Some(format!(
+                    "cannot change to directory {}: {}",
+                    q(b".."),
+                    msg(&e)
+                ));
+                break 'walk;
+            }
+            last = (m.dev(), m.ino());
+        }
+        mp = std::env::current_dir()
+            .ok()
+            .map(|p| crate::osstr::to_bytes(p.as_os_str()).into_owned());
+    }
+    // GNU は誤りを表示してから元のディレクトリへ戻る
+    let reported = match failed {
+        Some(m) => report(m),
+        None => Ok(()),
+    };
+    if let Err(e) = cwd.restore() {
+        return Err(FindMountPointError::Restore(format!(
+            "failed to return to initial working directory: {}",
+            msg(&e)
+        )));
+    }
+    reported.map_err(FindMountPointError::Report)?;
+    Ok(mp)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,6 +571,25 @@ none /b none rw,bind 0 0\nnone /c none rw 0 0\nhost:/x /n nfs rw\n";
         assert!(!list[1].dummy);
         assert!(list[2].dummy);
         assert!(list[3].remote);
+    }
+
+    /// find_mount_point が使う `dir_name` が、移行前の df・stat の独自実装と同じ結果になる。
+    #[cfg(unix)]
+    #[test]
+    fn dir_names() {
+        use crate::filename::dir_name;
+        for (f, d) in [
+            (&b"a/b"[..], &b"a"[..]),
+            (b"a/b/", b"a"),
+            (b"a", b"."),
+            (b"/a", b"/"),
+            (b"/", b"/"),
+            (b"//a//b//", b"//a"),
+            (b"a//b", b"a"),
+            (b"", b"."),
+        ] {
+            assert_eq!(&*dir_name(f), d, "{:?}", String::from_utf8_lossy(f));
+        }
     }
 
     #[test]

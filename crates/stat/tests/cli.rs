@@ -362,3 +362,64 @@ fn write_error_after_empty_output() {
         )
     );
 }
+
+/// `path` (正規化した絶対パス) を含むマウントポイント (親へたどって装置番号が変わる手前)。
+#[cfg(unix)]
+fn expected_mount_point(path: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let mut cur = std::fs::canonicalize(path).unwrap();
+    if !cur.is_dir() {
+        cur.pop();
+    }
+    let dev = std::fs::metadata(&cur).unwrap().dev();
+    while let Some(parent) = cur.parent() {
+        if std::fs::metadata(parent).unwrap().dev() != dev {
+            break;
+        }
+        cur = parent.to_path_buf();
+    }
+    cur.to_str().unwrap().to_owned()
+}
+
+/// `%m` は普通のファイルとディレクトリで、それを含むマウントポイントを出力する。
+#[cfg(unix)]
+#[test]
+fn mount_point() {
+    let dir = temp_dir("mount-point");
+    let mp = expected_mount_point(&dir);
+    assert_eq!(run(&dir, &["-c", "%m", "f"]), ok(&format!("{mp}\n")));
+    assert_eq!(run(&dir, &["-c", "%m", "."]), ok(&format!("{mp}\n")));
+    assert_eq!(
+        run(&dir, &["-c", "%m", dir.to_str().unwrap()]),
+        ok(&format!("{mp}\n"))
+    );
+    assert_eq!(run(&dir, &["-c", "%m", "/"]), ok("/\n"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 移れないディレクトリでは、GNU と同じく誤りを出して `?` を出力し、終了コード 1。
+/// root は移れてしまうため、root でない場合だけ確かめる。
+#[cfg(unix)]
+#[test]
+fn mount_point_unsearchable_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: geteuid は常に成功する。
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let dir = temp_dir("mount-point-perm");
+    let d = dir.join("d");
+    std::fs::create_dir(&d).unwrap();
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let r = run(&dir, &["-c", "%m", "d"]);
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        r,
+        (
+            "?\n".to_owned(),
+            format!("stat: cannot change to directory 'd': {}\n", os_error(13)),
+            1
+        )
+    );
+}
