@@ -128,9 +128,9 @@ hyperfine (`-N`、ウォームアップ 2 回・10 回) による GNU coreutils 
   表示する)。
 - **`fts_read failed`**: 祖先のディレクトリへ戻れない (走査中に木が動かされた) 場合の扱いは
   `fsh_common::fts` に従う。
-- **`-L` の深い木**: `PATH_MAX` を超える名前のファイルも記述子からの相対名で辿って数える。GNU の fts は `-L`
-  (`FTS_LOGICAL`) では `FTS_NOCHDIR` になり名前全体で `stat` するため、`cannot access '...': File name too long`
-  (終了コード 1) になってその下を数えない。
+- **`-L` の深い木 (Unix)**: `PATH_MAX` を超える名前のファイルも記述子からの相対名で辿って数える。GNU の fts は
+  `-L` (`FTS_LOGICAL`) では `FTS_NOCHDIR` になり名前全体で `stat` するため、`cannot access '...': File name too long`
+  (終了コード 1) になってその項目とその下を数えない。
 - **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示し、
   非 UTF-8 の長いオプション名は U+FFFD に置き換えて表示する (GNU は生のバイトを出力する)。
 - **ヘルプ・バージョン**: 文面は独自 (`du (fast-shell) <バージョン>`)。

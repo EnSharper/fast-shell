@@ -135,9 +135,9 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 - **標準出力を複製できない場合**: `-c`・`-v` で標準出力の記述子の複製 (`dup`) が `EMFILE` などで
   失敗した場合 (fast-shell だけで起きる)、表示を捨てて処理を続け、最後に `write error: 理由` で
   終了コード 1。
-- **`-L` の深い木**: `PATH_MAX` を超える名前のファイルも記述子からの相対名で処理する。GNU の fts は `-L`
-  (`FTS_LOGICAL`) では名前全体で扱うため、`cannot access '...': File name too long` (終了コード 1) になる
-  (chgrp も同じ)。
+- **`-L` の深い木 (Unix)**: `PATH_MAX` を超える名前のファイルも記述子からの相対名で処理する。GNU の fts は
+  `-L` (`FTS_LOGICAL`) では `FTS_NOCHDIR` になり名前全体で `stat` するため、`cannot access '...': File name too long`
+  (終了コード 1) になってその項目とその下を変えない (chgrp も同じ)。
 - **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示し、
   非 UTF-8 の長いオプション名は U+FFFD に置き換えて表示する (GNU は生のバイトを出力する)。
 - **プログラム名**: エラーメッセージの先頭は常に `chown:` (GNU は起動時のパス `argv[0]`)。
