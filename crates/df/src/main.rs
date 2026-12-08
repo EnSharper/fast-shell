@@ -23,6 +23,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 
 use args::{ArgError, Command, Env};
+use fsh_common::environ::getenv;
 use fsh_common::mountlist::table_error_message;
 use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
@@ -83,10 +84,6 @@ pub extern "C" fn main(
     // 他のコマンドと同じく SIGPIPE を無視し、読み手が終了したら EPIPE で静かに終了する
     fsh_common::signal::ignore_sigpipe();
     std::ffi::c_int::from(run())
-}
-
-fn getenv(name: &str) -> Option<Vec<u8>> {
-    std::env::var_os(name).map(|v| osstr::to_bytes(&v).into_owned())
 }
 
 /// 標準出力に書く (GNU の `close_stdout` と同じく、失敗したら終了コード 1)。

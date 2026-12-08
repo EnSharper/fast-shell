@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use fsh_common::filename::is_absolute;
 use fsh_common::io_error_message;
 use fsh_common::quote::{shell_quote, Style};
 
@@ -363,7 +364,7 @@ impl<'a> Df<'a> {
         if !selected_fstype(o, fstype) || excluded_fstype(o, fstype) {
             return;
         }
-        if force_fsu.is_none() && mount_point.is_some_and(|m| !sys::is_absolute(m)) {
+        if force_fsu.is_none() && mount_point.is_some_and(|m| !is_absolute(m)) {
             return;
         }
         let stat_file = stat_file.or(mount_point).or(device).unwrap_or_default();
@@ -524,7 +525,7 @@ impl<'a> Df<'a> {
         if let Some(c) = self.canon_cache.get(devname) {
             return c.clone();
         }
-        let c = sys::canonicalize(devname).filter(|c| sys::is_absolute(c));
+        let c = sys::canonicalize(devname).filter(|c| is_absolute(c));
         self.canon_cache.insert(devname.to_vec(), c.clone());
         c
     }
@@ -543,7 +544,7 @@ impl<'a> Df<'a> {
     /// 装置ファイルの引数 (`get_device`)。マウントされていれば表示して真を返す。
     fn get_device(&mut self, device: &[u8]) -> bool {
         let file = device;
-        let resolved = sys::canonicalize(device).filter(|r| sys::is_absolute(r));
+        let resolved = sys::canonicalize(device).filter(|r| is_absolute(r));
         let device = resolved.as_deref().unwrap_or(device);
         let mut best_match: Option<usize> = None;
         let mut best_match_accessible = false;

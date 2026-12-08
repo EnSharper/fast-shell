@@ -34,6 +34,57 @@ pub fn is_absolute(name: &[u8]) -> bool {
     name.get(prefix_len(name)).copied().is_some_and(is_slash)
 }
 
+/// Windows の名前の、ルートとして扱う接頭辞の長さ (途中のディレクトリとして作らない部分)。
+///
+/// gnulib の `FILE_SYSTEM_PREFIX_LEN` ([`prefix_len`]) はドライブ名 (`C:`) だけを飛ばすが、ここでは
+/// UNC の `\\server\share` と、デバイスパスの `\\?\C:`・`\\.\C:`・`\\?\UNC\server\share`
+/// (共有名・ドライブ名まで) も飛ばす (これらを `mkdir` しても必ず失敗するため。mkdir・install の
+/// `-p`・`-D` で使う)。要素の間の区切りが重なる形 (`\\srv\\share`) はまとめて飛ばし、3 つ目も
+/// 区切りの形 (`\\\s`) は UNC とみなさない。区切りは `/` と `\` の両方 (gnulib の Windows の
+/// `ISSLASH`)。どのプラットフォームでも Windows の規則で計算する (呼び出し側は Windows でだけ使う)。
+pub fn windows_root_prefix_len(file: &[u8]) -> usize {
+    let slash = |b: u8| b == b'/' || b == b'\\';
+    if file.len() >= 2 && file[0].is_ascii_alphabetic() && file[1] == b':' {
+        return 2;
+    }
+    if !(file.len() > 2 && slash(file[0]) && slash(file[1]) && !slash(file[2])) {
+        return 0;
+    }
+    let mut i = 2;
+    let skip_component = |i: &mut usize| {
+        while *i < file.len() && !slash(file[*i]) {
+            *i += 1;
+        }
+    };
+    let skip_slashes = |i: &mut usize| {
+        while *i < file.len() && slash(file[*i]) {
+            *i += 1;
+        }
+    };
+    skip_component(&mut i);
+    // 先頭の要素の後ろに飛ばす要素の数
+    let rest = if matches!(&file[2..i], b"?" | b".") {
+        // デバイスパス: `\\?\UNC\server\share` なら UNC の後ろの 2 つ、それ以外 (`\\?\C:`) は
+        // 次の要素 (ドライブ名・デバイス名) だけ
+        skip_slashes(&mut i);
+        let start = i;
+        skip_component(&mut i);
+        if file[start..i].eq_ignore_ascii_case(b"UNC") {
+            2
+        } else {
+            0
+        }
+    } else {
+        // `\\server\share`: server の後ろの share
+        1
+    };
+    for _ in 0..rest {
+        skip_slashes(&mut i);
+        skip_component(&mut i);
+    }
+    i
+}
+
 /// gnulib の `last_component` の位置: ドライブの接頭辞と先頭の区切りを飛ばした後の、最後の要素の
 /// 先頭 (末尾の区切りは要素に含める)。要素が無ければ `name.len()`。
 pub fn last_component_offset(name: &[u8]) -> usize {
@@ -187,6 +238,33 @@ mod tests {
         // ドライブごとのカレントディレクトリからの相対名
         assert!(!is_absolute(b"C:a"));
         assert!(!is_absolute(b"C:"));
+    }
+
+    #[test]
+    fn windows_root_prefix() {
+        let f = windows_root_prefix_len;
+        assert_eq!(f(b"C:\\a"), 2);
+        assert_eq!(f(b"a\\b"), 0);
+        assert_eq!(f(b"\\a"), 0);
+        assert_eq!(f(b"\\\\server\\share\\a\\b"), 14);
+        assert_eq!(f(b"//server/share"), 14);
+        assert_eq!(f(b"\\\\srv\\share\\x"), 11);
+        // 要素の間の区切りが重なる形
+        assert_eq!(f(b"\\\\srv\\\\share\\x"), 12);
+        // 3 つ目も区切りなら UNC ではない
+        assert_eq!(f(b"\\\\\\s\\x"), 0);
+        assert_eq!(f(b"\\\\?\\C:\\a"), 6);
+        assert_eq!(f(b"\\\\.\\C:\\a"), 6);
+        assert_eq!(f(b"\\\\?\\UNC\\srv\\sh\\a"), 14);
+        assert_eq!(f(b"\\\\?\\unc\\srv\\sh"), 14);
+        assert_eq!(f(b"//?/UNC/srv/sh/a/b"), 14);
+        // UNC で始まる別の名前は共有名を飛ばさない
+        assert_eq!(f(b"\\\\?\\UNCX\\a\\b"), 8);
+        assert_eq!(f(b"\\\\?"), 3);
+        assert_eq!(f(b"\\\\?\\"), 4);
+        assert_eq!(f(b"\\\\?\\UNC"), 7);
+        assert_eq!(f(b"\\\\?\\UNC\\srv"), 11);
+        assert_eq!(f(b"\\\\.\\UNC\\s\\sh\\x"), 12);
     }
 
     #[test]

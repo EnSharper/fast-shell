@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::sys;
+use crate::bytes::until_nul;
 
 /// 分解した時刻。各フィールドは C の `struct tm` と同じ意味・型 (`int`) で持つ。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -72,7 +73,7 @@ thread_local! {
 fn lock_env_tz() -> MutexGuard<'static, Option<Option<Vec<u8>>>> {
     let mut cell = ENV_TZ.lock().unwrap_or_else(PoisonError::into_inner);
     if cell.is_none() {
-        *cell = Some(std::env::var_os("TZ").map(|v| crate::osstr::to_bytes(&v).into_owned()));
+        *cell = Some(crate::environ::getenv("TZ"));
     }
     cell
 }
@@ -89,14 +90,6 @@ fn with_env_tz<T>(f: impl FnOnce(Option<&[u8]>) -> T) -> T {
         }
         f(local.as_ref().and_then(|(_, v)| v.as_deref()))
     })
-}
-
-/// C の文字列と同じく最初の NUL までにする (環境変数の値は NUL を含められない)。
-fn until_nul(s: &[u8]) -> &[u8] {
-    match s.iter().position(|&b| b == 0) {
-        Some(n) => &s[..n],
-        None => s,
-    }
 }
 
 /// TZ 環境変数の今の値。

@@ -66,11 +66,6 @@ impl IntoVecBytes for std::ffi::OsString {
     }
 }
 
-/// `IS_ABSOLUTE_FILE_NAME`。
-pub fn is_absolute(p: &[u8]) -> bool {
-    p.first() == Some(&b'/')
-}
-
 /// `errno` が `EACCES` か `ENOENT` か (アクセスできない項目は値を `-` にして表示する)。
 pub fn is_inaccessible(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(libc::EACCES | libc::ENOENT))

@@ -9,6 +9,7 @@
 use std::cmp::Ordering;
 use std::io::{self, Write};
 
+use fsh_common::ctype::is_space;
 use fsh_common::out::Out;
 use fsh_common::regex::Regex;
 
@@ -47,12 +48,6 @@ impl WordTable {
             .binary_search_by(|w| compare_words(w, word, fold))
             .is_ok()
     }
-}
-
-/// `isspace` (C ロケールと UTF-8 ロケールの 1 バイト)。
-#[inline]
-fn is_space(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
 }
 
 /// GNU の `compare_words`: バイト (`-f` なら英小文字を大文字にしたもの) の辞書順。

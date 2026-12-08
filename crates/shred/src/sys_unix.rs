@@ -137,12 +137,6 @@ pub fn rewind(file: &File, kind: FileKind) -> io::Result<()> {
     }
 }
 
-/// `lseek (fd, 0, SEEK_END)`。
-pub fn seek_end(file: &File) -> io::Result<i64> {
-    let mut f = file;
-    f.seek(SeekFrom::End(0)).map(|n| n as i64)
-}
-
 /// `lseek (fd, offset, SEEK_SET)`。
 pub fn seek_to(file: &File, offset: u64) -> io::Result<()> {
     let mut f = file;

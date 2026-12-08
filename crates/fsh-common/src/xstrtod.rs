@@ -47,6 +47,7 @@
 //!   アンダーフローの `ERANGE` の判定と値 (最下位の 1 ビット) が glibc と異なる場合がある
 //!   (glibc の内部の丸めの癖を 16 進数についてだけ再現し、10 進数は正しく丸めるため)。
 
+use crate::bytes::until_nul;
 use crate::ctype::is_space;
 
 /// [`strtod`] の結果。
@@ -115,11 +116,6 @@ pub fn strtod(s: &[u8]) -> Strtod {
         len: i + len,
         range_error,
     }
-}
-
-/// C 文字列として見た部分 (NUL より前)。
-fn until_nul(s: &[u8]) -> &[u8] {
-    &s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())]
 }
 
 fn starts_with_ignore_case(s: &[u8], prefix: &[u8]) -> bool {

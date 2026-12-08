@@ -612,17 +612,6 @@ pub(crate) fn clone_file(dst: &File, src: &File) -> io::Result<()> {
     }
 }
 
-/// `lseek (fd, 0, SEEK_END)`。
-pub(crate) fn seek_end(f: &File) -> io::Result<i64> {
-    // SAFETY: f は開いた記述子。
-    let r = unsafe { c_lseek(f.as_raw_fd(), 0, libc::SEEK_END) };
-    if r < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(r as i64)
-    }
-}
-
 /// `posix_fadvise (fd, 0, 0, POSIX_FADV_SEQUENTIAL)` (gnulib の `fdadvise`。結果は無視する)。
 pub(crate) fn fadvise_sequential(f: &File) {
     #[cfg(any(target_os = "linux", target_os = "android"))]

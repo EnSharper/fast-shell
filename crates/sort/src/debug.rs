@@ -2,12 +2,13 @@
 
 use std::io;
 
+use fsh_common::ctype::field_sep;
 use fsh_common::f80;
 use fsh_common::out::Out;
 use fsh_common::quote::locale_quote;
 
 use crate::compare::{getmonth, traverse_raw_number, unit_order, Comparator};
-use crate::key::{begfield, is_blank, limfield, Key};
+use crate::key::{begfield, limfield, Key};
 use fsh_common::width::mbswidth;
 
 /// 行を注釈付きで書く (GNU の `write_line` の `debug` の場合)。
@@ -62,7 +63,7 @@ fn debug_key(
         if (key.skipsblanks && key.sword == usize::MAX) || key.month || key.is_numeric() {
             // 終了位置に NUL を置いた文字列として空白を読み飛ばす
             let bound = if beg <= lim { lim } else { line.len() };
-            while beg < bound && is_blank(line[beg]) {
+            while beg < bound && field_sep(line[beg]) {
                 beg += 1;
             }
             let tighter = if lim < beg {

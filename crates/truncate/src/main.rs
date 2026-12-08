@@ -123,7 +123,7 @@ fn reference_size(name: &OsStr, utf8: bool) -> Result<i64, String> {
     }
     // 通常ファイル以外は、開いて末尾の位置を得る
     File::open(name)
-        .and_then(|f| sys::seek_end(&f))
+        .and_then(|f| fsh_common::seek_end(&f))
         .map_err(|e| {
             format!(
                 "cannot get the size of {}: {}",
@@ -237,7 +237,7 @@ fn truncate_file(
                         }
                         n
                     }
-                    _ => sys::seek_end(file).map_err(|e| {
+                    _ => fsh_common::seek_end(file).map_err(|e| {
                         format!(
                             "cannot get the size of {}: {}",
                             quote(name, utf8),

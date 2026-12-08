@@ -120,8 +120,5 @@ pub fn reference_times(name: &OsStr, no_dereference: bool) -> io::Result<[Timesp
     } else {
         std::fs::metadata(name)?
     };
-    Ok([
-        Timespec::from_system_time(meta.accessed()?),
-        Timespec::from_system_time(meta.modified()?),
-    ])
+    Ok([Timespec::atime(&meta)?, Timespec::mtime(&meta)?])
 }

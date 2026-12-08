@@ -7,6 +7,14 @@
 //! `environ` は libc の `putenv`・`setenv` などが書き換える (配列が作り直されることもある)
 //! ため、ここの関数は環境を変更する処理と同時に呼ばないことを呼び出し側が約束する (`unsafe`)。
 
+/// 環境変数 `name` の値をバイト列で返す (C の `getenv`)。未設定なら `None`。
+///
+/// Unix では値のバイト列をそのまま、Windows では [`osstr::to_bytes`](crate::osstr::to_bytes) の
+/// 変換 (UTF-8。不正な部分は U+FFFD) で返す。
+pub fn getenv(name: &str) -> Option<Vec<u8>> {
+    std::env::var_os(name).map(|v| crate::osstr::to_bytes(&v).into_owned())
+}
+
 /// 環境の各要素を、`=` の無いものも含めてそのまま (複製せずに) 順に `f` に渡す
 /// (GNU の `for (char **e = environ; *e; e++)`)。Windows では各変数を `NAME=VALUE` の形にして渡す。
 ///

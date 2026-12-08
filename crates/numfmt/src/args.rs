@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 
 use fsh_common::argmatch::xargmatch;
+use fsh_common::bytes::until_nul;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
@@ -327,11 +328,6 @@ where
             .push("--header ignored with command-line input".to_owned());
     }
     Ok(Command::Run(Box::new(o)))
-}
-
-/// C の文字列として見た部分 (NUL より前)。
-fn until_nul(s: &[u8]) -> &[u8] {
-    s.iter().position(|&b| b == 0).map_or(s, |n| &s[..n])
 }
 
 /// GNU の `unit_to_umax`。`K` は 1000、`Ki` は 1024、`KiB` は不正。

@@ -17,6 +17,27 @@ use std::io::{self, Write};
 
 use crate::OUT_BUF_SIZE;
 
+/// GNU (glibc) の stdout のバッファの大きさ (`st_blksize`。glibc の `_IO_file_doallocate`)。
+///
+/// `file` の `st_blksize` が 0 か大きすぎる (gnulib の `ST_BLKSIZE` の上限 `SIZE_MAX / 8 + 1` を
+/// 超える) なら 512。Windows では 4096 (UCRT の stdio の `_INTERNAL_BUFSIZ`)。GNU が書き込みの
+/// エラーを報告する時点 (バッファがあふれたとき) を再現するのに使う (head・tac・cut)。
+pub fn stdio_block_size(file: &File) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match file.metadata() {
+            Ok(m) if m.blksize() > 0 && m.blksize() <= (usize::MAX / 8 + 1) as u64 => m.blksize(),
+            _ => 512,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        4096
+    }
+}
+
 /// 短いデータとみなす長さ (この単位でコピーする)。
 const SMALL: usize = 32;
 

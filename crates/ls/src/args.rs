@@ -6,6 +6,7 @@
 use std::ffi::OsString;
 
 use fsh_common::argmatch::{argmatch, invalid_message, xargmatch};
+use fsh_common::bytes::until_nul;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, OptionName, Parser, ShortOpt};
 use fsh_common::human;
 use fsh_common::osstr;
@@ -878,12 +879,4 @@ fn parse_inner(
     }
 
     Command::Run(Box::new(c))
-}
-
-/// C の文字列として NUL より前。
-fn until_nul(s: &[u8]) -> &[u8] {
-    match s.iter().position(|&b| b == 0) {
-        Some(n) => &s[..n],
-        None => s,
-    }
 }

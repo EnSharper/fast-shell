@@ -5,11 +5,12 @@
 
 use std::cmp::Ordering;
 
+use fsh_common::ctype::field_sep;
 use fsh_common::f80::{self, Kind, F80};
 use fsh_common::filevercmp::filevercmp;
 use fsh_common::md5::Md5;
 
-use crate::key::{is_blank, key_bounds, Ignore, Key, Tab};
+use crate::key::{key_bounds, Ignore, Key, Tab};
 
 /// 比較の設定。
 #[derive(Clone)]
@@ -50,7 +51,7 @@ fn is_digit(c: u8) -> bool {
 }
 
 fn skip_blanks(s: &[u8]) -> &[u8] {
-    let n = s.iter().take_while(|&&c| is_blank(c)).count();
+    let n = s.iter().take_while(|&&c| field_sep(c)).count();
     &s[n..]
 }
 
@@ -365,7 +366,7 @@ const MONTHS: [&[u8; 3]; 12] = [
 
 /// GNU の `getmonth`。月の番号 (1〜12、不明なら 0) と、名前の直後の位置を返す。
 pub fn getmonth(s: &[u8]) -> (u8, usize) {
-    let start = s.iter().take_while(|&&c| is_blank(c)).count();
+    let start = s.iter().take_while(|&&c| field_sep(c)).count();
     if s.len() >= start + 3 {
         let name = [
             s[start].to_ascii_uppercase(),

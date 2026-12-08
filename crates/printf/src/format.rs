@@ -4,6 +4,7 @@
 //! (GNU は繰り返すたびに書式を読み直すが、結果は同じ)。解析中に見つけたエラー (不正な変換指定・
 //! エスケープ) は、その位置に達したときに報告するため [`Item`] として残し、そこで解析を終える。
 
+use fsh_common::ctype::hex_value;
 use fsh_common::f80::printf::{Flags, Formatter, Piece, Rendered, Spec};
 use fsh_common::f80::F80;
 use fsh_common::quote::locale_quote_bytes;
@@ -83,10 +84,6 @@ enum Escape {
     Error(Vec<u8>),
 }
 
-fn hex_value(c: u8) -> Option<u32> {
-    char::from(c).to_digit(16)
-}
-
 /// `\` で始まるエスケープ (`s[0] == b'\\'`) を解釈して `out` に追加し、
 /// 読んだ長さ (バックスラッシュを含む) と結果を返す。`octal_0` は `%b` の形式
 /// (`\0NNN`) か。
@@ -100,7 +97,7 @@ fn escape(s: &[u8], octal_0: bool, utf8: bool, out: &mut Vec<u8>) -> (usize, Esc
         let start = p;
         while p - start < 2 {
             match hex_value(at(p)) {
-                Some(d) => value = value * 16 + d,
+                Some(d) => value = value * 16 + u32::from(d),
                 None => break,
             }
             p += 1;
@@ -143,7 +140,7 @@ fn escape(s: &[u8], octal_0: bool, utf8: bool, out: &mut Vec<u8>) -> (usize, Esc
         let mut value = 0u32;
         for _ in 0..digits {
             match hex_value(at(p)) {
-                Some(d) => value = value.wrapping_mul(16).wrapping_add(d),
+                Some(d) => value = value.wrapping_mul(16).wrapping_add(u32::from(d)),
                 None => {
                     return (
                         p,

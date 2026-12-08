@@ -8,6 +8,18 @@ const LANES: usize = 64;
 /// `u8` のカウンタが溢れない最大のブロック (各レーン最大 255 回加算)。
 const BLOCK: usize = LANES * 255;
 
+/// C の文字列として見た部分 (最初の NUL より前。NUL が無ければ全体)。
+///
+/// 引数や環境変数の値を C の関数に渡したときと同じ結果にするのに使う (Unix の引数・環境変数は
+/// NUL を含められないが、Windows や内部で組み立てた値は含みうる)。
+#[inline]
+pub fn until_nul(s: &[u8]) -> &[u8] {
+    match memchr::memchr(0, s) {
+        Some(n) => &s[..n],
+        None => s,
+    }
+}
+
 /// `hay` に含まれる `needle` の個数を数える (`wc -l` の行数カウント等)。
 pub fn count_byte(hay: &[u8], needle: u8) -> u64 {
     count_if(hay, |b| b == needle)
@@ -47,6 +59,14 @@ fn count_block<F: Fn(u8) -> bool + Copy>(block: &[u8], pred: F) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn until_nul_cuts_at_first_nul() {
+        assert_eq!(until_nul(b"ab\0cd\0"), b"ab");
+        assert_eq!(until_nul(b"\0"), b"");
+        assert_eq!(until_nul(b"abc"), b"abc");
+        assert_eq!(until_nul(b""), b"");
+    }
 
     fn naive(hay: &[u8], needle: u8) -> u64 {
         hay.iter().filter(|&&b| b == needle).count() as u64
