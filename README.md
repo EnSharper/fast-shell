@@ -97,8 +97,8 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 
 - SIGPIPE: Rust の標準の起動処理は SIGPIPE を無視に設定するため、各コマンドは出力先の読み手が終了したら
   (EPIPE) シグナルで終了せずに静かに終了する。`#![no_main]` のコマンドは書き込む前に
-  `fsh_common::signal::ignore_sigpipe` を呼んで同じ動作にする (コマンドを `exec` する env と、待っている間の
-  sleep は、GNU と同じく SIGPIPE を既定の動作のままにする)。
+  `fsh_common::signal::ignore_sigpipe` を呼んで同じ動作にする (コマンドを実行する env・nice・nohup・timeout・
+  stdbuf・chroot・runcon が実行するコマンドと、待っている間の sleep は、GNU と同じく SIGPIPE を既定の動作のままにする)。
 - シグナル名と番号の対応は `fsh_common::signal` の `sig2str`・`str2sig`・`operand2sig` (gnulib・coreutils と
   同じ規則) を使う。`sigaction`・`sigprocmask` は `is_ignored`・`set_disposition`・`SigMask` で扱い、
   シグナルを受けたら後始末をして終了する処理 (GNU の csplit の `interrupt_handler`) は `catch`・

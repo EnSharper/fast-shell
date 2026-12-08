@@ -178,18 +178,10 @@ jobs:
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
       - name: Release notes
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           # リンク先の版: タグならタグ、それ以外は対象のコミット
           if [ "$GITHUB_REF_TYPE" = tag ]; then ref=$GITHUB_REF_NAME; else ref=$GITHUB_SHA; fi
           docs="https://github.com/${GITHUB_REPOSITORY}/blob/${ref}"
-          # 収録コマンドの README へのリンク (crates/ のうち fsh- で始まる共通・テスト用のクレート以外。コマンドを追加しても更新不要)
-          links=$(gh api "repos/${GITHUB_REPOSITORY}/contents/crates?ref=${ref}" \
-            --jq '[.[] | select(.type == "dir" and (.name | startswith("fsh-") | not)) | .name] | sort | .[]' |
-            while read -r c; do printf '[%s](%s/crates/%s/README.md)・' "$c" "$docs" "$c"; done)
-          links=${links%・}
-          test -n "$links"
           cat > release/notes.md <<EOF
           GNU coreutils 互換コマンドの高速な再実装 fast-shell のポータブル版です。
 
@@ -200,10 +192,10 @@ jobs:
 
           ## 既知の差異
 
-          GNU coreutils 9.4 との差異は各コマンドの README を参照してください: ${links}。主なもの:
+          GNU coreutils 9.4 との差異は各コマンドの README を参照してください (一覧は [README](${docs}/README.md#実装済みのコマンド) の「実装済みのコマンド」)。主なもの:
 
-          - 出力先のパイプが閉じられた場合、SIGPIPE で終了せず終了コード 0 で静かに終了します。
-          - Linux で通常ファイルをパイプへ出力する場合 (cat・head・tail)、読み手が読む前に入力ファイルがその場で書き換えられると、書き換え後の内容が出力されることがあります。
+          - 出力先のパイプが閉じられた場合、SIGPIPE で終了せず終了コード 0 で静かに終了します (コマンドを実行するもの (env・nice・nohup・timeout・stdbuf・chroot・runcon) が実行したコマンドと、待っている間の sleep は、GNU と同じくシグナルで終了します)。
+          - Linux で通常ファイルをパイプへ出力する場合 (cat・head・tail・tee・dd・split -n K/N)、読み手が読む前に入力ファイルがその場で書き換えられると、書き換え後の内容が出力されることがあります。
           EOF
           cat release/notes.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

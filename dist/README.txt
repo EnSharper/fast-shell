@@ -50,9 +50,11 @@ GNU coreutils 互換のコマンドを Rust で高速に再実装したものの
   cmd の組み込みコマンド (echo, mkdir, type など) は PATH より優先されます。
 - Linux aarch64・Windows aarch64 向けは Tier 2 (動作保証なし) です。
 - GNU との既知の差異 (各コマンドの README を参照):
-  - 出力先のパイプが閉じられた場合、SIGPIPE で終了せず終了コード 0 で静かに終了します。
-  - Linux で通常ファイルをパイプへ出力する場合 (cat・head・tail)、読み手が読む前に入力ファイルが
-    その場で書き換えられると、書き換え後の内容が出力されることがあります。
+  - 出力先のパイプが閉じられた場合、SIGPIPE で終了せず終了コード 0 で静かに終了します
+    (コマンドを実行するもの (env・nice・nohup・timeout・stdbuf・chroot・runcon) が実行したコマンドと、
+    待っている間の sleep は、GNU と同じくシグナルで終了します)。
+  - Linux で通常ファイルをパイプへ出力する場合 (cat・head・tail・tee・dd・split -n K/N)、読み手が
+    読む前に入力ファイルがその場で書き換えられると、書き換え後の内容が出力されることがあります。
 
 ライセンス: MIT (LICENSE を参照)
 ただし dircolors に埋め込まれた既定のデータベース (dircolors -p の出力) は GNU coreutils 9.4 の

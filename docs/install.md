@@ -34,6 +34,8 @@ fast-shell は GitHub Releases でポータブル版 (展開するだけで使�
 ```
 fast-shell-<version>-<target>/
   bin/             各コマンド (Windows は .exe。一覧は下記)
+  libexec/fast-shell/
+                   stdbuf が使う共有ライブラリ libstdbuf.so (macOS は .dylib。Windows 版には無い)
   activate         bash / zsh 用の起動スクリプト (Windows 版にも Git Bash 用に同梱)
   activate.fish    fish 用 (Linux・macOS 版のみ)
   fast-shell.cmd   コマンドプロンプト (cmd) 用 (Windows 版のみ)
@@ -209,9 +211,11 @@ fast-shell-deactivate
 主なもの:
 
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了します
-  (GNU は SIGPIPE で終了し、シェルからは終了コード 141 に見えます)。`env` (コマンドを実行するもの) と
-  `sleep` は GNU と同じくシグナルで終了します。
-- **出力中の入力ファイルの書き換え** (Linux の `cat`・`head`・`tail`・`tee`): 通常ファイルをパイプへ出力するとき、
+  (GNU は SIGPIPE で終了し、シェルからは終了コード 141 に見えます)。コマンドを実行するもの
+  (`env`・`nice`・`nohup`・`timeout`・`stdbuf`・`chroot`・`runcon`) が実行したコマンドと、待っている間の
+  `sleep` は、GNU と同じくシグナルで終了します。
+- **出力中の入力ファイルの書き換え** (Linux の `cat`・`head`・`tail`・`tee`・`dd`・`split -n K/N`):
+  通常ファイルをパイプへ出力するとき、
   カーネル内でのコピー (`splice`) を使うため、パイプにはファイルの内容そのものではなくページキャッシュへの
   参照が入ります。読み手が読む前に入力ファイルがその場で書き換えられると、書き換え後の内容が出力されます
   (GNU は読んだ時点の内容を出力します)。
@@ -230,6 +234,6 @@ Rust (1.85 以降) があれば、ソースからビルドして `~/.cargo/bin` 
 git clone -b v0.1.0-alpha.2 https://github.com/EnSharper/fast-shell && for c in cat head tail wc; do cargo install --locked --path fast-shell/crates/$c; done
 ```
 
-`stdbuf` は、実行ファイルと同じフォルダに共有ライブラリ `libstdbuf.so` (macOS は `libstdbuf.dylib`) が
-必要です。`cargo install` ではライブラリがインストールされないため、`stdbuf` を使う場合は配布版の
+`stdbuf` は、実行ファイルと同じフォルダか、その `../libexec/fast-shell/` に共有ライブラリ `libstdbuf.so`
+(macOS は `libstdbuf.dylib`) が必要です。`cargo install` ではライブラリがインストールされないため、`stdbuf` を使う場合は配布版の
 アーカイブを使ってください。
