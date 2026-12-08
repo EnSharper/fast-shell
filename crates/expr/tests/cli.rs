@@ -290,3 +290,22 @@ fn stderr_write_failure() {
         }
     }
 }
+
+/// 標準エラーに書けなければ 3 (C の `main` から戻る経路の終了時のフック。全プラットフォーム)。
+///
+/// 読み込み専用で開いたファイルを標準エラーにする (書き込みは Unix では `EBADF`、Windows では
+/// `ERROR_ACCESS_DENIED` で失敗する)。
+#[test]
+fn stderr_write_failure_read_only() {
+    let path = std::env::temp_dir().join(format!("fsh-expr-ro-{}", std::process::id()));
+    std::fs::write(&path, b"").unwrap();
+    let out = Command::new(EXPR)
+        .args(["1", "+", "a"])
+        .env("LC_ALL", "C")
+        .stderr(std::fs::File::open(&path).unwrap())
+        .output()
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(out.stdout.is_empty());
+    assert_eq!(out.status.code(), Some(3));
+}

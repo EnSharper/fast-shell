@@ -759,3 +759,25 @@ fn stderr_write_failure() {
         assert_eq!(out.status.code(), Some(2));
     }
 }
+
+/// 標準エラーに書けなければ 2 (`ExitCode` で戻る経路の終了時のフック。全プラットフォーム)。
+///
+/// 読み込み専用で開いたファイルを標準エラーにする (書き込みは Unix では `EBADF`、Windows では
+/// `ERROR_ACCESS_DENIED` で失敗する)。
+#[test]
+fn stderr_write_failure_read_only() {
+    let path = std::env::temp_dir().join(format!("fsh-sort-ro-{}", std::process::id()));
+    std::fs::write(&path, b"").unwrap();
+    let mut child = Command::new(BIN)
+        .arg("-c")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(std::fs::File::open(&path).unwrap())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"b\na\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}
