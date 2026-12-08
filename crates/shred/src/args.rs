@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use fsh_common::argmatch::xargmatch;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
-use fsh_common::xstrtol::{error_message, xdectoumax, xstrtoumax_base, NumError, Status};
+use fsh_common::xstrtol::{error_message, xdectoumax, xnumtoumax};
 
 /// 既定の上書きの回数 (GNU の `DEFAULT_PASSES`)。
 pub const DEFAULT_PASSES: u64 = 3;
@@ -215,28 +215,6 @@ fn max_iterations() -> u64 {
     ulong_max.min(size_max)
 }
 
-/// gnulib の `xnumtoumax (s, 0, min, max, suffixes, ...)`: 基数を接頭辞 (`0x`・`0`) で決める。
-fn xnumtoumax(s: &[u8], min: u64, max: u64, suffixes: &str) -> Result<u64, NumError> {
-    let r = xstrtoumax_base(s, 0, Some(suffixes));
-    match r.status {
-        Status::Ok => {
-            if r.value < min || max < r.value {
-                if r.value > (i32::MAX / 2) as u64 {
-                    Err(NumError::Overflow)
-                } else {
-                    Err(NumError::OutOfRange)
-                }
-            } else {
-                Ok(r.value)
-            }
-        }
-        Status::Overflow => Err(NumError::Overflow),
-        Status::InvalidSuffixChar | Status::InvalidSuffixCharWithOverflow | Status::Invalid => {
-            Err(NumError::Invalid)
-        }
-    }
-}
-
 /// 引数 (プログラム名を除く) を解析する。
 ///
 /// `posixly_correct` が真なら、最初のオペランド以降をすべてオペランドとして扱う。
@@ -280,7 +258,7 @@ where
             }
             Opt::Size => {
                 opts.size = Some(
-                    xnumtoumax(bytes, 0, i64::MAX as u64, SIZE_SUFFIXES).map_err(|e| {
+                    xnumtoumax(bytes, 0, 0, i64::MAX as u64, SIZE_SUFFIXES).map_err(|e| {
                         ArgError::Fatal(error_message("invalid file size", bytes, e, utf8))
                     })?,
                 );

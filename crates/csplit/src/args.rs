@@ -3,9 +3,7 @@
 use std::ffi::OsString;
 
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
-use fsh_common::osstr;
-
-use crate::num;
+use fsh_common::{osstr, xstrtol};
 
 /// 解析済みのオプション。
 #[derive(Debug, PartialEq, Eq)]
@@ -122,17 +120,15 @@ where
             Arg::Opt(Opt::Digits, v) => {
                 let v = osstr::to_bytes(&v.unwrap_or_default()).into_owned();
                 // xdectoimax (optarg, 0, MIN (INT_MAX, IDX_MAX), "", _("invalid number"), 0)
-                match num::xdectoimax(&v, 0, i64::from(i32::MAX)) {
+                match xstrtol::xdectoimax(&v, 0, i64::from(i32::MAX), "") {
                     Ok(n) => opts.digits = n as usize,
-                    Err(errno) => {
-                        return Ok(Command::Fatal(
-                            fsh_common::xstrtol::error_message_with_errno(
-                                "invalid number",
-                                &v,
-                                errno,
-                                utf8,
-                            ),
-                        ))
+                    Err(e) => {
+                        return Ok(Command::Fatal(xstrtol::error_message(
+                            "invalid number",
+                            &v,
+                            e,
+                            utf8,
+                        )))
                     }
                 }
             }

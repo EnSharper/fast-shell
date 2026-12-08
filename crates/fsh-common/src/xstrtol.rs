@@ -7,6 +7,8 @@
 //! # 使い方
 //!
 //! エラー時に GNU と同じメッセージを出すだけなら [`xdectoumax`] と [`error_message`] を使う。
+//! 符号付きなら [`xdectoimax`]、`0x`・`0` の前置で基数を決めるなら [`xnumtoumax`] /
+//! [`xnumtoimax`] を使う。
 //!
 //! ```
 //! use fsh_common::xstrtol::{self, SIZE_SUFFIXES};
@@ -586,7 +588,7 @@ fn with_suffix<T: StrtolInt>(
     parsed(value, overflow, invalid_suffix, p)
 }
 
-/// [`xdectoumax`] のエラー。
+/// [`xdectoumax`]・[`xdectoimax`]・[`xnumtoumax`]・[`xnumtoimax`] のエラー。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NumError {
     /// 数値として不正 (不正な接尾辞を含む)。GNU は `errno` を表示しない。
@@ -608,7 +610,8 @@ impl NumError {
     }
 }
 
-/// gnulib の `xdectoumax(s, min, max, suffixes, ...)` と同じ判定で `s` を解析する。
+/// gnulib の `xdectoumax(s, min, max, suffixes, ...)` と同じ判定で `s` を解析する
+/// (10 進数の [`xnumtoumax`])。
 ///
 /// gnulib はエラー時にメッセージを出して終了するが、こちらは [`NumError`] を返す。
 /// メッセージは [`error_message`] で組み立てられる。
@@ -616,7 +619,35 @@ impl NumError {
 /// 範囲外の値は、gnulib と同じく `int` の範囲を目安に `INT_MAX / 2` より大きければ
 /// [`NumError::Overflow`]、そうでなければ [`NumError::OutOfRange`] とする。
 pub fn xdectoumax(s: &[u8], min: u64, max: u64, suffixes: &str) -> Result<u64, NumError> {
-    let r = xstrtoumax(s, Some(suffixes));
+    xnumtoumax(s, 10, min, max, suffixes)
+}
+
+/// gnulib の `xnumtoumax(s, base, min, max, suffixes, ...)` と同じ判定で `s` を解析する。
+///
+/// 数字列は [`xstrtoumax_base`] と同じ規則で読む (`base` が 0 なら C と同じく `0x`・`0` の前置で
+/// 基数を決める)。範囲の判定とエラーの種類は [`xdectoumax`] と同じ。
+///
+/// ```
+/// use fsh_common::xstrtol::{xnumtoumax, NumError};
+///
+/// assert_eq!(xnumtoumax(b"0x10", 0, 0, 255, ""), Ok(16));
+/// assert_eq!(xnumtoumax(b"010", 0, 0, 255, ""), Ok(8));
+/// assert_eq!(xnumtoumax(b"2b", 0, 0, 4096, "bB"), Ok(1024));
+/// assert_eq!(xnumtoumax(b"256", 0, 0, 255, ""), Err(NumError::OutOfRange));
+/// assert_eq!(xnumtoumax(b"08", 0, 0, 255, ""), Err(NumError::Invalid));
+/// ```
+///
+/// # Panics
+///
+/// `base` が 0 でも 2〜36 でもない場合 ([`strtoumax`] と同じ)。
+pub fn xnumtoumax(
+    s: &[u8],
+    base: u32,
+    min: u64,
+    max: u64,
+    suffixes: &str,
+) -> Result<u64, NumError> {
+    let r = xstrtoumax_base(s, base, Some(suffixes));
     match r.status {
         Status::Ok => {
             if r.value < min || max < r.value {
@@ -630,6 +661,7 @@ pub fn xdectoumax(s: &[u8], min: u64, max: u64, suffixes: &str) -> Result<u64, N
             }
         }
         Status::Overflow => Err(NumError::Overflow),
+        // 不正な接尾辞の前であふれていても errno は表示しない (gnulib は errno を 0 にする)
         Status::InvalidSuffixChar | Status::InvalidSuffixCharWithOverflow | Status::Invalid => {
             Err(NumError::Invalid)
         }
@@ -637,7 +669,7 @@ pub fn xdectoumax(s: &[u8], min: u64, max: u64, suffixes: &str) -> Result<u64, N
 }
 
 /// gnulib の `xdectoimax(s, min, max, suffixes, ...)` と同じ判定で `s` を解析する
-/// ([`xdectoumax`] の符号付き版)。
+/// ([`xdectoumax`] の符号付き版。10 進数の [`xnumtoimax`])。
 ///
 /// 範囲外の値は、gnulib と同じく `INT_MAX / 2` より大きいか `INT_MIN / 2` より小さければ
 /// [`NumError::Overflow`]、そうでなければ [`NumError::OutOfRange`] とする (gnulib の
@@ -652,7 +684,23 @@ pub fn xdectoumax(s: &[u8], min: u64, max: u64, suffixes: &str) -> Result<u64, N
 /// assert_eq!(xdectoimax(b"-1x", -10, 10, ""), Err(NumError::Invalid));
 /// ```
 pub fn xdectoimax(s: &[u8], min: i64, max: i64, suffixes: &str) -> Result<i64, NumError> {
-    let r = xstrtoimax(s, Some(suffixes));
+    xnumtoimax(s, 10, min, max, suffixes)
+}
+
+/// gnulib の `xnumtoimax(s, base, min, max, suffixes, ...)` と同じ判定で `s` を解析する
+/// ([`xnumtoumax`] の符号付き版。数字列は [`xstrtoimax_base`] と同じ規則で読む)。
+///
+/// # Panics
+///
+/// `base` が 0 でも 2〜36 でもない場合 ([`strtoumax`] と同じ)。
+pub fn xnumtoimax(
+    s: &[u8],
+    base: u32,
+    min: i64,
+    max: i64,
+    suffixes: &str,
+) -> Result<i64, NumError> {
+    let r = xstrtoimax_base(s, base, Some(suffixes));
     match r.status {
         Status::Ok => {
             if r.value < min || max < r.value {
@@ -1422,6 +1470,78 @@ mod tests {
     #[should_panic(expected = "Status::Ok")]
     fn fatal_message_ok_panics() {
         fatal_message(Status::Ok, OptionName::Short(b'w'), b"1");
+    }
+
+    /// `xnumtoumax`・`xnumtoimax` (基数の指定)。期待値は GNU 9.4 の stty・shred・ls で確認した。
+    #[test]
+    fn num_with_base() {
+        let u = |s: &str, max| xnumtoumax(s.as_bytes(), 0, 0, max, "bB");
+        assert_eq!(u("0x7f", 255), Ok(127));
+        assert_eq!(u("0177", 255), Ok(127));
+        assert_eq!(u("1b", 512), Ok(512));
+        assert_eq!(u("1B", 1023), Err(NumError::OutOfRange));
+        // INT_MAX / 2 より大きい範囲外は EOVERFLOW
+        assert_eq!(u("0x40000000", 255), Err(NumError::Overflow));
+        assert_eq!(u("0x3fffffff", 255), Err(NumError::OutOfRange));
+        assert_eq!(u("0xffffffffffffffffff", 255), Err(NumError::Overflow));
+        assert_eq!(u("0xffffffffffffffffffx", 255), Err(NumError::Invalid));
+        assert_eq!(u("-1", 255), Err(NumError::Invalid));
+        assert_eq!(u("09", 255), Err(NumError::Invalid));
+        assert_eq!(u("", 255), Err(NumError::Invalid));
+        // 最小値
+        assert_eq!(xnumtoumax(b"0", 0, 1, 9, ""), Err(NumError::OutOfRange));
+        // 10 進数の版と同じ結果
+        for s in ["12", "-3", "99999999999999999999", "7k", " 8", "0x10"] {
+            let s = s.as_bytes();
+            assert_eq!(xnumtoumax(s, 10, 1, 100, "k"), xdectoumax(s, 1, 100, "k"));
+            assert_eq!(
+                xnumtoimax(s, 10, -100, 100, "k"),
+                xdectoimax(s, -100, 100, "k")
+            );
+        }
+        let i = |s: &str| xnumtoimax(s.as_bytes(), 0, -16, 16, "");
+        assert_eq!(i("-0x10"), Ok(-16));
+        assert_eq!(i("-0x11"), Err(NumError::OutOfRange));
+        // INT_MIN / 2 ちょうどは ERANGE、それより小さければ EOVERFLOW
+        assert_eq!(i("-0x40000000"), Err(NumError::OutOfRange));
+        assert_eq!(i("-0x40000001"), Err(NumError::Overflow));
+    }
+
+    /// split・csplit・pr・nl が使う形 (接尾辞なし・倍率付き) の境界値。
+    #[test]
+    fn signed_like_split() {
+        let r = xstrtoimax(b"-8E", Some("bEGKkMmPQRTYZ0"));
+        assert_eq!((r.value, r.status), (i64::MIN, Status::Ok));
+        let r = xstrtoimax(b"9223372036854775808", Some(""));
+        assert_eq!(
+            (r.value, r.status, r.digits_overflow),
+            (i64::MAX, Status::Overflow, true)
+        );
+        let r = xstrtoimax(b"12/3", Some(""));
+        assert_eq!(
+            (r.value, r.status, r.end),
+            (12, Status::InvalidSuffixChar, 2)
+        );
+        let r = xstrtoimax(b"-99999999999999999999x", Some(""));
+        assert_eq!(
+            (r.value, r.status),
+            (i64::MIN, Status::InvalidSuffixCharWithOverflow)
+        );
+        // 数字の無い接尾辞は 1 に掛ける
+        let r = xstrtoimax(b"K", Some("bEGKkMmPQRTYZ0"));
+        assert_eq!((r.value, r.status), (1024, Status::Ok));
+        let r = xstrtoimax(b"Q", Some("bEGKkMmPQRTYZ0"));
+        assert_eq!(
+            (r.value, r.status, r.digits_overflow),
+            (i64::MAX, Status::Overflow, false)
+        );
+        assert_eq!(xstrtoimax(b"-+5", Some("")).status, Status::Invalid);
+        assert_eq!(xstrtoimax(b"", Some("")).status, Status::Invalid);
+        assert_eq!(xstrtoimax(b" +3", Some("")).value, 3);
+        assert_eq!(
+            xstrtoimax(b"-9223372036854775808", Some("")).status,
+            Status::Ok
+        );
     }
 
     #[cfg(unix)]

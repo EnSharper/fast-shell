@@ -408,18 +408,6 @@ fn decode_line_length(spec: &[u8]) -> Option<u64> {
     }
 }
 
-/// gnulib の `xnumtoumax (s, 0, 0, max, "", ...)`。失敗すれば表示する `errno` の文言。
-fn xnumtoumax(s: &[u8], max: u64) -> Result<u64, Option<&'static str>> {
-    let r = xstrtoumax_base(s, 0, Some(""));
-    match r.status {
-        Status::Ok if r.value <= max => Ok(r.value),
-        Status::Ok if r.value > (i32::MAX / 2) as u64 => Err(Some(xstrtol::EOVERFLOW_MESSAGE)),
-        Status::Ok => Err(Some(xstrtol::ERANGE_MESSAGE)),
-        Status::Overflow => Err(Some(xstrtol::EOVERFLOW_MESSAGE)),
-        _ => Err(None),
-    }
-}
-
 fn usage(message: impl Into<Vec<u8>>, code: u8) -> Command {
     Command::Usage {
         message: message.into(),
@@ -591,16 +579,14 @@ fn parse_inner(
             Opt::QuoteName => quoting_style_opt = Some(QuotingStyle::C),
             Opt::Recursive => c.recursive = true,
             Opt::SortSize => sort_opt = Some(SortType::Size),
-            Opt::Tabsize => match xnumtoumax(&value, isize::MAX as u64) {
+            // xnumtoumax (optarg, 0, 0, MIN (PTRDIFF_MAX, SIZE_MAX), "", _("invalid tab size"),
+            // LS_FAILURE)
+            Opt::Tabsize => match xstrtol::xnumtoumax(&value, 0, 0, isize::MAX as u64, "") {
                 Ok(v) => tabsize_opt = Some(v),
-                Err(errno) => {
-                    let mut m = b"invalid tab size: ".to_vec();
-                    m.extend_from_slice(locale_quote_bytes(&value, utf8).as_bytes());
-                    if let Some(errno) = errno {
-                        m.extend_from_slice(b": ");
-                        m.extend_from_slice(errno.as_bytes());
-                    }
-                    return Command::Fatal(m);
+                Err(e) => {
+                    return Command::Fatal(
+                        xstrtol::error_message("invalid tab size", &value, e, utf8).into_bytes(),
+                    );
                 }
             },
             Opt::NoSort => sort_opt = Some(SortType::None),

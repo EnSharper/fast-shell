@@ -757,21 +757,15 @@ fn screen_columns() -> i32 {
 /// 整数の引数 (GNU の `integer_arg`。基数は C と同じく前置で決まり、`b` (512 倍)・`B`
 /// (1024 倍) の接尾辞を受け付ける)。
 fn integer_arg(s: &[u8], max: u64, utf8: bool) -> Result<u64, Fail> {
-    let r = xstrtol::xstrtoumax_base(s, 0, Some("bB"));
-    let errno = match r.status {
-        Status::Ok if r.value <= max => return Ok(r.value),
-        // gnulib の xnumtoumax と同じく、int の範囲の半分を目安に EOVERFLOW と ERANGE を分ける
-        Status::Ok if r.value > (i32::MAX / 2) as u64 => Some(xstrtol::EOVERFLOW_MESSAGE),
-        Status::Ok => Some(xstrtol::ERANGE_MESSAGE),
-        Status::Overflow => Some(xstrtol::EOVERFLOW_MESSAGE),
-        Status::Invalid | Status::InvalidSuffixChar | Status::InvalidSuffixCharWithOverflow => None,
-    };
-    Err(Fail::Fatal(xstrtol::error_message_with_errno(
-        "invalid integer argument",
-        s,
-        errno,
-        utf8,
-    )))
+    // xnumtoumax (s, 0, 0, maxval, "bB", _("invalid integer argument"), 0)
+    xstrtol::xnumtoumax(s, 0, 0, max, "bB").map_err(|e| {
+        Fail::Fatal(xstrtol::error_message(
+            "invalid integer argument",
+            s,
+            e,
+            utf8,
+        ))
+    })
 }
 
 /// C の `strtoul (s, &end, 16)` (`unsigned long` の幅で)。変換できない・あふれた場合は `None`、

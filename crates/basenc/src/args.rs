@@ -7,10 +7,10 @@
 
 use std::ffi::OsString;
 
-use fsh_common::ctype::is_space;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
 use fsh_common::quote::locale_quote_bytes;
+use fsh_common::xstrtol::{xstrtoimax, Status};
 
 use crate::Program;
 
@@ -198,42 +198,16 @@ where
 /// 値が `intmax_t` の範囲を超える場合と `IDX_MAX` (`isize::MAX`) を超える場合は
 /// 0 (折り返さない) になる。
 fn parse_wrap(s: &[u8]) -> Option<usize> {
-    // C 文字列と同じく NUL で終わる
-    let s = s.split(|&b| b == 0).next().unwrap_or_default();
-    let mut i = s.iter().position(|&b| !is_space(b)).unwrap_or(s.len());
-    let negative = match s.get(i) {
-        Some(b'-') => {
-            i += 1;
-            true
-        }
-        Some(b'+') => {
-            i += 1;
-            false
-        }
-        _ => false,
-    };
-    let digits = s[i..].iter().take_while(|b| b.is_ascii_digit()).count();
-    if digits == 0 || i + digits != s.len() {
-        // 数字が無い (LONGINT_INVALID) か、後ろに文字がある (LONGINT_INVALID_SUFFIX_CHAR)
+    let r = xstrtoimax(s, Some(""));
+    // `LONGINT_OVERFLOW < s_err || w < 0` (負の値はあふれても INTMAX_MIN で負になる)
+    if !matches!(r.status, Status::Ok | Status::Overflow) || r.value < 0 {
         return None;
     }
-    // 大きさを飽和させて求める (i64 の範囲を超えるかだけが分かればよい)
-    let magnitude = s[i..]
-        .iter()
-        .try_fold(0u64, |acc, &d| {
-            acc.checked_mul(10)?.checked_add(u64::from(d - b'0'))
-        })
-        .unwrap_or(u64::MAX);
-    if negative {
-        // 0 以外の負の値はエラー (あふれた場合も INTMAX_MIN で負になる)
-        return (magnitude == 0).then_some(0);
-    }
-    if magnitude > i64::MAX as u64 {
-        // LONGINT_OVERFLOW: 折り返さない
+    if r.status == Status::Overflow {
         return Some(0);
     }
     Some(
-        usize::try_from(magnitude)
+        usize::try_from(r.value)
             .ok()
             .filter(|&w| w <= isize::MAX as usize)
             .unwrap_or(0),
