@@ -313,7 +313,6 @@ pub fn parse_mtab(data: &[u8]) -> Vec<MountEntry> {
 /// 失敗とする。
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn read_file_system_list(open_error: &mut Option<io::Error>) -> io::Result<Vec<MountEntry>> {
-    use std::io::Read;
     let makedev = |maj: u32, min: u32| libc::makedev(maj, min);
     match std::fs::File::open("/proc/self/mountinfo") {
         Ok(mut f) => {
@@ -325,10 +324,9 @@ pub fn read_file_system_list(open_error: &mut Option<io::Error>) -> io::Result<V
                 if len == data.len() {
                     data.resize(len * 2, 0);
                 }
-                match f.read(&mut data[len..]) {
+                match crate::safeio::safe_read(&mut f, &mut data[len..]) {
                     Ok(0) => break,
                     Ok(n) => len += n,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     Err(e) => return Err(e),
                 }
             }

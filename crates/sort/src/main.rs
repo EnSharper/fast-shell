@@ -19,6 +19,7 @@ use compare::Comparator;
 use engine::{MergeInput, Output, Settings};
 use fsh_common::md5::Md5;
 use fsh_common::quote::{locale_quote, locale_quote_bytes, shell_quote_os, Style};
+use fsh_common::safeio::safe_read;
 use fsh_common::{io_error_message, locale, osstr, posixver};
 use input::{die, Failure};
 use key::{Ignore, Key};
@@ -220,7 +221,7 @@ fn random_state(source: Option<&OsStr>, utf8: bool) -> Result<Md5, Failure> {
             };
             let mut got = 0;
             while got < buf.len() {
-                match f.read(&mut buf[got..]) {
+                match safe_read(&mut f, &mut buf[got..]) {
                     Ok(0) => {
                         return Err(Failure::fatal(format!(
                             "{}: end of file",
@@ -228,7 +229,6 @@ fn random_state(source: Option<&OsStr>, utf8: bool) -> Result<Md5, Failure> {
                         )))
                     }
                     Ok(n) => got += n,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     Err(e) => {
                         return Err(Failure::fatal(format!(
                             "{}: read error: {}",

@@ -10,12 +10,13 @@ mod encode;
 mod simd;
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::process::ExitCode;
 
 use args::{ArgError, Command, Encoding, Options};
 use fsh_common::out::Out;
 use fsh_common::quote::{shell_quote_os, Style};
+use fsh_common::safeio::full_read;
 use fsh_common::{io_error_message, is_a_directory, is_broken_pipe, locale, open_input};
 
 /// どのコマンドとして動くか。
@@ -208,16 +209,7 @@ impl Input {
         let Some(file) = self.file.as_mut() else {
             return (0, Some(is_a_directory()));
         };
-        let mut n = 0;
-        while n < buf.len() {
-            match file.read(&mut buf[n..]) {
-                Ok(0) => break,
-                Ok(k) => n += k,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return (n, Some(e)),
-            }
-        }
-        (n, None)
+        full_read(file, buf)
     }
 }
 

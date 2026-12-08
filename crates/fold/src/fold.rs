@@ -14,10 +14,11 @@
 //! 空白 (`isblank`) も空白とタブだけ (UTF-8 ロケールでは 0x80 以上の 1 バイトは空白ではない)。
 
 use std::ffi::OsStr;
-use std::io::{self, Read};
+use std::io;
 
 use crate::args::{Options, TAB_WIDTH};
 use fsh_common::out::Out;
+use fsh_common::safeio::safe_read;
 use fsh_common::scan;
 
 /// 桁の数え方が特別なバイト (`\b` `\t` `\n` `\r`)。
@@ -188,12 +189,7 @@ pub fn fold_file(name: &OsStr, opts: &Options, out: &mut Out) -> io::Result<Outc
         }
         let result = match file.as_mut() {
             None => Err(fsh_common::is_a_directory()),
-            Some(f) => loop {
-                match f.read(&mut st.buf[st.end..]) {
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    r => break r,
-                }
-            },
+            Some(f) => safe_read(f, &mut st.buf[st.end..]),
         };
         match result {
             Ok(0) => break None,

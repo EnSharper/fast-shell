@@ -2,9 +2,10 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 
 use fsh_common::out::Out;
+use fsh_common::safeio::safe_read;
 use fsh_common::scan;
 
 /// バッファ付きの入力。
@@ -72,12 +73,7 @@ impl Reader {
         self.end = 0;
         let result = match self.file.as_mut() {
             None => Err(fsh_common::is_a_directory()),
-            Some(file) => loop {
-                match file.read(&mut self.buf) {
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    r => break r,
-                }
-            },
+            Some(file) => safe_read(file, &mut self.buf),
         };
         match result {
             Ok(0) => self.eof = true,

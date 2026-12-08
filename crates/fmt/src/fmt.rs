@@ -14,10 +14,11 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 
 use fsh_common::ctype::is_space;
 use fsh_common::out::StickyOut;
+use fsh_common::safeio::safe_read;
 
 use crate::args::Options;
 
@@ -343,20 +344,14 @@ impl<'a> Fmt<'a> {
         let Some(file) = self.file.as_mut() else {
             return false;
         };
-        loop {
-            match file.read(&mut self.buf[..BUF_SIZE]) {
-                Ok(0) => break,
-                Ok(n) => {
-                    self.pos = 0;
-                    self.end = n;
-                    return true;
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => {
-                    self.read_error = true;
-                    break;
-                }
+        match safe_read(file, &mut self.buf[..BUF_SIZE]) {
+            Ok(0) => {}
+            Ok(n) => {
+                self.pos = 0;
+                self.end = n;
+                return true;
             }
+            Err(_) => self.read_error = true,
         }
         self.at_end = true;
         false

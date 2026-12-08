@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek};
 
 use fsh_common::osstr;
+use fsh_common::safeio::safe_read;
 
 use crate::rng::{Rand, RandError};
 
@@ -221,10 +222,9 @@ pub fn reservoir<R: Rand>(
                     .map_err(|_| memory_exhausted())?;
                 buf.resize(buf.len() * 2, 0);
             }
-            match file.read(&mut buf[len..]) {
+            match safe_read(&mut file, &mut buf[len..]) {
                 Ok(0) => eof = true,
                 Ok(r) => len += r,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(read_error(&e)),
             }
         };

@@ -17,9 +17,10 @@
 //! - 最大表示幅はタブを 8 桁単位で進め、`\r` と `\f` で行頭に戻る。
 
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Seek, SeekFrom};
 
 use fsh_common::bytes::{count_byte, count_if};
+use fsh_common::safeio::safe_read;
 use unicode_width::UnicodeWidthChar;
 
 /// 1 つの入力のカウント結果。
@@ -83,16 +84,6 @@ pub fn count(file: &mut File, cfg: &Config, buf: &mut [u8]) -> (Counts, Option<i
     (counts, result.err())
 }
 
-/// 中断 (EINTR) を再試行しつつ読み込む。0 なら終端。
-fn read_some(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
-    loop {
-        match file.read(buf) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            other => return other,
-        }
-    }
-}
-
 /// バイト数のみ。通常ファイルならサイズから求め、読み込みを省略する。
 fn count_bytes_only(file: &mut File, buf: &mut [u8], counts: &mut Counts) -> io::Result<()> {
     if let Some(skipped) = skip_by_size(file) {
@@ -102,7 +93,7 @@ fn count_bytes_only(file: &mut File, buf: &mut [u8], counts: &mut Counts) -> io:
         }
     }
     loop {
-        let n = read_some(file, buf)?;
+        let n = safe_read(file, buf)?;
         if n == 0 {
             return Ok(());
         }
@@ -155,7 +146,7 @@ fn skip_by_size(file: &mut File) -> Option<Skipped> {
 /// 行数 (とバイト数)。
 fn count_lines(file: &mut File, buf: &mut [u8], counts: &mut Counts) -> io::Result<()> {
     loop {
-        let n = read_some(file, buf)?;
+        let n = safe_read(file, buf)?;
         if n == 0 {
             return Ok(());
         }
@@ -197,7 +188,7 @@ fn count_words_c(
 ) -> io::Result<()> {
     let mut in_word = 0u8;
     loop {
-        let n = read_some(file, buf)?;
+        let n = safe_read(file, buf)?;
         if n == 0 {
             return Ok(());
         }
@@ -377,7 +368,7 @@ where
     let mut carry = 0;
     let mut bytes = 0u64;
     loop {
-        let n = match read_some(file, &mut buf[carry..]) {
+        let n = match safe_read(file, &mut buf[carry..]) {
             Ok(n) => n,
             Err(e) => {
                 // 読めた分の途中で切れた文字は不正なバイトとして処理しておく

@@ -5,7 +5,9 @@
 //! [`Reader`] を共有して同じ順序で読む。
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
+
+use fsh_common::safeio::safe_read;
 
 /// `getc` が返す EOF。
 pub const EOF: i32 = -1;
@@ -87,22 +89,19 @@ impl Reader {
             self.error = Some(is_a_directory());
             return EOF;
         };
-        loop {
-            match file.read(&mut self.buf) {
-                Ok(0) => {
-                    self.eof = true;
-                    return EOF;
-                }
-                Ok(n) => {
-                    self.len = n;
-                    self.pos = 1;
-                    return i32::from(self.buf[0]);
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => {
-                    self.error = Some(e);
-                    return EOF;
-                }
+        match safe_read(file, &mut self.buf) {
+            Ok(0) => {
+                self.eof = true;
+                EOF
+            }
+            Ok(n) => {
+                self.len = n;
+                self.pos = 1;
+                i32::from(self.buf[0])
+            }
+            Err(e) => {
+                self.error = Some(e);
+                EOF
             }
         }
     }

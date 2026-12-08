@@ -9,10 +9,11 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 
 use fsh_common::io_error_message;
 use fsh_common::quote::locale_quote_bytes;
+use fsh_common::safeio::safe_read;
 
 /// 乱数源のエラー (表示するメッセージ。GNU はこれを表示して終了コード 1 で終える)。
 #[derive(Debug)]
@@ -89,23 +90,18 @@ impl FileRng {
                 io_error_message(&fsh_common::is_a_directory())
             )));
         };
-        loop {
-            match file.read(&mut self.buf) {
-                Ok(0) => return Err(RandError(format!("{}: end of file", name()))),
-                Ok(n) => {
-                    self.pos = 0;
-                    self.len = n;
-                    return Ok(());
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => {
-                    return Err(RandError(format!(
-                        "{}: read error: {}",
-                        name(),
-                        io_error_message(&e)
-                    )))
-                }
+        match safe_read(file, &mut self.buf) {
+            Ok(0) => Err(RandError(format!("{}: end of file", name()))),
+            Ok(n) => {
+                self.pos = 0;
+                self.len = n;
+                Ok(())
             }
+            Err(e) => Err(RandError(format!(
+                "{}: read error: {}",
+                name(),
+                io_error_message(&e)
+            ))),
         }
     }
 
@@ -231,6 +227,8 @@ fn os_seed() -> [u64; 4] {
 /// `buf` を OS の乱数で埋める。読めたら真。
 #[cfg(unix)]
 fn fill_os_random(buf: &mut [u8]) -> bool {
+    use std::io::Read;
+
     #[cfg(target_os = "linux")]
     {
         let mut filled = 0;

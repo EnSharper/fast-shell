@@ -6,12 +6,13 @@ mod mask;
 
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 use args::{Command, Options};
 use fsh_common::fastcopy::{self, Outcome};
 use fsh_common::quote::{shell_quote_os, Style};
+use fsh_common::safeio::safe_read;
 use fsh_common::{io_error_message, is_broken_pipe, locale, IN_BUF_SIZE};
 
 const PROG: &str = "cat";
@@ -238,21 +239,11 @@ fn ensure_buf(buf: &mut Vec<u8>) {
     }
 }
 
-/// 割り込み (EINTR) なら読み直す `read`。
-fn read_retry(input: &mut File, buf: &mut [u8]) -> io::Result<usize> {
-    loop {
-        match input.read(buf) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            r => return r,
-        }
-    }
-}
-
 /// 入力をそのまま出力にコピーする (read/write)。
 fn copy_plain(input: &mut File, out: &mut File, buf: &mut Vec<u8>) -> Result<(), CopyError> {
     ensure_buf(buf);
     loop {
-        let n = read_retry(input, buf).map_err(CopyError::Read)?;
+        let n = safe_read(input, buf).map_err(CopyError::Read)?;
         if n == 0 {
             return Ok(());
         }
@@ -269,7 +260,7 @@ fn copy_formatted(
 ) -> Result<(), CopyError> {
     ensure_buf(buf);
     loop {
-        let n = read_retry(input, buf).map_err(CopyError::Read)?;
+        let n = safe_read(input, buf).map_err(CopyError::Read)?;
         if n == 0 {
             return Ok(());
         }
