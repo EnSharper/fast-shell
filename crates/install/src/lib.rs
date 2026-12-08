@@ -22,7 +22,7 @@ use cp::options::{CpOptions, Dereference, Interactive, ReflinkType, SparseType};
 use cp::sys::{Dir, Stat, NO_ID};
 use fsh_common::backup::{self, BackupType};
 use fsh_common::filemode::{s_isreg, S_ISGID, S_ISUID, S_ISVTX};
-use fsh_common::filename::{file_name_concat_into, last_component};
+use fsh_common::filename::{file_name_concat_into, is_slash, last_component};
 use fsh_common::getopt::{report_usage_error, UsageError};
 use fsh_common::modechange::{ModeChange, CHMOD_MODE_BITS};
 use fsh_common::xstrtol::{xstrtoumax_base, Status};
@@ -86,10 +86,6 @@ fn usage_error(msg: String) -> i32 {
 fn fatal(msg: impl std::fmt::Display) -> i32 {
     fsh_common::report_error(PROG, msg);
     1
-}
-
-fn is_slash(b: u8) -> bool {
-    b == b'/' || (cfg!(windows) && b == b'\\')
 }
 
 /// モードに権限以外のビット (set-user-ID 等) があるか (GNU の `extra_mode`)。

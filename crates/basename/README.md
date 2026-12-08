@@ -39,10 +39,11 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
 
 ## GNU との差異
 
-- **Windows のパス**: Linux の GNU と同じく `/` だけを区切りとし、`\` やドライブ文字 (`C:`) は特別扱いしない
-  (`basename 'C:\dir\file'` は `C:\dir\file`)。GNU を Windows 向けにビルドした場合 (gnulib の `ISSLASH` が
-  `\` を含み、`FILE_SYSTEM_PREFIX_LEN` がドライブ文字を扱う) とは異なるが、全プラットフォームで同じ結果になり、
-  シェルスクリプトの互換性を優先した。ファイル名は UTF-8 に変換して扱う。
+- **Windows のパス**: GNU を Windows 向けにビルドした場合 (gnulib の `ISSLASH`・`FILE_SYSTEM_PREFIX_LEN`) と同じく、
+  Windows では `/` に加えて `\` も区切りとし、ドライブ名 (`C:`) を飛ばす (`basename 'C:\dir\file'` は `file`、
+  `basename 'C:\'` は `C:\`)。ドライブ名で始まる結果からは接尾辞を取り除かない。最後の要素がドライブ名の形で
+  始まる場合は、ドライブ名と紛れないよう先頭に `./` を付ける (`basename 'a\b:c'` は `./b:c`。接尾辞は取り除く)。
+  ファイル名は UTF-8 に変換して扱う。Unix では Linux の GNU と同じく `/` だけを区切りとする。
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
 - **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示し、
   非 UTF-8 の長いオプション名は U+FFFD に置き換えて表示する (GNU は生のバイトを出力する)。

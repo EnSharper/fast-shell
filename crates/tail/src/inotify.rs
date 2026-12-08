@@ -9,7 +9,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 
-use fsh_common::io_error_message;
+use fsh_common::{filename, io_error_message};
 
 use crate::args::FollowMode;
 use crate::follow::{self, FileSpec, Follow};
@@ -52,37 +52,6 @@ impl Inotify {
         // SAFETY: 有効な記述子に対する、ポインタを伴わない呼び出し。
         unsafe { libc::inotify_rm_watch(self.fd.as_raw_fd(), wd) };
     }
-}
-
-/// gnulib の `last_component`: 最後の要素の開始位置。
-fn last_component(name: &[u8]) -> usize {
-    let mut base = 0;
-    while base < name.len() && name[base] == b'/' {
-        base += 1;
-    }
-    let mut last_was_slash = false;
-    for (i, &c) in name.iter().enumerate().skip(base) {
-        if c == b'/' {
-            last_was_slash = true;
-        } else if last_was_slash {
-            base = i;
-            last_was_slash = false;
-        }
-    }
-    base
-}
-
-/// gnulib の `dir_len`: ディレクトリ部分の長さ (末尾の余分な `/` を除く)。
-fn dir_len(name: &[u8]) -> usize {
-    let prefix = usize::from(name.first() == Some(&b'/'));
-    let mut len = last_component(name);
-    while prefix < len {
-        if name[len - 1] != b'/' {
-            break;
-        }
-        len -= 1;
-    }
-    len
 }
 
 fn is_resource_error(e: &io::Error) -> bool {
@@ -198,8 +167,8 @@ pub fn tail_forever_inotify(
         let name = f.name.as_bytes().to_vec();
         f.wd = -1;
         if fl.mode == FollowMode::Name {
-            let dirlen = dir_len(&name);
-            f.basename_start = last_component(&name);
+            let dirlen = filename::dir_len(&name);
+            f.basename_start = filename::last_component_offset(&name);
             let dir: &[u8] = if dirlen > 0 { &name[..dirlen] } else { b"." };
             // 同じディレクトリを何度加えても同じ監視記述子が返る
             let (pwd, err) = ino.add_watch(
@@ -499,19 +468,6 @@ pub fn must_poll(specs: &[FileSpec], ok: bool, fl: &Follow) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn components() {
-        assert_eq!(last_component(b"a"), 0);
-        assert_eq!(last_component(b"x/y/z"), 4);
-        assert_eq!(last_component(b"/a"), 1);
-        assert_eq!(last_component(b"a/b/"), 2);
-        assert_eq!(dir_len(b"a"), 0);
-        assert_eq!(dir_len(b"x/y/z"), 3);
-        assert_eq!(dir_len(b"x//y"), 1);
-        assert_eq!(dir_len(b"/a"), 1);
-        assert_eq!(dir_len(b"//a"), 1);
-    }
 
     #[test]
     fn parse_event_buffer() {

@@ -267,7 +267,7 @@ where
                 };
             }
             Opt::AdditionalSuffix => {
-                if value_ref.iter().any(|&c| is_slash(c)) {
+                if value_ref.iter().any(|&c| fsh_common::filename::is_slash(c)) {
                     return Err(usage(format!(
                         "invalid suffix {}, contains directory separator",
                         locale_quote_bytes(value_ref, utf8)
@@ -560,11 +560,6 @@ fn c_str(s: &[u8]) -> &[u8] {
         Some(n) => &s[..n],
         None => s,
     }
-}
-
-/// ディレクトリの区切り文字か (GNU の `ISSLASH`)。
-fn is_slash(c: u8) -> bool {
-    c == b'/' || (cfg!(windows) && c == b'\\')
 }
 
 #[cfg(test)]

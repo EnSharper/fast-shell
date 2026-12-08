@@ -19,6 +19,8 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::io;
 
+use fsh_common::filename::{self, is_slash};
+
 /// 要素の存在の要求 (gnulib の `CAN_EXISTING`・`CAN_ALL_BUT_LAST`・`CAN_MISSING`)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -107,20 +109,13 @@ pub struct Canonicalizer<F> {
     link: Vec<u8>,
 }
 
-/// 区切りの文字か (Windows では `\` も区切り)。
-#[inline]
-fn is_slash(c: u8) -> bool {
-    c == b'/' || (cfg!(windows) && c == b'\\')
-}
-
 /// 絶対パスの根の部分を解析する。正規化した根 (`/`、Windows では `C:/`・`//server/`・`//` も)
 /// と、`name` の中の根の長さ (この位置から要素を読む) を返す。絶対パスでなければ `None`。
 ///
 /// Unix では `//` も `/` と同じ根として扱う (gnulib の `DOUBLE_SLASH_IS_DISTINCT_ROOT` が偽)。
 fn parse_root(name: &[u8]) -> Option<(Cow<'static, [u8]>, usize)> {
     if cfg!(windows) {
-        let drive = name.len() >= 2 && name[0].is_ascii_alphabetic() && name[1] == b':';
-        if drive {
+        if filename::prefix_len(name) != 0 {
             return name
                 .get(2)
                 .is_some_and(|&c| is_slash(c))
@@ -634,8 +629,9 @@ mod windows {
 
     /// ドライブからの相対パス (`C:foo`) なら、そのドライブの現在のディレクトリから絶対パスにする。
     pub(super) fn drive_relative(name: &[u8]) -> Option<Vec<u8>> {
-        let drive = name.len() >= 2 && name[0].is_ascii_alphabetic() && name[1] == b':';
-        if !drive || name.get(2).is_some_and(|&c| c == b'/' || c == b'\\') {
+        // ドライブ名の後が区切りでない (gnulib の `FILE_SYSTEM_PREFIX_LEN` があり、
+        // `IS_ABSOLUTE_FILE_NAME` でない)
+        if fsh_common::filename::prefix_len(name) == 0 || fsh_common::filename::is_absolute(name) {
             return None;
         }
         std::path::absolute(os(name)).ok().map(|p| internal(&p))

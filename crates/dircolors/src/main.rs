@@ -151,33 +151,10 @@ fn run() -> i32 {
 fn guess_shell_syntax() -> Option<Syntax> {
     let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty())?;
     let shell = osstr::to_bytes(&shell);
-    match last_component(&shell) {
+    match fsh_common::filename::last_component(&shell) {
         b"csh" | b"tcsh" => Some(Syntax::C),
         _ => Some(Syntax::Bourne),
     }
-}
-
-/// gnulib の `last_component` (末尾の区切りは残る。`/bin/csh/` は `csh/`)。
-fn last_component(name: &[u8]) -> &[u8] {
-    let is_slash = |c: u8| c == b'/' || (cfg!(windows) && c == b'\\');
-    let mut base = 0;
-    // Windows のドライブ名 (`C:`) は飛ばす
-    if cfg!(windows) && name.len() >= 2 && name[1] == b':' && name[0].is_ascii_alphabetic() {
-        base = 2;
-    }
-    while base < name.len() && is_slash(name[base]) {
-        base += 1;
-    }
-    let mut last_was_slash = false;
-    for (i, &c) in name.iter().enumerate().skip(base) {
-        if is_slash(c) {
-            last_was_slash = true;
-        } else if last_was_slash {
-            base = i;
-            last_was_slash = false;
-        }
-    }
-    &name[base..]
 }
 
 /// ファイル `name` (`-` は標準入力) を行ごとに `parser` に渡す (GNU の `dc_parse_file`)。
@@ -259,19 +236,5 @@ fn write_output(data: &[u8]) -> i32 {
             fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
             1
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn last_components() {
-        assert_eq!(last_component(b"/bin/csh"), b"csh");
-        assert_eq!(last_component(b"tcsh"), b"tcsh");
-        assert_eq!(last_component(b"/bin/csh/"), b"csh/");
-        assert_eq!(last_component(b"///"), b"");
-        assert_eq!(last_component(b"a//b"), b"b");
     }
 }
