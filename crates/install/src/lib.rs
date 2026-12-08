@@ -374,49 +374,94 @@ pub(crate) struct AncestorError {
     pub(crate) len: usize,
 }
 
-/// 名前の先頭のファイルシステムの接頭辞の長さ (gnulib の `FILE_SYSTEM_PREFIX_LEN`)。Windows の
-/// ドライブ名 (`C:`) と UNC の `\\server\share` を飛ばす。Unix では 0。
+/// 名前の先頭のファイルシステムの接頭辞の長さ (gnulib の `FILE_SYSTEM_PREFIX_LEN`)。Unix では 0。
+/// Windows では [`windows_prefix_len`]。
 fn file_system_prefix_len(file: &[u8]) -> usize {
-    if !cfg!(windows) {
-        return 0;
+    if cfg!(windows) {
+        windows_prefix_len(file)
+    } else {
+        0
     }
+}
+
+/// Windows の名前の、途中のディレクトリとして作らない接頭辞の長さ。
+///
+/// gnulib の `FILE_SYSTEM_PREFIX_LEN` はドライブ名 (`C:`) だけを飛ばすが、ここでは UNC の
+/// `\\server\share` と、デバイスパスの `\\?\C:`・`\\.\C:`・`\\?\UNC\server\share` (共有名・
+/// ドライブ名まで) も飛ばす (これらを `mkdir` しても必ず失敗するため)。区切りが重ならない通常の形では
+/// mkdir の `prefix_len` と同じ結果になる。区切りが重なる形 (`\\srv\\share`) では要素の間の区切りを
+/// まとめて飛ばし、3 つ目も区切りの形 (`\\\s`) は UNC とみなさない (どちらも mkdir とは違う)。
+/// 区切りは `/` と `\` の両方 (gnulib の Windows の `ISSLASH`)。どのプラットフォームでも
+/// Windows の規則で計算する (単体テストのため)。
+fn windows_prefix_len(file: &[u8]) -> usize {
+    let slash = |b: u8| b == b'/' || b == b'\\';
     if file.len() >= 2 && file[0].is_ascii_alphabetic() && file[1] == b':' {
         return 2;
     }
-    if file.len() > 2 && is_slash(file[0]) && is_slash(file[1]) && !is_slash(file[2]) {
-        // `\\server\share` (server と share の 2 つの要素) を飛ばす
-        let mut i = 2;
-        while i < file.len() && !is_slash(file[i]) {
-            i += 1;
-        }
-        while i < file.len() && is_slash(file[i]) {
-            i += 1;
-        }
-        while i < file.len() && !is_slash(file[i]) {
-            i += 1;
-        }
-        return i;
+    if !(file.len() > 2 && slash(file[0]) && slash(file[1]) && !slash(file[2])) {
+        return 0;
     }
-    0
+    let mut i = 2;
+    let skip_component = |i: &mut usize| {
+        while *i < file.len() && !slash(file[*i]) {
+            *i += 1;
+        }
+    };
+    let skip_slashes = |i: &mut usize| {
+        while *i < file.len() && slash(file[*i]) {
+            *i += 1;
+        }
+    };
+    skip_component(&mut i);
+    // 先頭の要素の後ろに飛ばす要素の数
+    let rest = if matches!(&file[2..i], b"?" | b".") {
+        // デバイスパス: `\\?\UNC\server\share` なら UNC の後ろの 2 つ、それ以外 (`\\?\C:`) は
+        // 次の要素 (ドライブ名・デバイス名) だけ
+        skip_slashes(&mut i);
+        let start = i;
+        skip_component(&mut i);
+        if file[start..i].eq_ignore_ascii_case(b"UNC") {
+            2
+        } else {
+            0
+        }
+    } else {
+        // `\\server\share`: server の後ろの share
+        1
+    };
+    for _ in 0..rest {
+        skip_slashes(&mut i);
+        skip_component(&mut i);
+    }
+    i
 }
 
 /// gnulib の `mkancesdirs` の走査: 途中の要素の (先頭, 直後の区切りの位置) と、最後の要素
 /// (まだ処理していない部分) の先頭の位置を返す。
 pub(crate) fn ancestor_components(file: &[u8]) -> (Vec<(usize, usize)>, usize) {
+    scan_components(file, file_system_prefix_len(file), is_slash)
+}
+
+/// [`ancestor_components`] の本体。`prefix` から走査し、`slash` を区切りとする。
+fn scan_components(
+    file: &[u8],
+    prefix: usize,
+    slash: impl Fn(u8) -> bool,
+) -> (Vec<(usize, usize)>, usize) {
     let mut components = Vec::new();
     // 普通のバイトに続く直前の区切りの位置 (gnulib の `sep`)
     let mut sep: Option<usize> = None;
     // まだ処理していない最初の要素の先頭
     let mut component = 0;
-    for i in file_system_prefix_len(file)..file.len() {
+    for i in prefix..file.len() {
         let c = file[i];
         let p = i + 1;
         let next = file.get(p).copied();
-        if next.is_some_and(is_slash) {
-            if !is_slash(c) {
+        if next.is_some_and(&slash) {
+            if !slash(c) {
                 sep = Some(p);
             }
-        } else if let (true, Some(_), Some(sep)) = (is_slash(c), next, sep) {
+        } else if let (true, Some(_), Some(sep)) = (slash(c), next, sep) {
             components.push((component, sep));
             component = p;
         }
@@ -797,16 +842,52 @@ mod tests {
         assert_eq!(ancestor_components(b"a"), (vec![], 0));
     }
 
-    #[cfg(windows)]
+    /// Windows の規則での走査 (どのプラットフォームでも試す)。
+    fn windows_components(file: &[u8]) -> (Vec<(usize, usize)>, usize) {
+        scan_components(file, windows_prefix_len(file), |b| b == b'/' || b == b'\\')
+    }
+
     #[test]
     fn windows_prefixes() {
-        assert_eq!(file_system_prefix_len(b"C:\\a\\b"), 2);
-        assert_eq!(file_system_prefix_len(b"\\\\srv\\share\\x"), 11);
+        assert_eq!(windows_prefix_len(b"C:\\a\\b"), 2);
+        assert_eq!(windows_prefix_len(b"c:a"), 2);
+        assert_eq!(windows_prefix_len(b"a\\b"), 0);
+        assert_eq!(windows_prefix_len(b"\\a\\b"), 0);
+        assert_eq!(windows_prefix_len(b"\\\\srv\\share\\x"), 11);
+        assert_eq!(windows_prefix_len(b"//srv/share/x"), 11);
+        assert_eq!(windows_prefix_len(b"\\\\srv\\\\share\\x"), 12);
+        // デバイスパス (mkdir の prefix_len と同じ)
+        assert_eq!(windows_prefix_len(b"\\\\?\\C:\\a"), 6);
+        assert_eq!(windows_prefix_len(b"\\\\.\\C:\\a"), 6);
+        assert_eq!(windows_prefix_len(b"\\\\?\\UNC\\srv\\sh\\a"), 14);
+        assert_eq!(windows_prefix_len(b"\\\\?\\unc\\srv\\sh"), 14);
+        assert_eq!(windows_prefix_len(b"//?/UNC/srv/sh/a/b"), 14);
+        // UNC で始まる別の名前は共有名を飛ばさない
+        assert_eq!(windows_prefix_len(b"\\\\?\\UNCX\\a\\b"), 8);
+        assert_eq!(windows_prefix_len(b"\\\\?"), 3);
+        // 途中で切れた形
+        assert_eq!(windows_prefix_len(b"\\\\?\\"), 4);
+        assert_eq!(windows_prefix_len(b"\\\\?\\UNC"), 7);
+        assert_eq!(windows_prefix_len(b"\\\\?\\UNC\\srv"), 11);
+        assert_eq!(windows_prefix_len(b"\\\\.\\UNC\\s\\sh\\x"), 12);
+
         assert_eq!(
-            ancestor_components(b"\\\\srv\\share\\x\\y"),
+            windows_components(b"\\\\srv\\share\\x\\y"),
             (vec![(0, 13)], 14)
         );
-        assert_eq!(ancestor_components(b"C:\\a\\b"), (vec![(0, 4)], 5));
+        assert_eq!(windows_components(b"C:\\a\\b"), (vec![(0, 4)], 5));
+        // `-D`・`-d` で `\\?\UNC\srv` や `\\?\UNC\srv\sh` を作ろうとせず、最初に作るのは
+        // 共有の中の `x`
+        assert_eq!(
+            windows_components(b"\\\\?\\UNC\\srv\\sh\\x\\y"),
+            (vec![(0, 16)], 17)
+        );
+        assert_eq!(windows_components(b"\\\\?\\C:\\x\\y"), (vec![(0, 8)], 9));
+        #[cfg(windows)]
+        assert_eq!(
+            ancestor_components(b"\\\\?\\UNC\\srv\\sh\\x\\y"),
+            (vec![(0, 16)], 17)
+        );
     }
 
     #[test]

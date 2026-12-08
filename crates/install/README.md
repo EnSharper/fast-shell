@@ -113,7 +113,9 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
   名前全体で行う。
 - **Windows の -d・-D**: 記述子からの相対名の操作が無いため、先頭からの名前で作る (名前全体が
   `MAX_PATH` を超えると失敗しうる)。ドライブ名 (`C:`。gnulib の `FILE_SYSTEM_PREFIX_LEN`) と UNC の
-  `\\server\share` は、途中のディレクトリとして作らずに飛ばす。
+  `\\server\share`、デバイスパスの `\\?\C:`・`\\.\C:`・`\\?\UNC\server\share` は、途中のディレクトリとして
+  作らずに飛ばす (gnulib はドライブ名だけを飛ばす)。区切りが重ならない通常の形では mkdir と同じ
+  (区切りが重なる形の扱いは mkdir と違う)。
 - **モードの設定**: GNU の `change_attributes` は `chmodat` (シンボリックリンクを辿る) だが、
   ここではシンボリックリンクを辿らない `lchmodat` を使う。作る先はこの時点で常に通常のファイルなので
   結果は同じ。
