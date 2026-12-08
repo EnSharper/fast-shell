@@ -11,10 +11,32 @@
 //! Windows にはユーザー・グループのデータベースが無いので、名前の解決は常に `None` になる
 //! (所有者の指定は数字だけを受け付ける)。
 //!
-//! 名前を引く関数は、このプロセスが単一のスレッドで名前を引くことを前提にしている (libc の
-//! 結果の静的な領域は、写し終えるまでほかのスレッドに上書きされない)。
+//! libc の結果は静的な領域にあり、次の呼び出しで上書きされる。このモジュールの関数は、libc を
+//! 呼んでから写し終えるまで [`LOCK`] を持つので、複数のスレッドから呼んでも競合しない (このモジュールを
+//! 通さずに libc の同じ関数を呼ぶ処理とは排他しない)。
 
-use crate::xstrtol::{xstrtoumax, Status};
+use crate::xstrtol::xstrtou_errno;
+
+/// libc の `getpwnam`・`getpwuid`・`getgrnam`・`getgrgid` の静的な領域を守るロック。
+#[cfg(unix)]
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// [`LOCK`] を持って `f` を呼ぶ。
+///
+/// ロックを取る・外す処理が `errno` を変えても、`f` の直前と直後の `errno` を保つ (`f` の中の libc の
+/// 呼び出しが残した `errno` を、chroot などの呼び出し側が読む)。
+#[cfg(unix)]
+fn locked<T>(f: impl FnOnce() -> T) -> T {
+    use crate::errno::{errno, set_errno};
+    let before = errno();
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_errno(before);
+    let r = f();
+    let after = errno();
+    drop(guard);
+    set_errno(after);
+    r
+}
 
 /// 指定の無い UID・GID (`(uid_t) -1`・`(gid_t) -1`)。
 pub const NO_ID: u32 = u32::MAX;
@@ -35,10 +57,13 @@ pub fn getpwnam(name: &[u8]) -> Option<Passwd> {
     #[cfg(unix)]
     {
         let name = std::ffi::CString::new(name).ok()?;
-        // SAFETY: name は NUL で終わる有効な文字列。結果は passwd_from ですぐに写し、次の呼び出しの
-        // 前に使い終える。
-        let pw = unsafe { libc::getpwnam(name.as_ptr()) };
-        passwd_from(pw)
+        locked(|| {
+            // SAFETY: name は NUL で終わる有効な文字列。結果の静的な領域は、LOCK を持っている間に
+            // passwd_from で写し終える。
+            let pw = unsafe { libc::getpwnam(name.as_ptr()) };
+            // SAFETY: pw は getpwnam の結果で、LOCK を持っているので写し終えるまで上書きされない。
+            unsafe { passwd_from(pw) }
+        })
     }
     #[cfg(not(unix))]
     {
@@ -51,9 +76,12 @@ pub fn getpwnam(name: &[u8]) -> Option<Passwd> {
 pub fn getpwuid(uid: u32) -> Option<Passwd> {
     #[cfg(unix)]
     {
-        // SAFETY: 引数は整数だけ。結果は passwd_from ですぐに写す。
-        let pw = unsafe { libc::getpwuid(uid) };
-        passwd_from(pw)
+        locked(|| {
+            // SAFETY: 引数は整数だけ。結果の静的な領域は、LOCK を持っている間に passwd_from で写し終える。
+            let pw = unsafe { libc::getpwuid(uid) };
+            // SAFETY: pw は getpwuid の結果で、LOCK を持っているので写し終えるまで上書きされない。
+            unsafe { passwd_from(pw) }
+        })
     }
     #[cfg(not(unix))]
     {
@@ -67,13 +95,19 @@ pub fn user_name(uid: u32) -> Option<Vec<u8>> {
     getpwuid(uid).map(|pw| pw.name)
 }
 
+/// `getpwnam`・`getpwuid` の結果を写す。
+///
+/// # Safety
+///
+/// `pw` は NULL か、`getpwnam`・`getpwuid` が返した、まだ上書きされていない `passwd` を指すこと
+/// ([`LOCK`] を持って呼ぶ)。
 #[cfg(unix)]
-fn passwd_from(pw: *const libc::passwd) -> Option<Passwd> {
+unsafe fn passwd_from(pw: *const libc::passwd) -> Option<Passwd> {
     if pw.is_null() {
         return None;
     }
-    // SAFETY: pw は getpwnam・getpwuid が返した NULL でないポインタで、次の呼び出しまで有効。
-    // pw_name は NUL で終わる文字列を指す。
+    // SAFETY: pw は NULL でなく、呼び出し側の保証により有効な passwd を指す。pw_name は NUL で
+    // 終わる文字列を指す。
     unsafe {
         let pw = &*pw;
         Some(Passwd {
@@ -89,13 +123,17 @@ pub fn getgrnam(name: &[u8]) -> Option<u32> {
     #[cfg(unix)]
     {
         let name = std::ffi::CString::new(name).ok()?;
-        // SAFETY: name は NUL で終わる有効な文字列。結果はすぐに gr_gid を写して使い終える。
-        let gr = unsafe { libc::getgrnam(name.as_ptr()) };
-        if gr.is_null() {
-            return None;
-        }
-        // SAFETY: gr は getgrnam が返した NULL でないポインタで、次の呼び出しまで有効。
-        Some(unsafe { (*gr).gr_gid })
+        locked(|| {
+            // SAFETY: name は NUL で終わる有効な文字列。結果の静的な領域は、LOCK を持っている間に
+            // gr_gid を写し終える。
+            let gr = unsafe { libc::getgrnam(name.as_ptr()) };
+            if gr.is_null() {
+                return None;
+            }
+            // SAFETY: gr は getgrnam が返した NULL でないポインタで、LOCK を持っているので上書き
+            // されない。
+            Some(unsafe { (*gr).gr_gid })
+        })
     }
     #[cfg(not(unix))]
     {
@@ -108,18 +146,20 @@ pub fn getgrnam(name: &[u8]) -> Option<u32> {
 pub fn group_name(gid: u32) -> Option<Vec<u8>> {
     #[cfg(unix)]
     {
-        // SAFETY: 引数は整数だけ。結果はすぐに写す。
-        let gr = unsafe { libc::getgrgid(gid) };
-        if gr.is_null() {
-            return None;
-        }
-        // SAFETY: gr は getgrgid が返した NULL でないポインタで、次の呼び出しまで有効。gr_name は
-        // NUL で終わる文字列を指す。
-        Some(
-            unsafe { std::ffi::CStr::from_ptr((*gr).gr_name) }
-                .to_bytes()
-                .to_vec(),
-        )
+        locked(|| {
+            // SAFETY: 引数は整数だけ。結果の静的な領域は、LOCK を持っている間に写し終える。
+            let gr = unsafe { libc::getgrgid(gid) };
+            if gr.is_null() {
+                return None;
+            }
+            // SAFETY: gr は getgrgid が返した NULL でないポインタで、LOCK を持っているので上書き
+            // されない。gr_name は NUL で終わる文字列を指す。
+            Some(
+                unsafe { std::ffi::CStr::from_ptr((*gr).gr_name) }
+                    .to_bytes()
+                    .to_vec(),
+            )
+        })
     }
     #[cfg(not(unix))]
     {
@@ -169,34 +209,6 @@ pub fn getgrouplist(name: &[u8], gid: u32) -> std::io::Result<Vec<u32>> {
             return Ok(groups);
         }
     }
-}
-
-/// C ロケールの `isspace`。
-fn is_space(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
-}
-
-/// gnulib の `xstrtoul`・`xstrtoumax` (10 進、接尾辞なし) を `errno` の変化ごと再現する。
-///
-/// 先頭の空白の後が `-` なら `errno` に触れずに無効、それ以外は `errno` を 0 にしてから解析し、
-/// あふれたら `ERANGE` にする (chroot の `invalid group 'X': <理由>` の理由の有無が、この `errno`
-/// で決まる)。解析できれば値を返す。Unix 以外では `errno` に触れない。
-pub fn xstrtou_errno(s: &[u8]) -> Option<u64> {
-    let r = xstrtoumax(s, Some(""));
-    #[cfg(unix)]
-    {
-        let negative = s.iter().copied().find(|c| !is_space(*c)) == Some(b'-');
-        if !negative {
-            let overflow = r.status == Status::Overflow || r.digits_overflow;
-            crate::errno::set_errno(if overflow { libc::ERANGE } else { 0 });
-        }
-    }
-    (r.status == Status::Ok).then_some(r.value)
-}
-
-/// 先頭の空白を除いた `tok` (chroot の `parse_additional_groups` が名前を引き直す形)。
-pub fn trim_leading_space(tok: &[u8]) -> &[u8] {
-    &tok[tok.iter().take_while(|c| is_space(**c)).count()..]
 }
 
 /// `[USER][:GROUP]` を解釈した結果 (gnulib の `parse_user_spec_warn` の出力)。
@@ -340,21 +352,39 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn errno_like_xstrtoul() {
+    fn lock_keeps_errno() {
         use crate::errno::{errno, set_errno};
         set_errno(libc::EINVAL);
-        assert_eq!(xstrtou_errno(b"7"), Some(7));
-        assert_eq!(errno(), 0);
-        set_errno(libc::EINVAL);
-        assert_eq!(xstrtou_errno(b"7k"), None);
-        assert_eq!(errno(), 0);
-        assert_eq!(xstrtou_errno(b"99999999999999999999999"), None);
-        assert_eq!(errno(), libc::ERANGE);
-        // `-` で始まれば errno に触れない
-        set_errno(libc::EINVAL);
-        assert_eq!(xstrtou_errno(b" -5"), None);
-        assert_eq!(errno(), libc::EINVAL);
-        assert_eq!(trim_leading_space(b" \t+8"), b"+8");
+        locked(|| assert_eq!(errno(), libc::EINVAL));
+        locked(|| set_errno(libc::ENOENT));
+        assert_eq!(errno(), libc::ENOENT);
+        // 毒されたロックも使える
+        let _ = std::thread::spawn(|| {
+            locked(|| panic!("ロックを毒する"));
+        })
+        .join();
+        assert!(getpwuid(0).is_some());
+    }
+
+    /// 複数のスレッドから同時に引いても、結果が混ざらない。
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_lookups() {
+        let expect = (user_name(0), group_name(0));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    (0..200)
+                        .map(|_| (user_name(0), group_name(0)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for h in handles {
+            for r in h.join().unwrap() {
+                assert_eq!(r, expect);
+            }
+        }
     }
 
     #[cfg(unix)]

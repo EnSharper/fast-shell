@@ -14,8 +14,9 @@
 use std::io;
 
 use fsh_common::errno::errno;
-use fsh_common::ids::{getgrnam, trim_leading_space, xstrtou_errno};
+use fsh_common::ids::getgrnam;
 pub use fsh_common::ids::{getgrouplist, getpwuid, NO_ID};
+use fsh_common::xstrtol::{trim_leading_space, xstrtou_errno};
 
 /// `[USER][:GROUP]` を解釈して `uid`・`gid` を更新する (gnulib の `parse_user_spec_warn`。
 /// [`fsh_common::ids::parse_user_spec`])。指定の無い方は元の値のまま。失敗したら何も変えない。

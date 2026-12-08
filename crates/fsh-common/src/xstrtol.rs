@@ -753,6 +753,30 @@ fn contains(valid: &str, c: u8) -> bool {
     valid.as_bytes().contains(&c)
 }
 
+/// gnulib の `xstrtoul`・`xstrtoumax` (10 進、接尾辞なし) を `errno` の変化ごと再現する。
+///
+/// 先頭の空白の後が `-` なら `errno` に触れずに無効、それ以外は `errno` を 0 にしてから解析し、
+/// あふれたら `ERANGE` にする (chroot の `invalid group 'X': <理由>` の理由の有無が、この `errno`
+/// で決まる)。解析できれば値を返す。Unix 以外では `errno` に触れない。
+pub fn xstrtou_errno(s: &[u8]) -> Option<u64> {
+    let r = xstrtoumax(s, Some(""));
+    #[cfg(unix)]
+    {
+        let negative = s.iter().copied().find(|c| !is_space(*c)) == Some(b'-');
+        if !negative {
+            let overflow = r.status == Status::Overflow || r.digits_overflow;
+            crate::errno::set_errno(if overflow { libc::ERANGE } else { 0 });
+        }
+    }
+    (r.status == Status::Ok).then_some(r.value)
+}
+
+/// 先頭の空白を除いた `tok` (C ロケールの `isspace` で飛ばす。chroot の `parse_additional_groups` が
+/// 名前を引き直す形)。
+pub fn trim_leading_space(tok: &[u8]) -> &[u8] {
+    &tok[tok.iter().take_while(|c| is_space(**c)).count()..]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1398,5 +1422,25 @@ mod tests {
     #[should_panic(expected = "Status::Ok")]
     fn fatal_message_ok_panics() {
         fatal_message(Status::Ok, OptionName::Short(b'w'), b"1");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn errno_like_xstrtoul() {
+        use crate::errno::{errno, set_errno};
+        set_errno(libc::EINVAL);
+        assert_eq!(xstrtou_errno(b"7"), Some(7));
+        assert_eq!(errno(), 0);
+        set_errno(libc::EINVAL);
+        assert_eq!(xstrtou_errno(b"7k"), None);
+        assert_eq!(errno(), 0);
+        assert_eq!(xstrtou_errno(b"99999999999999999999999"), None);
+        assert_eq!(errno(), libc::ERANGE);
+        // `-` で始まれば errno に触れない
+        set_errno(libc::EINVAL);
+        assert_eq!(xstrtou_errno(b" -5"), None);
+        assert_eq!(errno(), libc::EINVAL);
+        assert_eq!(trim_leading_space(b" \t+8"), b"+8");
+        assert_eq!(trim_leading_space(b"   "), b"");
     }
 }
