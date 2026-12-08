@@ -49,7 +49,9 @@ fn get_xattr(path: &CStr, follow: bool, buf: &mut [u8]) -> isize {
 ///
 /// # Errors
 ///
-/// 拡張属性を読めない場合 (付いていなければ `ENODATA`。Linux 以外では常に `ENOTSUP`)。
+/// 拡張属性を読めない場合 (付いていなければ `ENODATA`)。Linux 以外では常に `ENOTSUP`
+/// (GNU を libselinux 無しでビルドした場合と同じ)。名前は `&CStr` で受け取るので、NUL を含んで
+/// `CString` を作れない名前は、ここを呼ぶ前に呼び出し側がエラーにする (ls・stat は `ENOENT`)。
 pub fn getfilecon_raw(path: &CStr, follow: bool) -> io::Result<Vec<u8>> {
     #[cfg(target_os = "linux")]
     {
@@ -96,10 +98,6 @@ pub fn is_selinuxfs(path: &CStr) -> bool {
             break rc;
         };
         // f_type の型はアーキテクチャによって違う (i686 では負の i32 になる)
-        #[allow(
-            clippy::unnecessary_cast,
-            reason = "f_type の型はターゲットによって異なる"
-        )]
         let magic = st.f_type as u64 & 0xffff_ffff;
         rc == 0 && magic == SELINUX_MAGIC
     }
@@ -112,13 +110,20 @@ pub fn is_selinuxfs(path: &CStr) -> bool {
 
 /// `path` のファイルシステムが読み取り専用か (`statvfs` の `ST_RDONLY`)。調べられなければ `None`。
 /// Linux 以外では常に `None`。
+///
+/// glibc では `statvfs64` を使う (32 ビットの `statvfs` は大きなファイルシステムで `EOVERFLOW` に
+/// なるため。df と同じ)。
 pub fn is_read_only(path: &CStr) -> Option<bool> {
     #[cfg(target_os = "linux")]
     {
+        #[cfg(not(target_env = "gnu"))]
+        use libc::{statvfs, statvfs as Statvfs};
+        #[cfg(target_env = "gnu")]
+        use libc::{statvfs64 as statvfs, statvfs64 as Statvfs};
         // SAFETY: statvfs は C の構造体で、すべて 0 のビット列は有効な値。
-        let mut vfs: libc::statvfs = unsafe { std::mem::zeroed() };
+        let mut vfs: Statvfs = unsafe { std::mem::zeroed() };
         // SAFETY: path は NUL で終わる文字列で、vfs は有効な書き込み先。
-        if unsafe { libc::statvfs(path.as_ptr(), &mut vfs) } != 0 {
+        if unsafe { statvfs(path.as_ptr(), &mut vfs) } != 0 {
             return None;
         }
         Some(vfs.f_flag & libc::ST_RDONLY != 0)
@@ -134,11 +139,28 @@ pub fn is_read_only(path: &CStr) -> Option<bool> {
 mod tests {
     use super::*;
 
+    /// テストで作った一時ファイル (Drop で削除する。assert が失敗しても残さない)。
     #[cfg(target_os = "linux")]
-    fn temp_file(name: &str) -> std::path::PathBuf {
+    struct TempFile(std::path::PathBuf);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// 一時ファイルを新しく作る。同じ名前のもの (先に置かれたシンボリックリンクを含む) があれば
+    /// 失敗し、リンク先を変えない (`O_CREAT | O_EXCL`)。
+    #[cfg(target_os = "linux")]
+    fn temp_file(name: &str) -> TempFile {
         let p = std::env::temp_dir().join(format!("fsh-selinux-{}-{name}", std::process::id()));
-        std::fs::write(&p, b"").unwrap();
-        p
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&p)
+            .unwrap();
+        TempFile(p)
     }
 
     #[cfg(target_os = "linux")]
@@ -172,12 +194,13 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn reads_xattr() {
-        let p = temp_file("xattr");
-        let c = cpath(&p);
+        let tmp = temp_file("xattr");
+        let c = cpath(&tmp.0);
         let set = |v: &[u8]| {
+            // シンボリックリンクを辿らずに書く (作った後で差し替えられても、リンク先を変えない)
             // SAFETY: c・XATTR_NAME は NUL で終わる文字列で、v は v.len() バイト読める。
             let rc = unsafe {
-                libc::setxattr(
+                libc::lsetxattr(
                     c.as_ptr(),
                     XATTR_NAME.as_ptr(),
                     v.as_ptr().cast(),
@@ -204,6 +227,5 @@ mod tests {
                 Err(e) => assert!(e.raw_os_error().is_some()),
             }
         }
-        std::fs::remove_file(&p).unwrap();
     }
 }
