@@ -244,7 +244,10 @@ where
                         locale_quote_bytes(v, utf8)
                     )));
                 }
-                o.pad_left = r.value < 0;
+                // GNU は負の値のときだけ左寄せにし、後から正の値を指定しても右寄せに戻さない
+                if r.value < 0 {
+                    o.pad_left = true;
+                }
                 o.padding_width = r.value.unsigned_abs();
             }
             Opt::Field => {
