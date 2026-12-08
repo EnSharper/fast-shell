@@ -43,6 +43,8 @@ pub mod strftime;
 pub mod sum;
 pub mod tabstops;
 pub mod width;
+#[cfg(windows)]
+pub mod winhost;
 pub mod xstrtod;
 pub mod xstrtol;
 pub mod yesno;

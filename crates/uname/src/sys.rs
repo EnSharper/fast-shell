@@ -64,26 +64,15 @@ fn c_field(field: &[libc::c_char]) -> Vec<u8> {
 ///   64 ビットの OS で動かしても `x86_64` になる。Linux の 32 ビットのプロセスと同じ)
 #[cfg(windows)]
 pub fn uname() -> io::Result<Utsname> {
-    use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
-
     use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
     use windows_sys::Win32::System::SystemInformation::{
-        ComputerNameDnsHostname, GetComputerNameExW, GetNativeSystemInfo, OSVERSIONINFOW,
-        SYSTEM_INFO,
+        GetNativeSystemInfo, OSVERSIONINFOW, SYSTEM_INFO,
     };
 
-    // ホスト名 (DNS の名前は最大 255 文字)
-    let mut buf = [0u16; 256];
-    let mut len = buf.len() as u32;
-    // SAFETY: buf は len 要素の書き込み可能な領域
-    let ok = unsafe { GetComputerNameExW(ComputerNameDnsHostname, buf.as_mut_ptr(), &mut len) };
-    let nodename = if ok != 0 {
-        let host = OsString::from_wide(&buf[..len as usize]);
-        fsh_common::osstr::to_bytes(&host).into_owned()
-    } else {
+    let nodename = match fsh_common::winhost::dns_hostname() {
+        Ok(host) => fsh_common::osstr::to_bytes(&host).into_owned(),
         // gnulib の uname と同じ
-        b"localhost".to_vec()
+        Err(_) => b"localhost".to_vec(),
     };
 
     // SAFETY: OSVERSIONINFOW は整数と u16 の配列だけの構造体で、全ビットが 0 でも正しい値
