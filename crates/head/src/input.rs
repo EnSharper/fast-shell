@@ -1,8 +1,9 @@
 //! 入力ファイル。
 
-use fsh_common::safeio::{full_read, safe_read};
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
+
+use fsh_common::safeio::{full_read, safe_read};
 
 /// 入力ファイル (標準入力を含む)。
 pub struct Input {

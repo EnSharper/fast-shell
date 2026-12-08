@@ -3,10 +3,11 @@
 use std::fs::File;
 use std::io::Write;
 
+use fsh_common::safeio::safe_read;
+
 use crate::copy::{CopyDebug, DataError, DebugVal};
 use crate::options::SparseType;
 use crate::sys::Stat;
-use fsh_common::safeio::safe_read;
 
 /// GNU の `IO_BUFSIZE`。
 const IO_BUFSIZE: usize = 128 * 1024;

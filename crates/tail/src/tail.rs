@@ -15,11 +15,11 @@ use std::fs::File;
 use std::io::{Seek, SeekFrom};
 
 use fsh_common::bytes::count_byte;
+use fsh_common::safeio::safe_read;
 use fsh_common::{io_error_message, IN_BUF_SIZE};
 
 use crate::output::{Fatal, Limit, Out};
 use crate::sys::{self, Kind, Stat};
-use fsh_common::safeio::safe_read;
 
 /// 末尾から逆向きに読むときの最初のブロックの大きさ。
 const BACKWARD_FIRST: u64 = 16 * 1024;

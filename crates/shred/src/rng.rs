@@ -7,10 +7,11 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 
 use fsh_common::io_error_message;
 use fsh_common::quote::locale_quote_bytes;
+use fsh_common::safeio::safe_read;
 
 /// 乱数源のエラー (GNU は表示して終了コード 1 で終える)。
 #[derive(Debug)]
@@ -191,9 +192,9 @@ impl FileSource {
             // 大きな要求はバッファを通さずに直接読む
             let direct = rest.len() >= self.buf.len();
             let r = if direct {
-                file.read(rest)
+                safe_read(file, rest)
             } else {
-                file.read(&mut self.buf)
+                safe_read(file, &mut self.buf)
             };
             match r {
                 Ok(0) => return Err(self.error(None)),
@@ -205,7 +206,6 @@ impl FileSource {
                     self.len = n;
                     rest = &mut rest[take..];
                 }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(self.error(Some(&e))),
             }
         }

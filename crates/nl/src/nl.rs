@@ -2,8 +2,9 @@
 
 use std::io::{self, Read, Write};
 
-use crate::args::{Format, Options, Style};
 use fsh_common::safeio::safe_read;
+
+use crate::args::{Format, Options, Style};
 
 /// 処理中のエラー。
 #[derive(Debug)]

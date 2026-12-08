@@ -5,9 +5,9 @@ use std::fs::File;
 use std::io::{self, Read, Seek};
 
 use fsh_common::osstr;
+use fsh_common::safeio::safe_read;
 
 use crate::rng::{Rand, RandError};
-use fsh_common::safeio::safe_read;
 
 /// 行の並び。各行は区切り (`eol`) で終わる (最後の行に区切りが無ければ補う。GNU と同じ)。
 pub struct Lines {

@@ -5,10 +5,11 @@
 //! ([`Input::pending`]) に加えるだけでコピーしない。バッファを詰めるときや出力ファイルを
 //! 閉じるときに、溜めた範囲をまとめて書き出す。
 
-use fsh_common::safeio::safe_read;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
+
+use fsh_common::safeio::safe_read;
 
 /// 1 回に読む量。
 const CHUNK: usize = 1 << 20;

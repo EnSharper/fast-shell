@@ -1,4 +1,7 @@
 //! 割り込み (`EINTR`) を再試行する読み込み (gnulib の `safe_read`・`full_read`)。
+//!
+//! 1 回の読み込みの長さの上限 (gnulib の `SYS_BUFSIZE_MAX`) は、std の `read` が先に
+//! 切り詰めるので扱わない。
 
 use std::io::{self, Read};
 

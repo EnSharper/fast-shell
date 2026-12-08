@@ -227,6 +227,8 @@ fn os_seed() -> [u64; 4] {
 /// `buf` を OS の乱数で埋める。読めたら真。
 #[cfg(unix)]
 fn fill_os_random(buf: &mut [u8]) -> bool {
+    use std::io::Read;
+
     #[cfg(target_os = "linux")]
     {
         let mut filled = 0;
@@ -247,7 +249,7 @@ fn fill_os_random(buf: &mut [u8]) -> bool {
         }
     }
     File::open("/dev/urandom")
-        .and_then(|mut f| std::io::Read::read_exact(&mut f, buf))
+        .and_then(|mut f| f.read_exact(buf))
         .is_ok()
 }
 

@@ -4,10 +4,11 @@
 //! 書き出してから逆順に処理する。本実装はまずメモリに読み、[`MEM_LIMIT`] を超えたら
 //! 一時ファイルに書き出す。
 
-use fsh_common::safeio::safe_read;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+
+use fsh_common::safeio::safe_read;
 
 /// メモリに読む上限。これを超えたら一時ファイルに書き出す。
 pub const MEM_LIMIT: usize = 64 * 1024 * 1024;

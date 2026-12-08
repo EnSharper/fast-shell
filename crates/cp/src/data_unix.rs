@@ -17,10 +17,11 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 
+use fsh_common::safeio::safe_read;
+
 use crate::copy::{CopyDebug, DataError, DebugVal};
 use crate::options::SparseType;
 use crate::sys::{self, c_ftruncate, c_lseek, off_t, Stat};
-use fsh_common::safeio::safe_read;
 
 /// GNU の `IO_BUFSIZE`。
 const IO_BUFSIZE: usize = 128 * 1024;

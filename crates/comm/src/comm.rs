@@ -14,11 +14,11 @@
 use std::cmp::Ordering;
 use std::io::{self, Read, Write};
 
+use fsh_common::safeio::safe_read;
+use fsh_common::scan::find;
 use fsh_common::{is_broken_pipe, IN_BUF_SIZE};
 
 use crate::args::CheckOrder;
-use fsh_common::safeio::safe_read;
-use fsh_common::scan::find;
 
 /// 突き合わせと出力の設定。
 #[derive(Clone, Debug)]

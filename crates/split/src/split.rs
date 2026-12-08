@@ -13,12 +13,12 @@ use fsh_common::fastcopy::{self, Outcome};
 use fsh_common::io_error_message;
 use fsh_common::osstr;
 use fsh_common::quote::{shell_quote, Style};
+use fsh_common::safeio::safe_read;
 
 use crate::args::Options;
 use crate::names::{NameError, NameGen};
 use crate::output::{ChildState, Fatal, Stream, Target};
 use crate::sys::{self, FileId};
-use fsh_common::safeio::safe_read;
 
 /// カーネル内でのコピーを使う最小のバイト数。小さい分割ではファイルの作成の方が重く、
 /// サイズの確認の分だけ遅くなるため、read/write で処理する。

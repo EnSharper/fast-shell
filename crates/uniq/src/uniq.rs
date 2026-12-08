@@ -8,11 +8,11 @@
 
 use std::io::{self, Read, Write};
 
+use fsh_common::safeio::safe_read;
 use fsh_common::scan::find;
 use fsh_common::IN_BUF_SIZE;
 
 use crate::args::{Delimit, Grouping};
-use fsh_common::safeio::safe_read;
 
 /// 比較と出力の設定。
 #[derive(Clone, Copy, Debug)]

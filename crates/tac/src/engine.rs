@@ -15,9 +15,9 @@ use std::io::{self, Read, Seek, SeekFrom};
 use fsh_common::io_error_message;
 use fsh_common::quote::{shell_quote, Style};
 use fsh_common::regex::Regex;
+use fsh_common::safeio::{full_read, safe_read};
 
 use crate::output::{Fatal, Output};
-use fsh_common::safeio::{full_read, safe_read};
 
 /// GNU の初期の `read_size` (`INITIAL_READSIZE`)。
 const GNU_INITIAL_READSIZE: usize = 8192;
