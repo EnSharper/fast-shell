@@ -7,7 +7,9 @@
 #   prep.sh files N          w/files に空のファイル N 個、空の w/dst を作る
 #   prep.sh dirs N           w/d に空のディレクトリ N 個を作る
 #   prep.sh deep N           w/x/x/.../x (N 階層) を作る
-#   prep.sh sync             書き戻しを済ませる (大きなファイルを書く計測の前)
+#   prep.sh sync             書き戻しを済ませる
+#
+# どのコマンドも、作業場所がディスクの上 (BENCH_WORK が空) なら最後に sync する。
 set -euo pipefail
 cd "${D:?}"
 cmd=$1
@@ -17,6 +19,10 @@ shift
 newwork() {
 	rm -rf w
 	if [[ -n ${BENCH_WORK:-} ]]; then
+		if [[ $(basename "$BENCH_WORK") != fsh-bench* || $BENCH_WORK != /* ]]; then
+			echo "prep.sh: BENCH_WORK ($BENCH_WORK) の名前が想定と違うので消しません" >&2
+			exit 1
+		fi
 		rm -rf "$BENCH_WORK"
 		mkdir -p "$BENCH_WORK"
 		ln -s "$BENCH_WORK" w
@@ -36,7 +42,6 @@ one)
 copy)
 	newwork
 	/usr/bin/cp -r "$1" w/
-	sync
 	;;
 files)
 	newwork
@@ -61,3 +66,6 @@ sync)
 	exit 1
 	;;
 esac
+# ディスクの上の作業場所では、前の回の削除や作成の書き戻しを済ませてから計測する
+[[ -z ${BENCH_WORK:-} ]] && sync
+exit 0

@@ -24,8 +24,8 @@ CATEGORIES = [
 CHECK_NOTE = {
     "ok": "",
     "ok-stderr": "",
-    "known-diff": " ※1",
-    "nocheck": " ※2",
+    "nocheck": " ※1",
+    "known-diff": " ※2",
 }
 
 
@@ -65,7 +65,7 @@ def load(results):
             "id": cid, "cmd": meta["cmd"], "cat": meta["cat"], "line": meta["line"],
             "opts": meta.get("opts", "").split(), "env": meta.get("env", ""),
             "gnu": g, "fsh": f, "ratio": g["mean"] / f["mean"],
-            "check": checks.get(cid, "?"),
+            "check": checks.get(cid, "?"), "note": meta.get("note", ""),
         })
     return rows
 
@@ -73,6 +73,8 @@ def load(results):
 def case_text(r):
     text = "`%s`" % r["line"].replace("|", "\\|")
     notes = []
+    if r["note"]:
+        notes.append(r["note"])
     if "LC_ALL=C.UTF-8" in r["env"]:
         notes.append("C.UTF-8")
     for o in r["opts"]:
@@ -130,7 +132,8 @@ def main():
                    "中央値は %+.2f ms (最小 %+.2f ms、最大 %+.2f ms)。" % (
                        len(diffs), len(slow_n), statistics.median(diffs), min(diffs), max(diffs)))
         out.append("")
-    out.append("### GNU より遅いケース (速度比 < 1.00。起動時間のケースを除く)\n")
+    out.append("### GNU より遅いケース (速度比 < 1。起動時間のケースを除く)\n")
+    out.append("丸める前の速度比で判定した (表示が 1.00 でも 1 未満のものを含む)。\n")
     out.append("| コマンド | ケース | GNU | fast-shell | 速度比 |")
     out.append("|---|---|---:|---:|---:|")
     for r in sorted((r for r in rows if r["ratio"] < 1.0 and "N" not in r["opts"]),

@@ -14,7 +14,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=bench/cases.sh
 . "$here/cases.sh"
 
-LOCK=${BENCH_LOCK:-/tmp/fast-shell-bench.lock}
+unset BENCH_WORK
 mkdir -p "$BENCH_RESULTS"
 trap 'stop_pty' EXIT
 cd "$D"
@@ -31,23 +31,36 @@ start_pty
 	echo "gnu: $("$GNU_BIN/sort" --version | head -n 1)"
 	echo "hyperfine: $(hyperfine --version)"
 	echo "rustc: $(rustc --version 2>/dev/null || echo unknown)"
+	echo "python3: $(python3 --version)"
 	echo "fsh: $("$FSH_BIN/true" --version | head -n 1)"
 	echo "commit: $(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 	echo "fs: $(df -T "$D" | awk 'NR == 2 {print $2}')"
 } > "$BENCH_RESULTS/env.txt"
 
-# 表に載せる形のコマンド行 ({{name}} → name)
+# 表に載せる形のコマンド行 ({{name}}・{{gnu:name}}・{{fsh:name}} → name)
 display_cmd() {
 	local s=$1 name
 	while [[ $s =~ \{\{([^}]+)\}\} ]]; do
 		name=${BASH_REMATCH[1]}
-		case $name in
-		fsh:*) s=${s//"{{$name}}"/"${name#fsh:} (fast-shell)"} ;;
-		gnu:*) s=${s//"{{$name}}"/"${name#gnu:} (GNU)"} ;;
-		*) s=${s//"{{$name}}"/$name} ;;
-		esac
+		s=${s//"{{$name}}"/${name#*:}}
 	done
 	printf '%s' "$s"
+}
+
+# 実装を固定したコマンド (パイプの読み手) の注記: 「読み手は GNU の head」など
+display_note() {
+	local s=$1 name notes=()
+	while [[ $s =~ \{\{([^}]+)\}\} ]]; do
+		name=${BASH_REMATCH[1]}
+		case $name in
+		gnu:*) notes+=("読み手は GNU の ${name#gnu:}") ;;
+		fsh:*) notes+=("読み手は fast-shell の ${name#fsh:}") ;;
+		esac
+		s=${s//"{{$name}}"/}
+	done
+	local out="" n
+	for n in "${notes[@]}"; do out+=${out:+、}$n; done
+	printf '%s' "$out"
 }
 
 for i in "${!C_CMD[@]}"; do
@@ -82,11 +95,12 @@ for i in "${!C_CMD[@]}"; do
 		printf 'cmd\t%s\n' "${C_CMD[$i]}"
 		printf 'cat\t%s\n' "${C_CAT[$i]}"
 		printf 'line\t%s\n' "$(display_cmd "${C_LINE[$i]}")"
+		printf 'note\t%s\n' "$(display_note "${C_LINE[$i]}")"
 		printf 'opts\t%s\n' "$opts"
 		printf 'env\t%s\n' "${envs[*]}"
 	} > "$BENCH_RESULTS/$id.meta"
 	echo "=== $id: $(display_cmd "${C_LINE[$i]}") [${envs[*]}]"
-	flock "$LOCK" env "${envs[@]}" "${wrap[@]}" hyperfine "${args[@]}" 2>&1 |
+	flock "$BENCH_LOCK" env "${envs[@]}" "${wrap[@]}" hyperfine "${args[@]}" 2>&1 |
 		grep -E '^(Benchmark|  Time|.*faster|.*±)' || :
 done
 rm -rf "$D/w" "$BENCH_TMPFS"

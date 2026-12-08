@@ -3,7 +3,8 @@
 
 使い方: python3 gen.py DATA_DIR [STEP...]  (STEP を指定するとその分だけ作る)
 
-乱数の種を固定しているので、同じ版の Python なら毎回同じデータになる。
+乱数の種を固定しているので、同じ版の Python なら毎回同じデータになる。乱数の列は語彙と
+ステップごとに分けているので、一部のステップだけ作っても、全体を作ったときと同じデータになる。
 """
 
 import os
@@ -140,7 +141,13 @@ def gen_numbers(d, rng):
         out.append("%d\n" % rng.randrange(10 ** (k - 1), 10 ** k))
     write(os.path.join(d, "nums.txt"), "".join(out))
     # tsort: 要素 20 万・関係 100 万の DAG
-    names = ["n%010x" % rng.getrandbits(40) for _ in range(200000)]
+    names = []
+    seen = set()
+    while len(names) < 200000:  # 名前が重なるとループができるので、重ならないようにする
+        name = "n%010x" % rng.getrandbits(40)
+        if name not in seen:
+            seen.add(name)
+            names.append(name)
     edges = []
     for _ in range(1000000):
         a = rng.randrange(len(names) - 1)
@@ -226,29 +233,34 @@ def gen_utmp(d, rng):
     write(os.path.join(d, "wtmp.big"), b"".join(recs), "wb")
 
 
+SEED = 20261208
+
+
 def main():
     d = sys.argv[1]
     os.makedirs(d, exist_ok=True)
-    rng = random.Random(20261208)
-    words = make_words(rng, 1000)
+    # 語彙とステップごとに乱数の列を分ける (一部のステップだけ作り直しても、全体を作ったときと同じになる)
+    words = make_words(random.Random(SEED * 100), 1000)
     steps = [
-        ("text", lambda: gen_text(d, rng, words)),
-        ("sort", lambda: gen_sort(d, rng)),
-        ("uniq", lambda: gen_uniq(d, rng, words)),
-        ("tsv", lambda: gen_tsv(d, rng)),
-        ("join", lambda: gen_join(d)),
-        ("numbers", lambda: gen_numbers(d, rng)),
-        ("binary", lambda: gen_binary(d, rng)),
-        ("trees", lambda: gen_trees(d, rng)),
-        ("utmp", lambda: gen_utmp(d, rng)),
+        ("text", lambda rng: gen_text(d, rng, words)),
+        ("sort", lambda rng: gen_sort(d, rng)),
+        ("uniq", lambda rng: gen_uniq(d, rng, words)),
+        ("tsv", lambda rng: gen_tsv(d, rng)),
+        ("join", lambda rng: gen_join(d)),
+        ("numbers", lambda rng: gen_numbers(d, rng)),
+        ("binary", lambda rng: gen_binary(d, rng)),
+        ("trees", lambda rng: gen_trees(d, rng)),
+        ("utmp", lambda rng: gen_utmp(d, rng)),
     ]
     only = sys.argv[2:]
-    for name, fn in steps:
+    unknown = set(only) - {name for name, _ in steps}
+    if unknown:
+        sys.exit("gen.py: unknown step: " + " ".join(sorted(unknown)))
+    for idx, (name, fn) in enumerate(steps, 1):
         if only and name not in only:
             continue
         print("gen:", name, flush=True)
-        fn()
-
+        fn(random.Random(SEED * 100 + idx))
 
 if __name__ == "__main__":
     main()

@@ -18,6 +18,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=bench/cases.sh
 . "$here/cases.sh"
 
+unset BENCH_WORK
 mkdir -p "$BENCH_RESULTS"
 out="$BENCH_RESULTS/check.tsv"
 tmp=$(mktemp -d)
@@ -35,7 +36,7 @@ run_impl() {
 	local -a envs wrap=()
 	mapfile -t envs < <(case_env "$i")
 	opt_get "$opts" unshare >/dev/null && wrap=(unshare -m -u)
-	[[ -n $prep ]] && bash -c "$prep"
+	[[ -n $prep ]] && env "${envs[@]}" bash -c "$prep"
 	{
 		env "${envs[@]}" "${wrap[@]}" bash -c "$line" < "$input" 2> "$tmp/err.$impl"
 		echo "$?" > "$tmp/exit.$impl"

@@ -3,11 +3,12 @@
 #
 #   BENCH_DATA=/path/to/data bench/gen-data.sh [STEP...]
 #
-# STEP (gen.py の text・sort・uniq・tsv・join・numbers・binary・trees・utmp) を指定すると、その分と
-# 派生するデータだけを作り直す。
+# STEP (gen.py の text・sort・uniq・tsv・join・numbers・binary・trees・utmp) を指定すると、gen.py は
+# そのステップのデータだけを作り直す (乱数の列はステップごとに独立なので、全体を作ったときと同じになる)。
+# 派生するデータ (下の「derived」以降) は、STEP の指定によらず毎回すべて作り直す。
 #
-# データ (約 3 GiB) はリポジトリの外に置くこと。派生するデータ (base64 で符号化したもの等) は
-# GNU 版 (/usr/bin) で作る。
+# データ (約 3.2 GiB) はリポジトリの外に置くこと (中なら止める)。計測と同じく root で作る
+# (chcon で文脈を付けるため)。派生するデータ (base64 で符号化したもの等) は GNU 版 (/usr/bin) で作る。
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)

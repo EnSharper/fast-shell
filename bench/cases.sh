@@ -7,6 +7,8 @@
 # ---------------------------------------------------------------- テキスト処理
 c cat text "" '{{cat}} text.txt'
 c cat text "" '{{cat}} -n text-64m.txt'
+# hyperfine の --output=pipe は読み手がほとんど時間を使わないので、実際の読み手 (GNU の wc -c) が続く場合も測る
+c cat text "" '{{cat}} text.txt | {{gnu:wc}} -c'
 c head text "" '{{head}} -n 1000000 text.txt'
 c head text "" '{{head}} -n -10 text.txt'
 c tail text "" '{{tail}} -n 1000000 text.txt'
@@ -69,8 +71,8 @@ c date text "env=TZ=Asia/Tokyo fuzzy" '{{date}} -f dates.txt'
 # ---------------------------------------------------------------- ファイル操作
 # 作業場所 w は既定で $BENCH_DATA/w (ext4 等のディスク)。ディレクトリ・ファイルを大量に作る・消すケースは
 # 書き戻しの揺れが大きいので、tmpfs の上でも計測する (OPTS の tmpfs)
-c cp file "" '{{cp}} rand-256m.bin w/out' '"$PREP" clean; sync' 'cmp rand-256m.bin w/out && echo same'
-c cp file "" '{{cp}} -r tree w/tree' '"$PREP" clean; sync' 'diff -r tree w/tree && echo same'
+c cp file "" '{{cp}} rand-256m.bin w/out' '"$PREP" clean' 'cmp rand-256m.bin w/out && echo same'
+c cp file "" '{{cp}} -r tree w/tree' '"$PREP" clean' 'diff -r tree w/tree && echo same'
 c cp file "tmpfs" '{{cp}} -r tree w/tree' '"$PREP" clean' 'diff -r tree w/tree && echo same'
 c mv file "N" '{{mv}} w/a w/b' '"$PREP" one' 'ls w'
 c mv file "" '{{mv}} -t w/dst w/files/*' '"$PREP" files 2000' 'ls w/dst | md5sum; ls w/files | wc -l'
@@ -91,7 +93,7 @@ c unlink file "N" '{{unlink}} w/a' '"$PREP" one' 'ls w'
 c touch file "N" '{{touch}} w/a' '"$PREP" one' 'ls w'
 c touch file "" '{{touch}} w/files/*' '"$PREP" files 5000' 'ls w/files | wc -l'
 c truncate file "N" '{{truncate}} -s 1M w/a' '"$PREP" one' 'stat -c %s w/a'
-c install file "" '{{install}} rand-256m.bin w/out' '"$PREP" clean; sync' 'cmp rand-256m.bin w/out && stat -c %a w/out'
+c install file "" '{{install}} rand-256m.bin w/out' '"$PREP" clean' 'cmp rand-256m.bin w/out && stat -c %a w/out'
 c install file "N" '{{install}} -d w/a/b/c' '"$PREP" clean' 'find w | sort'
 # shred -n 1 の内容は乱数なので、大きさだけを確かめる
 c shred file "" '{{shred}} -n 1 w/rand-64m.bin' '"$PREP" copy rand-64m.bin' 'stat -c %s w/rand-64m.bin'
@@ -118,8 +120,9 @@ c dir file "" '{{dir}} lsdir'
 c vdir file "" '{{vdir}} lsdir'
 c du file "" '{{du}} -s tree'
 c du file "" '{{du}} -a tree'
-# Ubuntu の df は devtmpfs・squashfs をダミーとして扱うパッチ付きで、表示する行が少ない (df の README を参照)
-c df file "N fuzzy known" '{{df}}'
+# df は上流のビルドと比べる (Ubuntu の df は devtmpfs・squashfs をダミーとして扱うパッチ付きで、表示する
+# 行が少ない)。使用量は計測の間にも変わるので、数字を除いて比べる
+c df file "N fuzzy" '{{df}}'
 c df file "N fuzzy" '{{df}} -h /'
 c stat file "" '{{stat}} lnsrc/*'
 c stat file "" '{{stat}} -c %s lnsrc/*'
@@ -200,7 +203,8 @@ c basename misc "N" '{{basename}} /usr/bin/sort'
 c basename misc "" '{{basename}} -a -s .txt $(seq -f /a/b/%g.txt 3000)'
 c dirname misc "N" '{{dirname}} /usr/bin/sort'
 c sleep misc "N" '{{sleep}} 0'
-# yes は無限に出力するので、一定量で切る。読み手 (head) は両者で共通にする
+# yes は無限に出力するので、一定量で切る。読み手 (head) は両者で共通にする。GNU の head はパイプへ
+# 8 KiB ずつ書くので、hyperfine のパイプへの出力ではそれが律速になる
 c yes misc "" '{{yes}} | {{gnu:head}} -c 2G'
 c yes misc "" '{{yes}} | {{fsh:head}} -c 2G'
 c timeout misc "N" '{{timeout}} 10 /usr/bin/true'
