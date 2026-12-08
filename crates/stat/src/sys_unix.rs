@@ -6,7 +6,7 @@
 //! - macOS は `lstat`・`stat`・`fstat` (生成時刻は `st_birthtime`)。
 //! - ファイルシステムの情報は Linux は `statfs64`、macOS は `statfs` (GNU と同じ)。
 
-use std::ffi::{CString, OsStr};
+use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
@@ -28,7 +28,7 @@ pub const STAT_NAME: &str = "stat";
 #[cfg(target_os = "linux")]
 pub fn stat(name: Option<&OsStr>, follow: bool, cached: Cached, mask: u32) -> io::Result<FileStat> {
     let (fd, path, mut flags) = match name {
-        None => (0, CString::default(), libc::AT_EMPTY_PATH),
+        None => (0, std::ffi::CString::default(), libc::AT_EMPTY_PATH),
         Some(name) => (
             libc::AT_FDCWD,
             c_path(name.as_bytes(), libc::ENOENT)?,
