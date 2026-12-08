@@ -163,6 +163,8 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
   同じ扱いにして (黙って飛ばして終了コード 0。`--backup`・後の `--update` と組み合わせられる)、
   `warning: behavior of -n is non-portable and may change in future; use --update=none instead` を
   表示するため、`-n` の動作だけはそちらと異なる。
+- **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示し、
+  非 UTF-8 の長いオプション名は U+FFFD に置き換えて表示する (GNU は生のバイトを出力する)。
 - **プログラム名**: エラーメッセージ・問い合わせの先頭は常に `cp:` (GNU は起動時のパス `argv[0]`)。
 - **ヘルプ・バージョン**: 文面は独自 (`cp (fast-shell) <バージョン>`)。メッセージの翻訳には対応しない。
 - **SELinux**: 対応しない (SELinux が無効な環境の GNU と同じ動作。`--preserve=context` は
