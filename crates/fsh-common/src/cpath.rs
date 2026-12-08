@@ -8,7 +8,11 @@
 use std::ffi::{CStr, CString};
 use std::io;
 
-/// `name` を NUL で終わる文字列にする。途中に NUL があれば `nul_errno` の誤り。
+/// `name` を NUL で終わる文字列にする。
+///
+/// # Errors
+///
+/// `name` の途中に NUL があれば `nul_errno` の OS エラーを返す。
 pub fn c_path(name: &[u8], nul_errno: i32) -> io::Result<CString> {
     CString::new(name).map_err(|_| io::Error::from_raw_os_error(nul_errno))
 }
@@ -22,6 +26,10 @@ const SMALL: usize = 256;
 /// 短い名前はスタックの領域に写し、ファイルごとのメモリの確保を避ける (多数のファイルを扱う
 /// 場合の速さのため)。再帰する処理の各段のスタックにバッファが積まれないよう、インライン展開
 /// しない。
+///
+/// # Errors
+///
+/// `name` の途中に NUL があれば、`f` を呼ばずに `nul_errno` の OS エラーを返す。
 #[inline(never)]
 pub fn with_c_path<R>(name: &[u8], nul_errno: i32, f: impl FnOnce(&CStr) -> R) -> io::Result<R> {
     if name.len() < SMALL {
