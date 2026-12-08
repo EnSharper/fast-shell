@@ -34,7 +34,7 @@ use std::io;
 
 pub use crate::closeout::{write_stderr, Stderr};
 use crate::exec::exec_status;
-use crate::{io_error_message, is_broken_pipe};
+use crate::io_error_message;
 
 /// これまでに標準エラーへの書き込みに失敗したか (GNU の `ferror (stderr)`。
 /// [`crate::closeout::stderr_failed`] と同じ)。
@@ -114,13 +114,10 @@ pub fn exec_failed(prog: &str, msg: &[u8], err: &io::Error) -> i32 {
 /// 無視するかどうかは呼び出し側で決める。モジュールのドキュメントを参照)。それ以外の失敗は
 /// `prog: write error: <errno の説明>` を表示して `failure`。
 pub fn write_help(prog: &str, data: &[u8], failure: i32) -> i32 {
-    match crate::write_stdout(data) {
-        Ok(()) => 0,
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            error_with(prog, b"write error", &e);
-            failure
-        }
+    if crate::write_info(prog, data) {
+        0
+    } else {
+        failure
     }
 }
 

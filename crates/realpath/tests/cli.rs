@@ -71,9 +71,11 @@ fn usage_errors() {
         err(&["f", "--relative-to"]),
         format!("realpath: option '--relative-to' requires an argument\n{try_help}")
     );
-    let (out, _, code) = run_in(&dir, &["f", "--help"], false);
-    assert!(out.starts_with("Usage: realpath [OPTION]... FILE...\n"));
-    assert_eq!(code, 0);
+    fsh_testutil::assert_help(
+        env!("CARGO_BIN_EXE_realpath"),
+        &["f", "--help"],
+        "Usage: realpath [OPTION]... FILE...\n",
+    );
     fsh_testutil::assert_version(env!("CARGO_BIN_EXE_realpath"), &["--version"], "realpath");
 }
 

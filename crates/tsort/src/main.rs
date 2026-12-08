@@ -52,7 +52,11 @@ fn main() -> ExitCode {
             true
         }
         Command::Version => {
-            out.write_line(format!("{PROG} (fast-shell) {}", env!("CARGO_PKG_VERSION")).as_bytes());
+            out.write_line(
+                fsh_common::version_text(PROG)
+                    .trim_end_matches('\n')
+                    .as_bytes(),
+            );
             true
         }
         Command::Run(name) => {
@@ -72,7 +76,7 @@ fn main() -> ExitCode {
         Ok(()) if ok => ExitCode::SUCCESS,
         Ok(()) => ExitCode::FAILURE,
         Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            fsh_common::report_write_error(PROG, &e);
             ExitCode::FAILURE
         }
     }

@@ -77,7 +77,7 @@ fn main() -> ExitCode {
             Ok(true)
         }
         Command::Version => {
-            out.put(format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes());
+            out.put(fsh_common::version_text(PROG).as_bytes());
             Ok(true)
         }
         Command::Run(opts) => run(&opts, &mut out, utf8),
@@ -91,7 +91,7 @@ fn main() -> ExitCode {
         Err(WriteFailure::BrokenPipe) => ExitCode::SUCCESS,
         Err(WriteFailure::Error(e)) => {
             // GNU の write_error / close_stdout と同じ文面
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            fsh_common::report_write_error(PROG, &e);
             ExitCode::FAILURE
         }
         Err(WriteFailure::NoErrno) => {

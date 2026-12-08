@@ -72,11 +72,7 @@ fn run() -> i32 {
     let opts = match args::parse(std::env::args_os().skip(1), posixly_correct) {
         Ok(Command::Run(opts)) => opts,
         Ok(Command::Help) => return write_all(HELP.as_bytes()),
-        Ok(Command::Version) => {
-            return write_all(
-                format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
-            )
-        }
+        Ok(Command::Version) => return write_all(fsh_common::version_text(PROG).as_bytes()),
         Err(e) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
             return 1;
@@ -104,7 +100,7 @@ fn run() -> i32 {
         // 読み手が先に終了した場合は静かに終了する (SIGPIPE が無視されている場合だけ起きる)
         Err(e) if is_broken_pipe(&e) => 0,
         Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            fsh_common::report_write_error(PROG, &e);
             1
         }
     }
@@ -112,13 +108,10 @@ fn run() -> i32 {
 
 /// `--help`・`--version` の出力。
 fn write_all(data: &[u8]) -> i32 {
-    match fsh_common::write_stdout(data) {
-        Ok(()) => 0,
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, data) {
+        0
+    } else {
+        1
     }
 }
 

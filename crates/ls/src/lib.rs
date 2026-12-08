@@ -18,7 +18,6 @@ mod timefmt;
 use std::process::ExitCode;
 
 use fsh_common::environ::getenv;
-use fsh_common::{io_error_message, is_broken_pipe};
 
 /// どのコマンドとして動くか (GNU の `ls_mode`)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,13 +94,10 @@ const HELP: &str = include_str!("help.txt");
 
 /// `--help`・`--version` を標準出力に書く。
 fn write_out(prog: &str, data: &[u8]) -> ExitCode {
-    match fsh_common::write_stdout(data) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) if is_broken_pipe(&e) => ExitCode::SUCCESS,
-        Err(e) => {
-            fsh_common::report_error(prog, format!("write error: {}", io_error_message(&e)));
-            ExitCode::from(2)
-        }
+    if fsh_common::write_info(prog, data) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
     }
 }
 
@@ -129,10 +125,7 @@ pub fn main(mode: Mode) -> ExitCode {
         args::Command::Run(c) => c,
         args::Command::Help => return write_out(prog, HELP.replace("{prog}", prog).as_bytes()),
         args::Command::Version => {
-            return write_out(
-                prog,
-                format!("{prog} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
-            )
+            return write_out(prog, fsh_common::version_text(prog).as_bytes())
         }
         args::Command::Usage { message, code } => {
             fsh_common::report_error_bytes(prog, &message);

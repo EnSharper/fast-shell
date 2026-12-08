@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use args::{ArgError, Command, Options};
 use fsh_common::quote::{shell_quote_os, Style};
-use fsh_common::{io_error_message, is_broken_pipe, locale, osstr, OUT_BUF_SIZE};
+use fsh_common::{io_error_message, locale, osstr, OUT_BUF_SIZE};
 
 const PROG: &str = "join";
 
@@ -74,9 +74,7 @@ fn main() -> ExitCode {
     };
     let result = match cmd {
         Command::Help => write_stdout(HELP.as_bytes()),
-        Command::Version => {
-            write_stdout(format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes())
-        }
+        Command::Version => write_stdout(fsh_common::version_text(PROG).as_bytes()),
         Command::Run(opts) => return run(&opts, utf8),
     };
     match result {
@@ -91,12 +89,11 @@ fn write_stdout(data: &[u8]) -> io::Result<()> {
 
 /// 書き込みエラーの終了処理 (GNU の `write_error` / `close_stdout`)。
 fn write_failure(e: &io::Error) -> ExitCode {
-    // `join ... | head` のように読み手が先に終了した場合は静かに終了する
-    if is_broken_pipe(e) {
-        return ExitCode::SUCCESS;
+    if fsh_common::report_write_failure(PROG, e) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
-    fsh_common::report_error(PROG, format!("write error: {}", io_error_message(e)));
-    ExitCode::FAILURE
 }
 
 /// 開いた入力。Windows でディレクトリを開こうとした場合は、Unix (開けるが読むと

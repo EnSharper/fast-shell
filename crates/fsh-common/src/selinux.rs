@@ -71,10 +71,8 @@ pub fn getfilecon_raw(path: &CStr, follow: bool) -> io::Result<Vec<u8>> {
             Ok(0) => return Err(io::Error::from_raw_os_error(libc::ENOTSUP)),
             Ok(len) => len,
         };
-        buf.truncate(len);
-        if let Some(end) = buf.iter().position(|&b| b == 0) {
-            buf.truncate(end);
-        }
+        let end = crate::bytes::until_nul(&buf[..len]).len();
+        buf.truncate(end);
         Ok(buf)
     }
     #[cfg(not(target_os = "linux"))]

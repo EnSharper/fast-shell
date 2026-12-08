@@ -21,12 +21,12 @@ mod parse;
 
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io;
 
 use args::{Command, Mode, Syntax};
 use fsh_common::quote::{shell_quote, Style};
 use fsh_common::safeio::safe_read;
-use fsh_common::{io_error_message, is_broken_pipe, locale, osstr, stdfds};
+use fsh_common::{io_error_message, locale, osstr, stdfds};
 
 pub(crate) const PROG: &str = "dircolors";
 
@@ -73,7 +73,7 @@ fn run() -> i32 {
         Ok(Command::Run(opts)) => opts,
         Ok(Command::Help) => return write_output(HELP.as_bytes()),
         Ok(Command::Version) => {
-            let version = format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION"));
+            let version = fsh_common::version_text(PROG);
             return write_output(version.as_bytes());
         }
         Err(e) => {
@@ -228,13 +228,9 @@ fn read_lines(mut file: File, parser: &mut parse::Parser<'_>) -> io::Result<()> 
 /// `data` を標準出力に書いて終了コードを返す。書き込みに失敗したら GNU の `close_stdout` と
 /// 同じく `write error` を表示して 1 を返す。
 fn write_output(data: &[u8]) -> i32 {
-    match fsh_common::stdout_file().and_then(|mut f| f.write_all(data)) {
-        Ok(()) => 0,
-        // 読み手が先に終了した場合は静かに終了する
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, data) {
+        0
+    } else {
+        1
     }
 }

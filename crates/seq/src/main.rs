@@ -12,7 +12,7 @@ use fsh_common::ctype::is_space;
 use fsh_common::f80::printf::{self, Formatter, Piece, Rendered, Spec};
 use fsh_common::f80::{self, F80};
 use fsh_common::quote::{locale_quote, locale_quote_bytes};
-use fsh_common::{io_error_message, is_broken_pipe, locale};
+use fsh_common::{is_broken_pipe, locale};
 use output::Output;
 
 const PROG: &str = "seq";
@@ -77,7 +77,7 @@ fn main() -> ExitCode {
     let file = match fsh_common::stdout_file() {
         Ok(f) => f,
         Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            fsh_common::report_write_error(PROG, &e);
             return ExitCode::FAILURE;
         }
     };
@@ -88,9 +88,8 @@ fn main() -> ExitCode {
             Ok(())
         }
         Command::Version => {
-            out.buf.extend_from_slice(
-                format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
-            );
+            out.buf
+                .extend_from_slice(fsh_common::version_text(PROG).as_bytes());
             Ok(())
         }
         Command::Run(opts) => run(&opts, &mut out, locale::ctype_is_utf8()),
@@ -106,7 +105,7 @@ fn main() -> ExitCode {
         // `seq ... | head` のように読み手が先に終了した場合は静かに終了する
         Err(Fatal::Write(e)) if is_broken_pipe(&e) => ExitCode::SUCCESS,
         Err(Fatal::Write(e)) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            fsh_common::report_write_error(PROG, &e);
             ExitCode::FAILURE
         }
         Err(Fatal::Usage(msg)) => {

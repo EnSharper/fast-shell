@@ -50,16 +50,13 @@ fn main() -> ExitCode {
     };
     let text = match cmd {
         Command::Help => HELP.to_owned(),
-        Command::Version => format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")),
+        Command::Version => fsh_common::version_text(PROG),
         Command::Run(config) => return run(&config),
     };
-    match fsh_common::write_stdout(text.as_bytes()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) if is_broken_pipe(&e) => ExitCode::SUCCESS,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            ExitCode::FAILURE
-        }
+    if fsh_common::write_info(PROG, text.as_bytes()) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
@@ -67,7 +64,7 @@ fn run(config: &Config) -> ExitCode {
     let file = match fsh_common::stdout_file() {
         Ok(file) => file,
         Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            fsh_common::report_write_error(PROG, &e);
             return ExitCode::FAILURE;
         }
     };
@@ -460,7 +457,7 @@ impl Output {
                 fsh_common::closeout::exit(0);
             }
             if self.has_lbuf {
-                fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+                fsh_common::report_write_error(PROG, &e);
                 fsh_common::closeout::exit(1);
             }
             self.stdio_failed = true;

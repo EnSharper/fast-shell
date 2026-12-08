@@ -68,7 +68,7 @@ fn main() -> ExitCode {
     let result = match cmd {
         Command::Help => out.write(HELP.as_bytes()).map(|()| true),
         Command::Version => out
-            .write(format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes())
+            .write(fsh_common::version_text(PROG).as_bytes())
             .map(|()| true),
         Command::Run(opts) => run(&opts, &mut out, utf8),
     };
@@ -95,7 +95,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::FAILURE,
         Err(Some(e)) if fsh_common::is_broken_pipe(&e) => ExitCode::SUCCESS,
         Err(Some(e)) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            fsh_common::report_write_error(PROG, &e);
             ExitCode::FAILURE
         }
         Err(None) => {

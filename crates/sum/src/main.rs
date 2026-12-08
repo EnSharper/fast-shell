@@ -117,7 +117,7 @@ fn main() -> ExitCode {
             true
         }
         Command::Version => {
-            out.write(format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes());
+            out.write(fsh_common::version_text(PROG).as_bytes());
             true
         }
         Command::Run(sysv, files) => run(sysv, &files, &mut out, utf8),

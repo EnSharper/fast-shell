@@ -143,10 +143,7 @@ pub fn main(program: Program) -> ExitCode {
         Ok(Command::Run(opts)) => opts,
         Ok(Command::Help) => return write_stdout(prog, program.help().as_bytes()),
         Ok(Command::Version) => {
-            return write_stdout(
-                prog,
-                format!("{prog} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
-            )
+            return write_stdout(prog, fsh_common::version_text(prog).as_bytes())
         }
         Err(ArgError::Usage(e)) => {
             fsh_common::getopt::report_usage_error(prog, &e);
@@ -338,12 +335,11 @@ fn write_stdout(prog: &str, data: &[u8]) -> ExitCode {
 
 /// 書き込みエラーの終了処理 (GNU の `write_error` / `close_stdout`)。
 fn write_failure(prog: &str, e: &io::Error) -> ExitCode {
-    // 読み手が先に終了した場合は静かに終了する
-    if is_broken_pipe(e) {
-        return ExitCode::SUCCESS;
+    if fsh_common::report_write_failure(prog, e) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
-    fsh_common::report_error(prog, format!("write error: {}", io_error_message(e)));
-    ExitCode::FAILURE
 }
 
 #[cfg(test)]

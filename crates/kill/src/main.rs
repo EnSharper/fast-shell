@@ -21,7 +21,7 @@ mod signal;
 use args::{ArgError, Command};
 use fsh_common::quote::locale_quote_bytes;
 use fsh_common::signal::{operand2sig, sig2str, SIGNUM_BOUND};
-use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
+use fsh_common::{io_error_message, locale, osstr};
 
 const PROG: &str = "kill";
 
@@ -73,10 +73,7 @@ fn run() -> i32 {
         .map(|a| osstr::to_bytes(&a).into_owned());
     let (out, status) = match args::parse(args, posixly_correct, utf8) {
         Ok(Command::Help) => (HELP.as_bytes().to_vec(), 0),
-        Ok(Command::Version) => (
-            format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).into_bytes(),
-            0,
-        ),
+        Ok(Command::Version) => (fsh_common::version_text(PROG).into_bytes(), 0),
         Ok(Command::List { table, operands }) => list_signals(table, operands.as_deref(), utf8),
         Ok(Command::Send { signum, pids }) => return send_signals(signum, &pids, utf8),
         Err(ArgError(msg)) => {
@@ -88,13 +85,10 @@ fn run() -> i32 {
     // 他のコマンドと同じく SIGPIPE を無視し、読み手が終了したら EPIPE で静かに終了する
     fsh_common::signal::ignore_sigpipe();
     // GNU の close_stdout と同じく、書き込みに失敗したら終了コード 1
-    match fsh_common::write_stdout(&out) {
-        Ok(()) => status,
-        Err(e) if is_broken_pipe(&e) => status,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, &out) {
+        status
+    } else {
+        1
     }
 }
 

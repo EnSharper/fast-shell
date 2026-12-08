@@ -17,12 +17,10 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 
 mod args;
 
-use std::io::Write;
-
 use args::Command;
 use fsh_common::modechange::{self, ModeChange};
 use fsh_common::quote::{shell_quote_os, Style};
-use fsh_common::{io_error_message, is_broken_pipe, locale, osstr, perm};
+use fsh_common::{io_error_message, locale, osstr, perm};
 
 const PROG: &str = "mkfifo";
 
@@ -68,9 +66,7 @@ fn run() -> i32 {
     });
     let out = match parsed {
         Ok(Command::Help) => HELP.as_bytes().to_vec(),
-        Ok(Command::Version) => {
-            format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).into_bytes()
-        }
+        Ok(Command::Version) => fsh_common::version_text(PROG).into_bytes(),
         Ok(Command::Run { mode, names }) => return make_fifos(mode.as_deref(), &names),
         Err(e) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
@@ -78,14 +74,10 @@ fn run() -> i32 {
         }
     };
     // GNU の close_stdout と同じく、書き込みに失敗したら終了コード 1
-    match fsh_common::stdout_file().and_then(|mut f| f.write_all(&out)) {
-        Ok(()) => 0,
-        // 読み手が先に終了した場合は静かに終了する (SIGPIPE が無視されている場合だけ起きる)
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, &out) {
+        0
+    } else {
+        1
     }
 }
 

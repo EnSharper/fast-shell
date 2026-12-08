@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use args::{Env, Outcome};
 use fsh_common::quote::{shell_quote_os, Style};
-use fsh_common::{io_error_message, is_broken_pipe, locale, OUT_BUF_SIZE};
+use fsh_common::{io_error_message, locale, OUT_BUF_SIZE};
 
 const PROG: &str = "nl";
 
@@ -80,9 +80,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
         Outcome::Help => write_stdout(HELP.as_bytes()),
-        Outcome::Version => {
-            write_stdout(format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes())
-        }
+        Outcome::Version => write_stdout(fsh_common::version_text(PROG).as_bytes()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -96,12 +94,11 @@ fn write_stdout(data: &[u8]) -> io::Result<()> {
 
 /// 書き込みエラーの終了処理 (GNU の `close_stdout`)。
 fn write_failure(e: &io::Error) -> ExitCode {
-    // `nl ... | head` のように読み手が先に終了した場合は静かに終了する
-    if is_broken_pipe(e) {
-        return ExitCode::SUCCESS;
+    if fsh_common::report_write_failure(PROG, e) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
-    fsh_common::report_error(PROG, format!("write error: {}", io_error_message(e)));
-    ExitCode::FAILURE
 }
 
 /// `nl: FILE: MSG` を出す (GNU の `error (0, errno, "%s", quotef (file))`)。

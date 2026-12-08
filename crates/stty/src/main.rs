@@ -97,7 +97,7 @@ fn run() -> i32 {
             Ok(())
         }
         Ok(Command::Version) => {
-            stty.out = format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).into_bytes();
+            stty.out = fsh_common::version_text(PROG).into_bytes();
             Ok(())
         }
         Ok(Command::Run(opts)) => stty.main(opts),
@@ -122,7 +122,7 @@ fn run() -> i32 {
         // 読み手が先に終了した場合は静かに終了する (SIGPIPE が無視されている場合だけ起きる)
         Err(e) if is_broken_pipe(&e) => status,
         Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            fsh_common::report_write_error(PROG, &e);
             EXIT_FAILURE
         }
     }

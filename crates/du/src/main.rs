@@ -14,7 +14,7 @@ use args::{Command, Env, Options};
 use fsh_common::environ::getenv;
 use fsh_common::fts::Follow;
 use fsh_common::quote::{shell_quote, Style};
-use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
+use fsh_common::{io_error_message, locale, osstr};
 
 const PROG: &str = "du";
 
@@ -83,13 +83,10 @@ fast-shell: <https://github.com/EnSharper/fast-shell>
 
 /// `--help`・`--version` を標準出力に書く (失敗したら GNU と同じく原因付きの `write error`)。
 fn write_out(data: &[u8]) -> ExitCode {
-    match fsh_common::write_stdout(data) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) if is_broken_pipe(&e) => ExitCode::SUCCESS,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            ExitCode::FAILURE
-        }
+    if fsh_common::write_info(PROG, data) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
@@ -116,7 +113,7 @@ fn main() -> ExitCode {
         Command::Run(o) => o,
         Command::Help => return write_out(HELP.as_bytes()),
         Command::Version => {
-            let v = format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION"));
+            let v = fsh_common::version_text(PROG);
             return write_out(v.as_bytes());
         }
         Command::Usage => {

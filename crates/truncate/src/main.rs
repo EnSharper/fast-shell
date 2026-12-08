@@ -23,7 +23,7 @@ use std::fs::File;
 
 use args::{ArgError, Command, Options, RelMode};
 use fsh_common::quote::{shell_quote_os, Style};
-use fsh_common::{io_error_message, is_broken_pipe, locale};
+use fsh_common::{io_error_message, locale};
 
 const PROG: &str = "truncate";
 
@@ -77,7 +77,7 @@ fn run() -> i32 {
     let text = match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {
         Ok(Command::Run(opts)) => return truncate_all(&opts, utf8),
         Ok(Command::Help) => HELP.to_owned(),
-        Ok(Command::Version) => format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")),
+        Ok(Command::Version) => fsh_common::version_text(PROG),
         Err(ArgError::Usage(msg)) => {
             fsh_common::getopt::report_usage_error(PROG, &fsh_common::getopt::UsageError(msg));
             return 1;
@@ -89,13 +89,10 @@ fn run() -> i32 {
     };
     fsh_common::signal::ignore_sigpipe();
     // GNU の close_stdout と同じく、書き込みに失敗したら終了コード 1
-    match fsh_common::write_stdout(text.as_bytes()) {
-        Ok(()) => 0,
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, text.as_bytes()) {
+        0
+    } else {
+        1
     }
 }
 

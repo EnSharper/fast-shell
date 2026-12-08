@@ -20,10 +20,8 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 
 mod args;
 
-use std::io::Write;
-
 use args::Command;
-use fsh_common::{io_error_message, is_broken_pipe, locale};
+use fsh_common::locale;
 
 const PROG: &str = "tty";
 
@@ -73,10 +71,7 @@ fn run() -> i32 {
     );
     let (out, status) = match parsed {
         Ok(Command::Help) => (HELP.as_bytes().to_vec(), 0),
-        Ok(Command::Version) => (
-            format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).into_bytes(),
-            0,
-        ),
+        Ok(Command::Version) => (fsh_common::version_text(PROG).into_bytes(), 0),
         Ok(Command::Run { silent: true }) => {
             return if sys::stdin_is_terminal() {
                 0
@@ -97,14 +92,10 @@ fn run() -> i32 {
         }
     };
     // GNU の close_stdout と同じく、書き込みに失敗したら終了コード 3
-    match fsh_common::stdout_file().and_then(|mut f| f.write_all(&out)) {
-        Ok(()) => status,
-        // 読み手が先に終了した場合は静かに終了する (SIGPIPE が無視されている場合だけ起きる)
-        Err(e) if is_broken_pipe(&e) => status,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            TTY_WRITE_ERROR
-        }
+    if fsh_common::write_info(PROG, &out) {
+        status
+    } else {
+        TTY_WRITE_ERROR
     }
 }
 

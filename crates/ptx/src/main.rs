@@ -13,7 +13,7 @@ use fsh_common::getopt::{report_usage_error, UsageError};
 use fsh_common::out::Out;
 use fsh_common::quote::{locale_quote_bytes, shell_quote_os, Style};
 use fsh_common::regex::{Regex, Syntax};
-use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
+use fsh_common::{io_error_message, locale, osstr};
 use ptx::{Config, FindError, OutputError, Ptx, WordMatcher, WordTable};
 
 const PROG: &str = "ptx";
@@ -65,7 +65,7 @@ fn main() -> ExitCode {
         Outcome::Fatal(msg) => fail(msg),
         Outcome::Help => finish_simple(fsh_common::write_stdout(HELP.as_bytes())),
         Outcome::Version => finish_simple(fsh_common::write_stdout(
-            format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
+            fsh_common::version_text(PROG).as_bytes(),
         )),
     }
 }
@@ -85,11 +85,11 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
 
 /// 書き込みエラーの終了処理 (GNU の `close_stdout`)。
 fn write_failure(e: &io::Error) -> ExitCode {
-    // `ptx ... | head` のように読み手が先に終了した場合は静かに終了する
-    if is_broken_pipe(e) {
-        return ExitCode::SUCCESS;
+    if fsh_common::report_write_failure(PROG, e) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
-    fail(format!("write error: {}", io_error_message(e)))
 }
 
 /// `ptx: FILE: MSG` を出して終了コード 1 にする (GNU の `error (EXIT_FAILURE, errno, "%s", quotef (name))`)。

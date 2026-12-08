@@ -66,9 +66,7 @@ fn main() -> ExitCode {
     };
     let result = match cmd {
         Command::Help => write_stdout(HELP.as_bytes()),
-        Command::Version => {
-            write_stdout(format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).as_bytes())
-        }
+        Command::Version => write_stdout(fsh_common::version_text(PROG).as_bytes()),
         Command::Run(opts) => return run(opts, utf8),
     };
     match result {
@@ -83,12 +81,11 @@ fn write_stdout(data: &[u8]) -> io::Result<()> {
 
 /// 書き込みエラーの終了処理 (GNU の `write_error` / `close_stdout`)。
 fn write_failure(e: &io::Error) -> ExitCode {
-    // `comm ... | head` のように読み手が先に終了した場合は静かに終了する
-    if is_broken_pipe(e) {
-        return ExitCode::SUCCESS;
+    if fsh_common::report_write_failure(PROG, e) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
-    fsh_common::report_error(PROG, format!("write error: {}", io_error_message(e)));
-    ExitCode::FAILURE
 }
 
 fn is_dash(name: &OsStr) -> bool {

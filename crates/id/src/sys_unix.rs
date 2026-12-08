@@ -149,8 +149,7 @@ pub fn getcon() -> Option<Vec<u8>> {
         .or_else(|_| std::fs::read("/proc/self/attr/current"))
         .ok()?;
     // カーネルは終端の NUL を含めて返す (libselinux は strdup で NUL の手前までを取る)
-    let end = data.iter().position(|&b| b == 0).unwrap_or(data.len());
-    let ctx = &data[..end];
+    let ctx = fsh_common::bytes::until_nul(&data);
     (!ctx.is_empty()).then(|| ctx.to_vec())
 }
 

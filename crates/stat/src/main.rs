@@ -223,22 +223,17 @@ fn run() -> i32 {
     let utf8 = locale::ctype_is_utf8();
     let out = match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {
         Ok(Command::Help) => HELP.as_bytes().to_vec(),
-        Ok(Command::Version) => {
-            format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")).into_bytes()
-        }
+        Ok(Command::Version) => fsh_common::version_text(PROG).into_bytes(),
         Ok(Command::Run(opts)) => return run_stat(opts, utf8),
         Err(e) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
             return 1;
         }
     };
-    match fsh_common::write_stdout(&out) {
-        Ok(()) => 0,
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, &out) {
+        0
+    } else {
+        1
     }
 }
 
@@ -255,7 +250,7 @@ fn run_stat(opts: Options, utf8: bool) -> i32 {
     let file = match fsh_common::stdout_file() {
         Ok(f) => f,
         Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            fsh_common::report_write_error(PROG, &e);
             return 1;
         }
     };
@@ -304,7 +299,7 @@ fn run_stat(opts: Options, utf8: bool) -> i32 {
             1
         }
         Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            fsh_common::report_write_error(PROG, &e);
             1
         }
     }

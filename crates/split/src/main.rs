@@ -80,23 +80,14 @@ fn main() -> ExitCode {
     };
     let text = match cmd {
         Command::Help => HELP.to_owned(),
-        Command::Version => format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION")),
+        Command::Version => fsh_common::version_text(PROG),
         Command::Run(opts) => return run(&opts, utf8),
     };
-    match write_stdout(text.as_bytes()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) if fsh_common::is_broken_pipe(&e) => ExitCode::SUCCESS,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            ExitCode::FAILURE
-        }
+    if fsh_common::write_info(PROG, text.as_bytes()) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
-}
-
-fn write_stdout(data: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-    let mut out = fsh_common::stdout_file()?;
-    out.write_all(data)
 }
 
 /// 標準出力の stdio のバッファの大きさと、行バッファリングにするか。
@@ -156,7 +147,7 @@ fn report(result: Result<Option<io::Error>, Fatal>) -> ExitCode {
         Ok(None) => ExitCode::SUCCESS,
         Ok(Some(e)) if fsh_common::is_broken_pipe(&e) => ExitCode::SUCCESS,
         Ok(Some(e)) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
+            fsh_common::report_write_error(PROG, &e);
             ExitCode::FAILURE
         }
         Err(Fatal::BrokenPipe) => ExitCode::SUCCESS,

@@ -127,7 +127,7 @@ fn run(args: Args<'_>) -> i32 {
                 return finish(&mut out, 0);
             }
             b"--version" => {
-                let v = format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION"));
+                let v = fsh_common::version_text(PROG);
                 out.buf.extend_from_slice(v.as_bytes());
                 return finish(&mut out, 0);
             }

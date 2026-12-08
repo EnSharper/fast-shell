@@ -20,13 +20,13 @@ mod df;
 mod sys;
 
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io;
 
 use args::{ArgError, Command, Env};
 use fsh_common::environ::getenv;
 use fsh_common::mountlist::table_error_message;
 use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
-use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
+use fsh_common::{io_error_message, locale, osstr};
 
 const PROG: &str = "df";
 
@@ -88,13 +88,10 @@ pub extern "C" fn main(
 
 /// 標準出力に書く (GNU の `close_stdout` と同じく、失敗したら終了コード 1)。
 fn write_out(data: &[u8]) -> u8 {
-    match fsh_common::stdout_file().and_then(|mut f| f.write_all(data)) {
-        Ok(()) => 0,
-        Err(e) if is_broken_pipe(&e) => 0,
-        Err(e) => {
-            fsh_common::report_error(PROG, format!("write error: {}", io_error_message(&e)));
-            1
-        }
+    if fsh_common::write_info(PROG, data) {
+        0
+    } else {
+        1
     }
 }
 
@@ -113,7 +110,7 @@ fn run() -> u8 {
         Ok(Command::Run(o)) => o,
         Ok(Command::Help) => return write_out(HELP.as_bytes()),
         Ok(Command::Version) => {
-            let v = format!("{PROG} (fast-shell) {}\n", env!("CARGO_PKG_VERSION"));
+            let v = fsh_common::version_text(PROG);
             return write_out(v.as_bytes());
         }
         Err(ArgError::Usage(e)) => {

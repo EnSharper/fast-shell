@@ -59,9 +59,11 @@ fn usage_errors() {
         err(&["-x", "f"]),
         format!("readlink: invalid option -- 'x'\n{try_help}")
     );
-    let (out, _, code) = run_in(&dir, &["--help"]);
-    assert!(out.starts_with("Usage: readlink [OPTION]... FILE...\n"));
-    assert_eq!(code, 0);
+    fsh_testutil::assert_help(
+        env!("CARGO_BIN_EXE_readlink"),
+        &["--help"],
+        "Usage: readlink [OPTION]... FILE...\n",
+    );
     fsh_testutil::assert_version(env!("CARGO_BIN_EXE_readlink"), &["--version"], "readlink");
 }
 

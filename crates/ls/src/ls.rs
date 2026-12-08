@@ -458,7 +458,7 @@ pub fn run(
     }
     if let Some(e) = ls.out.error.take() {
         // GNU の close_stdout は、最後の fclose で溜まった出力を書き直して同じ原因で失敗する
-        fsh_common::report_error(prog, format!("write error: {}", io_error_message(&e)));
+        fsh_common::report_write_error(prog, &e);
         return LS_FAILURE;
     }
     ls.exit_status
