@@ -67,7 +67,8 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず静かに終了する。
 - **閉じた標準入力** (`dircolors -b - <&-`): GNU と同じく `-: read error: Bad file descriptor` と
   `-: Bad file descriptor` (GNU の `fclose (stdin)` の失敗) を表示する。
-- **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示する (GNU は生のバイト)。
+- **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示し、
+  非 UTF-8 の長いオプション名は U+FFFD に置き換えて表示する (GNU は生のバイトを出力する)。
 - **ヘルプ・バージョン**: 文面は独自 (`dircolors (fast-shell) <バージョン>`)。メッセージの翻訳には対応しない。
 - **macOS**: 動作は Linux と同じ。`fnmatch` は glibc 2.39 の動作を再現するため、macOS の libc の `fnmatch`
   とは細部 (角括弧の式の扱い等) が異なりうるが、GNU coreutils を glibc で動かした場合と同じ結果になる。
