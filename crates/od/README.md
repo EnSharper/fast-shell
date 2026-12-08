@@ -122,3 +122,5 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
   パイプ・コンソール・`NUL` はシークせずに読んで捨てるため、`od -j 5 < NUL` は
   `cannot skip past end of combined input` になる (Linux の `/dev/null` はシークが成功し、
   GNU と同じく `0000005` を出力する)。
+- **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示し、
+  非 UTF-8 の長いオプション名は U+FFFD に置き換えて表示する (GNU は生のバイトを出力する)。
