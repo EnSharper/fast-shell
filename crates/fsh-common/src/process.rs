@@ -23,7 +23,9 @@
 //! - PATH を探す場合 (既定) は glibc の `execvp` と同じく、シバンの無い実行ファイル (`ENOEXEC`) を
 //!   `/bin/sh` で実行し直す (glibc 2.29 以降の `posix_spawnp` はこれを行わない)。`execvp` と同じく
 //!   PATH の候補を順に試し、`EACCES`・`ENOENT` などの候補は飛ばして、`ENOEXEC` になったものを
-//!   `/bin/sh` に渡す (PATH の空の要素では `./` を付けずに渡す)。PATH を探さない
+//!   `/bin/sh` に渡す (PATH の空の要素では `./` を付けずに渡す)。macOS の `posix_spawnp` は自分で
+//!   `/bin/sh` で実行し直す (空の要素は `./` を付ける。その OS の `execvp` と同じ) ので、ここの探し
+//!   直しは通らない。PATH を探さない
 //!   場合 ([`Command::search_path`] に偽。GNU の `execl`) は `execv` と同じく実行し直さない。
 
 use std::ffi::{OsStr, OsString};

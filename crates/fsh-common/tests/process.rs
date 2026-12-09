@@ -71,14 +71,22 @@ fn script_in_path_skips_eacces() {
 }
 
 /// PATH の空の要素では `./` を付けずに候補にする (glibc の execvp と同じく、シバンの無いスクリプトの
-/// `$0` が `prog` になる)。
+/// `$0` が `prog` になる)。macOS は OS の libc の挙動になる (下を参照)。
 #[test]
 fn script_in_path_empty_element() {
     let d = dir("empty");
     write(&d.join("prog0"), "printf %s \"$0\" > out\n", 0o755);
     let s = run(|| in_child(&d, ":/usr/bin:/bin", "empty")).unwrap();
     assert!(s.success(), "{s:?}");
-    assert_eq!(std::fs::read(d.join("out")).unwrap(), b"prog0");
+    // macOS では posix_spawnp 自身が ENOEXEC のときに /bin/sh で実行し直し (FreeBSD 由来で、
+    // execvP と同じく空の要素を `.` として扱う)、こちらの探し直しは通らない。GNU (execlp) も同じ
+    // `./prog0` になる
+    let want: &[u8] = if cfg!(target_vendor = "apple") {
+        b"./prog0"
+    } else {
+        b"prog0"
+    };
+    assert_eq!(std::fs::read(d.join("out")).unwrap(), want);
 }
 
 /// PATH は子の環境ではなく呼び出したプロセスの PATH から探すので、`cwd` で PATH を `path` にした
