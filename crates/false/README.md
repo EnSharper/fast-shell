@@ -38,10 +38,9 @@ hyperfine (`-N`、3000 回) による GNU coreutils 9.4 との比較 (Linux x86-
 |---|---|---|
 | `false` | 1.1 ms ± 0.4 | 1.2 ms ± 0.3 |
 
-差はばらつきの範囲内だが、平均では 0.1 ms ほど遅い。残りの差は Rust の実行ファイルが
-`libgcc_s.so` を動的にリンクすることによる (GNU は `libc.so` だけ)。glibc を静的にリンクする
-(`-C target-feature=+crt-static`) と GNU より 0.1 ms ほど速くなるが、ワークスペース全体のビルド設定の変更になるため、
-ここでは行っていない。
+上の値は v0.1.0-alpha.2 での計測。差はばらつきの範囲内だが、平均では 0.1 ms ほど遅かった。原因は
+Rust の実行ファイルが読み込んでいた `libgcc_s.so.1` のコンストラクタが実行する `cpuid` (VM では高価) で、
+現在は取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 

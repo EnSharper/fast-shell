@@ -38,10 +38,25 @@ hyperfine (`-N`、3000 回) による GNU coreutils 9.4 との比較 (Linux x86-
 |---|---|---|
 | `true` | 1.1 ms ± 0.4 | 1.2 ms ± 0.4 |
 
-差はばらつきの範囲内だが、平均では 0.1 ms ほど遅い。残りの差は Rust の実行ファイルが
-`libgcc_s.so` を動的にリンクすることによる (GNU は `libc.so` だけ)。glibc を静的にリンクする
-(`-C target-feature=+crt-static`) と GNU より 0.1 ms ほど速くなるが、ワークスペース全体のビルド設定の変更になるため、
-ここでは行っていない。
+上の値は v0.1.0-alpha.2 での計測。差はばらつきの範囲内だが、平均では 0.1 ms ほど遅かった。
+原因は、Rust の実行ファイルが std の巻き戻しの関数 (`_Unwind_*`) のために読み込んでいた `libgcc_s.so.1`。
+そのコンストラクタ (`__cpu_indicator_init`) が `cpuid` を 12 回実行する。VM では `cpuid` が毎回
+VM exit になって 1 回 5〜10 µs かかるため、起動が 0.1 ms ほど遅くなっていた (GNU は `libc.so` しか
+読み込まない)。ld.so の中の時間 (`LD_DEBUG=statistics`)・再配置・標準ライブラリの初期化の差は数 µs で、
+主な原因ではなかった。
+
+現在は、巻き戻しの関数を `libgcc_eh.a` から静的にリンクして `libgcc_s.so` を読み込まない
+(glibc の Linux だけ。`crates/fsh-common/src/lib.rs` を参照。CI で全実行ファイルの NEEDED を確かめている)。
+各実行ファイルは 30 KB ほど大きくなる。取り除いた後の計測 (`-N`、ウォームアップ 50 回、1000 回):
+
+| コマンド | GNU | fast-shell (取り除く前) | fast-shell (取り除いた後) |
+|---|---|---|---|
+| `true` | @T_G@ | @T_O@ | @T_N@ |
+
+他のコマンドの README の「`libgcc_s.so` の分だけ遅い」という記述も、v0.1.0-alpha.2 までの計測について
+のもの。glibc を静的にリンクする (`-C target-feature=+crt-static`) と GNU より 0.1 ms ほど速くなるが、
+実行ファイルが 1 つあたり 700 KB ほど大きくなり、NSS のモジュール (sss・ldap 等) を実行時の glibc から
+読み込めなくなるため、行っていない。
 
 ## GNU との差異
 

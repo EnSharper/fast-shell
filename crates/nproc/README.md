@@ -47,8 +47,9 @@ hyperfine (`-N`、5000 回) による GNU coreutils 9.4 との比較 (Linux x86-
 | `nproc` | 1.46 ms / 1.35 ms | 2.24 ms / 1.60 ms |
 | `nproc --all` | 2.05 ms / 1.49 ms | 2.11 ms / 1.41 ms |
 
-処理は数回のシステムコールだけなので、差は起動時間のばらつきの範囲内 (`libgcc_s.so` の読み込みの分だけ
+処理は数回のシステムコールだけなので、差は起動時間のばらつきの範囲内 (`libgcc_s.so` のコンストラクタの `cpuid` の分だけ
 やや遅いことがある)。
+上の値は v0.1.0-alpha.2 までの計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 

@@ -91,6 +91,14 @@ jobs:
         shell: bash
         run: cargo build --release --locked --workspace --target "$TARGET"
 
+      # glibc の Linux では libgcc_s.so を読み込まない (起動時間のため。crates/fsh-common/src/lib.rs を参照)。
+      # 配布する実行ファイルそのものを、パッケージにする前に確かめる
+      - name: Check that executables do not need libgcc_s
+        if: endsWith(matrix.target, '-linux-gnu')
+        env:
+          TARGET: ${{ matrix.target }}
+        run: bash .github/scripts/check-no-libgcc-s.sh "target/$TARGET/release"
+
       - name: Package
         id: package
         shell: bash

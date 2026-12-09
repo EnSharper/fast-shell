@@ -354,9 +354,15 @@ fast-shell v0.1.0-alpha.2 の全コマンド (108 個。`[` と `arch` を含む
     空白でない印字可能な文字ごとに `btowc` を呼ぶ (`isnbspace`) ため、`LC_ALL=C` のほうが `C.UTF-8`
     (1.05 s) より遅い (4.20 s)。
 - **起動時間**: 起動だけのケースは 67 件のうち 60 件で GNU より遅く、差の中央値は 0.12 ms (最大 0.46 ms。
-  GNU の平均は 1.08〜2.34 ms、中央値 1.28 ms で、その 1 割前後)。各 README のとおり、Rust の実行ファイルが
-  `libgcc_s.so` を動的にリンクする分と標準ライブラリの初期化の分 (true の README を参照)。
-  `base64 small3.txt` (0.74) はこれに読み込みのバッファの確保が加わる。
+  GNU の平均は 1.08〜2.34 ms、中央値 1.28 ms で、その 1 割前後)。原因は `cpuid` 命令で、この計測の VM では
+  `cpuid` が毎回 VM exit になり 1 回 5〜10 µs かかる。glibc の ld.so は GNU・fast-shell のどちらでも 68 回
+  実行するが、v0.1.0-alpha.2 の fast-shell はさらに次の分を実行していた (ptrace で数えた)。
+  - Rust の実行ファイルが読み込んでいた `libgcc_s.so.1` のコンストラクタ: 12 回 (全コマンド)。
+  - 引数の数値を読むときに初めて呼ぶ memchr クレートの CPU の機能の判定: 8 回 (`sleep`・`truncate`・
+    `chown`・`nice`・`timeout` など)。
+  - どちらもその後に取り除いた (`libgcc_s.so` を読み込まないようにした。true の README を参照)。ld.so の中の
+    時間・再配置・標準ライブラリの初期化の差は数 µs で、主な原因ではなかった。
+  - `base64 small3.txt` (0.74) は、これに SSSE3 の判定の `cpuid` 8 回と読み込みのバッファの確保が加わる。
 - **GNU より遅いケース (起動時間のケースを除く)**: 上の表の 18 件。見当は次のとおり。
   - ハッシュ: `sha384sum`・`sha512sum` (0.81・0.83) は SHA-512 系の計算が、Ubuntu の GNU が使う OpenSSL
     (libcrypto) のアセンブリ実装より遅い (sha512sum の README を参照)。SHA-256 系の `sha256sum`・

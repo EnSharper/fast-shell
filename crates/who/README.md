@@ -67,7 +67,8 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
 | `who -a` (utmp なし) | 1.34 ms (0.87) | 1.39 ms (0.99) |
 | `who -a FILE` (30 件) | 1.24 ms (0.99) | 1.32 ms (1.08) |
 
-起動時間の差はばらつきの範囲内 (最小値では Rust の `libgcc_s.so` の読み込みの分 0.1 ms ほど遅い)。
+起動時間の差はばらつきの範囲内 (最小値では `libgcc_s.so` のコンストラクタの `cpuid` の分 0.1 ms ほど遅い)。
+上の値は v0.1.0-alpha.2 までの計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 大きな wtmp (100,000 件、38 MB。うち利用者の記録 66,667 件) を読む場合 (20 回の平均):
 

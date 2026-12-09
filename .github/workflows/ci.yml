@@ -120,6 +120,11 @@ jobs:
         if: matrix.target == 'i686-unknown-linux-gnu'
         run: sudo apt-get update && sudo apt-get install -y gcc-multilib
       - run: cargo build --workspace --target ${{ matrix.target }}
+      # glibc の Linux では libgcc_s.so を読み込まない (起動時間のため。crates/fsh-common/src/lib.rs を参照)。
+      # 上のビルドの実行ファイルで確かめる (配布する release のビルドは release.yml で確かめる)
+      - name: Check that executables do not need libgcc_s
+        if: endsWith(matrix.target, '-linux-gnu')
+        run: bash .github/scripts/check-no-libgcc-s.sh target/${{ matrix.target }}/debug
       # 配布する libstdbuf は release でだけ no_std になるので、そのビルド (リンク) も確かめる
       - run: cargo build --release --locked -p libstdbuf --target ${{ matrix.target }}
       # Tier 2 (ARM: 動作保証なし) はビルド失敗のみ CI を落とし、テスト失敗は許容する

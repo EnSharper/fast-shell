@@ -32,7 +32,10 @@ hyperfine (`-N`、3000 回) による GNU coreutils 9.4 との比較 (Linux x86-
 |---|---|---|
 | `sleep 0` | 1.1 ms ± 0.3 | 1.2 ms ± 0.4 |
 
-差はばらつきの範囲内 (`libgcc_s.so` の読み込みの分だけ平均ではやや遅い)。
+差はばらつきの範囲内 (`libgcc_s.so` のコンストラクタの `cpuid` の分だけ平均ではやや遅い)。
+上の値は v0.1.0-alpha.2 までの計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
+あわせて、間隔の解析 (`fsh_common::xstrtod`) で memchr クレートが初回に CPU の機能を調べる `cpuid` 8 回
+(VM では 40〜80 µs) も取り除いた。
 
 ## GNU との差異
 

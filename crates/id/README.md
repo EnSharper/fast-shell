@@ -49,8 +49,8 @@ GNU と同じく、グループの一覧の表示 (GNU の `group-list.c`) を [
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
 - GNU は SELinux の判定のため `libselinux` (と `libpcre2-8`) を読み込む。fast-shell は libselinux の
   `is_selinux_enabled` と同じ判定 (下の「GNU との差異」) だけを自前で行い、コンテキストは
-  `/proc/thread-self/attr/current` から読む (代わりに Rust の `libgcc_s` を読み込むので、読み込む
-  共有ライブラリは 1 つ少ないだけ)。
+  `/proc/thread-self/attr/current` から読む (v0.1.0-alpha.2 までは代わりに Rust の `libgcc_s` を読み込んでいた。
+  現在は `libgcc_s` も読み込まないので、読み込む共有ライブラリは GNU より 2 つ少ない。true の README を参照)。
 
 ### 計測結果
 

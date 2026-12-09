@@ -30,7 +30,8 @@ hyperfine (`-N`、3000 回) による GNU coreutils 9.4 との比較 (Linux x86-
 |---|---|---|
 | `hostid` | 1.4 ms ± 0.6 | 1.6 ms ± 0.7 |
 
-差はばらつきの範囲内 (`libgcc_s.so` の読み込みの分だけ平均ではやや遅い。時間の大半は名前解決)。
+差はばらつきの範囲内 (`libgcc_s.so` のコンストラクタの `cpuid` の分だけ平均ではやや遅い。時間の大半は名前解決)。
+上の値は v0.1.0-alpha.2 までの計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 

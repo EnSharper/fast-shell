@@ -89,8 +89,9 @@ hyperfine (`-N`、1500 回) による比較 (Linux x86-64、4 コアの VM。マ
 | `df -T DIR DIR DIR` | 2.25 ms / 1.27 ms | 1.47 ms / 1.13 ms | 1.73 ms / 1.25 ms |
 
 命令数は GNU より少ないが、実行時間は 0.1〜0.2 ms ほど遅い。処理の大半が起動 (動的リンク) と
-システムコールで、Rust の実行ファイルが `libgcc_s.so` を動的にリンクすること (GNU は `libc.so` だけ。
+システムコールで、Rust の実行ファイルが読み込んでいた `libgcc_s.so` のコンストラクタの `cpuid` (GNU は `libc.so` だけ。
 true の README を参照) の差が残る。
+上の値は v0.1.0-alpha.2 までの計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 

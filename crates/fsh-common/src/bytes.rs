@@ -14,7 +14,11 @@ const BLOCK: usize = LANES * 255;
 /// NUL を含められないが、Windows や内部で組み立てた値は含みうる)。
 #[inline]
 pub fn until_nul(s: &[u8]) -> &[u8] {
-    match memchr::memchr(0, s) {
+    // memchr クレートは x86-64 では初回の呼び出しで CPU の機能 (AVX2) を調べ、`cpuid` を 8 回
+    // 実行する。VM では `cpuid` が 1 回 5〜10 µs かかるため、引数の数値を読むだけのコマンド
+    // (sleep・truncate・nice 等) の起動が 40〜80 µs 遅くなる。対象は引数などの短い値なので、
+    // 単純な走査で十分速い。
+    match s.iter().position(|&b| b == 0) {
         Some(n) => &s[..n],
         None => s,
     }

@@ -65,8 +65,9 @@ hyperfine (`-N`、ウォームアップ 20 回) による GNU coreutils 9.4 と�
 | `mktemp -p DIR XXX` (混雑) | 1.8 ms ± 0.5 | 1.8 ms ± 0.5 |
 
 システムコールの列は GNU と同じ (`O_CLOEXEC` が付くこと、標準出力を複製して書くことだけが違う)。
-0.1〜0.2 ms の差は、Rust のバイナリが `libgcc_s.so` を動的にリンクしていることによる読み込みの分
+0.1〜0.2 ms の差は、Rust のバイナリが読み込んでいた `libgcc_s.so` のコンストラクタの `cpuid` の分
 (true の README を参照)。
+上の値は v0.1.0-alpha.2 までの計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 
