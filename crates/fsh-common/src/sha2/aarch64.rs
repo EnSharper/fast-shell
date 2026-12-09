@@ -32,7 +32,8 @@ pub(super) unsafe fn compress256(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
                 |i: usize| vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block[16 * i..].as_ptr())));
             let [mut s0, mut s1, mut s2, mut s3] = [load(0), load(1), load(2), load(3)];
 
-            // 4 ラウンド。`$s` はこのラウンドの語 (`$sched` があれば先にスケジュールを進める)
+            // 4 ラウンド。`$s` はこのラウンドの語。続けて `$n1`・`$n2`・`$n3` (後の 3 語) を渡すと、
+            // 先に `$s` のスケジュールを進める (ラウンド 16 以降)
             macro_rules! four {
                 ($t:expr, $s:ident) => {{
                     let tmp = vaddq_u32($s, rk($t));

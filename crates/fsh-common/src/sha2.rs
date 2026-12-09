@@ -16,8 +16,8 @@
 //!
 //! - x86_64 の SHA-512・SHA-384: AVX2・BMI1・BMI2 があれば自前の版 (`sha2/x86_64_avx2.rs`)。
 //!   RustCrypto の `sha2` (0.10) の AVX2 版は BMI2 を有効にしておらず (ローテートが `rorx` にならない)、
-//!   ラウンドも展開していないため、GNU が使う OpenSSL のアセンブリ実装の 0.83 倍の速さにとどまる。
-//!   自前の版はこれを 0.92 倍ほどにする (`crates/cksum/README.md` を参照)。
+//!   ラウンドも展開していないため、圧縮関数の速さが GNU が使う OpenSSL のアセンブリ実装の 0.82 倍にとどまる。
+//!   自前の版はこれを 0.91 倍にする (同じ実行の中で交互に計測した値。`crates/cksum/README.md` を参照)。
 //! - aarch64: SHA-256・SHA-224 は SHA2 拡張、SHA-512・SHA-384 は SHA3 拡張 (FEAT_SHA512) の命令を使う版
 //!   (`sha2/aarch64.rs`)。`sha2` 0.10 は `asm` feature が無いと aarch64 でソフトウェア実装になり、
 //!   `asm` feature は C コンパイラでアセンブリをビルドする (他のターゲットからの `cargo check` が通らない) ため、
@@ -34,7 +34,10 @@ use ::sha2::digest::generic_array::GenericArray;
 use ::sha2::digest::typenum::{U128, U64};
 
 /// SHA-256 の各ラウンドの定数。
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+#[cfg_attr(
+    not(target_arch = "aarch64"),
+    expect(dead_code, reason = "aarch64 の版だけが使う")
+)]
 const K256: [u32; 64] = [
     0x428a_2f98,
     0x7137_4491,
@@ -105,7 +108,7 @@ const K256: [u32; 64] = [
 /// SHA-512 の各ラウンドの定数。
 #[cfg_attr(
     not(any(target_arch = "x86_64", target_arch = "aarch64")),
-    allow(dead_code)
+    expect(dead_code, reason = "x86_64・aarch64 の版だけが使う")
 )]
 const K512: [u64; 80] = [
     0x428a_2f98_d728_ae22,
@@ -451,26 +454,54 @@ const IV512: [u64; 8] = [
     0x5be0_cd19_137e_2179,
 ];
 
-hasher!(
+// rustfmt の版によって引数の並べ方が変わるため、`{}` で呼ぶ (rustfmt は中身を整形しない)
+hasher! {
     /// SHA-224 の計算途中の状態。
-    Sha224, Engine256, 28, IV224
-);
-hasher!(
+    Sha224,
+    Engine256,
+    28,
+    IV224
+}
+hasher! {
     /// SHA-256 の計算途中の状態。
-    Sha256, Engine256, 32, IV256
-);
-hasher!(
+    Sha256,
+    Engine256,
+    32,
+    IV256
+}
+hasher! {
     /// SHA-384 の計算途中の状態。
-    Sha384, Engine512, 48, IV384
-);
-hasher!(
+    Sha384,
+    Engine512,
+    48,
+    IV384
+}
+hasher! {
     /// SHA-512 の計算途中の状態。
-    Sha512, Engine512, 64, IV512
-);
+    Sha512,
+    Engine512,
+    64,
+    IV512
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 環境変数 `FSH_REQUIRE_SHA2_SIMD` が `1` のとき、
+    /// このターゲットに自前の版がある (`has_simd`) のに CPU が対応しておらず、自前の版 (`sha2` への委譲以外) が
+    /// 1 つも無ければ失敗させる (CPU が機能を持たないと
+    /// 自前の版のテストが黙って省かれるため。CI では自前の版があるはずのターゲットで設定する)。
+    fn checked<F>(algo: &str, has_simd: bool, v: Vec<(&'static str, F)>) -> Vec<(&'static str, F)> {
+        let names: Vec<&str> = v.iter().map(|(n, _)| *n).collect();
+        if has_simd && std::env::var_os("FSH_REQUIRE_SHA2_SIMD").is_some_and(|x| x == "1") {
+            assert!(
+                v.len() > 1,
+                "FSH_REQUIRE_SHA2_SIMD=1 but no {algo} SIMD backend is available: {names:?}"
+            );
+        }
+        v
+    }
 
     /// この CPU で使える SHA-256 の圧縮関数をすべて返す (選ばれない `sha2` への委譲も含む)。
     #[cfg_attr(
@@ -483,7 +514,7 @@ mod tests {
         if std::arch::is_aarch64_feature_detected!("sha2") {
             v.push(("aarch64-sha2", aarch64::compress256));
         }
-        v
+        checked("SHA-256", cfg!(target_arch = "aarch64"), v)
     }
 
     /// この CPU で使える SHA-512 の圧縮関数をすべて返す。
@@ -504,7 +535,11 @@ mod tests {
         if std::arch::is_aarch64_feature_detected!("sha3") {
             v.push(("aarch64-sha3", aarch64::compress512));
         }
-        v
+        checked(
+            "SHA-512",
+            cfg!(any(target_arch = "x86_64", target_arch = "aarch64")),
+            v,
+        )
     }
 
     fn hex(d: &[u8]) -> String {
@@ -538,6 +573,15 @@ mod tests {
             }
         }
         out
+    }
+
+    /// テストで使う圧縮関数の名前を表示する (`cargo test -- --nocapture` で見える)。
+    #[test]
+    #[expect(clippy::disallowed_macros, reason = "テストで使う圧縮関数を表示する")]
+    fn report_backends() {
+        let n256: Vec<&str> = backends256().iter().map(|(n, _)| *n).collect();
+        let n512: Vec<&str> = backends512().iter().map(|(n, _)| *n).collect();
+        eprintln!("sha2 backends: SHA-256 {n256:?}, SHA-512 {n512:?}");
     }
 
     /// NIST (FIPS 180-4 の例と CAVP) のテストベクトル。

@@ -361,8 +361,8 @@ fast-shell v0.1.0-alpha.2 の全コマンド (108 個。`[` と `arch` を含む
   - ハッシュ: `sha384sum`・`sha512sum` (0.81・0.83) は SHA-512 系の計算が、Ubuntu の GNU が使う OpenSSL
     (libcrypto) のアセンブリ実装より遅い。時間の 94% が圧縮関数で、読み込み (`read` とカーネルからの
     コピー) は GNU と同じ。RustCrypto の `sha2` 0.10 の AVX2 版は BMI2 (`rorx`) を使わず、圧縮関数の速さが
-    OpenSSL の 0.83 倍だった。この計測の後、SHA-2 を `fsh_common::sha2` の自前の実装 (BMI2 を使い、ラウンドを
-    展開した AVX2 版) に替え、約 0.9 倍になった (cksum・sha512sum の README を参照)。
+    OpenSSL の 0.82 倍だった。この計測の後、SHA-2 を `fsh_common::sha2` の自前の実装 (BMI2 を使い、ラウンドを
+    展開した AVX2 版) に替え、圧縮関数は 0.91 倍、コマンド全体は 0.92〜0.95 倍になった (cksum・sha512sum の README を参照)。
     SHA-256 系の `sha256sum`・`sha224sum`・`cksum -a sha256` (0.93・0.98・1.00) は、どちらも SHA-NI を使い
     圧縮関数の速さが同じで、0.93 は計測のばらつき (標準偏差 38 ms) の範囲 (同じ実行の中で交互に計測すると
     0.99〜1.01)。
