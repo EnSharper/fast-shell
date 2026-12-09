@@ -2,7 +2,8 @@
 
 use std::fs::File;
 use std::io::{self, Write};
-use std::process::{Child, ChildStdin};
+
+use fsh_common::process::{Child, ChildStdin};
 
 use crate::sys;
 

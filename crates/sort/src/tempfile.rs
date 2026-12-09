@@ -12,11 +12,11 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use fsh_common::io_error_message;
+use fsh_common::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use fsh_common::quote::{shell_quote_os, Style};
 
 use crate::input::Failure;
@@ -235,7 +235,7 @@ impl TempFactory {
                     }
                 };
                 let Some(mut child) =
-                    self.spawn(Command::new(prog).stdin(Stdio::piped()).stdout(out))?
+                    self.spawn(Command::new(prog).stdin(Stdio::Piped).stdout(out))?
                 else {
                     // 記述子が足りずに起動できなければ圧縮せずに書く (GNU と同じ)
                     return Ok(TempWriter {
@@ -272,9 +272,7 @@ impl TempFactory {
     fn spawn(&self, cmd: &mut Command) -> Result<Option<Child>, Failure> {
         // 起動時に閉じていた標準エラー出力は、GNU と同じく閉じたまま子に渡す
         // (標準入力・標準出力は呼び出し側がパイプかファイルに付け替える)
-        #[cfg(unix)]
-        fsh_common::stdfds::close_in_child(cmd, &[2]);
-        match cmd.spawn() {
+        match cmd.close_in_child(&[2]).spawn() {
             Ok(child) => Ok(Some(child)),
             Err(e) if crate::input::too_many_files(&e) => Ok(None),
             Err(e) => {
@@ -340,12 +338,8 @@ impl TempFactory {
             return Ok(Some(Box::new(f)));
         }
         let prog = self.compress.clone().unwrap_or_default();
-        let Some(mut child) = self.spawn(
-            Command::new(&prog)
-                .arg("-d")
-                .stdin(f)
-                .stdout(Stdio::piped()),
-        )?
+        let Some(mut child) =
+            self.spawn(Command::new(&prog).arg("-d").stdin(f).stdout(Stdio::Piped))?
         else {
             return Ok(None);
         };

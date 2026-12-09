@@ -47,12 +47,6 @@ const S_IRWXGO: u32 = 0o077;
 const S_IWGO: u32 = 0o022;
 /// 実行のビット (`S_IXUGO`)。
 const S_IXUGO: u32 = 0o111;
-/// `ENOEXEC` (シバンの無い実行ファイル)。
-#[cfg(unix)]
-const ENOEXEC: i32 = libc::ENOEXEC;
-/// Windows では使わない (`/bin/sh` で実行し直さない)。
-#[cfg(windows)]
-const ENOEXEC: i32 = -1;
 
 fn into_bytes(s: OsString) -> Vec<u8> {
     #[cfg(unix)]
@@ -661,25 +655,11 @@ impl Install {
         } else {
             name.to_vec()
         };
-        let run = |prog: &std::ffi::OsStr, script: Option<&std::path::Path>| {
-            let mut cmd = std::process::Command::new(prog);
-            if let Some(script) = script {
-                cmd.arg(script);
-            }
-            cmd.arg(osstr::from_bytes(&safe_name)).status()
-        };
-        let mut status = run(&self.strip_program, None);
-        // シバンの無い実行ファイル: glibc の execvp と同じく /bin/sh で実行し直す
-        // (Command は posix_spawnp を使うことがあり、その場合は ENOEXEC で失敗する)
-        if cfg!(unix)
-            && status
-                .as_ref()
-                .is_err_and(|e| e.raw_os_error() == Some(ENOEXEC))
-        {
-            if let Some(path) = sys::find_program(&self.strip_program) {
-                status = run("/bin/sh".as_ref(), Some(&path));
-            }
-        }
+        // PATH を探し、シバンの無い実行ファイルは glibc の execvp と同じく /bin/sh で実行し直す
+        // (GNU の execlp と同じ)
+        let status = fsh_common::process::Command::new(&self.strip_program)
+            .arg(osstr::from_bytes(&safe_name))
+            .status();
         match status {
             Ok(s) if s.success() => return true,
             Ok(_) => {}

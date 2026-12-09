@@ -39,7 +39,7 @@
   通常ファイル等は `lseek` で終わりを調べる。パイプ等は残りを一時ファイル (`$TMPDIR`) にコピーし、
   それを入力にする。読めない場合は `-: cannot determine file size: ...`。
 - `--filter` は `$SHELL` (未設定なら `/bin/sh`) で `-c COMMAND` を実行し、環境変数 `FILE` に出力ファイル名を
-  入れる。フィルタの標準入力が閉じられても (EPIPE) 終了せず、他のフィルタへの書き込みを続ける。
+  入れる。GNU と同じく `execl` の扱いで、`$SHELL` は `PATH` から探さない (`SHELL=sh` なら作業ディレクトリの `sh`)。フィルタの標準入力が閉じられても (EPIPE) 終了せず、他のフィルタへの書き込みを続ける。
   フィルタの終了コードが 0 以外なら `with FILE=xaa, exit N from command: ...` を表示してその終了コードで、
   シグナルで終了したら `with FILE=xaa, signal TERM from command: ...` を表示して 128 + シグナル番号で
   終了する (SIGPIPE は除く)。シェルを起動できない場合は GNU と同じく
