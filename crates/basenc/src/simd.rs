@@ -73,30 +73,42 @@ mod imp {
             return (0, 0);
         }
         // SAFETY: SSSE3 が使えることを実行時に確かめている。
-        unsafe { encode_base64_lines_ssse3(input, out, width, layout, url) }
+        unsafe { encode_base64_lines_ssse3(input, out, layout, url) }
     }
 
     /// `width` 文字の行を SIMD で作るときの大きさ。
+    ///
+    /// `new` だけで作り、各値は `width` から計算したものなので食い違わない。
+    /// `width` は 0 でない 4 の倍数で、次が成り立つ (`encode_base64_lines_ssse3` の安全性の前提)。
+    /// - `need_in == blocks * 12 + 4`・`need_out == blocks * 16` (溢れない)
+    /// - `line_bytes <= blocks * 12 < need_in`・`width <= need_out`
+    ///   (`width == line_bytes / 3 * 4` かつ `line_bytes <= blocks * 12` より)
     #[derive(Clone, Copy)]
     struct LineLayout {
+        /// 1 行の文字数 (改行を除く)
+        width: usize,
         /// 1 行の入力のバイト数
         line_bytes: usize,
         /// 1 行の 12 バイト単位のブロックの数
         blocks: usize,
-        /// 1 行で読むバイト数
+        /// 1 行で読むバイト数 (最後のブロックの 16 バイトの読み込みの末尾)
         need_in: usize,
-        /// 1 行で SIMD で書くバイト数
+        /// 1 行で SIMD で書くバイト数 (最後のブロックの 16 バイトの書き込みの末尾)
         need_out: usize,
     }
 
     impl LineLayout {
-        /// 溢れるほど大きな幅は扱わない (`None`)。
+        /// `width` が 0 か 4 の倍数でない場合と、溢れるほど大きな幅は扱わない (`None`)。
         fn new(width: usize) -> Option<Self> {
+            if width == 0 || width % 4 != 0 {
+                return None;
+            }
             let line_bytes = width / 4 * 3;
             let blocks = line_bytes.div_ceil(12);
             let need_in = blocks.checked_mul(12)?.checked_add(4)?;
             let need_out = blocks.checked_mul(16)?;
             Some(Self {
+                width,
                 line_bytes,
                 blocks,
                 need_in,
@@ -105,16 +117,15 @@ mod imp {
         }
     }
 
-    /// `layout` は `LineLayout::new (width)` の値。
     #[target_feature(enable = "ssse3")]
     unsafe fn encode_base64_lines_ssse3(
         input: &[u8],
         out: &mut [u8],
-        width: usize,
         layout: LineLayout,
         url: bool,
     ) -> (usize, usize) {
         let LineLayout {
+            width,
             line_bytes,
             blocks,
             need_in,
@@ -122,13 +133,17 @@ mod imp {
         } = layout;
         let mut i = 0;
         let mut o = 0;
-        // SAFETY: SSSE3 は呼び出し元で確かめている。1 行で `loadu` で読むのは
-        // `input[i..i + need_in]`、`storeu` で書くのは `out[o..o + need_out]` の範囲で、
-        // どちらもループの条件で確かめる (`need_in >= blocks * 12 + 4`・`need_out >= blocks * 16`
-        // で、掛け算と足し算は `LineLayout::new` で溢れないことを確かめている。
-        // `i + need_in` と `o + need_out` はそれぞれ `input.len()`・`out.len()` 以下の値に
-        // 行の大きさを足したものなので溢れない)。改行の `out[o + width]`
-        // (`width <= need_out` なので `o + width < out.len()`) は境界を確かめる添字で書く。
+        // SAFETY: SSSE3 は呼び出し元で確かめている。
+        // 不変条件: ループの各回の始めで `i <= input.len()` かつ `o <= out.len()`
+        // (最初は 0。下のとおり各回の後も保たれる) なので、ループの条件の引き算は負にならない。
+        // ループの中では `need_in <= input.len() - i` と `need_out < out.len() - o` が成り立つ。
+        // - 読み込み: ブロック `k < blocks` の `loadu` は `input[i + k * 12..i + k * 12 + 16]` で、
+        //   末尾は最大 `i + (blocks - 1) * 12 + 16 == i + need_in <= input.len()`。
+        // - 書き込み: ブロック `k` の `storeu` は `out[o + k * 16..o + k * 16 + 16]` で、末尾は最大
+        //   `o + blocks * 16 == o + need_out < out.len()`。
+        // - 改行の `out[o + width]` は境界を確かめる添字で書く (`width <= need_out` なので範囲内)。
+        // - 回の後: `i + line_bytes < i + need_in <= input.len()`、
+        //   `o + width + 1 <= o + need_out + 1 <= out.len()` なので不変条件が保たれる。
         unsafe {
             let lut = shift_lut(url);
             while need_in <= input.len() - i && need_out < out.len() - o {
@@ -258,6 +273,26 @@ mod tests {
             encode_base64_lines(&input, &mut out[..80], 76, false),
             (0, 0)
         );
+    }
+
+    /// 境界のちょうどの長さでは SIMD の経路に入る (SSSE3 がある環境だけ確かめる)。
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn exact_boundary_uses_simd() {
+        if !std::arch::is_x86_feature_detected!("ssse3") {
+            return;
+        }
+        let input = [0u8; 64];
+        let mut out = [0u8; 128];
+        // 16 バイトを読み 16 文字を書く 1 ブロックで、12 バイトを符号化する
+        assert_eq!(encode_base64(&input[..16], &mut out[..16], false), 12);
+        // -w 76: 64 バイトを読み、行の 76 文字と改行を書く (出力は 80 バイト + 1 が必要)
+        assert_eq!(
+            encode_base64_lines(&input, &mut out[..81], 76, false),
+            (57, 77)
+        );
+        assert_eq!(&out[..76], [b'A'; 76].as_slice());
+        assert_eq!(out[76], b'\n');
     }
 
     #[test]
