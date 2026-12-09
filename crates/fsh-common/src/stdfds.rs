@@ -15,7 +15,8 @@
 //!
 //! どの fd が閉じていたかは [`was_closed`] で参照できる。`exec` で別のプログラムに置き換わる
 //! コマンド (env・nice など) は、直前に [`reclose`] で閉じた状態に戻して GNU と同じく子に渡す
-//! ([`crate::exec::execvp`] が呼ぶ)。
+//! ([`crate::exec::execvp`] が呼ぶ)。子プロセスを起動するコマンドは
+//! [`crate::process::Command::close_in_child`] で閉じたまま子に渡す。
 //!
 //! 注意: `std::io::stdout()`・`stdin()`・`stderr()` は `EBADF` を握りつぶす (書き込みは成功扱い、
 //! 読み込みは 0 バイト扱い) ため、標準入出力の読み書きには [`crate::stdout_file`]・
@@ -70,37 +71,6 @@ pub unsafe fn reclose() {
             // 生きていないことは呼び出し側が保証する。
             unsafe { libc::close(fd) };
         }
-    }
-}
-
-/// 子プロセスに、起動時に閉じていた fd のうち `fds` (0〜2) を閉じた状態で渡す。
-///
-/// `cmd` の標準入出力の設定で上書きしない (親からそのまま受け継ぐ) fd を `fds` に渡す。
-/// 該当する fd があれば、`exec` の直前 (`pre_exec`。std が標準入出力を付け替えた後) に
-/// 子の中で閉じる。GNU は閉じた fd をそのまま子に渡すため、子の側の挙動 (例: 子の cat が
-/// `standard output: Bad file descriptor` で失敗する) が GNU と同じになる。該当する fd が
-/// 無ければ何もしない (`pre_exec` は `posix_spawn` による高速な起動を妨げるため付けない)。
-#[cfg(unix)]
-pub fn close_in_child(cmd: &mut std::process::Command, fds: &[i32]) {
-    use std::os::unix::process::CommandExt;
-    let mask = fds
-        .iter()
-        .filter(|&&fd| was_closed(fd))
-        .fold(0u8, |m, &fd| m | (1 << fd));
-    if mask == 0 {
-        return;
-    }
-    // SAFETY: fork 後の子では async-signal-safe な close だけを呼び、メモリを確保しない。
-    // 閉じる fd 0〜2 は、子ではこの後 exec するまで誰も使わない。
-    unsafe {
-        cmd.pre_exec(move || {
-            for fd in 0..=2 {
-                if mask & (1 << fd) != 0 {
-                    libc::close(fd);
-                }
-            }
-            Ok(())
-        });
     }
 }
 

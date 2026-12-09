@@ -116,7 +116,7 @@ extern "C" {
 
 /// 現在の `environ` の値。
 #[cfg(all(unix, not(target_vendor = "apple")))]
-fn current() -> *const *const std::ffi::c_char {
+pub(crate) fn current() -> *const *const std::ffi::c_char {
     // SAFETY: libc が定義する `environ` の値を (参照を作らずに) 読むだけ。
     unsafe { (&raw const environ).read() }.cast_const().cast()
 }
@@ -132,7 +132,7 @@ unsafe fn set(env: *mut *mut std::ffi::c_char) {
 
 /// 現在の `environ` の値 (Apple は共有ライブラリから `environ` を直接参照できない)。
 #[cfg(target_vendor = "apple")]
-fn current() -> *const *const std::ffi::c_char {
+pub(crate) fn current() -> *const *const std::ffi::c_char {
     // SAFETY: `_NSGetEnviron` は `environ` へのポインタを返す (ヌルにならない)。
     unsafe { (*libc::_NSGetEnviron()).cast_const().cast() }
 }

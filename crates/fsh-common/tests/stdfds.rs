@@ -67,15 +67,13 @@ fn child_probe() {
         }
     }
     if closed.contains('1') {
-        // close_in_child を使うと子には閉じた fd 1 が渡り、使わなければ埋めた /dev/null が渡る
+        // process::Command::close_in_child を使うと子には閉じた fd 1 が渡り、使わなければ埋めた /dev/null が渡る
         // (`: 3>&1` は fd 1 が閉じていればリダイレクトの失敗で 0 以外の終了コードになる)
         for (close, want_ok) in [(true, false), (false, true)] {
-            let mut cmd = Command::new("sh");
-            cmd.args(["-c", ": 3>&1"])
-                .stdin(Stdio::null())
-                .stderr(Stdio::null());
+            let mut cmd = fsh_common::process::Command::new("sh");
+            cmd.arg("-c").arg("exec 2>/dev/null; : 3>&1");
             if close {
-                fsh_common::stdfds::close_in_child(&mut cmd, &[1]);
+                cmd.close_in_child(&[1]);
             }
             match cmd.status() {
                 Ok(st) if st.success() == want_ok => {}

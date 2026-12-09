@@ -7,11 +7,11 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom};
-use std::process::{Command, Stdio};
 
 use fsh_common::fastcopy::{self, Outcome};
 use fsh_common::io_error_message;
 use fsh_common::osstr;
+use fsh_common::process::{Command, Stdio};
 use fsh_common::quote::{shell_quote, Style};
 use fsh_common::safeio::safe_read;
 
@@ -244,21 +244,20 @@ impl<'a> Splitter<'a> {
             let msg = format!("executing with FILE={}\n", self.quotef(name));
             self.verbose(msg)?;
         }
+        // GNU と同じく execl で起動する (PATH を探さない。argv[0] はシェルのパスの最後の要素。
+        // Windows では PATH を探し、argv[0] は指定しない)
         let mut cmd = Command::new(&shell);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            let shell_bytes = osstr::to_bytes(&shell);
-            let base = fsh_common::filename::last_component(&shell_bytes);
-            cmd.arg0(os_from_bytes(base));
-        }
+        let shell_bytes = osstr::to_bytes(&shell);
+        cmd.search_path(false)
+            .arg0(os_from_bytes(fsh_common::filename::last_component(
+                &shell_bytes,
+            )));
+        // 起動時に閉じていた標準出力・標準エラー出力は、GNU と同じく閉じたまま子に渡す
         cmd.arg("-c")
             .arg(filter)
             .env("FILE", os_from_bytes(name))
-            .stdin(Stdio::piped());
-        // 起動時に閉じていた標準出力・標準エラー出力は、GNU と同じく閉じたまま子に渡す
-        #[cfg(unix)]
-        fsh_common::stdfds::close_in_child(&mut cmd, &[1, 2]);
+            .stdin(Stdio::Piped)
+            .close_in_child(&[1, 2]);
         match cmd.spawn() {
             Ok(mut child) => {
                 let stdin = child.stdin.take().map_or(Target::Dead, Target::Pipe);

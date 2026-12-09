@@ -1,7 +1,5 @@
 //! install が cp のライブラリの外で使うシステムの処理 (Unix)。
 
-use std::ffi::CString;
-
 /// 実ユーザー ID (`getuid`)。
 pub fn getuid() -> u32 {
     // SAFETY: getuid は常に成功する。
@@ -20,25 +18,4 @@ pub fn reset_sigchld() {
     // SAFETY: シグナルの動作を既定に戻すだけで、ハンドラは登録しない。このプロセスは単一の
     // スレッドで、ここではまだ子プロセスを作っていない。
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
-}
-
-/// `prog` を `PATH` から探す (`execvp` と同じく、`/` を含めばそのまま)。見つからなければ `None`。
-pub fn find_program(prog: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
-    if prog.as_bytes().contains(&b'/') {
-        return Some(prog.into());
-    }
-    let path = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
-    for dir in path.as_bytes().split(|&b| b == b':') {
-        let dir = if dir.is_empty() { &b"."[..] } else { dir };
-        let cand = std::path::Path::new(std::ffi::OsStr::from_bytes(dir)).join(prog);
-        let Ok(c) = CString::new(cand.as_os_str().as_bytes()) else {
-            continue;
-        };
-        // SAFETY: c は NUL で終わる有効な文字列。
-        if unsafe { libc::access(c.as_ptr(), libc::X_OK) } == 0 && cand.is_file() {
-            return Some(cand);
-        }
-    }
-    None
 }

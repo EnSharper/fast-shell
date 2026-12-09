@@ -12,7 +12,3 @@ pub fn getgid() -> u32 {
 }
 
 pub fn reset_sigchld() {}
-
-pub fn find_program(_prog: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
-    None
-}
