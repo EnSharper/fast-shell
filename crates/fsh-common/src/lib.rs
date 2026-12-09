@@ -48,6 +48,7 @@ pub mod savecwd;
 pub mod scan;
 #[cfg(unix)]
 pub mod selinux;
+pub mod sha2;
 pub mod signal;
 #[cfg(unix)]
 pub mod stat;

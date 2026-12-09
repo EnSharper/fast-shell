@@ -14,11 +14,10 @@ workspace = true
 
 [dependencies]
 fsh-common = { path = "../fsh-common" }
-# ダイジェストは RustCrypto のクレートを使う (理由は README を参照)
+# ダイジェストは RustCrypto のクレートを使う (MD5・SHA-2 系は fsh-common の自前の版。理由は README を参照)
 blake2 = "0.10"
 digest = "0.10"
 sha1 = "0.10"
-sha2 = "0.10"
 sm3 = "0.4"
 
 [dev-dependencies]
