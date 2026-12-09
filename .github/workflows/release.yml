@@ -79,9 +79,20 @@ jobs:
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
-      - name: Install 32-bit toolchain (i686 Linux)
-        if: matrix.target == 'i686-unknown-linux-gnu'
-        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+      # glibc の Linux では GCC 11 でリンクする。GCC 12 以降の libgcc_eh.a は _dl_find_object (glibc 2.35) を
+      # 参照し、docs/install.md の対応環境 (glibc 2.34 以降) を外れるため (crates/fsh-common/src/lib.rs を参照)
+      - name: Use GCC 11 as the linker (Linux gnu)
+        if: contains(matrix.target, '-linux-gnu')
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          pkgs=gcc-11
+          # i686 は 32bit 用のライブラリも要る
+          if [[ $TARGET == i686-* ]]; then pkgs="gcc-multilib gcc-11-multilib"; fi
+          sudo apt-get update
+          sudo apt-get install -y $pkgs
+          echo "CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<<"$TARGET")_LINKER=gcc-11" >> "$GITHUB_ENV"
 
       - name: Build
         # Windows では C ランタイムを静的にリンクし、VC++ 再頒布可能パッケージを不要にする
@@ -90,6 +101,15 @@ jobs:
           TARGET: ${{ matrix.target }}
         shell: bash
         run: cargo build --release --locked --workspace --target "$TARGET"
+
+      # 配布する glibc の Linux の実行ファイルが libgcc_s.so を読み込まず (起動時間のため)、glibc 2.34 より
+      # 新しい版を要求しない (docs/install.md の対応環境) ことを、パッケージにする前に確かめる。
+      # リンクの性質の検査なので、Tier 2 (aarch64) でも失敗すれば止める
+      - name: Check Linux executables (libgcc_s, glibc version)
+        if: contains(matrix.target, '-linux-gnu')
+        env:
+          TARGET: ${{ matrix.target }}
+        run: bash .github/scripts/check-linux-binaries.sh "target/$TARGET/release"
 
       - name: Package
         id: package

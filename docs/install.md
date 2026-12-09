@@ -26,6 +26,11 @@ fast-shell は GitHub Releases でポータブル版 (展開するだけで使�
 動作に必要なもの:
 
 - Linux: glibc 2.34 以降 (Ubuntu 22.04・Debian 12・RHEL 9 以降など)。musl のディストリビューション (Alpine 等) では動きません。
+  配布物は GCC 11 でリンクしています (GCC 12 以降でリンクすると glibc 2.35 以降が必要になります。ソースからビルドする場合は、
+  ビルドした環境の glibc 以降で動きます)。
+  - 既知の問題: 配布物の `install`・`sort`・`split` は、現在 glibc 2.39 以降が必要です (Rust の標準ライブラリの
+    `Command::spawn` が使う `pidfd_spawnp`・`pidfd_getpid` による)。glibc 2.34〜2.38 の環境では、この 3 つは
+    起動できないことがあります。
 - macOS: macOS 11 以降。
 - Windows: Windows 10 以降。Visual C++ ランタイムは静的にリンクしているため、別途のインストールは不要です。
 

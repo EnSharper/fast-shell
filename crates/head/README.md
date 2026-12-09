@@ -71,8 +71,9 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 | `cat big.txt \| head -n -10` | 2.48 s | 1.54 s | 1.6 倍 |
 | `cat big.txt \| head -c -1M` | 1.60 s | 1.59 s | 1.0 倍 (`cat` が律速) |
 
-小さい入力での差は Rust の実行ファイルの起動処理 (`libgcc_s` の読み込み等) によるもので、
+小さい入力での差は Rust の実行ファイルの起動処理 (`libgcc_s.so` のコンストラクタの `cpuid` 等) によるもので、
 fast-shell の `cat` と GNU `cat` の差と同じ。
+上の値は v0.1.0-alpha.2 での計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 

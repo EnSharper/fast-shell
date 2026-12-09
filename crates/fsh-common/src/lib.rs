@@ -357,6 +357,35 @@ pub fn io_error_message(err: &io::Error) -> String {
     msg
 }
 
+// glibc の Linux では、std が使う巻き戻しの関数 (`_Unwind_*`。panic=abort でもバックトレースの
+// 表示などで参照が残る) を `libgcc_s.so.1` ではなく `libgcc_eh.a` から静的にリンクする。
+//
+// `libgcc_s.so.1` は読み込まれるとコンストラクタ (`__cpu_indicator_init`) で `cpuid` を 12 回
+// 実行する。VM では `cpuid` が毎回 VM exit になり 1 回 5〜10 µs かかるため、全コマンドの起動が
+// 0.1 ms ほど遅くなっていた (GNU は `libc.so.6` しか読み込まない)。`libgcc_eh.a` の巻き戻しは
+// コンストラクタを持たない。
+//
+// 効く理由と前提:
+// - fsh-common のネイティブライブラリは、std の `-lgcc_s` より前にリンカーへ渡る (rustc は依存する
+//   側のクレートのライブラリを先に並べる)。`_Unwind_*` はここで `libgcc_eh.a` から解決される。
+// - rustc は `--as-needed` を付けるので、使われなくなった `libgcc_s.so.1` は NEEDED に入らない。
+// - 将来の rustc でこの順序などが変わっても、`libgcc_s.so.1` が NEEDED に戻るだけで動作は壊れない
+//   (CI で NEEDED に `libgcc_s` が無いことを確かめている。.github/scripts/check-linux-binaries.sh)。
+// - `-bundle` なので rlib に取り込まず、最後のリンクで `-lgcc_eh` として渡す (gcc のドライバが
+//   `libgcc_eh.a` の場所を探す)。
+// - 全コマンドが fsh-common に (直接または間接に) 依存するので、全コマンドに効く。LD_PRELOAD で
+//   他のプロセスに読み込まれる libstdbuf は fsh-common に依存しないため、別の巻き戻しの実装を
+//   持ち込まない。
+// - `libgcc_eh.a` の中身はリンクに使う GCC の版で変わる。GCC 12 以降の `libgcc_eh.a` は
+//   `_dl_find_object` (glibc 2.35) を参照するため、実行ファイルが glibc 2.35 を要求するようになり、
+//   docs/install.md の対応環境 (glibc 2.34 以降) を外れる。配布物 (release.yml) と CI は GCC 11
+//   (`dl_iterate_phdr` を使う) でリンクし、要求する glibc の版を検査している
+//   (.github/scripts/check-linux-binaries.sh)。既定の GCC 13 などで手元でビルドしたものは、
+//   ビルドした環境の glibc (2.35 以降) でしか動かない。
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[link(name = "gcc_eh", kind = "static", modifiers = "-bundle")]
+extern "C" {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

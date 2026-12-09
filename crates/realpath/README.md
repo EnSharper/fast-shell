@@ -68,8 +68,9 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 | `realpath .` (`-N`、1000 回) | 1.2 ms ± 0.2 | 1.3 ms ± 0.2 |
 
 - 既定 (`-P`) と `--relative-to` は約 1.6〜1.7 倍速い。
-- `-s` は最後の要素の `access` だけなので減らせるシステムコールが無く、起動 (`libgcc_s.so` の読み込みと
+- `-s` は最後の要素の `access` だけなので減らせるシステムコールが無く、起動 (`libgcc_s.so` のコンストラクタの `cpuid` と
   バイナリの大きさ) と、引数を `OsString` に複製する分 (1 引数ごとに 1 回の確保) だけ GNU より遅い。
+上の値は v0.1.0-alpha.2 での計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 

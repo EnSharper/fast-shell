@@ -43,8 +43,9 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
 | `xargs pathchk -p` (23505 個) | 29.4 ms ± 3.2 | 26.2 ms ± 2.3 |
 | `xargs pathchk -P` (23505 個) | 49.5 ms ± 3.8 | 50.8 ms ± 3.6 |
 
-起動 1 回あたりの差 (0.1 ms 程度) は `libgcc_s.so` の読み込みの分 (他のコマンドと同じ)。
+起動 1 回あたりの差 (0.1 ms 程度) は `libgcc_s.so` のコンストラクタの `cpuid` の分 (他のコマンドと同じ)。
 `-p` (`lstat` を呼ばない) では文字集合の検査が速い分だけ GNU より速い。
+上の値は v0.1.0-alpha.2 での計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 オプションなしと `-P` では処理時間の大半が起動と `lstat` (カーネル) で、同じ条件で 10 回ずつ
 起動を繰り返した別の計測では GNU と差が無かった (3000 個の NAME で GNU 101.1 ms ± 16.9、fast-shell 99.9 ms ± 13.0)。

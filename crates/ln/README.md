@@ -94,7 +94,8 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 実行時間のほとんどはカーネルの `linkat`・`symlinkat` (システム時間) で、システムコールは GNU と同じ
 (`strace -c` で確認)。全体の差はばらつきの範囲内。ユーザー時間は GNU より 0.7〜1 ms 多い (引数の
 `OsString` への変換など。ファイルごとの確保を減らして約半分にした)。起動時間は 0.1〜0.2 ms 遅い
-(libgcc_s の読み込みなど、他の fast-shell のコマンドと同じ)。
+(`libgcc_s.so` のコンストラクタの `cpuid` など、他の fast-shell のコマンドと同じ)。
+上の値は v0.1.0-alpha.2 での計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 

@@ -51,8 +51,9 @@ hyperfine (`-N`、5000 回) による GNU coreutils 9.4 との比較 (Linux x86-
 | `sync -f f` | 1.58 ms / 1.41 ms | 1.58 ms / 1.54 ms |
 | `sync missing` (エラー) | 1.30 ms / 1.23 ms | 1.39 ms / 1.26 ms |
 
-差は起動時間のばらつきの範囲内だが、0.05〜0.1 ms ほど遅い。Rust の実行ファイルが `libgcc_s.so` を動的に
-リンクすることによる (GNU は `libc.so` だけ。true の README を参照)。
+差は起動時間のばらつきの範囲内だが、0.05〜0.1 ms ほど遅い。Rust の実行ファイルが読み込んでいた
+`libgcc_s.so` のコンストラクタの `cpuid` による (GNU は `libc.so` だけ。true の README を参照)。
+上の値は v0.1.0-alpha.2 での計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 

@@ -66,7 +66,8 @@ VM。他の作業と並行して計測したため、ばらつきが大きい)�
 | `uptime FILE` (5 件。2000 回) | 1.2 ms ± 0.4 | 1.3 ms ± 0.2 |
 | `uptime FILE` (100,001 件、38 MB。20 回) | 131.1 ms ± 2.8 | 28.8 ms ± 5.6 |
 
-起動時間の差は、Rust の `libgcc_s.so` の読み込みの分 (who と同じ)。大きな utmp では GNU の約 4.5 倍速い。
+起動時間の差は、`libgcc_s.so` のコンストラクタの `cpuid` の分 (who と同じ)。大きな utmp では GNU の約 4.5 倍速い。
+上の値は v0.1.0-alpha.2 での計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 
