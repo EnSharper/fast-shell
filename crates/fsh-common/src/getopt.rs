@@ -44,6 +44,9 @@ use sealed::Sealed as _;
 /// [`Parser`] に渡せる引数の要素 (`OsString` と `&OsStr`)。
 ///
 /// 外部での実装はできない (封印したトレイト)。
+///
+/// Windows で孤立サロゲートを含む引数のエラー表示 (不正なオプションの文字・未知の長いオプション) は、
+/// `OsString` (U+FFFD に置き換えた UTF-8) と `&OsStr` (WTF-8) で異なる (意図した差)。
 pub trait ArgStr: Clone + sealed::Sealed {
     /// 要素の文字列。
     fn as_os_str(&self) -> &OsStr;
@@ -135,6 +138,7 @@ pub enum HasArg {
 /// 短いオプションの定義 (`-x`)。
 #[derive(Clone, Copy, Debug)]
 pub struct ShortOpt<T> {
+    /// オプションの文字。ASCII であること (値を `&OsStr` から借りるとき、この文字の直後で分けるため)。
     pub ch: u8,
     pub has_arg: HasArg,
     pub id: T,
@@ -207,6 +211,10 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item: ArgStr>> Parser<'a, T, I> {
         longs: &'a [LongOpt<T>],
         posixly_correct: bool,
     ) -> Self {
+        debug_assert!(
+            shorts.iter().all(|o| o.ch.is_ascii()),
+            "短いオプションの文字は ASCII であること"
+        );
         Parser {
             args: args.into_iter(),
             shorts,
