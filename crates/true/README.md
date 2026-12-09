@@ -51,7 +51,7 @@ VM exit になって 1 回 5〜10 µs かかるため、起動が 0.1 ms ほど�
 
 | コマンド | GNU | fast-shell (取り除く前) | fast-shell (取り除いた後) |
 |---|---|---|---|
-| `true` | @T_G@ | @T_O@ | @T_N@ |
+| `true` | 1.14 ms ± 0.18 | 1.37 ms ± 0.35 | 1.17 ms ± 0.20 |
 
 他のコマンドの README の「`libgcc_s.so` の分だけ遅い」という記述も、v0.1.0-alpha.2 までの計測について
 のもの。glibc を静的にリンクする (`-C target-feature=+crt-static`) と GNU より 0.1 ms ほど速くなるが、
