@@ -6,7 +6,7 @@
 //! `--version`。GNU の `getopt_long` と同じく先頭から順に処理し、`--help`・`--version` やエラーは
 //! 現れた時点で結果が決まる。
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 
 use fsh_common::argmatch::xargmatch;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
@@ -48,7 +48,7 @@ pub struct Options {
     /// `-I`・`--interactive=once`: 3 個より多いか再帰なら最初に一度だけ問い合わせる。
     pub prompt_once: bool,
     /// 対象のファイル (0 個もありうる。呼び出し側で `missing operand` を判定する)。
-    pub files: Vec<OsString>,
+    pub files: Vec<&'static OsStr>,
 }
 
 impl Default for Options {
@@ -168,9 +168,14 @@ enum When {
 /// (`-f` なら成功、そうでなければ `missing operand`) は呼び出し側で行う。
 pub fn parse<I>(args: I, posixly_correct: bool, utf8: bool) -> Result<Command, ParseError>
 where
-    I: IntoIterator<Item = OsString>,
+    I: IntoIterator<Item = &'static OsStr>,
 {
-    let mut o = Options::default();
+    let args = args.into_iter();
+    // オペランドの数は高々引数の数 (伸長のたびの再確保と触るページを減らす)
+    let mut o = Options {
+        files: Vec::with_capacity(args.size_hint().0),
+        ..Options::default()
+    };
     let mut parser = Parser::new(args, &SHORT_OPTS, &LONG_OPTS, posixly_correct);
     while let Some(arg) = parser.next() {
         let arg = arg.map_err(|error| ParseError::Usage { error, hint: true })?;
@@ -186,13 +191,10 @@ where
             Arg::Opt(Opt::InteractiveOnce, _) => set_when(&mut o, When::Once),
             Arg::Opt(Opt::InteractiveWhen, value) => {
                 let when = match value {
-                    Some(v) => xargmatch(
-                        "--interactive",
-                        &osstr::to_bytes(&v),
-                        INTERACTIVE_ARGS,
-                        utf8,
-                    )
-                    .map_err(|error| ParseError::Usage { error, hint: false })?,
+                    Some(v) => {
+                        xargmatch("--interactive", &osstr::to_bytes(v), INTERACTIVE_ARGS, utf8)
+                            .map_err(|error| ParseError::Usage { error, hint: false })?
+                    }
                     None => When::Always,
                 };
                 set_when(&mut o, when);
@@ -213,7 +215,7 @@ where
             }
             Arg::Opt(Opt::PreserveRoot, value) => {
                 if let Some(v) = value {
-                    let v = osstr::to_bytes(&v);
+                    let v = osstr::to_bytes(v);
                     if *v != *b"all" {
                         return Err(ParseError::Fatal(format!(
                             "unrecognized --preserve-root argument: {}",
@@ -256,11 +258,11 @@ fn set_when(o: &mut Options, when: When) {
 mod tests {
     use super::*;
 
-    fn run(args: &[&str]) -> Result<Command, ParseError> {
-        parse(args.iter().map(OsString::from), false, false)
+    fn run(args: &[&'static str]) -> Result<Command, ParseError> {
+        parse(args.iter().copied().map(OsStr::new), false, false)
     }
 
-    fn opts(args: &[&str]) -> Options {
+    fn opts(args: &[&'static str]) -> Options {
         match run(args) {
             Ok(Command::Run(o)) => o,
             other => panic!("{other:?}"),
@@ -379,7 +381,7 @@ mod tests {
 
     #[test]
     fn posixly_correct() {
-        match parse(["a", "-r"].map(OsString::from), true, false) {
+        match parse(["a", "-r"].map(OsStr::new), true, false) {
             Ok(Command::Run(o)) => {
                 assert_eq!(o.files, ["a", "-r"]);
                 assert!(!o.recursive);

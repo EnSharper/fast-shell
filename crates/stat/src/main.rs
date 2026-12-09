@@ -221,7 +221,7 @@ fn run() -> i32 {
     fsh_common::signal::ignore_sigpipe();
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let utf8 = locale::ctype_is_utf8();
-    let out = match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {
+    let out = match args::parse(fsh_common::argv::args_os().skip(1), posixly_correct, utf8) {
         Ok(Command::Help) => HELP.as_bytes().to_vec(),
         Ok(Command::Version) => fsh_common::version_text(PROG).into_bytes(),
         Ok(Command::Run(opts)) => return run_stat(opts, utf8),

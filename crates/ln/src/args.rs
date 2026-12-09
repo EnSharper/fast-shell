@@ -5,7 +5,7 @@
 //! エラーは現れた時点で結果が決まる。`-t DIR` は現れた時点でディレクトリかを調べる
 //! (`ln -t nodir --help` は `failed to access`)。
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 
@@ -15,9 +15,9 @@ pub struct Options {
     /// `-b`・`--backup`・`-S` (`make_backups`)。
     pub make_backups: bool,
     /// `--backup=CONTROL` の値 (`version_control_string`。空の値もそのまま持つ)。
-    pub version_control: Option<OsString>,
+    pub version_control: Option<&'static OsStr>,
     /// `-S SUFFIX` (`backup_suffix`)。
-    pub backup_suffix: Option<OsString>,
+    pub backup_suffix: Option<&'static OsStr>,
     /// `-d`・`-F` (`hard_dir_link`)。
     pub hard_dir_link: bool,
     /// `-f` (`remove_existing_files`)。
@@ -33,13 +33,13 @@ pub struct Options {
     /// `-s` (`symbolic_link`)。
     pub symbolic: bool,
     /// `-t DIR` (`target_directory`)。
-    pub target_directory: Option<OsString>,
+    pub target_directory: Option<&'static OsStr>,
     /// `-T` (`no_target_directory`)。
     pub no_target_directory: bool,
     /// `-v` (`verbose`)。
     pub verbose: bool,
     /// オペランド。
-    pub files: Vec<OsString>,
+    pub files: Vec<&'static OsStr>,
 }
 
 /// GNU の `LINK_FOLLOWS_SYMLINKS` (`link(2)` がシンボリックリンクを辿るか)。Linux では辿らない
@@ -160,9 +160,14 @@ pub fn parse<I>(
     check_target: &mut dyn FnMut(&OsStr) -> Result<(), String>,
 ) -> Result<Command, ParseError>
 where
-    I: IntoIterator<Item = OsString>,
+    I: IntoIterator<Item = &'static OsStr>,
 {
-    let mut o = Options::default();
+    let args = args.into_iter();
+    // オペランドの数は高々引数の数 (伸長のたびの再確保と触るページを減らす)
+    let mut o = Options {
+        files: Vec::with_capacity(args.size_hint().0),
+        ..Options::default()
+    };
     for arg in Parser::new(args, &SHORT_OPTS, &LONG_OPTS, posixly_correct) {
         let arg = arg.map_err(ParseError::Usage)?;
         match arg {
@@ -196,7 +201,7 @@ where
                         "multiple target directories specified".to_owned(),
                     ));
                 }
-                check_target(&dir).map_err(ParseError::Fatal)?;
+                check_target(dir).map_err(ParseError::Fatal)?;
                 o.target_directory = Some(dir);
             }
             Arg::Opt(Opt::NoTargetDirectory, _) => o.no_target_directory = true,
@@ -216,7 +221,7 @@ where
 mod tests {
     use super::*;
 
-    fn run(args: &[&str]) -> Result<Command, ParseError> {
+    fn run(args: &[&'static str]) -> Result<Command, ParseError> {
         let mut check = |d: &OsStr| {
             if d == "nodir" {
                 Err("target 'nodir' is not a directory".to_owned())
@@ -224,10 +229,10 @@ mod tests {
                 Ok(())
             }
         };
-        parse(args.iter().map(OsString::from), false, &mut check)
+        parse(args.iter().copied().map(OsStr::new), false, &mut check)
     }
 
-    fn opts(args: &[&str]) -> Options {
+    fn opts(args: &[&'static str]) -> Options {
         match run(args) {
             Ok(Command::Run(o)) => o,
             other => panic!("{args:?}: {other:?}"),
@@ -258,16 +263,16 @@ mod tests {
         let o = opts(&["-b"]);
         assert!(o.make_backups && o.version_control.is_none());
         let o = opts(&["--backup=t", "-b"]);
-        assert_eq!(o.version_control.as_deref(), Some(OsStr::new("t")));
+        assert_eq!(o.version_control, Some(OsStr::new("t")));
         let o = opts(&["--backup="]);
-        assert_eq!(o.version_control.as_deref(), Some(OsStr::new("")));
+        assert_eq!(o.version_control, Some(OsStr::new("")));
         // `--backup x` の x はオペランド
         let o = opts(&["--backup", "x"]);
         assert!(o.version_control.is_none());
         assert_eq!(o.files, ["x"]);
         let o = opts(&["-S", ".bak"]);
         assert!(o.make_backups);
-        assert_eq!(o.backup_suffix.as_deref(), Some(OsStr::new(".bak")));
+        assert_eq!(o.backup_suffix, Some(OsStr::new(".bak")));
         assert_eq!(
             run(&["-b=x"]),
             Err(ParseError::Usage(UsageError(
@@ -279,7 +284,7 @@ mod tests {
     #[test]
     fn target_directory() {
         let o = opts(&["-t", "d", "a"]);
-        assert_eq!(o.target_directory.as_deref(), Some(OsStr::new("d")));
+        assert_eq!(o.target_directory, Some(OsStr::new("d")));
         assert_eq!(
             run(&["-t", "d", "--target-directory=e"]),
             Err(ParseError::Fatal(

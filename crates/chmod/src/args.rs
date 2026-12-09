@@ -9,7 +9,7 @@
 //! それが現れたら**そのオプションを含む引数全体** (`argv[optind - 1]`) をモードとして使う
 //! (複数あれば `,` でつなぐ)。そのため `-Rw` は `-R` と `-w` ではなく、モード `-Rw` (不正) になる。
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
@@ -33,7 +33,7 @@ pub enum ModeSpec {
     /// `diagnose_surprises`)。
     Mode { text: Vec<u8>, from_option: bool },
     /// `--reference=RFILE`。
-    Reference(OsString),
+    Reference(&'static OsStr),
 }
 
 /// 実行の設定。
@@ -48,7 +48,7 @@ pub struct Options {
     pub preserve_root: bool,
     pub spec: ModeSpec,
     /// 対象のファイル (1 個以上)。
-    pub files: Vec<OsString>,
+    pub files: Vec<&'static OsStr>,
 }
 
 /// 引数解析の結果。
@@ -146,7 +146,7 @@ const LONG_OPTS: [LongOpt<Opt>; 10] = [
 /// (`invalid mode`) は呼び出し側で行う (GNU と同じく、オペランドの不足の検査より後)。
 pub fn parse<I>(args: I, posixly_correct: bool, utf8: bool) -> Result<Command, UsageError>
 where
-    I: IntoIterator<Item = OsString>,
+    I: IntoIterator<Item = &'static OsStr>,
 {
     let mut recurse = false;
     let mut silent = false;
@@ -154,7 +154,9 @@ where
     let mut preserve_root = false;
     let mut reference = None;
     let mut mode: Option<Vec<u8>> = None;
-    let mut operands = Vec::new();
+    let args = args.into_iter();
+    // オペランドの数は高々引数の数 (伸長のたびの再確保と触るページを減らす)
+    let mut operands = Vec::with_capacity(args.size_hint().0);
     let mut parser = Parser::new(args, &SHORT_OPTS, &LONG_OPTS, posixly_correct);
     while let Some(arg) = parser.next() {
         match arg? {
@@ -198,13 +200,13 @@ where
         // 最初のオペランドがモード
         (None, None) => (
             operands.next().map(|m| ModeSpec::Mode {
-                text: osstr::to_bytes(&m).into_owned(),
+                text: osstr::to_bytes(m).into_owned(),
                 from_option: false,
             }),
             true,
         ),
     };
-    let files: Vec<OsString> = operands.collect();
+    let files: Vec<&'static OsStr> = operands.collect();
     let spec = match spec {
         Some(spec) if !files.is_empty() => spec,
         Some(ModeSpec::Mode { text, .. }) if mode_operand => {
@@ -229,11 +231,11 @@ where
 mod tests {
     use super::*;
 
-    fn run(args: &[&str]) -> Result<Command, UsageError> {
-        parse(args.iter().map(OsString::from), false, false)
+    fn run(args: &[&'static str]) -> Result<Command, UsageError> {
+        parse(args.iter().copied().map(OsStr::new), false, false)
     }
 
-    fn opts(args: &[&str]) -> Options {
+    fn opts(args: &[&'static str]) -> Options {
         match run(args) {
             Ok(Command::Run(o)) => o,
             other => panic!("{other:?}"),
@@ -290,7 +292,7 @@ mod tests {
     #[test]
     fn reference() {
         let o = opts(&["--reference=r", "f"]);
-        assert_eq!(o.spec, ModeSpec::Reference("r".into()));
+        assert_eq!(o.spec, ModeSpec::Reference(OsStr::new("r")));
         assert_eq!(o.files, ["f"]);
         let o = opts(&["--ref", "r", "f", "g"]);
         assert_eq!(o.files, ["f", "g"]);
@@ -303,7 +305,7 @@ mod tests {
 
     #[test]
     fn posixly_correct() {
-        let r = parse(["644", "-w", "f"].map(OsString::from), true, false);
+        let r = parse(["644", "-w", "f"].map(OsStr::new), true, false);
         match r {
             Ok(Command::Run(o)) => {
                 assert_eq!(o.spec, mode("644", false));

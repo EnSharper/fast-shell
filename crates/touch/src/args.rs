@@ -4,7 +4,7 @@
 //! (`invalid date format ...` は `Try ...` を表示しない)。そのため、後ろのオプションの
 //! エラーより先に報告される。`-d` の値は全部のオプションを読んでから解析する。
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 
 use fsh_common::argmatch::xargmatch;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
@@ -29,12 +29,12 @@ pub struct Options {
     /// シンボリックリンク自体の時刻を変える (`-h`)。
     pub no_dereference: bool,
     /// `-d` の文字列 (最後のもの)。
-    pub flex_date: Option<OsString>,
+    pub flex_date: Option<&'static OsStr>,
     /// `-r` のファイル (最後のもの)。
-    pub reference: Option<OsString>,
+    pub reference: Option<&'static OsStr>,
     /// `-t` で指定した時刻 (秒。最後のもの)。
     pub stamp: Option<i64>,
-    pub files: Vec<OsString>,
+    pub files: Vec<&'static OsStr>,
 }
 
 /// 引数解析の結果。
@@ -180,9 +180,14 @@ pub fn invalid_date(s: &[u8], utf8: bool) -> String {
 /// `missing file operand` の検査は `-r`・`-d` の処理より後なので、呼び出し側で行う。
 pub fn parse<I>(args: I, posixly_correct: bool, utf8: bool) -> Result<Command, ArgError>
 where
-    I: IntoIterator<Item = OsString>,
+    I: IntoIterator<Item = &'static OsStr>,
 {
-    let mut opts = Options::default();
+    let args = args.into_iter();
+    // オペランドの数は高々引数の数 (伸長のたびの再確保と触るページを減らす)
+    let mut opts = Options {
+        files: Vec::with_capacity(args.size_hint().0),
+        ..Options::default()
+    };
     for arg in Parser::new(args, &SHORT_OPTS, &LONG_OPTS, posixly_correct) {
         let (opt, value) = match arg? {
             Arg::Operand(file) => {
@@ -201,7 +206,7 @@ where
             Opt::Reference => opts.reference = value,
             Opt::Stamp => {
                 let value = value.unwrap_or_default();
-                let s = osstr::to_bytes(&value);
+                let s = osstr::to_bytes(value);
                 let t = posixtime(
                     &s,
                     PDS_LEADING_YEAR | PDS_CENTURY | PDS_SECONDS,
@@ -213,7 +218,7 @@ where
             Opt::Time => {
                 let value = value.unwrap_or_default();
                 opts.change_times |=
-                    xargmatch("--time", &osstr::to_bytes(&value), &TIME_ARGS, utf8)?;
+                    xargmatch("--time", &osstr::to_bytes(value), &TIME_ARGS, utf8)?;
             }
             Opt::Help => return Ok(Command::Help),
             Opt::Version => return Ok(Command::Version),
@@ -235,11 +240,11 @@ where
 mod tests {
     use super::*;
 
-    fn run(args: &[&str]) -> Result<Command, ArgError> {
-        parse(args.iter().map(OsString::from), false, false)
+    fn run(args: &[&'static str]) -> Result<Command, ArgError> {
+        parse(args.iter().copied().map(OsStr::new), false, false)
     }
 
-    fn opts(args: &[&str]) -> Options {
+    fn opts(args: &[&'static str]) -> Options {
         match run(args) {
             Ok(Command::Run(o)) => o,
             other => panic!("unexpected: {other:?}"),
@@ -266,8 +271,8 @@ mod tests {
     fn flags() {
         let o = opts(&["-cfh", "-r", "x", "-d", "y", "--date=z", "f", "g"]);
         assert!(o.no_create && o.no_dereference);
-        assert_eq!(o.reference.as_deref(), Some("x".as_ref()));
-        assert_eq!(o.flex_date.as_deref(), Some("z".as_ref()));
+        assert_eq!(o.reference, Some("x".as_ref()));
+        assert_eq!(o.flex_date, Some("z".as_ref()));
         assert_eq!(o.files, ["f", "g"]);
         assert!(opts(&[]).files.is_empty());
     }

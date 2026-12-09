@@ -11,8 +11,9 @@
 //! (結果は GNU の手順と同じ)、作れた・既にディレクトリがあった場合はそのまま進む。それ以外は
 //! GNU と同じ手順でやり直す (`make_dir_parents` を参照)。
 
-use std::ffi::{CString, OsString};
+use std::ffi::{CString, OsStr};
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 
 use libc::{c_int, pid_t};
 
@@ -148,11 +149,7 @@ fn close(fd: c_int) -> Result<(), i32> {
 }
 
 /// 複数のオペランドを処理する (gnulib の `savewd_process_files`)。終了コードを返す。
-pub fn process_files(dirs: &[OsString], settings: &Settings, report: &mut Report) -> i32 {
-    let files: Vec<Vec<u8>> = dirs
-        .iter()
-        .map(|d| osstr::to_bytes(d).into_owned())
-        .collect();
+pub fn process_files(dirs: &[&OsStr], settings: &Settings, report: &mut Report) -> i32 {
     let mut mk = Mkdir {
         settings,
         report,
@@ -160,14 +157,14 @@ pub fn process_files(dirs: &[OsString], settings: &Settings, report: &mut Report
     };
     let mut exit_status = 0;
     // 最後の相対パスより前のオペランドは、処理の後に作業ディレクトリを戻す
-    let last_relative = files.iter().rposition(|f| !is_absolute(f));
+    let last_relative = dirs.iter().rposition(|f| !is_absolute(f.as_bytes()));
     let mut i = 0;
     if let Some(last_relative) = last_relative {
         while i < last_relative {
             if !mk.delegating() {
-                exit_status = exit_status.max(mk.process_dir(&files[i]));
+                exit_status = exit_status.max(mk.process_dir(dirs[i].as_bytes()));
             }
-            if !is_absolute(&files[i + 1]) {
+            if !is_absolute(dirs[i + 1].as_bytes()) {
                 if let Some(r) = mk.restore(exit_status) {
                     exit_status = exit_status.max(r);
                 }
@@ -176,8 +173,8 @@ pub fn process_files(dirs: &[OsString], settings: &Settings, report: &mut Report
         }
     }
     mk.finish();
-    for file in &files[i..] {
-        exit_status = exit_status.max(mk.process_dir(file));
+    for dir in &dirs[i..] {
+        exit_status = exit_status.max(mk.process_dir(dir.as_bytes()));
     }
     exit_status
 }

@@ -66,11 +66,11 @@ fn run() -> i32 {
     // 他のコマンドと同じく SIGPIPE を無視し、読み手が終了したら EPIPE で静かに終了する
     fsh_common::signal::ignore_sigpipe();
     // ロケールはエラーメッセージ (extra operand) の引用符にだけ使う
-    let out = match args::parse(std::env::args_os().skip(1), locale::ctype_is_utf8()) {
+    let out = match args::parse(fsh_common::argv::args_os().skip(1), locale::ctype_is_utf8()) {
         Ok(Command::Help) => HELP.as_bytes().to_vec(),
         Ok(Command::Version) => fsh_common::version_text(PROG).into_bytes(),
         Ok(Command::Run(opts)) => {
-            let suffix = opts.suffix.as_deref().map(osstr::to_bytes);
+            let suffix = opts.suffix.map(osstr::to_bytes);
             let mut out = Vec::new();
             for name in &opts.names {
                 let name = osstr::to_bytes(name);

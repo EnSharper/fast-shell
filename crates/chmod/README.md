@@ -70,6 +70,8 @@ GNU が使う gnulib の fts (`FTS_PHYSICAL | FTS_COMFOLLOW`) と同じ扱いに
 ## 高速化の方法
 
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
+- 引数は複製せずに argv の文字列をそのまま使う (`fsh_common::argv`。`std::env::args_os()` は引数ごとに
+  `OsString` を確保し、引数が数千個あると確保とページフォルトで GNU より遅くなる)。
 - 走査は fts の汎用の処理 (項目ごとの構造体の確保、`FTSENT` の連結リスト) を使わず、
   ディレクトリごとに名前を 1 つのバッファに読み込んで、記述子からの相対名で処理する。
   システムコールは GNU と同じ (ファイルごとに `fstatat` と `fchmodat2` が 1 回ずつ) か少ない

@@ -24,6 +24,8 @@
 ## 高速化の方法
 
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
+- 引数は複製せずに argv の文字列をそのまま使う (`fsh_common::argv`。`std::env::args_os()` は引数ごとに
+  `OsString` を確保し、引数が数千個あると確保とページフォルトで GNU より遅くなる)。
 - 出力はまとめて 1 回の `write` で書く。
 
 ### 計測結果
@@ -36,7 +38,8 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
 | `basename -a -s .txt` (3000 個の NAME) | 2.0 ms ± 0.5 | 2.2 ms ± 0.5 |
 
 差はばらつきの範囲内 (`libgcc_s.so` のコンストラクタの `cpuid` と、引数の `OsString` への複製の分だけ平均ではやや遅い)。
-上の値は v0.1.0-alpha.2 での計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
+上の値は v0.1.0-alpha.2 での計測。`libgcc_s.so` の分と引数の複製は、その後に取り除いた ([true の README](../true/README.md)・
+`fsh_common::argv` を参照)。
 
 ## GNU との差異
 

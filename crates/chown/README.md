@@ -77,6 +77,8 @@ GNU の `change_file_owner` と同じ手順で処理する。
 ## 高速化の方法
 
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
+- 引数は複製せずに argv の文字列をそのまま使う (`fsh_common::argv`。`std::env::args_os()` は引数ごとに
+  `OsString` を確保し、引数が数千個あると確保とページフォルトで GNU より遅くなる)。
 - 走査は fts の汎用の処理を使わず、ディレクトリの記述子からの相対名で処理する。システムコールは GNU と
   同じ (`chown -R` はファイルごとに `fchownat` 1 回) か少ない。実行時間のほとんどはカーネルの処理で、
   GNU と同程度になる。

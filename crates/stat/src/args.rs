@@ -5,7 +5,7 @@
 //! `--version`。GNU と同じくオプションは先頭から順に処理し、`--cached` の不正な値や `--help` は
 //! 見つけた時点で処理する (後ろのオプションのエラーより先になる)。
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 
 use fsh_common::argmatch::xargmatch;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
@@ -46,7 +46,7 @@ pub struct Options {
     pub cached: Cached,
     /// 最後に指定された `-c`・`--printf`。
     pub format: Option<UserFormat>,
-    pub files: Vec<OsString>,
+    pub files: Vec<&'static OsStr>,
 }
 
 /// 引数解析の結果。
@@ -142,9 +142,14 @@ const LONG_OPTS: [LongOpt<Opt>; 8] = [
 /// オペランドが無い場合のエラー (`missing operand`) もここで返す。
 pub fn parse<I>(args: I, posixly_correct: bool, utf8: bool) -> Result<Command, UsageError>
 where
-    I: IntoIterator<Item = OsString>,
+    I: IntoIterator<Item = &'static OsStr>,
 {
-    let mut opts = Options::default();
+    let args = args.into_iter();
+    // オペランドの数は高々引数の数 (伸長のたびの再確保と触るページを減らす)
+    let mut opts = Options {
+        files: Vec::with_capacity(args.size_hint().0),
+        ..Options::default()
+    };
     for arg in Parser::new(args, &SHORT_OPTS, &LONG_OPTS, posixly_correct) {
         match arg? {
             Arg::Operand(s) => opts.files.push(s),
@@ -153,13 +158,13 @@ where
             Arg::Opt(Opt::Terse, _) => opts.terse = true,
             Arg::Opt(id @ (Opt::Format | Opt::Printf), value) => {
                 opts.format = Some(UserFormat {
-                    format: osstr::to_bytes(&value.unwrap_or_default()).into_owned(),
+                    format: osstr::to_bytes(value.unwrap_or_default()).into_owned(),
                     printf: id == Opt::Printf,
                 });
             }
             Arg::Opt(Opt::Cached, value) => {
                 let value = value.unwrap_or_default();
-                opts.cached = xargmatch("--cached", &osstr::to_bytes(&value), CACHED_ARGS, utf8)?;
+                opts.cached = xargmatch("--cached", &osstr::to_bytes(value), CACHED_ARGS, utf8)?;
             }
             Arg::Opt(Opt::Help, _) => return Ok(Command::Help),
             Arg::Opt(Opt::Version, _) => return Ok(Command::Version),
@@ -175,11 +180,11 @@ where
 mod tests {
     use super::*;
 
-    fn run(args: &[&str]) -> Result<Command, UsageError> {
-        parse(args.iter().map(OsString::from), false, false)
+    fn run(args: &[&'static str]) -> Result<Command, UsageError> {
+        parse(args.iter().copied().map(OsStr::new), false, false)
     }
 
-    fn opts(args: &[&str]) -> Options {
+    fn opts(args: &[&'static str]) -> Options {
         match run(args) {
             Ok(Command::Run(o)) => o,
             other => panic!("{other:?}"),

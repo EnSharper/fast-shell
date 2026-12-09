@@ -24,7 +24,8 @@
   ただし fsh-common の起動前の初期化 (`fsh_common::stdfds`。閉じていた標準入出力を記録して
   逆向きの `/dev/null` で埋める) は `#![no_main]` でも走るため、`poll` が 1 回増える。
   引数は `std::env::args_os()` で取れる (glibc では `.init_array`、macOS は `_NSGetArgv`、
-  Windows は `GetCommandLineW` から得るため、標準の起動処理を経なくてよい)。それ以外の Unix
+  Windows は `GetCommandLineW` から得るため、標準の起動処理を経なくてよい)。引数を多数取るコマンドは、
+  同じ方法で argv を複製せずに読む `fsh_common::argv::args_os()` を使う。それ以外の Unix
   (musl の Linux 等) では引数を受け取れないため、`compile_error!` でビルドを止める。
   SIGPIPE は他のコマンドと同じく自分で無視する (`fsh_common::signal::ignore_sigpipe`。`true`・`false` は
   `--help` / `--version` を書くときだけ)。

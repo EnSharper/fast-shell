@@ -13,7 +13,7 @@ mod args;
 #[cfg_attr(windows, path = "sys_windows.rs")]
 mod sys;
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::io;
 
 use args::{Command, Interactive, Options, ParseError};
@@ -73,15 +73,14 @@ pub fn run() -> i32 {
     fsh_common::signal::ignore_sigpipe();
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let utf8 = locale::ctype_is_utf8();
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let opts = match args::parse(args.iter().cloned(), posixly_correct, utf8) {
+    let opts = match args::parse(fsh_common::argv::args_os().skip(1), posixly_correct, utf8) {
         Ok(Command::Run(opts)) => opts,
         Ok(Command::Help) => return write_stdout(HELP.as_bytes()),
         Ok(Command::Version) => return write_stdout(fsh_common::version_text(PROG).as_bytes()),
         Err(ParseError::Usage { error, hint }) => {
             fsh_common::report_error(PROG, &error.0);
             if hint {
-                diagnose_leading_hyphen(&args, utf8);
+                diagnose_leading_hyphen(fsh_common::argv::args_os().skip(1), utf8);
             }
             try_help();
             return 1;
@@ -259,9 +258,9 @@ impl Sink for StdoutSink {
 /// 再帰的に削除し、問い合わせず、`-v` は `sink.verbose()` に従う。エラーメッセージの先頭は
 /// `prog`。すべて削除できたら `Ok(true)`。`/` の属性を得られなければ (GNU は
 /// `failed to get attributes of '/'` で終了する) その理由を返す。
-pub fn remove_for_move(
+pub fn remove_for_move<S: AsRef<OsStr>>(
     prog: &'static str,
-    files: &[OsString],
+    files: &[S],
     utf8: bool,
     sink: &mut dyn Sink,
 ) -> io::Result<bool> {
@@ -289,7 +288,7 @@ fn try_help() {
 
 /// `rm -foo` のような不正な使い方で、`-foo` というファイルがあれば消し方を案内する
 /// (GNU の `diagnose_leading_hyphen`)。すべての引数を調べ、最初に見つかったものだけ表示する。
-fn diagnose_leading_hyphen(args: &[OsString], utf8: bool) {
+fn diagnose_leading_hyphen(args: impl Iterator<Item = &'static OsStr>, utf8: bool) {
     for arg in args {
         let bytes = osstr::to_bytes(arg);
         if bytes.len() < 2 || bytes[0] != b'-' {
@@ -516,7 +515,7 @@ impl<'s> Rm<'s> {
     }
 
     /// GNU の `rm`: コマンドラインの各ファイルを走査して削除する。すべて成功したら真。
-    fn remove_files(&mut self, files: &[OsString]) -> bool {
+    fn remove_files<S: AsRef<OsStr>>(&mut self, files: &[S]) -> bool {
         let opts = fts::Options {
             follow: Follow::Physical,
             xdev: self.one_file_system,

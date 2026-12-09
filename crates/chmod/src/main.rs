@@ -80,7 +80,7 @@ fn run() -> i32 {
     fsh_common::signal::ignore_sigpipe();
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let utf8 = locale::ctype_is_utf8();
-    let opts = match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {
+    let opts = match args::parse(fsh_common::argv::args_os().skip(1), posixly_correct, utf8) {
         Ok(Command::Run(opts)) => opts,
         Ok(Command::Help) => return write_stdout(HELP.as_bytes()),
         Ok(Command::Version) => return write_stdout(fsh_common::version_text(PROG).as_bytes()),
@@ -105,7 +105,7 @@ fn run() -> i32 {
 ///
 /// GNU の chmod と同じく `FTS_COMFOLLOW | FTS_PHYSICAL` で走査する (コマンドラインの
 /// シンボリックリンクは辿り、木の中のものは辿らない)。`FTS_DP` は使わない。
-fn process_files(chmod: &mut Chmod, files: &[std::ffi::OsString]) -> bool {
+fn process_files(chmod: &mut Chmod, files: &[&std::ffi::OsStr]) -> bool {
     let opts = fts::Options {
         follow: Follow::CommandLine,
         ..fts::Options::default()

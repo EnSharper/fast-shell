@@ -111,6 +111,8 @@ stat [OPTION]... FILE...
 
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
   GNU は SELinux のために `libselinux` と `libpcre2-8` を動的リンクするが、fast-shell は読み込まない。
+- 引数は複製せずに argv の文字列をそのまま使う (`fsh_common::argv`。`std::env::args_os()` は引数ごとに
+  `OsString` を確保し、引数が数千個あると確保とページフォルトで GNU より遅くなる)。
 - ユーザー名・グループ名 (`getpwuid`・`getgrgid`) の結果を ID ごとに覚え、ファイルごとに
   `/etc/passwd`・`/etc/group` を読み直さない (GNU は毎回引く)。
 - 人が読む形式の時刻は、直前と同じ秒なら地方時への変換をやり直さない。数値・文字列の整形は printf を
