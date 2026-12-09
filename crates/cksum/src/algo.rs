@@ -1,7 +1,7 @@
 //! アルゴリズムの一覧と、ストリームのダイジェスト計算。
 
 use digest::{Digest, Update, VariableOutput};
-use fsh_common::{md5, sum};
+use fsh_common::{md5, sha2, sum};
 
 use crate::crc;
 
@@ -132,10 +132,10 @@ impl Hasher {
             Hasher::Crc(imp, c) => *c = crc::update(*imp, *c, data),
             Hasher::Md5(h) => h.update(data),
             Hasher::Sha1(h) => Update::update(h, data),
-            Hasher::Sha224(h) => Update::update(h, data),
-            Hasher::Sha256(h) => Update::update(h, data),
-            Hasher::Sha384(h) => Update::update(h, data),
-            Hasher::Sha512(h) => Update::update(h, data),
+            Hasher::Sha224(h) => h.update(data),
+            Hasher::Sha256(h) => h.update(data),
+            Hasher::Sha384(h) => h.update(data),
+            Hasher::Sha512(h) => h.update(data),
             Hasher::Blake2b(h) => Update::update(h, data),
             Hasher::Sm3(h) => Update::update(h, data),
         }
