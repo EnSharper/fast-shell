@@ -70,7 +70,7 @@ hyperfine (`-N`、3000 回) による GNU coreutils 9.4 との比較 (Linux x86-
 
 stdbuf 本体は `true`・`nohup` と同じく、`libgcc_s.so` のコンストラクタの `cpuid` の分だけ平均で 0.1〜0.2 ms ほど遅い
 (差はばらつきと同程度)。COMMAND に読み込ませるライブラリの分は GNU と同等。
-上の値は v0.1.0-alpha.2 までの計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
+上の値は v0.1.0-alpha.2 での計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 

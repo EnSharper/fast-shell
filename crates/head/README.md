@@ -73,7 +73,7 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 
 小さい入力での差は Rust の実行ファイルの起動処理 (`libgcc_s.so` のコンストラクタの `cpuid` 等) によるもので、
 fast-shell の `cat` と GNU `cat` の差と同じ。
-上の値は v0.1.0-alpha.2 までの計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
+上の値は v0.1.0-alpha.2 での計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 

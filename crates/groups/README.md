@@ -33,7 +33,7 @@ hyperfine (`-N`、3000 回) による GNU coreutils 9.4 との比較 (Linux x86-
 | `groups ubuntu root` | 1.13 ms ± 0.35 (最小 0.89) | 1.26 ms ± 0.35 (最小 1.04) |
 
 平均では GNU より遅い (`groups` で約 3 割、`groups ubuntu root` で約 1 割。最小値でも 1 割前後)。時間の大半は動的リンクと NSS の読み込みで、fast-shell は libselinux・libpcre2 を読み込まない代わりに Rust の実行ファイルが読み込んでいた `libgcc_s.so` のコンストラクタの `cpuid` の分だけ遅い。
-上の値は v0.1.0-alpha.2 までの計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
+上の値は v0.1.0-alpha.2 での計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 

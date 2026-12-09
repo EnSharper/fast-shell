@@ -51,7 +51,7 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 - `-f` は約 1.6 倍速い。
 - オプションなしは引数ごとに `readlink` を 1 回呼ぶだけなので減らせるシステムコールが無く、起動
   (`libgcc_s.so` のコンストラクタの `cpuid` とバイナリの大きさ) と、引数を `OsString` に複製する分だけ GNU より遅い。
-上の値は v0.1.0-alpha.2 までの計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
+上の値は v0.1.0-alpha.2 での計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 

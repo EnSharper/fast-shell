@@ -64,7 +64,7 @@ hyperfine (`-N`、2000 回) による GNU coreutils 9.4 との比較 (Linux x86-
 差はばらつきの範囲内だが、平均では 0.05〜0.1 ms ほど遅い。システムコールは GNU と同じ
 (`open`・`fcntl`・`TCGETS`・`TCSETSW`) で、差は `libgcc_s.so` のコンストラクタの `cpuid` と起動時の `poll`・`sigaction`
 による (true の README を参照)。
-上の値は v0.1.0-alpha.2 までの計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
+上の値は v0.1.0-alpha.2 での計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 

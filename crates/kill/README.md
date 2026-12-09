@@ -63,7 +63,7 @@ GNU はシステムの `/usr/bin/kill` (procps 版) ではなく、coreutils 9.4
 
 GNU より 0.1〜0.2 ms 遅い。処理はどれも数マイクロ秒で、差は起動時間 (`libgcc_s.so` のコンストラクタの `cpuid` 。
 true の README を参照) による。他の作業と CPU を共有する VM での計測なので、ばらつきが大きい。
-上の値は v0.1.0-alpha.2 までの計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
+上の値は v0.1.0-alpha.2 での計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 

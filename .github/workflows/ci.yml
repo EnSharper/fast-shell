@@ -116,15 +116,27 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - name: Install 32-bit toolchain (i686 Linux)
-        if: matrix.target == 'i686-unknown-linux-gnu'
-        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+      # glibc の Linux では GCC 11 でリンクする。GCC 12 以降の libgcc_eh.a は _dl_find_object (glibc 2.35) を
+      # 参照し、docs/install.md の対応環境 (glibc 2.34 以降) を外れるため (crates/fsh-common/src/lib.rs を参照)
+      - name: Use GCC 11 as the linker (Linux gnu)
+        if: contains(matrix.target, '-linux-gnu')
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          pkgs=gcc-11
+          # i686 は 32bit 用のライブラリも要る
+          if [[ $TARGET == i686-* ]]; then pkgs="gcc-multilib gcc-11-multilib"; fi
+          sudo apt-get update
+          sudo apt-get install -y $pkgs
+          echo "CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<<"$TARGET")_LINKER=gcc-11" >> "$GITHUB_ENV"
       - run: cargo build --workspace --target ${{ matrix.target }}
-      # glibc の Linux では libgcc_s.so を読み込まない (起動時間のため。crates/fsh-common/src/lib.rs を参照)。
-      # 上のビルドの実行ファイルで確かめる (配布する release のビルドは release.yml で確かめる)
-      - name: Check that executables do not need libgcc_s
-        if: endsWith(matrix.target, '-linux-gnu')
-        run: bash .github/scripts/check-no-libgcc-s.sh target/${{ matrix.target }}/debug
+      # glibc の Linux の実行ファイルが libgcc_s.so を読み込まず (起動時間のため)、glibc 2.34 より新しい版を
+      # 要求しないことを、上のビルドで確かめる (配布する release のビルドは release.yml で確かめる)。
+      # リンクの性質の検査なので、ビルドの成功と同じく Tier 2 (aarch64) でも失敗すれば CI を落とす
+      - name: Check Linux executables (libgcc_s, glibc version)
+        if: contains(matrix.target, '-linux-gnu')
+        run: bash .github/scripts/check-linux-binaries.sh target/${{ matrix.target }}/debug
       # 配布する libstdbuf は release でだけ no_std になるので、そのビルド (リンク) も確かめる
       - run: cargo build --release --locked -p libstdbuf --target ${{ matrix.target }}
       # Tier 2 (ARM: 動作保証なし) はビルド失敗のみ CI を落とし、テスト失敗は許容する

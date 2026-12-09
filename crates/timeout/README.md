@@ -96,7 +96,7 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
 すぐ終わるコマンドを包んだときのオーバーヘッドは GNU より 0.1〜0.2 ms 遅い。起動の遅さ
 (`libgcc_s.so` のコンストラクタの `cpuid` 。true の README を参照) と、`fork` で複製するページテーブルがやや大きい
 (バイナリが大きい) ことによる。他の作業と CPU を共有する VM での計測なので、ばらつきが大きい。
-上の値は v0.1.0-alpha.2 までの計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
+上の値は v0.1.0-alpha.2 での計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 

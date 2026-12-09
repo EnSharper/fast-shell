@@ -117,7 +117,7 @@ C のプログラム (`execargs`) から起動した (シェルの起動と展�
 小さな呼び出しの差はばらつきの範囲内 (`true`・`echo` と同じく、`libgcc_s.so` のコンストラクタの `cpuid` の分だけ平均では
 やや遅い。GNU は `LC_ALL=C.UTF-8` ではロケールのファイルを読む分だけ遅くなる)。Windows ではコマンドラインの
 長さが 32767 文字に制限されるため、大量の引数の計測は Linux だけで行った。
-上の値は v0.1.0-alpha.2 までの計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
+上の値は v0.1.0-alpha.2 での計測。`libgcc_s.so` の分は、その後に取り除いた ([true の README](../true/README.md) を参照)。
 
 ## GNU との差異
 
