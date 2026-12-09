@@ -132,7 +132,6 @@ dependencies = [
  "fsh-common",
  "fsh-testutil",
  "sha1",
- "sha2",
  "sm3",
 ]
 
@@ -320,6 +319,7 @@ dependencies = [
  "libc",
  "md-5",
  "memchr",
+ "sha2",
  "unicode-width",
  "windows-sys",
 ]

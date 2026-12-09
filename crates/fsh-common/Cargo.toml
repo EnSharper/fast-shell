@@ -14,6 +14,8 @@ workspace = true
 
 [dependencies]
 memchr = "2.7"
+# SHA-2 の圧縮関数 (自前の版が無い CPU 向け。src/sha2.rs を参照)
+sha2 = { version = "0.10", default-features = false, features = ["compress"] }
 unicode-width = "0.2"
 
 [target.'cfg(unix)'.dependencies]
