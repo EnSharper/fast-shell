@@ -66,27 +66,47 @@ fn script_in_path_skips_eacces() {
     write(&b.join("prog"), "exit $(($1 + 2))\n", 0o755);
     write(&c.join("prog"), "exit 9\n", 0o755);
     let path = format!("{}:{}:{}", a.display(), b.display(), c.display());
-    // PATH は子の環境ではなく、この (テストの) プロセスの PATH から探すので、別のプロセスで試す
-    let s = run(|| {
-        Command::new("/bin/sh")
-            .arg("-c")
-            .arg(format!(
-                "PATH='{path}' exec {} --exact process_child --nocapture",
-                std::env::current_exe().unwrap().display()
-            ))
-            .env("FSH_PROCESS_TEST_CHILD", "1")
-            .status()
-    })
-    .unwrap();
+    let s = run(|| in_child(&d, &path, "eacces")).unwrap();
     assert!(s.success(), "{s:?}");
 }
 
-/// [`script_in_path_skips_eacces`] が起動した子のプロセスでだけ試す。
+/// PATH の空の要素では `./` を付けずに候補にする (glibc の execvp と同じく、シバンの無いスクリプトの
+/// `$0` が `prog` になる)。
+#[test]
+fn script_in_path_empty_element() {
+    let d = dir("empty");
+    write(&d.join("prog0"), "printf %s \"$0\" > out\n", 0o755);
+    let s = run(|| in_child(&d, ":/usr/bin:/bin", "empty")).unwrap();
+    assert!(s.success(), "{s:?}");
+    assert_eq!(std::fs::read(d.join("out")).unwrap(), b"prog0");
+}
+
+/// PATH は子の環境ではなく呼び出したプロセスの PATH から探すので、`cwd` で PATH を `path` にした
+/// このテストの実行ファイルを起動し、[`process_child`] で `mode` の検査をする。
+fn in_child(cwd: &Path, path: &str, mode: &str) -> io::Result<ExitStatus> {
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!(
+            "cd '{}' && PATH='{path}' exec '{}' --exact process_child --nocapture",
+            cwd.display(),
+            std::env::current_exe().unwrap().display()
+        ))
+        .env("FSH_PROCESS_TEST_CHILD", mode)
+        .status()
+}
+
+/// [`in_child`] が起動した子のプロセスでだけ試す。
 #[test]
 fn process_child() {
-    if std::env::var_os("FSH_PROCESS_TEST_CHILD").is_none() {
-        return;
+    match std::env::var("FSH_PROCESS_TEST_CHILD").as_deref() {
+        Ok("eacces") => {
+            let s = run(|| Command::new("prog").arg("3").status()).unwrap();
+            assert_eq!(s.code(), Some(5));
+        }
+        Ok("empty") => {
+            let s = run(|| Command::new("prog0").status()).unwrap();
+            assert!(s.success(), "{s:?}");
+        }
+        _ => {}
     }
-    let s = run(|| Command::new("prog").arg("3").status()).unwrap();
-    assert_eq!(s.code(), Some(5));
 }

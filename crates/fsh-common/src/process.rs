@@ -22,8 +22,8 @@
 //!   終わるが、ここでは呼び出し側 (親) が同じ文面を表示する。
 //! - PATH を探す場合 (既定) は glibc の `execvp` と同じく、シバンの無い実行ファイル (`ENOEXEC`) を
 //!   `/bin/sh` で実行し直す (glibc 2.29 以降の `posix_spawnp` はこれを行わない)。`execvp` と同じく
-//!   PATH の候補を順に試し、`EACCES`・`ENOENT` などの候補は飛ばして、最初に `ENOEXEC` になった
-//!   ものを `/bin/sh` に渡す。PATH を探さない
+//!   PATH の候補を順に試し、`EACCES`・`ENOENT` などの候補は飛ばして、`ENOEXEC` になったものを
+//!   `/bin/sh` に渡す (PATH の空の要素では `./` を付けずに渡す)。PATH を探さない
 //!   場合 ([`Command::search_path`] に偽。GNU の `execl`) は `execv` と同じく実行し直さない。
 
 use std::ffi::{OsStr, OsString};
@@ -465,19 +465,28 @@ mod unix {
             .map(Some)
     }
 
-    /// `execvp` が試す候補のパス (`/` を含めばそのまま、そうでなければ PATH の各ディレクトリ。
-    /// PATH が無ければ glibc の既定の `/bin:/usr/bin`、空の要素は作業ディレクトリ)。
+    /// `execvp` が試す候補のパス (glibc の `__execvpe` と同じ)。
+    ///
+    /// `/` を含めばそのまま。そうでなければ PATH の各要素に `/` と `prog` を付ける (PATH が無ければ
+    /// glibc の既定の `/bin:/usr/bin`)。空の要素では `prog` をそのまま使う (`./` は付けない。シバンの
+    /// 無いスクリプトの `$0` が GNU と同じになる)。PATH が `PATH_MAX` を超える場合、glibc の確保した
+    /// 領域に入らない長さの要素は試さずに飛ばす。
     fn candidates(prog: &[u8]) -> Vec<Vec<u8>> {
         if prog.contains(&b'/') {
             return vec![prog.to_vec()];
         }
         let path = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
-        path.as_bytes()
-            .split(|&b| b == b':')
+        let path = path.as_bytes();
+        // glibc の `path_len` (`strnlen (path, PATH_MAX - 1) + 1`)
+        let path_max = usize::try_from(libc::PATH_MAX).unwrap_or(usize::MAX);
+        let path_len = path.len().min(path_max.saturating_sub(1)) + 1;
+        path.split(|&b| b == b':')
+            .filter(|dir| dir.len() < path_len)
             .map(|dir| {
-                let dir = if dir.is_empty() { &b"."[..] } else { dir };
                 let mut cand = dir.to_vec();
-                cand.push(b'/');
+                if !dir.is_empty() {
+                    cand.push(b'/');
+                }
                 cand.extend_from_slice(prog);
                 cand
             })
@@ -567,33 +576,38 @@ mod unix {
         // 呼び出しの間保持する。
         let mut r = unsafe { raw_spawn(&prog, &argv, envp, cmd.search_path, &mut actions, &attr) };
         if cmd.search_path && matches!(&r, Err(e) if e.raw_os_error() == Some(libc::ENOEXEC)) {
-            // シバンの無い実行ファイル: glibc の execvp と同じく候補を順に試し、最初に ENOEXEC に
-            // なったものを `/bin/sh PATH ARGS...` で実行し直す (EACCES・ENOENT などの候補は飛ばし、
-            // それ以外のエラーならそこで止める)
+            // シバンの無い実行ファイル: glibc の `__execvpe` と同じく候補を順に試し、ENOEXEC になった
+            // ものを `/bin/sh PATH ARGS...` で実行し直す。候補 (または /bin/sh) のエラーが EACCES・
+            // ENOENT などなら次の候補へ進み、それ以外ならそこで止める。最後まで見つからなければ、
+            // EACCES があればそれを、無ければ最後のエラーを返す
+            let mut got_eacces = false;
+            let mut last = None;
+            let mut done = false;
             for cand in candidates(cmd.program.as_bytes()) {
                 let Ok(path) = CString::new(cand) else {
                     continue;
                 };
                 // SAFETY: 同上。
-                let e = match unsafe { raw_spawn(&path, &argv, envp, false, &mut actions, &attr) } {
+                let mut res = unsafe { raw_spawn(&path, &argv, envp, false, &mut actions, &attr) };
+                if matches!(&res, Err(e) if e.raw_os_error() == Some(libc::ENOEXEC)) {
+                    let sh = cstring(b"/bin/sh")?;
+                    let mut argv2 = vec![sh.as_ptr(), path.as_ptr()];
+                    argv2.extend_from_slice(&argv[1..]);
+                    // SAFETY: 同上 (argv2 は argv の終わりのヌルポインタを含む)。
+                    res = unsafe { raw_spawn(&sh, &argv2, envp, false, &mut actions, &attr) };
+                }
+                let e = match res {
                     Ok(pid) => {
                         r = Ok(pid);
+                        done = true;
                         break;
                     }
                     Err(e) => e,
                 };
                 match e.raw_os_error() {
-                    Some(libc::ENOEXEC) => {
-                        let sh = cstring(b"/bin/sh")?;
-                        let mut argv2 = vec![sh.as_ptr(), path.as_ptr()];
-                        argv2.extend_from_slice(&argv[1..]);
-                        // SAFETY: 同上 (argv2 は argv の終わりのヌルポインタを含む)。
-                        r = unsafe { raw_spawn(&sh, &argv2, envp, false, &mut actions, &attr) };
-                        break;
-                    }
+                    Some(libc::EACCES) => got_eacces = true,
                     Some(
-                        libc::EACCES
-                        | libc::ENOENT
+                        libc::ENOENT
                         | libc::ESTALE
                         | libc::ENOTDIR
                         | libc::ENODEV
@@ -601,8 +615,17 @@ mod unix {
                     ) => {}
                     _ => {
                         r = Err(e);
+                        done = true;
                         break;
                     }
+                }
+                last = Some(e);
+            }
+            if !done {
+                if got_eacces {
+                    r = Err(io::Error::from_raw_os_error(libc::EACCES));
+                } else if let Some(e) = last {
+                    r = Err(e);
                 }
             }
         }
