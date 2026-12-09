@@ -5,7 +5,7 @@
 //! 先頭から順に処理し、`--help`・`--version` やエラーは現れた時点で結果が決まる。
 //! `--context=CTX` の警告は解析の途中で表示する (後ろのオプションのエラーより先に出る)。
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 
@@ -13,13 +13,13 @@ use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Options {
     /// `-m`: 最後に指定されたモード。
-    pub mode: Option<OsString>,
+    pub mode: Option<&'static OsStr>,
     /// `-p`: 途中のディレクトリも作り、既存のディレクトリをエラーにしない。
     pub parents: bool,
     /// `-v`: 作ったディレクトリごとに `created directory …` を表示する。
     pub verbose: bool,
     /// 作るディレクトリ (1 個以上)。
-    pub dirs: Vec<OsString>,
+    pub dirs: Vec<&'static OsStr>,
 }
 
 /// 引数解析の結果。
@@ -113,9 +113,14 @@ pub fn parse<I>(
     mut warn: impl FnMut(&str),
 ) -> Result<Command, UsageError>
 where
-    I: IntoIterator<Item = OsString>,
+    I: IntoIterator<Item = &'static OsStr>,
 {
-    let mut opts = Options::default();
+    let args = args.into_iter();
+    // オペランドの数は高々引数の数 (伸長のたびの再確保と触るページを減らす)
+    let mut opts = Options {
+        dirs: Vec::with_capacity(args.size_hint().0),
+        ..Options::default()
+    };
     for arg in Parser::new(args, &SHORT_OPTS, &LONG_OPTS, posixly_correct) {
         match arg? {
             Arg::Operand(s) => opts.dirs.push(s),
@@ -143,20 +148,27 @@ where
 mod tests {
     use super::*;
 
-    fn run(args: &[&str], posixly_correct: bool) -> (Result<Command, UsageError>, usize) {
+    fn run(args: &[&'static str], posixly_correct: bool) -> (Result<Command, UsageError>, usize) {
         let mut warnings = 0;
-        let r = parse(args.iter().map(OsString::from), posixly_correct, |_| {
-            warnings += 1
-        });
+        let r = parse(
+            args.iter().copied().map(OsStr::new),
+            posixly_correct,
+            |_| warnings += 1,
+        );
         (r, warnings)
     }
 
-    fn ok(mode: Option<&str>, parents: bool, verbose: bool, dirs: &[&str]) -> Command {
+    fn ok(
+        mode: Option<&'static str>,
+        parents: bool,
+        verbose: bool,
+        dirs: &[&'static str],
+    ) -> Command {
         Command::Run(Options {
-            mode: mode.map(OsString::from),
+            mode: mode.map(OsStr::new),
             parents,
             verbose,
-            dirs: dirs.iter().map(OsString::from).collect(),
+            dirs: dirs.iter().copied().map(OsStr::new).collect(),
         })
     }
 

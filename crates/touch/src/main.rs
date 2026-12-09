@@ -92,7 +92,7 @@ pub extern "C" fn main(
 fn run() -> i32 {
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let utf8 = locale::ctype_is_utf8();
-    let text = match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {
+    let text = match args::parse(fsh_common::argv::args_os().skip(1), posixly_correct, utf8) {
         Ok(Command::Run(opts)) => return touch_all(opts, posixly_correct, utf8),
         Ok(Command::Help) => HELP.to_owned(),
         Ok(Command::Version) => fsh_common::version_text(PROG),
@@ -167,7 +167,7 @@ fn resolve_times(opts: &mut Options, posixly_correct: bool, utf8: bool) -> Resul
         newtime = [Time::At(Timespec { sec, nsec: 0 }); 2];
         date_set = true;
     }
-    let flex_date = opts.flex_date.as_deref().map(osstr::to_bytes);
+    let flex_date = opts.flex_date.map(osstr::to_bytes);
     if let Some(reference) = &opts.reference {
         let [atime, mtime] =
             fsys::reference_times(reference, opts.no_dereference).map_err(|e| {
@@ -208,7 +208,7 @@ fn resolve_times(opts: &mut Options, posixly_correct: bool, utf8: bool) -> Resul
 
     // 古い形式 'MMDDhhmm[YY]' は、オペランドが 2 つ以上あるときだけ有効
     if !date_set && opts.files.len() >= 2 && fsh_common::posixver::posix2_version() < 200112 {
-        let first = osstr::to_bytes(&opts.files[0]).into_owned();
+        let first = osstr::to_bytes(opts.files[0]).into_owned();
         if let Some(sec) = posixtime(&first, PDS_TRAILING_YEAR | PDS_PRE_2000, gettime().sec) {
             newtime = [Time::At(Timespec { sec, nsec: 0 }); 2];
             date_set = true;

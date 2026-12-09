@@ -148,7 +148,7 @@ pub fn run(mode: Mode) -> i32 {
     let utf8 = locale::ctype_is_utf8();
     let parsed = args::parse(
         mode,
-        std::env::args_os().skip(1),
+        fsh_common::argv::args_os().skip(1),
         posixly_correct,
         utf8,
         |value| parse_user_spec_or_warn(prog, value, utf8).map(|spec| (spec.uid, spec.gid)),

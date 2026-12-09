@@ -4,7 +4,7 @@
 //! 変えず、`-p` の途中のディレクトリは先頭からの名前 (`a`、`a/b`、…) で `std::fs::create_dir`
 //! (`CreateDirectoryW`) する。区切りは `/` と `\` の両方。
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 
 use fsh_common::filename::{is_slash, windows_root_prefix_len};
 use fsh_common::osstr;
@@ -16,7 +16,7 @@ fn is_dir(name: &OsStr) -> bool {
 }
 
 /// 複数のオペランドを順に処理する。終了コードを返す。
-pub fn process_files(dirs: &[OsString], settings: &Settings, report: &mut Report) -> i32 {
+pub fn process_files(dirs: &[&OsStr], settings: &Settings, report: &mut Report) -> i32 {
     let mut status = 0;
     for dir in dirs {
         if !make_dir(dir, settings, report) {

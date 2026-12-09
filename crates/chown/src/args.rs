@@ -5,7 +5,7 @@
 //! `--no-dereference`・`--no-preserve-root`・`--preserve-root`・`--quiet`・`--recursive`・
 //! `--reference=RFILE`・`--silent`・`--verbose`・`--help`・`--version`。
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 
 use fsh_common::fts::Follow;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
@@ -31,7 +31,7 @@ pub enum Spec {
     /// `OWNER[:GROUP]` (chown) または `GROUP` (chgrp) のオペランド。
     Operand(Vec<u8>),
     /// `--reference=RFILE`。
-    Reference(OsString),
+    Reference(&'static OsStr),
 }
 
 /// 実行の設定。
@@ -53,7 +53,7 @@ pub struct Options {
     pub required_gid: u32,
     pub spec: Spec,
     /// 対象のファイル (1 個以上)。
-    pub files: Vec<OsString>,
+    pub files: Vec<&'static OsStr>,
 }
 
 /// 引数解析の結果。
@@ -165,7 +165,7 @@ pub fn parse<I>(
     mut parse_from: impl FnMut(&[u8]) -> Result<(u32, u32), String>,
 ) -> Result<Command, ParseError>
 where
-    I: IntoIterator<Item = OsString>,
+    I: IntoIterator<Item = &'static OsStr>,
 {
     let mut recurse = false;
     let mut silent = false;
@@ -176,7 +176,9 @@ where
     let mut preserve_root = false;
     let mut reference = None;
     let mut required = (u32::MAX, u32::MAX);
-    let mut operands = Vec::new();
+    let args = args.into_iter();
+    // オペランドの数は高々引数の数 (伸長のたびの再確保と触るページを減らす)
+    let mut operands = Vec::with_capacity(args.size_hint().0);
     let longs: &[LongOpt<Opt>] = match mode {
         Mode::Chown => &CHOWN_LONG_OPTS,
         Mode::Chgrp => &CHGRP_LONG_OPTS,
@@ -196,7 +198,7 @@ where
             Arg::Opt(Opt::Dereference, _) => dereference = Some(true),
             Arg::Opt(Opt::From, value) => {
                 let value = value.expect("引数を必ず取るオプション");
-                required = parse_from(&osstr::to_bytes(&value)).map_err(ParseError::Fatal)?;
+                required = parse_from(&osstr::to_bytes(value)).map_err(ParseError::Fatal)?;
             }
             Arg::Opt(Opt::NoPreserveRoot, _) => preserve_root = false,
             Arg::Opt(Opt::PreserveRoot, _) => preserve_root = true,
@@ -234,9 +236,7 @@ where
     let mut operands = operands.into_iter();
     let spec = match reference {
         Some(r) => Spec::Reference(r),
-        None => {
-            Spec::Operand(osstr::to_bytes(&operands.next().expect("2 個以上ある")).into_owned())
-        }
+        None => Spec::Operand(osstr::to_bytes(operands.next().expect("2 個以上ある")).into_owned()),
     };
     Ok(Command::Run(Options {
         recurse,
@@ -256,21 +256,27 @@ where
 mod tests {
     use super::*;
 
-    fn run_mode(mode: Mode, args: &[&str]) -> Result<Command, ParseError> {
-        parse(mode, args.iter().map(OsString::from), false, false, |s| {
-            if s == b"bad" {
-                Err("invalid user: 'bad'".to_owned())
-            } else {
-                Ok((1, 2))
-            }
-        })
+    fn run_mode(mode: Mode, args: &[&'static str]) -> Result<Command, ParseError> {
+        parse(
+            mode,
+            args.iter().copied().map(OsStr::new),
+            false,
+            false,
+            |s| {
+                if s == b"bad" {
+                    Err("invalid user: 'bad'".to_owned())
+                } else {
+                    Ok((1, 2))
+                }
+            },
+        )
     }
 
-    fn run(args: &[&str]) -> Result<Command, ParseError> {
+    fn run(args: &[&'static str]) -> Result<Command, ParseError> {
         run_mode(Mode::Chown, args)
     }
 
-    fn opts(args: &[&str]) -> Options {
+    fn opts(args: &[&'static str]) -> Options {
         match run(args) {
             Ok(Command::Run(o)) => o,
             other => panic!("{other:?}"),
@@ -351,7 +357,7 @@ mod tests {
             Err(ParseError::Fatal("invalid user: 'bad'".into()))
         );
         let o = opts(&["--reference=r", "f"]);
-        assert_eq!(o.spec, Spec::Reference("r".into()));
+        assert_eq!(o.spec, Spec::Reference(OsStr::new("r")));
         assert_eq!(o.files, ["f"]);
         assert_eq!(run(&["--reference=r"]), usage("missing operand"));
         // chgrp には --from が無い
@@ -384,7 +390,7 @@ mod tests {
     fn posixly_correct() {
         let r = parse(
             Mode::Chown,
-            ["u", "-v", "f"].map(OsString::from),
+            ["u", "-v", "f"].map(OsStr::new),
             true,
             false,
             |_| Ok((0, 0)),

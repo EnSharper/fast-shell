@@ -53,6 +53,8 @@
 ## 高速化の方法
 
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
+- 引数は複製せずに argv の文字列をそのまま使う (`fsh_common::argv`。`std::env::args_os()` は引数ごとに
+  `OsString` を確保し、引数が数千個あると確保とページフォルトで GNU より遅くなる)。
 - GNU は SELinux のために `libselinux` (と `libpcre2-8`) を動的リンクするが、fast-shell は読み込まない。
 - `-p` で途中のディレクトリがすべてある場合 (`mkdir -p d/1 d/2 …` のような典型的な使い方) は、名前全体を
   一度に `mkdir` する。GNU は途中のディレクトリごとに `mkdir` (`EEXIST`) と `chdir` をし、オペランドごとに

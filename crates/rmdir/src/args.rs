@@ -5,7 +5,7 @@
 //! 先頭から順に処理し、`--help`・`--version` やエラーは現れた時点で結果が決まる
 //! (`rmdir --help --foo` はヘルプ、`rmdir --foo --help` はエラー)。
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 
@@ -19,7 +19,7 @@ pub struct Options {
     /// `-v`: 削除するディレクトリごとに `removing directory, …` を表示する。
     pub verbose: bool,
     /// 削除するディレクトリ (1 個以上)。
-    pub dirs: Vec<OsString>,
+    pub dirs: Vec<&'static OsStr>,
 }
 
 /// 引数解析の結果。
@@ -92,9 +92,14 @@ const LONG_OPTS: [LongOpt<Opt>; 6] = [
 /// エラーは `Try 'rmdir --help' ...` を続けて表示するもの。
 pub fn parse<I>(args: I, posixly_correct: bool) -> Result<Command, UsageError>
 where
-    I: IntoIterator<Item = OsString>,
+    I: IntoIterator<Item = &'static OsStr>,
 {
-    let mut opts = Options::default();
+    let args = args.into_iter();
+    // オペランドの数は高々引数の数 (伸長のたびの再確保と触るページを減らす)
+    let mut opts = Options {
+        dirs: Vec::with_capacity(args.size_hint().0),
+        ..Options::default()
+    };
     for arg in Parser::new(args, &SHORT_OPTS, &LONG_OPTS, posixly_correct) {
         match arg? {
             Arg::Operand(s) => opts.dirs.push(s),
@@ -115,20 +120,25 @@ where
 mod tests {
     use super::*;
 
-    fn run(args: &[&str], posixly_correct: bool) -> Result<Command, UsageError> {
-        parse(args.iter().map(OsString::from), posixly_correct)
+    fn run(args: &[&'static str], posixly_correct: bool) -> Result<Command, UsageError> {
+        parse(args.iter().copied().map(OsStr::new), posixly_correct)
     }
 
     fn err(msg: &str) -> Result<Command, UsageError> {
         Err(UsageError(msg.into()))
     }
 
-    fn opts(parents: bool, ignore_non_empty: bool, verbose: bool, dirs: &[&str]) -> Command {
+    fn opts(
+        parents: bool,
+        ignore_non_empty: bool,
+        verbose: bool,
+        dirs: &[&'static str],
+    ) -> Command {
         Command::Run(Options {
             parents,
             ignore_non_empty,
             verbose,
-            dirs: dirs.iter().map(OsString::from).collect(),
+            dirs: dirs.iter().copied().map(OsStr::new).collect(),
         })
     }
 

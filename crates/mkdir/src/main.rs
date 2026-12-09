@@ -70,7 +70,7 @@ fn run() -> i32 {
     // 他のコマンドと同じく SIGPIPE を無視し、読み手が終了したら EPIPE で静かに終了する
     fsh_common::signal::ignore_sigpipe();
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
-    let parsed = args::parse(std::env::args_os().skip(1), posixly_correct, |w| {
+    let parsed = args::parse(fsh_common::argv::args_os().skip(1), posixly_correct, |w| {
         fsh_common::report_error(PROG, w)
     });
     let opts = match parsed {

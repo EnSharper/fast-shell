@@ -109,6 +109,8 @@ post-order で行う (`--one-file-system` なら `FTS_XDEV`)。
 ## 高速化の方法
 
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
+- 引数は複製せずに argv の文字列をそのまま使う (`fsh_common::argv`。`std::env::args_os()` は引数ごとに
+  `OsString` を確保し、引数が数千個あると確保とページフォルトで GNU より遅くなる)。
 - 走査は fts の汎用の処理 (項目ごとの構造体の確保など) を使わない `fsh_common::fts` で行う。
   システムコールは GNU と同じか少ない (GNU の fts はディレクトリごとに `fcntl` で記述子を複製する)。
 - `-f` や、標準入力が端末でない (問い合わせが起きない) 場合は、項目ごとに `unlinkat` しか呼ばない。

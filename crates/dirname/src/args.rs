@@ -1,6 +1,6 @@
 //! コマンドライン引数の解析 (GNU coreutils 9.4 の dirname.c と同じ解釈)。
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 
@@ -9,7 +9,7 @@ use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 pub struct Options {
     /// 各行の終わり (`-z` なら NUL)。
     pub line_end: u8,
-    pub names: Vec<OsString>,
+    pub names: Vec<&'static OsStr>,
 }
 
 /// 引数解析の結果。
@@ -58,11 +58,13 @@ const LONG_OPTS: [LongOpt<Opt>; 3] = [
 /// エラーは `Try 'dirname --help' ...` を続けて表示するもの。
 pub fn parse<I>(args: I, posixly_correct: bool) -> Result<Command, UsageError>
 where
-    I: IntoIterator<Item = OsString>,
+    I: IntoIterator<Item = &'static OsStr>,
 {
+    let args = args.into_iter();
     let mut opts = Options {
         line_end: b'\n',
-        names: Vec::new(),
+        // オペランドの数は高々引数の数 (伸長のたびの再確保と触るページを減らす)
+        names: Vec::with_capacity(args.size_hint().0),
     };
     for arg in Parser::new(args, &SHORT_OPTS, &LONG_OPTS, posixly_correct) {
         match arg? {
@@ -82,8 +84,8 @@ where
 mod tests {
     use super::*;
 
-    fn run(args: &[&str], posixly_correct: bool) -> Result<Command, UsageError> {
-        parse(args.iter().map(OsString::from), posixly_correct)
+    fn run(args: &[&'static str], posixly_correct: bool) -> Result<Command, UsageError> {
+        parse(args.iter().copied().map(OsStr::new), posixly_correct)
     }
 
     #[test]
@@ -92,7 +94,7 @@ mod tests {
             run(&["a", "-z", "b"], false),
             Ok(Command::Run(Options {
                 line_end: 0,
-                names: vec!["a".into(), "b".into()],
+                names: vec![OsStr::new("a"), OsStr::new("b")],
             }))
         );
         // POSIXLY_CORRECT では最初の NAME 以降はすべて NAME
@@ -100,14 +102,14 @@ mod tests {
             run(&["a", "-z"], true),
             Ok(Command::Run(Options {
                 line_end: b'\n',
-                names: vec!["a".into(), "-z".into()],
+                names: vec![OsStr::new("a"), OsStr::new("-z")],
             }))
         );
         assert_eq!(
             run(&["--", "-z"], false),
             Ok(Command::Run(Options {
                 line_end: b'\n',
-                names: vec!["-z".into()],
+                names: vec![OsStr::new("-z")],
             }))
         );
         assert_eq!(run(&["--ze", "--he", "-x"], false), Ok(Command::Help));

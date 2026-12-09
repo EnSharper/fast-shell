@@ -15,10 +15,111 @@
 //!   そうでなければ、オペランドの後ろのオプションも解釈する (GNU の並べ替えと同じ結果になる)。
 //!
 //! エラーメッセージは glibc の `getopt_long` と同じ文面にする。
+//!
+//! 引数の要素は `OsString` (`std::env::args_os()`) と `&OsStr` (`crate::argv::args_os()`) の
+//! どちらでもよい ([`ArgStr`])。`&OsStr` で渡すと、オペランドもオプションの値 (`-sSUF` の `SUF`、
+//! `--opt=VALUE` の `VALUE`) も元の文字列の一部を借りるので、複製は起きない。
+//!
+//! ```
+//! use std::ffi::OsStr;
+//! use fsh_common::getopt::{Arg, HasArg, Parser, ShortOpt};
+//!
+//! let shorts = [ShortOpt { ch: b's', has_arg: HasArg::Required, id: 's' }];
+//! let args = ["-s.c", "a.c"].map(OsStr::new);
+//! let parsed: Vec<Arg<char, &OsStr>> = Parser::new(args, &shorts, &[], false)
+//!     .collect::<Result<_, _>>()
+//!     .unwrap();
+//! assert_eq!(
+//!     parsed,
+//!     [Arg::Opt('s', Some(OsStr::new(".c"))), Arg::Operand(OsStr::new("a.c"))]
+//! );
+//! ```
 
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 
 use crate::osstr;
+use sealed::Sealed as _;
+
+/// [`Parser`] に渡せる引数の要素 (`OsString` と `&OsStr`)。
+///
+/// 外部での実装はできない (封印したトレイト)。
+pub trait ArgStr: Clone + sealed::Sealed {
+    /// 要素の文字列。
+    fn as_os_str(&self) -> &OsStr;
+}
+
+mod sealed {
+    use std::borrow::Cow;
+
+    /// [`super::ArgStr`] の内部の処理。
+    pub trait Sealed: Sized {
+        /// 解析に使うバイト列。
+        fn bytes(&self) -> Cow<'_, [u8]>;
+        /// `self.bytes()[start..]` に当たる値。`start` は ASCII のバイト (オプションの文字・`=`) の
+        /// 直後の位置であること。
+        fn tail(&self, start: usize) -> Self;
+    }
+}
+
+impl ArgStr for OsString {
+    fn as_os_str(&self) -> &OsStr {
+        self
+    }
+}
+
+impl sealed::Sealed for OsString {
+    /// Windows では不正な UTF-16 を U+FFFD にしたもの ([`osstr::to_bytes`])。
+    fn bytes(&self) -> Cow<'_, [u8]> {
+        osstr::to_bytes(self)
+    }
+
+    fn tail(&self, start: usize) -> Self {
+        osstr::from_bytes(&self.bytes()[start..])
+    }
+}
+
+impl ArgStr for &OsStr {
+    fn as_os_str(&self) -> &OsStr {
+        self
+    }
+}
+
+impl sealed::Sealed for &OsStr {
+    /// Unix ではそのままのバイト列。Windows では WTF-8 ([`OsStr::as_encoded_bytes`]。正しい
+    /// UTF-16 なら UTF-8 と同じで、`OsString` の場合と同じ結果になる)。
+    fn bytes(&self) -> Cow<'_, [u8]> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            Cow::Borrowed(self.as_bytes())
+        }
+        #[cfg(not(unix))]
+        {
+            Cow::Borrowed(self.as_encoded_bytes())
+        }
+    }
+
+    fn tail(&self, start: usize) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            OsStr::from_bytes(&self.as_bytes()[start..])
+        }
+        #[cfg(not(unix))]
+        {
+            let bytes = self.as_encoded_bytes();
+            assert!(
+                start == 0 || bytes[start - 1].is_ascii(),
+                "ASCII の直後でない位置で分けようとした"
+            );
+            // SAFETY: `bytes` は `as_encoded_bytes` の結果で、分ける位置は ASCII のバイトの直後
+            // (上で確かめた)。ASCII のバイトは複数バイトの並びの途中に現れないので、ここは UTF-8 の
+            // 部分文字列の境界で、`from_encoded_bytes_unchecked` の条件を満たす
+            unsafe { OsStr::from_encoded_bytes_unchecked(&bytes[start..]) }
+        }
+    }
+}
 
 /// オプションが引数を取るかどうか。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,13 +148,13 @@ pub struct LongOpt<T> {
     pub id: T,
 }
 
-/// 解析した 1 要素。
+/// 解析した 1 要素。`A` は引数の要素の型 ([`ArgStr`])。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Arg<T> {
+pub enum Arg<T, A = OsString> {
     /// オプション。値は引数を取ったときだけ `Some` (省略可能な引数を省略したら `None`)。
-    Opt(T, Option<OsString>),
+    Opt(T, Option<A>),
     /// オペランド (ファイル名等)。
-    Operand(OsString),
+    Operand(A),
 }
 
 /// 引数のエラー。表示内容 (`prog: ` の後ろ、複数行可) を持つ。
@@ -70,7 +171,9 @@ pub fn report_usage_error(prog: &str, err: &UsageError) {
 }
 
 /// 引数の解析器。[`Iterator`] として 1 要素ずつ返す。
-pub struct Parser<'a, T, I> {
+///
+/// `I` は引数の要素 ([`ArgStr`]: `OsString` か `&OsStr`) を返すイテレータ。
+pub struct Parser<'a, T, I: Iterator> {
     args: I,
     shorts: &'a [ShortOpt<T>],
     longs: &'a [LongOpt<T>],
@@ -78,12 +181,12 @@ pub struct Parser<'a, T, I> {
     only_operands: bool,
     /// 区切りの `--` を読んだか。
     double_dash: bool,
-    /// 解析途中の短いオプションの連結 (`-abc` の残り) と次の位置。
-    cluster: Option<(Vec<u8>, usize)>,
+    /// 解析途中の短いオプションの連結 (`-abc`) の次の位置。連結は `current` にある。
+    cluster: Option<usize>,
     /// 直前に返したオプションの名前。
     last: Option<OptionName<'a>>,
     /// 直前に返したオプションを含む引数の要素 ([`Parser::current_arg`])。
-    current: Option<OsString>,
+    current: Option<I::Item>,
 }
 
 /// 指定されたオプションの名前 ([`Parser::last_option`])。
@@ -96,7 +199,7 @@ pub enum OptionName<'a> {
     Long(&'a str),
 }
 
-impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
+impl<'a, T: Copy + PartialEq, I: Iterator<Item: ArgStr>> Parser<'a, T, I> {
     /// `args` はプログラム名を除いた引数。
     pub fn new(
         args: impl IntoIterator<IntoIter = I>,
@@ -219,19 +322,22 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
     /// assert_eq!(parser.current_arg(), Some(OsStr::new("5")));
     /// ```
     pub fn current_arg(&self) -> Option<&OsStr> {
-        self.current.as_deref()
+        self.current.as_ref().map(ArgStr::as_os_str)
     }
 
-    fn next_short(&mut self) -> Option<Result<Arg<T>, UsageError>> {
-        let (bytes, pos) = self.cluster.take()?;
+    fn next_short(&mut self) -> Option<Result<Arg<T, I::Item>, UsageError>> {
+        let pos = self.cluster.take()?;
+        let arg = self.current.as_ref()?;
+        let bytes = arg.bytes();
+        let len = bytes.len();
         let c = bytes[pos];
         let rest = pos + 1;
         let shorts = self.shorts;
         let Some(opt) = shorts.iter().find(|o| o.ch == c) else {
             // glibc と同じく、連結の残りは続けて解析する (`-qaZ` の `Z` も報告する)。
             // 残りの `-` も短いオプションの文字として扱う (`-q-help` は `-`・`h`・… の順)
-            if rest < bytes.len() {
-                self.cluster = Some((bytes, rest));
+            if rest < len {
+                self.cluster = Some(rest);
             }
             return Some(Err(UsageError(format!(
                 "invalid option -- '{}'",
@@ -241,14 +347,15 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
         self.last = Some(OptionName::Short(c));
         match opt.has_arg {
             HasArg::No => {
-                if rest < bytes.len() {
-                    self.cluster = Some((bytes, rest));
+                if rest < len {
+                    self.cluster = Some(rest);
                 }
                 Some(Ok(Arg::Opt(opt.id, None)))
             }
             HasArg::Required => {
-                let value = if rest < bytes.len() {
-                    osstr::from_bytes(&bytes[rest..])
+                // `c` は短いオプションの文字 (ASCII) なので、`rest` で分けてよい
+                let value = if rest < len {
+                    arg.tail(rest)
                 } else {
                     match self.args.next() {
                         Some(v) => {
@@ -267,21 +374,61 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
             }
             // 残りがあればそれを値にする。無ければ次の要素は取らない
             HasArg::Optional => {
-                let value = (rest < bytes.len()).then(|| osstr::from_bytes(&bytes[rest..]));
+                let value = (rest < len).then(|| arg.tail(rest));
                 Some(Ok(Arg::Opt(opt.id, value)))
             }
         }
     }
 
-    /// `--` を除いた長いオプション `long` を解析する。
-    fn parse_long(&mut self, long: &[u8]) -> Result<Arg<T>, UsageError> {
+    /// `--` で始まる要素 `arg` を長いオプションとして解析する。
+    fn parse_long(&mut self, arg: I::Item) -> Result<Arg<T, I::Item>, UsageError> {
+        let bytes = arg.bytes();
+        let long = &bytes[2..];
+        // `=` の後ろ (値) の `arg` の中での位置
         let (name, value) = match long.iter().position(|&b| b == b'=') {
-            Some(eq) => (&long[..eq], Some(&long[eq + 1..])),
+            Some(eq) => (&long[..eq], Some(2 + eq + 1)),
             None => (long, None),
         };
+        let opt = match self.find_long(long, name) {
+            Ok(opt) => opt,
+            Err(e) => {
+                drop(bytes);
+                self.current = Some(arg);
+                return Err(e);
+            }
+        };
+        drop(bytes);
+        self.last = Some(OptionName::Long(opt.name));
+        // 値は `=` (ASCII) の直後で分ける
+        let result = match (opt.has_arg, value) {
+            (HasArg::No, Some(_)) => Err(UsageError(format!(
+                "option '--{}' doesn't allow an argument",
+                opt.name
+            ))),
+            (HasArg::No, None) => Ok(Arg::Opt(opt.id, None)),
+            (HasArg::Required, Some(v)) => Ok(Arg::Opt(opt.id, Some(arg.tail(v)))),
+            (HasArg::Required, None) => match self.args.next() {
+                Some(v) => {
+                    self.current = Some(v.clone());
+                    return Ok(Arg::Opt(opt.id, Some(v)));
+                }
+                None => Err(UsageError(format!(
+                    "option '--{}' requires an argument",
+                    opt.name
+                ))),
+            },
+            (HasArg::Optional, value) => Ok(Arg::Opt(opt.id, value.map(|v| arg.tail(v)))),
+        };
+        self.current = Some(arg);
+        result
+    }
+
+    /// 長いオプション (`--` を除いた `long`。名前の部分は `name`) の定義を探す。一意に定まらなければ
+    /// エラー。
+    fn find_long(&self, long: &[u8], name: &[u8]) -> Result<&'a LongOpt<T>, UsageError> {
         let longs = self.longs;
-        let opt: &LongOpt<T> = match longs.iter().find(|o| o.name.as_bytes() == name) {
-            Some(opt) => opt,
+        match longs.iter().find(|o| o.name.as_bytes() == name) {
+            Some(opt) => Ok(opt),
             None => {
                 // 空の名前 (`--=x`) はすべてに前方一致する (glibc と同じ)。
                 // 最初の候補と引数の有無・ID が同じ候補 (同じ意味の別名) は数えない
@@ -297,46 +444,24 @@ impl<'a, T: Copy + PartialEq, I: Iterator<Item = OsString>> Parser<'a, T, I> {
                 // 表示はオプション全体 (`=VALUE` を含む) にする (glibc と同じ)
                 let shown = String::from_utf8_lossy(long);
                 match candidates.as_slice() {
-                    [] => {
-                        return Err(UsageError(format!("unrecognized option '--{shown}'")));
-                    }
-                    [opt] => opt,
+                    [] => Err(UsageError(format!("unrecognized option '--{shown}'"))),
+                    [opt] => Ok(opt),
                     many => {
                         let list: Vec<String> =
                             many.iter().map(|o| format!("'--{}'", o.name)).collect();
-                        return Err(UsageError(format!(
+                        Err(UsageError(format!(
                             "option '--{shown}' is ambiguous; possibilities: {}",
                             list.join(" ")
-                        )));
+                        )))
                     }
                 }
             }
-        };
-        self.last = Some(OptionName::Long(opt.name));
-        match (opt.has_arg, value) {
-            (HasArg::No, Some(_)) => Err(UsageError(format!(
-                "option '--{}' doesn't allow an argument",
-                opt.name
-            ))),
-            (HasArg::No, None) => Ok(Arg::Opt(opt.id, None)),
-            (HasArg::Required, Some(v)) => Ok(Arg::Opt(opt.id, Some(osstr::from_bytes(v)))),
-            (HasArg::Required, None) => match self.args.next() {
-                Some(v) => {
-                    self.current = Some(v.clone());
-                    Ok(Arg::Opt(opt.id, Some(v)))
-                }
-                None => Err(UsageError(format!(
-                    "option '--{}' requires an argument",
-                    opt.name
-                ))),
-            },
-            (HasArg::Optional, value) => Ok(Arg::Opt(opt.id, value.map(osstr::from_bytes))),
         }
     }
 }
 
-impl<T: Copy + PartialEq, I: Iterator<Item = OsString>> Iterator for Parser<'_, T, I> {
-    type Item = Result<Arg<T>, UsageError>;
+impl<T: Copy + PartialEq, I: Iterator<Item: ArgStr>> Iterator for Parser<'_, T, I> {
+    type Item = Result<Arg<T, I::Item>, UsageError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         // オプションを認識した箇所 (next_short・parse_long) で設定し直す
@@ -353,24 +478,24 @@ impl<T: Copy + PartialEq, I: Iterator<Item = OsString>> Iterator for Parser<'_, 
                 self.current = None;
                 return Some(Ok(Arg::Operand(arg)));
             }
-            let bytes = osstr::to_bytes(&arg);
+            let bytes = arg.bytes();
             if bytes.as_ref() == b"--" {
                 self.only_operands = true;
                 self.double_dash = true;
                 continue;
             }
-            if let Some(long) = bytes.strip_prefix(b"--") {
-                // 引数を次の要素から取れば、parse_long が current を設定し直す
-                let long = long.to_vec();
-                self.current = Some(arg);
-                return Some(self.parse_long(&long));
+            if bytes.starts_with(b"--") {
+                drop(bytes);
+                // parse_long が current を設定する
+                return Some(self.parse_long(arg));
             }
             if bytes.len() > 1 && bytes[0] == b'-' {
-                let cluster = bytes.into_owned();
+                drop(bytes);
                 self.current = Some(arg);
-                self.cluster = Some((cluster, 1));
+                self.cluster = Some(1);
                 return self.next_short();
             }
+            drop(bytes);
             if self.posixly_correct {
                 self.only_operands = true;
             }
@@ -441,13 +566,27 @@ mod tests {
     ];
 
     fn parse(args: &[&str], posixly_correct: bool) -> Result<Vec<Arg<Id>>, UsageError> {
-        Parser::new(
+        let owned: Result<Vec<Arg<Id>>, UsageError> = Parser::new(
             args.iter().map(OsString::from),
             SHORTS,
             LONGS,
             posixly_correct,
         )
-        .collect()
+        .collect();
+        // 借りた要素 (&OsStr) で渡しても同じ結果になる
+        let borrowed: Result<Vec<Arg<Id, &OsStr>>, UsageError> =
+            Parser::new(args.iter().map(OsStr::new), SHORTS, LONGS, posixly_correct).collect();
+        assert_eq!(borrowed.map(to_owned_args), owned);
+        owned
+    }
+
+    fn to_owned_args<T>(args: Vec<Arg<T, &OsStr>>) -> Vec<Arg<T>> {
+        args.into_iter()
+            .map(|a| match a {
+                Arg::Opt(id, v) => Arg::Opt(id, v.map(OsStr::to_owned)),
+                Arg::Operand(s) => Arg::Operand(s.to_owned()),
+            })
+            .collect()
     }
 
     fn opt(id: Id, v: Option<&str>) -> Arg<Id> {
@@ -464,9 +603,16 @@ mod tests {
 
     /// エラーも含めて最後まで解析する (du のようにエラーの後も続ける呼び出し方)。
     fn parse_all(args: &[&str]) -> Vec<Result<Arg<Id>, String>> {
-        Parser::new(args.iter().map(OsString::from), SHORTS, LONGS, false)
-            .map(|r| r.map_err(|e| e.0))
-            .collect()
+        let owned: Vec<Result<Arg<Id>, String>> =
+            Parser::new(args.iter().map(OsString::from), SHORTS, LONGS, false)
+                .map(|r| r.map_err(|e| e.0))
+                .collect();
+        let borrowed: Vec<Result<Arg<Id>, String>> =
+            Parser::new(args.iter().map(OsStr::new), SHORTS, LONGS, false)
+                .map(|r| r.map(|a| to_owned_args(vec![a]).remove(0)).map_err(|e| e.0))
+                .collect();
+        assert_eq!(borrowed, owned);
+        owned
     }
 
     #[test]
@@ -648,7 +794,12 @@ mod tests {
     ];
 
     fn parse2(args: &[&str]) -> Result<Vec<Arg<Opt2>>, UsageError> {
-        Parser::new(args.iter().map(OsString::from), SHORTS2, LONGS2, false).collect()
+        let owned: Result<Vec<Arg<Opt2>>, UsageError> =
+            Parser::new(args.iter().map(OsString::from), SHORTS2, LONGS2, false).collect();
+        let borrowed: Result<Vec<Arg<Opt2, &OsStr>>, UsageError> =
+            Parser::new(args.iter().map(OsStr::new), SHORTS2, LONGS2, false).collect();
+        assert_eq!(borrowed.map(to_owned_args), owned);
+        owned
     }
 
     fn opt2(id: Opt2, v: Option<&str>) -> Arg<Opt2> {
@@ -774,5 +925,70 @@ mod tests {
         let args = [OsString::from_vec(vec![b'-', 0xff])];
         let result: Result<Vec<_>, _> = Parser::new(args, SHORTS, LONGS, false).collect();
         assert_eq!(result.unwrap_err().0, "invalid option -- '\\377'");
+    }
+
+    /// 借りた要素では、オペランドもオプションの値も元の文字列の一部を指す (複製しない)。
+    #[cfg(unix)]
+    #[test]
+    fn borrowed_values_point_into_arguments() {
+        use std::os::unix::ffi::OsStrExt;
+        let args: [&OsStr; 6] = [
+            OsStr::from_bytes(b"-an\xff5"),
+            OsStr::new("--number=\u{3042}"),
+            OsStr::new("-n"),
+            OsStr::new("x"),
+            OsStr::from_bytes(b"f\xfe"),
+            OsStr::new("--number"),
+        ];
+        let mut parser = Parser::new(args, SHORTS, LONGS, false);
+        let within = |v: &OsStr, i: usize| {
+            let r = args[i].as_bytes().as_ptr_range();
+            r.contains(&v.as_bytes().as_ptr()) && v.as_bytes().as_ptr_range().end == r.end
+        };
+        assert_eq!(parser.next(), Some(Ok(Arg::Opt(Id::A, None))));
+        let Some(Ok(Arg::Opt(Id::N, Some(v)))) = parser.next() else {
+            panic!()
+        };
+        assert!(v.as_bytes() == b"\xff5" && within(v, 0));
+        let Some(Ok(Arg::Opt(Id::Number, Some(v)))) = parser.next() else {
+            panic!()
+        };
+        assert!(v == "\u{3042}" && within(v, 1));
+        let Some(Ok(Arg::Opt(Id::N, Some(v)))) = parser.next() else {
+            panic!()
+        };
+        assert!(within(v, 3));
+        assert_eq!(parser.current_arg(), Some(OsStr::new("x")));
+        let Some(Ok(Arg::Operand(v))) = parser.next() else {
+            panic!()
+        };
+        assert!(within(v, 4));
+        assert_eq!(
+            parser.next(),
+            Some(Err(UsageError(
+                "option '--number' requires an argument".to_owned()
+            )))
+        );
+        assert_eq!(parser.current_arg(), Some(OsStr::new("--number")));
+        assert_eq!(parser.next(), None);
+    }
+
+    /// エラーを返した後も、そのオプションを含む要素を返す (未知の長いオプション等)。
+    #[test]
+    fn current_arg_after_errors() {
+        for args in [
+            ["--bogus=1", "x"].map(OsString::from),
+            ["--num", "x"].map(OsString::from),
+            ["--help=1", "x"].map(OsString::from),
+            ["-aZ", "x"].map(OsString::from),
+        ] {
+            let mut parser = Parser::new(args.clone(), SHORTS, LONGS, false);
+            while let Some(Ok(_)) = parser.next() {}
+            assert_eq!(parser.current_arg(), Some(args[0].as_os_str()), "{args:?}");
+            let mut parser =
+                Parser::new(args.iter().map(OsString::as_os_str), SHORTS, LONGS, false);
+            while let Some(Ok(_)) = parser.next() {}
+            assert_eq!(parser.current_arg(), Some(args[0].as_os_str()), "{args:?}");
+        }
     }
 }

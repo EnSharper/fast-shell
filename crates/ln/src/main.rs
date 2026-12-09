@@ -27,7 +27,7 @@ mod sys;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::io;
 
 use args::{Command, Options, ParseError};
@@ -109,17 +109,8 @@ fn bytes(s: &OsStr) -> Vec<u8> {
     osstr::to_bytes(s).into_owned()
 }
 
-/// [`bytes`] の所有権を取る版 (Unix では写さない)。
-#[cfg(unix)]
-fn into_bytes(s: OsString) -> Vec<u8> {
-    std::os::unix::ffi::OsStringExt::into_vec(s)
-}
-
-/// [`bytes`] の所有権を取る版。
-#[cfg(not(unix))]
-fn into_bytes(s: OsString) -> Vec<u8> {
-    bytes(&s)
-}
+/// 引数のバイト列 (Unix では写さずに借りる)。
+type ArgBytes = Cow<'static, [u8]>;
 
 /// コマンド本体。終了コードを返す。
 #[cfg_attr(
@@ -146,7 +137,7 @@ fn run() -> i32 {
         }
     };
     let opts = match args::parse(
-        std::env::args_os().skip(1),
+        fsh_common::argv::args_os().skip(1),
         posixly_correct,
         &mut check_target,
     ) {
@@ -189,13 +180,13 @@ enum Plan {
     /// `TARGET... DIRECTORY`・`-t DIRECTORY TARGET...`・`TARGET` (現在のディレクトリ)。
     Dir {
         dir: Dir,
-        dir_name: Vec<u8>,
-        files: Vec<Vec<u8>>,
+        dir_name: ArgBytes,
+        files: Vec<ArgBytes>,
     },
     /// `TARGET LINK_NAME` (`link_errno` は既に試した結果)。
     Single {
-        source: Vec<u8>,
-        dest: Vec<u8>,
+        source: ArgBytes,
+        dest: ArgBytes,
         attempt: Attempt,
     },
 }
@@ -203,9 +194,9 @@ enum Plan {
 /// GNU の main のオペランドの検査と、作る先のディレクトリの判定。
 fn prepare(mut opts: Options, utf8: bool) -> Result<(Ln, Plan), i32> {
     let quote = |s: &[u8]| shell_quote(s, Style::Always, utf8);
-    let mut files: Vec<Vec<u8>> = std::mem::take(&mut opts.files)
+    let mut files: Vec<ArgBytes> = std::mem::take(&mut opts.files)
         .into_iter()
-        .map(into_bytes)
+        .map(osstr::to_bytes)
         .collect();
     if files.is_empty() {
         report_usage_error(PROG, &UsageError("missing file operand".to_owned()));
@@ -215,7 +206,7 @@ fn prepare(mut opts: Options, utf8: bool) -> Result<(Ln, Plan), i32> {
         return Err(fatal("cannot do --relative without --symbolic"));
     }
     let mut ln = Ln::new(&opts, utf8);
-    let mut target_directory = opts.target_directory.as_deref().map(bytes);
+    let mut target_directory = opts.target_directory.map(osstr::to_bytes);
     let n_files = files.len();
     let plan = if opts.no_target_directory {
         if target_directory.is_some() {
@@ -245,7 +236,7 @@ fn prepare(mut opts: Options, utf8: bool) -> Result<(Ln, Plan), i32> {
     } else if n_files < 2 && target_directory.is_none() {
         Plan::Dir {
             dir: Dir::cwd(),
-            dir_name: b".".to_vec(),
+            dir_name: Cow::Borrowed(b"."),
             files,
         }
     } else {
@@ -301,7 +292,7 @@ fn prepare(mut opts: Options, utf8: bool) -> Result<(Ln, Plan), i32> {
         }
     };
     ln.backup_type = if opts.make_backups {
-        let version = opts.version_control.as_deref().map(bytes);
+        let version = opts.version_control.map(bytes);
         let env = std::env::var_os("VERSION_CONTROL").map(|v| bytes(&v));
         match backup::xget_version("backup type", version.as_deref(), env.as_deref(), utf8) {
             Ok(t) => t,
@@ -313,7 +304,7 @@ fn prepare(mut opts: Options, utf8: bool) -> Result<(Ln, Plan), i32> {
     } else {
         BackupType::None
     };
-    let suffix = opts.backup_suffix.as_deref().map(bytes);
+    let suffix = opts.backup_suffix.map(bytes);
     let env = std::env::var_os("SIMPLE_BACKUP_SUFFIX").map(|v| bytes(&v));
     ln.suffix = backup::simple_backup_suffix(suffix.as_deref(), env.as_deref());
     // 作ったハードリンクを覚えておき、同じ名前を続けて置き換えて元のファイルを失うのを防ぐ

@@ -3,7 +3,7 @@
 //! GNU の短いオプションは `"+as:z"` なので、`POSIXLY_CORRECT` に関わらず最初の NAME 以降は
 //! すべて NAME として扱う (`basename a -s x` の `-s` も NAME)。
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
@@ -13,11 +13,11 @@ use fsh_common::quote::locale_quote_bytes;
 #[derive(Debug, PartialEq, Eq)]
 pub struct Options {
     /// 取り除く接尾辞。
-    pub suffix: Option<OsString>,
+    pub suffix: Option<&'static OsStr>,
     /// 各行の終わり (`-z` なら NUL)。
     pub line_end: u8,
     /// 処理する NAME。
-    pub names: Vec<OsString>,
+    pub names: Vec<&'static OsStr>,
 }
 
 /// 引数解析の結果。
@@ -61,19 +61,21 @@ const LONG_OPTS: [LongOpt<Opt>; 5] = [
     long("version", HasArg::No, Opt::Version),
 ];
 
-/// 引数 (プログラム名を除く) を解析する。
+/// 引数 (プログラム名を除く。[`fsh_common::argv::args_os`]) を解析する。
 ///
 /// `-a` / `-s` が無ければ旧形式 `NAME [SUFFIX]` として解釈する。
 /// エラーは `Try 'basename --help' ...` を続けて表示するもの。
 /// `utf8` はエラーメッセージの引用符 ('…' / ‘…’) を決める。
 pub fn parse<I>(args: I, utf8: bool) -> Result<Command, UsageError>
 where
-    I: IntoIterator<Item = OsString>,
+    I: IntoIterator<Item = &'static OsStr>,
 {
     let mut multiple = false;
     let mut suffix = None;
     let mut line_end = b'\n';
-    let mut names = Vec::new();
+    let args = args.into_iter();
+    // オペランドの数は高々引数の数 (伸長のたびの再確保と触るページを減らす)
+    let mut names = Vec::with_capacity(args.size_hint().0);
     // "+" で始まる optstring なので常に最初のオペランドで止まる
     for arg in Parser::new(args, &SHORT_OPTS, &LONG_OPTS, true) {
         match arg? {
@@ -114,18 +116,18 @@ where
 mod tests {
     use super::*;
 
-    fn run(args: &[&str]) -> Result<Command, UsageError> {
-        parse(args.iter().map(OsString::from), false)
+    fn run(args: &[&'static str]) -> Result<Command, UsageError> {
+        parse(args.iter().copied().map(OsStr::new), false)
     }
 
-    fn opts(args: &[&str]) -> Options {
+    fn opts(args: &[&'static str]) -> Options {
         match run(args) {
             Ok(Command::Run(o)) => o,
             other => panic!("unexpected: {other:?}"),
         }
     }
 
-    fn usage(args: &[&str]) -> String {
+    fn usage(args: &[&'static str]) -> String {
         match run(args) {
             Err(UsageError(msg)) => msg,
             other => panic!("unexpected: {other:?}"),
@@ -135,16 +137,16 @@ mod tests {
     #[test]
     fn obsolete_form() {
         let o = opts(&["a/b.c"]);
-        assert_eq!((o.suffix, o.names), (None, vec!["a/b.c".into()]));
+        assert_eq!((o.suffix, o.names), (None, vec![OsStr::new("a/b.c")]));
         let o = opts(&["a/b.c", ".c"]);
         assert_eq!(
             (o.suffix, o.names),
-            (Some(".c".into()), vec!["a/b.c".into()])
+            (Some(OsStr::new(".c")), vec![OsStr::new("a/b.c")])
         );
         assert_eq!(usage(&["a", "b", "c"]), "extra operand 'c'");
         // 最初の NAME より後ろはオプションとみなさない
         let o = opts(&["a", "-z"]);
-        assert_eq!((o.suffix, o.line_end), (Some("-z".into()), b'\n'));
+        assert_eq!((o.suffix, o.line_end), (Some(OsStr::new("-z")), b'\n'));
     }
 
     #[test]
@@ -152,9 +154,12 @@ mod tests {
         let o = opts(&["-a", "x", "y", "z"]);
         assert_eq!((o.suffix, o.names.len()), (None, 3));
         let o = opts(&["-s", ".h", "-s.c", "x"]);
-        assert_eq!((o.suffix, o.names), (Some(".c".into()), vec!["x".into()]));
+        assert_eq!(
+            (o.suffix, o.names),
+            (Some(OsStr::new(".c")), vec![OsStr::new("x")])
+        );
         let o = opts(&["--suf=", "-z", "x", "y"]);
-        assert_eq!((o.suffix, o.line_end), (Some("".into()), 0));
+        assert_eq!((o.suffix, o.line_end), (Some(OsStr::new("")), 0));
         let o = opts(&["--mul", "--", "-a"]);
         assert_eq!(o.names, ["-a"]);
     }
@@ -169,7 +174,7 @@ mod tests {
         assert_eq!(run(&["--v"]), Ok(Command::Version));
         // 最初の NAME より後ろの --help は NAME
         assert_eq!(opts(&["-a", "x", "--help"]).names, ["x", "--help"]);
-        match parse(["a", "b", "c"].map(OsString::from), true) {
+        match parse(["a", "b", "c"].map(OsStr::new), true) {
             Err(UsageError(msg)) => assert_eq!(msg, "extra operand ‘c’"),
             other => panic!("unexpected: {other:?}"),
         }
