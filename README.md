@@ -89,8 +89,10 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
   `disallowed-methods`・`disallowed-macros` で禁止している。
 - 起動時に閉じていたかは `fsh_common::stdfds::was_closed(fd)`・`closed_error(fd)` で参照できる
   (GNU の `fstat` や `close` の失敗を再現する場合に使う)。
-- 子プロセスを起動する場合は、親からそのまま受け継ぐ fd を `fsh_common::stdfds::close_in_child` に渡し、
-  GNU と同じく閉じた状態で子に渡す (exec で置き換わる env は `reclose`)。
+- 子プロセスを起動する場合は、親からそのまま受け継ぐ fd を `fsh_common::process::Command::close_in_child` に
+  渡し、GNU と同じく閉じた状態で子に渡す (exec で置き換わる env は `reclose`)。
+- Unix で子プロセスを起動するときは `std::process::Command` ではなく `fsh_common::process` を使う (std は
+  GLIBC_2.39 の `pidfd_spawnp` を要求し、glibc 2.39 未満で起動できなくなるため)。
 - Windows では何もしない。標準ハンドルが無ければ、書き込み時に `ERROR_INVALID_HANDLE`
   (`The handle is invalid.`) で失敗する。
 

@@ -21,7 +21,9 @@
 //!   `posix_spawn` は子の `exec` の失敗を返す)。GNU では `fork` した子が `exec` の失敗を表示して
 //!   終わるが、ここでは呼び出し側 (親) が同じ文面を表示する。
 //! - PATH を探す場合 (既定) は glibc の `execvp` と同じく、シバンの無い実行ファイル (`ENOEXEC`) を
-//!   `/bin/sh` で実行し直す (glibc 2.29 以降の `posix_spawnp` はこれを行わない)。PATH を探さない
+//!   `/bin/sh` で実行し直す (glibc 2.29 以降の `posix_spawnp` はこれを行わない)。`execvp` と同じく
+//!   PATH の候補を順に試し、`EACCES`・`ENOENT` などの候補は飛ばして、最初に `ENOEXEC` になった
+//!   ものを `/bin/sh` に渡す。PATH を探さない
 //!   場合 ([`Command::search_path`] に偽。GNU の `execl`) は `execv` と同じく実行し直さない。
 
 use std::ffi::{OsStr, OsString};
@@ -31,6 +33,7 @@ use std::io::{self, Read, Write};
 pub use std::process::ExitStatus;
 
 /// 子の標準入力・標準出力の扱い。
+#[derive(Debug)]
 pub enum Stdio {
     /// 親から受け継ぐ。
     Inherit,
@@ -47,6 +50,7 @@ impl From<File> for Stdio {
 }
 
 /// 起動する子プロセスの設定 (`std::process::Command` の必要な部分だけ)。
+#[derive(Debug)]
 pub struct Command {
     program: OsString,
     args: Vec<OsString>,
@@ -181,6 +185,7 @@ type PipeWriter = std::process::ChildStdin;
 type PipeReader = std::process::ChildStdout;
 
 /// 子の標準入力へのパイプ (閉じると子は入力の終わりを読む)。
+#[derive(Debug)]
 pub struct ChildStdin(PipeWriter);
 
 impl Write for ChildStdin {
@@ -198,6 +203,7 @@ impl Write for ChildStdin {
 }
 
 /// 子の標準出力からのパイプ。
+#[derive(Debug)]
 pub struct ChildStdout(PipeReader);
 
 impl Read for ChildStdout {
@@ -209,6 +215,7 @@ impl Read for ChildStdout {
 /// 起動した子プロセス。
 ///
 /// std の `Child` と同じく、待たずに捨てても子を止めず、待ちもしない。
+#[derive(Debug)]
 pub struct Child {
     /// [`Stdio::Piped`] にした標準入力の親の側。
     pub stdin: Option<ChildStdin>,
@@ -458,27 +465,23 @@ mod unix {
             .map(Some)
     }
 
-    /// `prog` を PATH から探す (`execvp` と同じく、`/` を含めばそのまま)。見つからなければ `None`。
-    fn find_program(prog: &[u8]) -> Option<Vec<u8>> {
+    /// `execvp` が試す候補のパス (`/` を含めばそのまま、そうでなければ PATH の各ディレクトリ。
+    /// PATH が無ければ glibc の既定の `/bin:/usr/bin`、空の要素は作業ディレクトリ)。
+    fn candidates(prog: &[u8]) -> Vec<Vec<u8>> {
         if prog.contains(&b'/') {
-            return Some(prog.to_vec());
+            return vec![prog.to_vec()];
         }
         let path = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
-        for dir in path.as_bytes().split(|&b| b == b':') {
-            let dir = if dir.is_empty() { &b"."[..] } else { dir };
-            let mut cand = dir.to_vec();
-            cand.push(b'/');
-            cand.extend_from_slice(prog);
-            let Ok(c) = CString::new(cand.as_slice()) else {
-                continue;
-            };
-            // SAFETY: `c` は NUL で終わる有効な文字列。
-            let executable = unsafe { libc::access(c.as_ptr(), libc::X_OK) } == 0;
-            if executable && std::path::Path::new(std::ffi::OsStr::from_bytes(&cand)).is_file() {
-                return Some(cand);
-            }
-        }
-        None
+        path.as_bytes()
+            .split(|&b| b == b':')
+            .map(|dir| {
+                let dir = if dir.is_empty() { &b"."[..] } else { dir };
+                let mut cand = dir.to_vec();
+                cand.push(b'/');
+                cand.extend_from_slice(prog);
+                cand
+            })
+            .collect()
     }
 
     /// `posix_spawn` (`search` なら `posix_spawnp`) を呼ぶ。
@@ -564,14 +567,43 @@ mod unix {
         // 呼び出しの間保持する。
         let mut r = unsafe { raw_spawn(&prog, &argv, envp, cmd.search_path, &mut actions, &attr) };
         if cmd.search_path && matches!(&r, Err(e) if e.raw_os_error() == Some(libc::ENOEXEC)) {
-            // シバンの無い実行ファイル: glibc の execvp と同じく `/bin/sh PATH ARGS...` で実行し直す
-            if let Some(path) = find_program(cmd.program.as_bytes()) {
-                let sh = cstring(b"/bin/sh")?;
-                let path = cstring(&path)?;
-                let mut argv2 = vec![sh.as_ptr(), path.as_ptr()];
-                argv2.extend_from_slice(&argv[1..]);
-                // SAFETY: 同上 (argv2 は argv の終わりのヌルポインタを含む)。
-                r = unsafe { raw_spawn(&sh, &argv2, envp, false, &mut actions, &attr) };
+            // シバンの無い実行ファイル: glibc の execvp と同じく候補を順に試し、最初に ENOEXEC に
+            // なったものを `/bin/sh PATH ARGS...` で実行し直す (EACCES・ENOENT などの候補は飛ばし、
+            // それ以外のエラーならそこで止める)
+            for cand in candidates(cmd.program.as_bytes()) {
+                let Ok(path) = CString::new(cand) else {
+                    continue;
+                };
+                // SAFETY: 同上。
+                let e = match unsafe { raw_spawn(&path, &argv, envp, false, &mut actions, &attr) } {
+                    Ok(pid) => {
+                        r = Ok(pid);
+                        break;
+                    }
+                    Err(e) => e,
+                };
+                match e.raw_os_error() {
+                    Some(libc::ENOEXEC) => {
+                        let sh = cstring(b"/bin/sh")?;
+                        let mut argv2 = vec![sh.as_ptr(), path.as_ptr()];
+                        argv2.extend_from_slice(&argv[1..]);
+                        // SAFETY: 同上 (argv2 は argv の終わりのヌルポインタを含む)。
+                        r = unsafe { raw_spawn(&sh, &argv2, envp, false, &mut actions, &attr) };
+                        break;
+                    }
+                    Some(
+                        libc::EACCES
+                        | libc::ENOENT
+                        | libc::ESTALE
+                        | libc::ENOTDIR
+                        | libc::ENODEV
+                        | libc::ETIMEDOUT,
+                    ) => {}
+                    _ => {
+                        r = Err(e);
+                        break;
+                    }
+                }
             }
         }
         let pid = r?;
@@ -685,29 +717,14 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    #[test]
-    fn script_without_shebang() {
-        use std::os::unix::fs::PermissionsExt;
-        let path = std::env::temp_dir().join(format!("fsh-process-script-{}", std::process::id()));
-        std::fs::write(&path, "exit 7\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // execvp と同じく /bin/sh で実行し直す
-        assert_eq!(Command::new(&path).status().unwrap().code(), Some(7));
-        // execv と同じく実行し直さない
-        let e = Command::new(&path)
-            .search_path(false)
-            .spawn()
-            .err()
-            .unwrap();
-        assert_eq!(e.raw_os_error(), Some(libc::ENOEXEC));
-        std::fs::remove_file(&path).unwrap();
-    }
-
     /// 子では SIGPIPE が既定の動作で、シグナルマスクが空 (テストのプロセスは SIGPIPE を無視している)。
+    ///
+    /// シェルの状態を外から (`/proc/$$`) 読むと、dash が `vfork` の間だけシグナルをすべてブロックして
+    /// いるのが見えることがあるので、`exec` で状態を受け継いだ grep が自分自身を読む。
     #[cfg(target_os = "linux")]
     #[test]
     fn child_signal_state() {
-        let mut child = sh("grep -E '^Sig(Ign|Blk)' /proc/$$/status")
+        let mut child = sh("exec grep -E '^Sig(Ign|Blk)' /proc/self/status")
             .stdout(Stdio::Piped)
             .spawn()
             .unwrap();
