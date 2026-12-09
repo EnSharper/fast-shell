@@ -26,6 +26,11 @@ mod imp {
     };
 
     /// SSSE3 が使えるか (`is_x86_feature_detected!` は結果をキャッシュする)。
+    ///
+    /// 初回の判定は std_detect が `cpuid` を 8 回実行する。VM (Firecracker など) では `cpuid` が
+    /// 1 回 5〜10 µs かかり、短い入力では処理の全体より高くつく。そのため、呼び出し側は
+    /// SIMD のループが 1 回も回らない入力 (下の各関数のループの条件と同じ条件で判定する) では
+    /// これを呼ばずに 0 を返し、判定を SIMD の経路を実際に使うときまで遅らせる。
     fn has_ssse3() -> bool {
         std::arch::is_x86_feature_detected!("ssse3")
     }
@@ -36,7 +41,9 @@ mod imp {
     /// `url` なら base64url の文字 (`-` と `_`) を使う。読み込みは 16 バイト単位のため、
     /// 入力の最後の 4 バイト未満は扱わない (呼び出し側で通常の方法で符号化する)。
     pub fn encode_base64(input: &[u8], out: &mut [u8], url: bool) -> usize {
-        if !has_ssse3() {
+        // 1 ブロック (16 バイトの読み込み・書き込み) も処理できなければ、SIMD のループは
+        // 回らず結果は 0 なので、CPU の機能を判定しない (`encode_base64_ssse3` の条件と同じ)
+        if input.len() < 16 || out.len() < 16 || !has_ssse3() {
             return 0;
         }
         // SAFETY: SSSE3 が使えることを実行時に確かめている。
@@ -56,34 +63,69 @@ mod imp {
         url: bool,
     ) -> (usize, usize) {
         debug_assert!(width % 4 == 0 && width > 0);
-        if !has_ssse3() {
+        let Some(layout) = LineLayout::new(width) else {
+            return (0, 0);
+        };
+        // 1 行も処理できなければ (既定の -w 76 では入力 64 バイト未満)、SIMD のループは
+        // 回らず結果は `(0, 0)` なので、CPU の機能を判定しない
+        // (`encode_base64_lines_ssse3` のループの条件と同じ)
+        if layout.need_in > input.len() || layout.need_out >= out.len() || !has_ssse3() {
             return (0, 0);
         }
         // SAFETY: SSSE3 が使えることを実行時に確かめている。
-        unsafe { encode_base64_lines_ssse3(input, out, width, url) }
+        unsafe { encode_base64_lines_ssse3(input, out, width, layout, url) }
     }
 
+    /// `width` 文字の行を SIMD で作るときの大きさ。
+    #[derive(Clone, Copy)]
+    struct LineLayout {
+        /// 1 行の入力のバイト数
+        line_bytes: usize,
+        /// 1 行の 12 バイト単位のブロックの数
+        blocks: usize,
+        /// 1 行で読むバイト数
+        need_in: usize,
+        /// 1 行で SIMD で書くバイト数
+        need_out: usize,
+    }
+
+    impl LineLayout {
+        /// 溢れるほど大きな幅は扱わない (`None`)。
+        fn new(width: usize) -> Option<Self> {
+            let line_bytes = width / 4 * 3;
+            let blocks = line_bytes.div_ceil(12);
+            let need_in = blocks.checked_mul(12)?.checked_add(4)?;
+            let need_out = blocks.checked_mul(16)?;
+            Some(Self {
+                line_bytes,
+                blocks,
+                need_in,
+                need_out,
+            })
+        }
+    }
+
+    /// `layout` は `LineLayout::new (width)` の値。
     #[target_feature(enable = "ssse3")]
     unsafe fn encode_base64_lines_ssse3(
         input: &[u8],
         out: &mut [u8],
         width: usize,
+        layout: LineLayout,
         url: bool,
     ) -> (usize, usize) {
-        let line_bytes = width / 4 * 3;
-        let blocks = line_bytes.div_ceil(12);
-        // 1 行で読むバイト数と SIMD で書くバイト数 (溢れるほど大きな幅は扱わない)
-        let Some(need_in) = blocks.checked_mul(12).and_then(|n| n.checked_add(4)) else {
-            return (0, 0);
-        };
-        let Some(need_out) = blocks.checked_mul(16) else {
-            return (0, 0);
-        };
+        let LineLayout {
+            line_bytes,
+            blocks,
+            need_in,
+            need_out,
+        } = layout;
         let mut i = 0;
         let mut o = 0;
         // SAFETY: SSSE3 は呼び出し元で確かめている。1 行で `loadu` で読むのは
         // `input[i..i + need_in]`、`storeu` で書くのは `out[o..o + need_out]` の範囲で、
-        // どちらもループの条件で確かめる (掛け算と足し算は上で溢れないことを確かめている。
+        // どちらもループの条件で確かめる (`need_in >= blocks * 12 + 4`・`need_out >= blocks * 16`
+        // で、掛け算と足し算は `LineLayout::new` で溢れないことを確かめている。
         // `i + need_in` と `o + need_out` はそれぞれ `input.len()`・`out.len()` 以下の値に
         // 行の大きさを足したものなので溢れない)。改行の `out[o + width]`
         // (`width <= need_out` なので `o + width < out.len()`) は境界を確かめる添字で書く。
@@ -197,6 +239,26 @@ pub fn encode_base64_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 1 ブロック・1 行に満たない入力では SIMD の経路を使わない (CPU の機能を判定しない)。
+    #[test]
+    fn short_input_does_nothing() {
+        let input = [0u8; 64];
+        let mut out = [0u8; 128];
+        for n in 0..16 {
+            assert_eq!(encode_base64(&input[..n], &mut out, false), 0);
+        }
+        assert_eq!(encode_base64(&input, &mut out[..15], false), 0);
+        // -w 76 は 1 行に 57 バイトを使い、64 バイト (5 ブロック + 4) を読む
+        assert_eq!(
+            encode_base64_lines(&input[..63], &mut out, 76, false),
+            (0, 0)
+        );
+        assert_eq!(
+            encode_base64_lines(&input, &mut out[..80], 76, false),
+            (0, 0)
+        );
+    }
 
     #[test]
     fn huge_width_does_nothing() {
