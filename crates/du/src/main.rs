@@ -1,4 +1,19 @@
 //! `du`: ファイルとディレクトリの使用量を集計する (GNU coreutils 互換)。
+//!
+//! 起動時間を短くするため、Rust の標準の起動処理 (`lang_start`) を省いて `#![no_main]` で
+//! C の `main` を直接定義する (`true` と同じ。理由は true の README を参照)。
+
+#![cfg_attr(not(test), no_main)]
+
+// `#![no_main]` のとき std が引数を受け取れるのは、glibc の Linux (`.init_array`) と
+// Apple (`_NSGetArgv`) と Windows (`GetCommandLineW`) だけ。それ以外の Unix (musl の Linux 等) では
+// `args_os()` が黙って空になるため、ビルドを止める
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
 mod du;
@@ -8,7 +23,6 @@ mod mounts;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::process::ExitCode;
 
 use args::{Command, Env, Options};
 use fsh_common::environ::getenv;
@@ -82,15 +96,32 @@ fast-shell: <https://github.com/EnSharper/fast-shell>
 ";
 
 /// `--help`・`--version` を標準出力に書く (失敗したら GNU と同じく原因付きの `write error`)。
-fn write_out(data: &[u8]) -> ExitCode {
+fn write_out(data: &[u8]) -> i32 {
     if fsh_common::write_info(PROG, data) {
-        ExitCode::SUCCESS
+        0
     } else {
-        ExitCode::FAILURE
+        1
     }
 }
 
-fn main() -> ExitCode {
+/// C の `main`。標準の起動処理を経ずに呼ばれる。
+#[cfg(not(test))]
+#[no_mangle]
+pub extern "C" fn main(
+    _argc: std::ffi::c_int,
+    _argv: *const *const std::ffi::c_char,
+) -> std::ffi::c_int {
+    // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
+    fsh_common::signal::ignore_sigpipe();
+    start()
+}
+
+/// コマンドの入口。終了コードを返す。
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
+)]
+fn start() -> i32 {
     let utf8 = locale::ctype_is_utf8();
     let env = Env {
         posixly_correct: std::env::var_os("POSIXLY_CORRECT").is_some(),
@@ -118,9 +149,9 @@ fn main() -> ExitCode {
         }
         Command::Usage => {
             fsh_common::report_try_help(PROG);
-            return ExitCode::FAILURE;
+            return 1;
         }
-        Command::Fatal => return ExitCode::FAILURE,
+        Command::Fatal => return 1,
     };
     run(o, utf8)
 }
@@ -166,7 +197,7 @@ fn next_name(names: &mut Names) -> Option<std::io::Result<Vec<u8>>> {
     }
 }
 
-fn run(mut o: Box<Options>, utf8: bool) -> ExitCode {
+fn run(mut o: Box<Options>, utf8: bool) -> i32 {
     let mut ok = true;
     let files0_from = o.files0_from.take();
     let files = std::mem::take(&mut o.files);
@@ -195,7 +226,7 @@ fn run(mut o: Box<Options>, utf8: bool) -> ExitCode {
                             io_error_message(&e)
                         ),
                     );
-                    return ExitCode::FAILURE;
+                    return 1;
                 }
             }
         }
@@ -258,11 +289,11 @@ fn run(mut o: Box<Options>, utf8: bool) -> ExitCode {
     }
     if !du.finish() {
         fsh_common::report_close_stdout_write_error(PROG);
-        return ExitCode::FAILURE;
+        return 1;
     }
     if ok {
-        ExitCode::SUCCESS
+        0
     } else {
-        ExitCode::FAILURE
+        1
     }
 }

@@ -1,11 +1,25 @@
 //! `pr`: ファイルを印刷用にページ付け・段組みする (GNU coreutils 互換)。
+//!
+//! 起動時間を短くするため、Rust の標準の起動処理 (`lang_start`) を省いて `#![no_main]` で
+//! C の `main` を直接定義する (`true` と同じ。理由は true の README を参照)。
+
+#![cfg_attr(not(test), no_main)]
+
+// `#![no_main]` のとき std が引数を受け取れるのは、glibc の Linux (`.init_array`) と
+// Apple (`_NSGetArgv`) と Windows (`GetCommandLineW`) だけ。それ以外の Unix (musl の Linux 等) では
+// `args_os()` が黙って空になるため、ビルドを止める
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
 mod pr;
 mod reader;
 
 use std::io;
-use std::process::ExitCode;
 
 use args::{ArgError, Command, Env};
 use fsh_common::out::Out;
@@ -93,7 +107,24 @@ Mandatory arguments to long options are mandatory for short options too.
 fast-shell: <https://github.com/EnSharper/fast-shell>
 "#;
 
-fn main() -> ExitCode {
+/// C の `main`。標準の起動処理を経ずに呼ばれる。
+#[cfg(not(test))]
+#[no_mangle]
+pub extern "C" fn main(
+    _argc: std::ffi::c_int,
+    _argv: *const *const std::ffi::c_char,
+) -> std::ffi::c_int {
+    // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
+    fsh_common::signal::ignore_sigpipe();
+    run()
+}
+
+/// コマンドの入口。終了コードを返す。
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
+)]
+fn run() -> i32 {
     let env = Env {
         posixly_correct: std::env::var_os("POSIXLY_CORRECT").is_some(),
         hard_time_locale: hard_time_locale(),
@@ -105,18 +136,18 @@ fn main() -> ExitCode {
         Ok(Command::Version) => return write_stdout(fsh_common::version_text(PROG).as_bytes()),
         Err(ArgError::Usage(e)) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
-            return ExitCode::FAILURE;
+            return 1;
         }
         Err(ArgError::Fatal(msg)) => {
             fsh_common::report_error_bytes(PROG, &msg);
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let out = match fsh_common::stdout_file() {
         Ok(file) => Out::new(PROG, file),
         Err(e) => {
             fsh_common::report_error(PROG, format!("standard output: {}", io_error_message(&e)));
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let mut pr = Pr::new(opts, out, env.utf8);
@@ -124,8 +155,8 @@ fn main() -> ExitCode {
         .run()
         .and_then(|ok| pr.out().flush().map(|()| ok).map_err(Stop::Write))
     {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+        Ok(true) => 0,
+        Ok(false) => 1,
         Err(Stop::Write(e)) => write_failure(&e),
         Err(Stop::Fatal(msg)) => {
             // GNU の `error (EXIT_FAILURE, ...)` と同じく、出力を書き出してから表示する
@@ -133,7 +164,7 @@ fn main() -> ExitCode {
                 return write_failure(&e);
             }
             fsh_common::report_error_bytes(PROG, &msg);
-            ExitCode::FAILURE
+            1
         }
     }
 }
@@ -153,18 +184,18 @@ fn hard_time_locale() -> bool {
     false
 }
 
-fn write_stdout(data: &[u8]) -> ExitCode {
+fn write_stdout(data: &[u8]) -> i32 {
     match fsh_common::write_stdout(data) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => write_failure(&e),
     }
 }
 
 /// 書き込みエラーの終了処理 (GNU の `close_stdout`)。
-fn write_failure(e: &io::Error) -> ExitCode {
+fn write_failure(e: &io::Error) -> i32 {
     if fsh_common::report_write_failure(PROG, e) {
-        ExitCode::FAILURE
+        1
     } else {
-        ExitCode::SUCCESS
+        0
     }
 }

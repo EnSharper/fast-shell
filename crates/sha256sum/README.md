@@ -34,6 +34,8 @@ SHA-256 (256 ビット) のダイジェストを計算・検証する。GNU core
 SHA-NI があれば `sha2` がそれを使う (GNU が使う OpenSSL と同じ速さ)。aarch64 で SHA2 拡張があれば、
 それを使う自前の版 (`sha2` 0.10 は `asm` 機能が無いと aarch64 でソフトウェア実装になる)。
 
+起動処理は cksum と同じく減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
+
 ### 計測結果
 
 hyperfine による GNU coreutils 9.4 (`/usr/bin/sha256sum`) との比較 (Linux x86-64、4 コアの VM で他の作業と並行、

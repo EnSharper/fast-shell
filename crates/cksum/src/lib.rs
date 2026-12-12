@@ -15,7 +15,6 @@ pub use mode::Mode;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
-use std::process::ExitCode;
 
 use algo::{Algo, Hasher};
 use args::{ArgError, Command, Options};
@@ -25,7 +24,9 @@ use fsh_common::safeio::safe_read;
 use fsh_common::{io_error_message, locale, IN_BUF_SIZE};
 
 /// `mode` のコマンドとして動き、終了コードを返す。
-pub fn main(mode: Mode) -> ExitCode {
+pub fn main(mode: Mode) -> i32 {
+    // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
+    fsh_common::signal::ignore_sigpipe();
     let prog = mode.prog();
     let utf8 = locale::ctype_is_utf8();
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
@@ -33,20 +34,20 @@ pub fn main(mode: Mode) -> ExitCode {
         Ok(cmd) => cmd,
         Err(ArgError::Usage(e)) => {
             fsh_common::getopt::report_usage_error(prog, &e);
-            return ExitCode::FAILURE;
+            return 1;
         }
         Err(ArgError::Fatal(lines)) => {
             for line in lines {
                 fsh_common::report_error(prog, line);
             }
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let mut out = match fsh_common::stdout_file().map(LineOut::new) {
         Ok(out) => out,
         Err(e) => {
             fsh_common::report_error(prog, io_error_message(&e));
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let ok = match cmd {
@@ -64,12 +65,12 @@ pub fn main(mode: Mode) -> ExitCode {
         // GNU (close_stdout) と同じく、行ごとの書き込みで失敗していれば原因は表示しない
         // (起動時に標準出力が閉じていた場合は、fclose の失敗の EBADF を付ける)
         fsh_common::report_close_stdout_write_error(prog);
-        return ExitCode::FAILURE;
+        return 1;
     }
     if ok {
-        ExitCode::SUCCESS
+        0
     } else {
-        ExitCode::FAILURE
+        1
     }
 }
 

@@ -1,4 +1,19 @@
 //! `ptx`: 入力の語の順列索引 (KWIC 索引) を出力する (GNU coreutils 互換)。
+//!
+//! 起動時間を短くするため、Rust の標準の起動処理 (`lang_start`) を省いて `#![no_main]` で
+//! C の `main` を直接定義する (`true` と同じ。理由は true の README を参照)。
+
+#![cfg_attr(not(test), no_main)]
+
+// `#![no_main]` のとき std が引数を受け取れるのは、glibc の Linux (`.init_array`) と
+// Apple (`_NSGetArgv`) と Windows (`GetCommandLineW`) だけ。それ以外の Unix (musl の Linux 等) では
+// `args_os()` が黙って空になるため、ビルドを止める
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
 mod ptx;
@@ -6,7 +21,6 @@ mod ptx;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
-use std::process::ExitCode;
 
 use args::{Format, Options, Outcome};
 use fsh_common::getopt::{report_usage_error, UsageError};
@@ -53,14 +67,31 @@ fast-shell: <https://github.com/EnSharper/fast-shell>
 /// GNU 拡張モードの既定の文の区切り (GNU emacs の文末と同じ)。
 const SENTENCE_REGEX: &[u8] = b"[.?!][]\"')}]*\\($\\|\t\\|  \\)[ \t\n]*";
 
-fn main() -> ExitCode {
+/// C の `main`。標準の起動処理を経ずに呼ばれる。
+#[cfg(not(test))]
+#[no_mangle]
+pub extern "C" fn main(
+    _argc: std::ffi::c_int,
+    _argv: *const *const std::ffi::c_char,
+) -> std::ffi::c_int {
+    // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
+    fsh_common::signal::ignore_sigpipe();
+    start()
+}
+
+/// コマンドの入口。終了コードを返す。
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
+)]
+fn start() -> i32 {
     let utf8 = locale::ctype_is_utf8();
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {
         Outcome::Run(opts) => run(*opts, utf8),
         Outcome::Usage(e) => {
             report_usage_error(PROG, &e);
-            ExitCode::FAILURE
+            1
         }
         Outcome::Fatal(msg) => fail(msg),
         Outcome::Help => finish_simple(fsh_common::write_stdout(HELP.as_bytes())),
@@ -70,30 +101,30 @@ fn main() -> ExitCode {
     }
 }
 
-fn finish_simple(r: io::Result<()>) -> ExitCode {
+fn finish_simple(r: io::Result<()>) -> i32 {
     match r {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => write_failure(&e),
     }
 }
 
 /// `ptx: MSG` を出して終了コード 1 にする。
-fn fail(msg: impl std::fmt::Display) -> ExitCode {
+fn fail(msg: impl std::fmt::Display) -> i32 {
     fsh_common::report_error(PROG, msg);
-    ExitCode::FAILURE
+    1
 }
 
 /// 書き込みエラーの終了処理 (GNU の `close_stdout`)。
-fn write_failure(e: &io::Error) -> ExitCode {
+fn write_failure(e: &io::Error) -> i32 {
     if fsh_common::report_write_failure(PROG, e) {
-        ExitCode::FAILURE
+        1
     } else {
-        ExitCode::SUCCESS
+        0
     }
 }
 
 /// `ptx: FILE: MSG` を出して終了コード 1 にする (GNU の `error (EXIT_FAILURE, errno, "%s", quotef (name))`)。
-fn file_failure(name: &OsStr, e: &io::Error, utf8: bool) -> ExitCode {
+fn file_failure(name: &OsStr, e: &io::Error, utf8: bool) -> i32 {
     fail(format!(
         "{}: {}",
         shell_quote_os(name, Style::IfNeeded, utf8),
@@ -135,7 +166,7 @@ fn compile(pattern: &[u8], ignore_case: bool, utf8: bool) -> Result<Box<Regex>, 
 }
 
 /// 語の表のファイルを読む (空なら `None`)。
-fn word_table(name: &OsString, fold: bool, utf8: bool) -> Result<Option<WordTable>, ExitCode> {
+fn word_table(name: &OsString, fold: bool, utf8: bool) -> Result<Option<WordTable>, i32> {
     let data = read_input(input_name(name)).map_err(|e| file_failure(stdin_or(name), &e, utf8))?;
     let t = WordTable::new(&data, fold);
     Ok((!t.is_empty()).then_some(t))
@@ -147,7 +178,7 @@ fn stdin_or(name: &OsString) -> &OsStr {
 }
 
 /// コマンド本体 (GNU の `main` の後半)。
-fn run(opts: Options, utf8: bool) -> ExitCode {
+fn run(opts: Options, utf8: bool) -> i32 {
     // 入力ファイル。伝統モードでは 2 つ目のオペランドが出力ファイルになる
     let stdin_arg = [OsString::from("-")];
     let mut output: Option<File> = None;
@@ -170,7 +201,7 @@ fn run(opts: Options, utf8: bool) -> ExitCode {
                     locale_quote_bytes(&osstr::to_bytes(extra), utf8)
                 )),
             );
-            return ExitCode::FAILURE;
+            return 1;
         }
         &opts.operands[..1]
     };
@@ -311,7 +342,7 @@ fn run(opts: Options, utf8: bool) -> ExitCode {
 }
 
 /// GNU の `matcher_error` (`errno` はメモリ不足の ENOMEM。文言は glibc のもの)。
-fn matcher_failure() -> ExitCode {
+fn matcher_failure() -> i32 {
     fail("error in regular expression matcher: Cannot allocate memory")
 }
 

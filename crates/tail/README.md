@@ -52,6 +52,7 @@ read/write でコピーする。本実装は次のようにしている。
 - カーネル内でのコピーには、上限 (コピーする量) とコピーしたバイト数を扱える
   `fsh_common::fastcopy::copy_limited` を使う (head と共通)。
   使えない場合やエラーの場合は read/write に切り替える (エラーは read/write で改めて発生させる)。
+- 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
 
 ## 追従 (`-f` / `-F`) の実装
 

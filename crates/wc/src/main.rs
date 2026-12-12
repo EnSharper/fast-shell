@@ -1,4 +1,19 @@
 //! `wc`: 行数・単語数・文字数・バイト数・最大表示幅を数える (GNU coreutils 互換)。
+//!
+//! 起動時間を短くするため、Rust の標準の起動処理 (`lang_start`) を省いて `#![no_main]` で
+//! C の `main` を直接定義する (`true` と同じ。理由は true の README を参照)。
+
+#![cfg_attr(not(test), no_main)]
+
+// `#![no_main]` のとき std が引数を受け取れるのは、glibc の Linux (`.init_array`) と
+// Apple (`_NSGetArgv`) と Windows (`GetCommandLineW`) だけ。それ以外の Unix (musl の Linux 等) では
+// `args_os()` が黙って空になるため、ビルドを止める
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
 mod count;
@@ -6,7 +21,6 @@ mod count;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, IsTerminal, Read, Write};
-use std::process::ExitCode;
 
 use args::{Command, Options, TotalMode};
 use count::{Config, Counts};
@@ -43,14 +57,31 @@ the following order: newline, word, character, byte, maximum line length.
 fast-shell: <https://github.com/EnSharper/fast-shell>
 ";
 
-fn main() -> ExitCode {
+/// C の `main`。標準の起動処理を経ずに呼ばれる。
+#[cfg(not(test))]
+#[no_mangle]
+pub extern "C" fn main(
+    _argc: std::ffi::c_int,
+    _argv: *const *const std::ffi::c_char,
+) -> std::ffi::c_int {
+    // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
+    fsh_common::signal::ignore_sigpipe();
+    start()
+}
+
+/// コマンドの入口。終了コードを返す。
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
+)]
+fn start() -> i32 {
     let utf8 = locale::ctype_is_utf8();
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let cmd = match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {
         Ok(cmd) => cmd,
         Err(e) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let result = match cmd {
@@ -59,14 +90,14 @@ fn main() -> ExitCode {
         Command::Run(opts) => run(opts, utf8, posixly_correct),
     };
     match result {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+        Ok(true) => 0,
+        Ok(false) => 1,
         // `wc ... | head` のように読み手が先に終了した場合は静かに終了する
-        Err(e) if is_broken_pipe(&e) => ExitCode::SUCCESS,
+        Err(e) if is_broken_pipe(&e) => 0,
         // GNU (close_stream) と同じく原因は表示しない (起動時に標準出力が閉じていた場合を除く)
         Err(_) => {
             fsh_common::report_close_stdout_write_error(PROG);
-            ExitCode::FAILURE
+            1
         }
     }
 }

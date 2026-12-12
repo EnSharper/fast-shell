@@ -1,4 +1,19 @@
 //! `factor`: 整数を素因数分解する (GNU coreutils 互換)。
+//!
+//! 起動時間を短くするため、Rust の標準の起動処理 (`lang_start`) を省いて `#![no_main]` で
+//! C の `main` を直接定義する (`true` と同じ。理由は true の README を参照)。
+
+#![cfg_attr(not(test), no_main)]
+
+// `#![no_main]` のとき std が引数を受け取れるのは、glibc の Linux (`.init_array`) と
+// Apple (`_NSGetArgv`) と Windows (`GetCommandLineW`) だけ。それ以外の Unix (musl の Linux 等) では
+// `args_os()` が黙って空になるため、ビルドを止める
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
 mod big;
@@ -10,7 +25,6 @@ mod sieve;
 
 use std::fs::File;
 use std::io::{self, IsTerminal, Write};
-use std::process::ExitCode;
 
 use args::{Command, Config};
 use fsh_common::quote::locale_quote_bytes;
@@ -39,13 +53,30 @@ const fn is_delim(b: u8) -> bool {
     matches!(b, b'\n' | b'\t' | b' ')
 }
 
-fn main() -> ExitCode {
+/// C の `main`。標準の起動処理を経ずに呼ばれる。
+#[cfg(not(test))]
+#[no_mangle]
+pub extern "C" fn main(
+    _argc: std::ffi::c_int,
+    _argv: *const *const std::ffi::c_char,
+) -> std::ffi::c_int {
+    // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
+    fsh_common::signal::ignore_sigpipe();
+    start()
+}
+
+/// コマンドの入口。終了コードを返す。
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
+)]
+fn start() -> i32 {
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let cmd = match args::parse(std::env::args_os().skip(1), posixly_correct) {
         Ok(cmd) => cmd,
         Err(e) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let text = match cmd {
@@ -54,18 +85,18 @@ fn main() -> ExitCode {
         Command::Run(config) => return run(&config),
     };
     if fsh_common::write_info(PROG, text.as_bytes()) {
-        ExitCode::SUCCESS
+        0
     } else {
-        ExitCode::FAILURE
+        1
     }
 }
 
-fn run(config: &Config) -> ExitCode {
+fn run(config: &Config) -> i32 {
     let file = match fsh_common::stdout_file() {
         Ok(file) => file,
         Err(e) => {
             fsh_common::report_write_error(PROG, &e);
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let stdin = fsh_common::stdin_file();
@@ -97,7 +128,7 @@ fn run(config: &Config) -> ExitCode {
                     format!("error reading input: {}", io_error_message(&e)),
                 );
                 let _ = f.out.finish();
-                return ExitCode::FAILURE;
+                return 1;
             }
         }
     } else {
@@ -106,12 +137,12 @@ fn run(config: &Config) -> ExitCode {
         }
     }
     if !f.out.finish() {
-        return ExitCode::FAILURE;
+        return 1;
     }
     if ok {
-        ExitCode::SUCCESS
+        0
     } else {
-        ExitCode::FAILURE
+        1
     }
 }
 

@@ -15,7 +15,7 @@
 
 ## 高速化の方法
 
-実行時間はほぼ起動時間だけなので、起動処理を減らしている (`false`・`yes`・`basename`・`dirname`・`sleep` も同じ)。
+実行時間はほぼ起動時間だけなので、起動処理を減らしている (fast-shell のコマンドはすべて同じ方法を使う)。
 
 - **`#![no_main]`**: Rust の標準の起動処理 (`lang_start`) を省き、C の `main` を直接定義する。
   標準の起動処理は、標準入出力が開いているかの確認 (`poll`、閉じていれば `/dev/null` を開く)、
@@ -29,6 +29,8 @@
   (musl の Linux 等) では引数を受け取れないため、`compile_error!` でビルドを止める。
   SIGPIPE は他のコマンドと同じく自分で無視する (`fsh_common::signal::ignore_sigpipe`。`true`・`false` は
   `--help` / `--version` を書くときだけ)。
+  スタックあふれの検出の準備を省くため、スタックがあふれたときは Rust のメッセージ
+  (`thread 'main' has overflowed its stack`。SIGABRT) を出さず、GNU と同じく SIGSEGV で終了する。
 - 引数が 1 つでなければ引数の文字列を取り出さずに (メモリを確保せずに) 終了する。
 
 ### 計測結果

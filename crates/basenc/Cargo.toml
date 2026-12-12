@@ -18,6 +18,8 @@ workspace = true
 name = "basenc"
 path = "src/main.rs"
 doc = false
+# `#![no_main]` の C の main を定義するため、テストのハーネスでは作らない
+test = false
 
 [dependencies]
 fsh-common = { path = "../fsh-common" }

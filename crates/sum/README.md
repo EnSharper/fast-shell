@@ -21,6 +21,7 @@
 - System V: 16 ビットの 32 レーンに 32 バイトずつ加え (8 KiB ごとにレーンを合計する)、ベクトル化する。
 - 入力は 256 KiB のバッファで `read` する。
 - 計算の処理 (`fsh_common::sum`) と行ごとの出力 (`fsh_common::out::LineOut`) は `cksum` と共通。
+- 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
 
 ### 計測結果
 

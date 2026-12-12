@@ -1,4 +1,19 @@
 //! `tail`: ファイルの末尾を出力する (GNU coreutils 互換)。
+//!
+//! 起動時間を短くするため、Rust の標準の起動処理 (`lang_start`) を省いて `#![no_main]` で
+//! C の `main` を直接定義する (`true` と同じ。理由は true の README を参照)。
+
+#![cfg_attr(not(test), no_main)]
+
+// `#![no_main]` のとき std が引数を受け取れるのは、glibc の Linux (`.init_array`) と
+// Apple (`_NSGetArgv`) と Windows (`GetCommandLineW`) だけ。それ以外の Unix (musl の Linux 等) では
+// `args_os()` が黙って空になるため、ビルドを止める
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
 mod follow;
@@ -9,7 +24,6 @@ mod sys;
 mod tail;
 
 use std::io::{self, IsTerminal};
-use std::process::ExitCode;
 
 use args::{Command, FollowMode, HeaderMode, Options, ParseError};
 use follow::{FileSpec, Follow};
@@ -67,7 +81,24 @@ named file in a way that accommodates renaming, removal and creation.
 fast-shell: <https://github.com/EnSharper/fast-shell>
 ";
 
-fn main() -> ExitCode {
+/// C の `main`。標準の起動処理を経ずに呼ばれる。
+#[cfg(not(test))]
+#[no_mangle]
+pub extern "C" fn main(
+    _argc: std::ffi::c_int,
+    _argv: *const *const std::ffi::c_char,
+) -> std::ffi::c_int {
+    // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
+    fsh_common::signal::ignore_sigpipe();
+    start()
+}
+
+/// コマンドの入口。終了コードを返す。
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
+)]
+fn start() -> i32 {
     let utf8 = locale::ctype_is_utf8();
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let posix_ver = fsh_common::posixver::posix2_version();
@@ -80,11 +111,11 @@ fn main() -> ExitCode {
         Ok(cmd) => cmd,
         Err(ParseError::Usage(e)) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
-            return ExitCode::FAILURE;
+            return 1;
         }
         Err(ParseError::Fatal(msg)) => {
             fsh_common::report_error(PROG, msg);
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let opts = match cmd {
@@ -102,7 +133,7 @@ fn main() -> ExitCode {
         Ok(f) => f,
         Err(e) => {
             fsh_common::report_error(PROG, format!("standard output: {}", io_error_message(&e)));
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let mut out = Out::new(stdout, utf8);
@@ -110,36 +141,36 @@ fn main() -> ExitCode {
     // 終了前に出力を書き出す (GNU の close_stdout)
     let result = result.and_then(|code| out.flush().map(|()| code));
     match result {
-        Ok(code) => ExitCode::from(code),
+        Ok(code) => i32::from(code),
         // `tail ... | head` のように読み手が先に終了した場合は静かに終了する
-        Err(Fatal::BrokenPipe) => ExitCode::SUCCESS,
+        Err(Fatal::BrokenPipe) => 0,
         Err(Fatal::Write(e)) => {
             fsh_common::report_error(
                 PROG,
                 format!("error writing 'standard output': {}", io_error_message(&e)),
             );
-            ExitCode::FAILURE
+            1
         }
         Err(Fatal::Flush(e)) => {
             fsh_common::report_write_error(PROG, &e);
-            ExitCode::FAILURE
+            1
         }
         Err(Fatal::Exit(code)) => match out.flush() {
-            Ok(()) | Err(Fatal::BrokenPipe) => ExitCode::from(code),
+            Ok(()) | Err(Fatal::BrokenPipe) => i32::from(code),
             Err(Fatal::Flush(e) | Fatal::Write(e)) => {
                 fsh_common::report_write_error(PROG, &e);
-                ExitCode::FAILURE
+                1
             }
-            Err(Fatal::Exit(_)) => ExitCode::FAILURE,
+            Err(Fatal::Exit(_)) => 1,
         },
     }
 }
 
-fn write_stdout(data: &[u8]) -> ExitCode {
+fn write_stdout(data: &[u8]) -> i32 {
     if fsh_common::write_info(PROG, data) {
-        ExitCode::SUCCESS
+        0
     } else {
-        ExitCode::FAILURE
+        1
     }
 }
 
