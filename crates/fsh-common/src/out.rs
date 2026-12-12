@@ -150,7 +150,12 @@ impl Out {
         Ok(())
     }
 
-    /// `data` の先頭の `n` (2 以下) バイトを書く。`n` が 2 を超える場合は 2 バイトを書く。
+    /// `data` の先頭の `n` バイトを書く。`n` は 2 以下であること。
+    ///
+    /// # Panics
+    ///
+    /// デバッグビルドで `n > 2` の場合。リリースビルドでは 2 に切り詰める (`buf` の不変条件を
+    /// 守るため)。
     #[inline(always)]
     pub fn push2(&mut self, data: [u8; 2], n: usize) -> io::Result<()> {
         debug_assert!(n <= 2);
@@ -417,25 +422,33 @@ mod tests {
             b"\t"
         );
         let big = vec![b'y'; OUT_BUF_SIZE - 1];
-        assert!(
-            written("fresh-slow", |o| {
-                o.push(b'x').unwrap();
-                o.push(b'x').unwrap();
-                o.write(&big).unwrap();
-            })[2..]
-                == big[..]
-        );
+        let data = written("fresh-slow", |o| {
+            o.push(b'x').unwrap();
+            o.push(b'x').unwrap();
+            o.write(&big).unwrap();
+        });
+        assert!(data[..2] == *b"xx" && data[2..] == big[..]);
     }
 
-    /// `push2` は 2 バイトより多くは書かない (リリースビルドで `n > 2` を渡されても、
-    /// 書き込んでいない部分を出力しない)。
-    #[cfg(not(debug_assertions))]
+    /// `push2` に `n > 2` を渡すと、デバッグビルドでは panic し、リリースビルドでは 2 バイト
+    /// だけを書く (書き込んでいない部分を出力しない)。
     #[test]
-    fn push2_clamps_length() {
-        assert_eq!(
-            written("push2-clamp", |o| o.push2(*b"ab", 5).unwrap()),
-            b"ab"
-        );
+    #[cfg_attr(debug_assertions, should_panic(expected = "n <= 2"))]
+    fn push2_rejects_or_clamps_long_length() {
+        /// panic しても一時ファイルを消す。
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!("fsh-common-push2-{}", std::process::id()));
+        let cleanup = Cleanup(path);
+        let mut out = Out::new("fsh-common", File::create(&cleanup.0).unwrap());
+        out.push2(*b"ab", 5).unwrap();
+        out.flush().unwrap();
+        drop(out);
+        assert_eq!(std::fs::read(&cleanup.0).unwrap(), b"ab");
     }
 
     #[test]
