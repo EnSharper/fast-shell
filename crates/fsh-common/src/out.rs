@@ -8,12 +8,16 @@
 //! エラーメッセージを表示する前には溜めた出力を書き出す ([`Out::report_error`]。GNU の
 //! `error()` が `stdout` を `fflush` するのと同じ順序にする)。
 //!
+//! バッファは確保時にゼロ埋めしない (起動のたびに 64KiB を書き込むのを避ける)。未初期化の
+//! 部分は読まない ([`Out`] の `buf` の不変条件を参照)。
+//!
 //! [`Out`] の書き込みは毎回 `io::Result` を返す。GNU の `putchar` のように結果を確かめずに
 //! 書く処理 (fmt) には、最初の書き込みエラーを溜めておき、後で [`StickyOut::failed`] と
 //! [`StickyOut::finish`] で返す [`StickyOut`] を使う。
 
 use std::fs::File;
 use std::io::{self, Write};
+use std::mem::MaybeUninit;
 
 use crate::OUT_BUF_SIZE;
 
@@ -41,14 +45,28 @@ pub fn stdio_block_size(file: &File) -> u64 {
 /// 短いデータとみなす長さ (この単位でコピーする)。
 const SMALL: usize = 32;
 
+/// 初期化済みのバイト列を、未初期化かもしれないバイト列として見る (`Out` のバッファへの
+/// コピー元にする)。
+#[inline(always)]
+fn as_uninit(data: &[u8]) -> &[MaybeUninit<u8>] {
+    // SAFETY: `MaybeUninit<u8>` は `u8` とレイアウト (大きさ・整列) が同じで、初期化済みの
+    // バイトは `MaybeUninit<u8>` としても有効。共有参照なので、この参照を通して未初期化の
+    // 値を書き込むことはできない。ポインタと長さは `data` のものをそのまま使う。
+    unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<MaybeUninit<u8>>(), data.len()) }
+}
+
 /// 標準出力。
 pub struct Out {
     /// エラーメッセージに付けるプログラム名。
     prog: &'static str,
     file: File,
     /// 出力のバッファ。`OUT_BUF_SIZE` の後ろに、余分にコピーする分の余白を持つ。
-    buf: Box<[u8]>,
-    /// `buf` に溜めているバイト数 (`OUT_BUF_SIZE` 以下)。
+    ///
+    /// 確保時に初期化しない。不変条件: `buf[..len]` は初期化済み (`len` を進める前に、
+    /// 進める範囲を必ず書き込む)。`buf[len..]` は未初期化かもしれないので読まない。
+    buf: Box<[MaybeUninit<u8>]>,
+    /// `buf` に溜めているバイト数 (`OUT_BUF_SIZE` 以下)。`buf` の不変条件に関わるので、
+    /// 書き込んだ範囲を超えて進めない。
     len: usize,
     /// エラーメッセージの表示前の書き出しで起きたエラー (次の書き込みで返す)。
     deferred: Option<io::Error>,
@@ -73,7 +91,7 @@ impl Out {
         Out {
             prog,
             file,
-            buf: vec![0; OUT_BUF_SIZE + SMALL].into_boxed_slice(),
+            buf: Box::new_uninit_slice(OUT_BUF_SIZE + SMALL),
             len: 0,
             deferred: None,
         }
@@ -83,7 +101,7 @@ impl Out {
     #[inline]
     pub fn write(&mut self, data: &[u8]) -> io::Result<()> {
         if data.len() <= OUT_BUF_SIZE - self.len {
-            self.buf[self.len..self.len + data.len()].copy_from_slice(data);
+            self.buf[self.len..self.len + data.len()].copy_from_slice(as_uninit(data));
             self.len += data.len();
             Ok(())
         } else {
@@ -101,7 +119,8 @@ impl Out {
     pub fn write_range(&mut self, src: &[u8], start: usize, end: usize) -> io::Result<()> {
         let n = end - start;
         if n <= SMALL && src.len() - start >= SMALL && n <= OUT_BUF_SIZE - self.len {
-            self.buf[self.len..self.len + SMALL].copy_from_slice(&src[start..start + SMALL]);
+            self.buf[self.len..self.len + SMALL]
+                .copy_from_slice(as_uninit(&src[start..start + SMALL]));
             self.len += n;
             return Ok(());
         }
@@ -114,7 +133,7 @@ impl Out {
         if data.len() >= OUT_BUF_SIZE {
             self.file.write_all(data)
         } else {
-            self.buf[..data.len()].copy_from_slice(data);
+            self.buf[..data.len()].copy_from_slice(as_uninit(data));
             self.len = data.len();
             Ok(())
         }
@@ -126,20 +145,26 @@ impl Out {
         if self.len >= OUT_BUF_SIZE {
             self.flush()?;
         }
-        self.buf[self.len] = b;
+        self.buf[self.len] = MaybeUninit::new(b);
         self.len += 1;
         Ok(())
     }
 
-    /// `data` の先頭の `n` (2 以下) バイトを書く。
+    /// `data` の先頭の `n` バイトを書く。`n` は 2 以下であること。
+    ///
+    /// # Panics
+    ///
+    /// デバッグビルドで `n > 2` の場合。リリースビルドでは 2 に切り詰める (`buf` の不変条件を
+    /// 守るため)。
     #[inline(always)]
     pub fn push2(&mut self, data: [u8; 2], n: usize) -> io::Result<()> {
         debug_assert!(n <= 2);
         if self.len + 2 > OUT_BUF_SIZE {
             self.flush()?;
         }
-        self.buf[self.len..self.len + 2].copy_from_slice(&data);
-        self.len += n;
+        self.buf[self.len..self.len + 2].copy_from_slice(as_uninit(&data));
+        // 書き込んだ 2 バイトを超えて `len` を進めない (`buf` の不変条件)。
+        self.len += n.min(2);
         Ok(())
     }
 
@@ -148,7 +173,7 @@ impl Out {
     pub fn spaces(&mut self, n: u64) -> io::Result<()> {
         const SPACES: [u8; SMALL] = [b' '; SMALL];
         if n <= SMALL as u64 && n as usize <= OUT_BUF_SIZE - self.len {
-            self.buf[self.len..self.len + SMALL].copy_from_slice(&SPACES);
+            self.buf[self.len..self.len + SMALL].copy_from_slice(as_uninit(&SPACES));
             self.len += n as usize;
             return Ok(());
         }
@@ -174,7 +199,12 @@ impl Out {
         if self.len == 0 {
             return Ok(());
         }
-        let r = self.file.write_all(&self.buf[..self.len]);
+        let pending = &self.buf[..self.len];
+        // SAFETY: `buf` の不変条件により `buf[..len]` は初期化済み。`MaybeUninit<u8>` は `u8` と
+        // レイアウトが同じで、ポインタと長さは境界を確かめたスライス `pending` のもの。
+        let pending =
+            unsafe { std::slice::from_raw_parts(pending.as_ptr().cast::<u8>(), pending.len()) };
+        let r = self.file.write_all(pending);
         self.len = 0;
         r
     }
@@ -373,6 +403,52 @@ mod tests {
             expected.extend_from_slice(&src);
         });
         assert!(data == expected);
+    }
+
+    /// 作った直後 (バッファが未初期化) の各書き込みで、書いた分だけが出力される。
+    #[test]
+    fn first_write_on_fresh_buffer() {
+        let src = [b'a'; 2 * SMALL];
+        assert_eq!(written("fresh-empty", |_| {}), b"");
+        assert_eq!(written("fresh-push", |o| o.push(b'x').unwrap()), b"x");
+        assert_eq!(written("fresh-write", |o| o.write(b"abc").unwrap()), b"abc");
+        assert_eq!(
+            written("fresh-range", |o| o.write_range(&src, 1, 4).unwrap()),
+            b"aaa"
+        );
+        assert_eq!(written("fresh-spaces", |o| o.spaces(3).unwrap()), b"   ");
+        assert_eq!(
+            written("fresh-push2", |o| o.push2(*b"\t\t", 1).unwrap()),
+            b"\t"
+        );
+        let big = vec![b'y'; OUT_BUF_SIZE - 1];
+        let data = written("fresh-slow", |o| {
+            o.push(b'x').unwrap();
+            o.push(b'x').unwrap();
+            o.write(&big).unwrap();
+        });
+        assert!(data[..2] == *b"xx" && data[2..] == big[..]);
+    }
+
+    /// `push2` に `n > 2` を渡すと、デバッグビルドでは panic し、リリースビルドでは 2 バイト
+    /// だけを書く (書き込んでいない部分を出力しない)。
+    #[test]
+    #[cfg_attr(debug_assertions, should_panic(expected = "n <= 2"))]
+    fn push2_rejects_or_clamps_long_length() {
+        /// panic しても一時ファイルを消す。
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!("fsh-common-push2-{}", std::process::id()));
+        let cleanup = Cleanup(path);
+        let mut out = Out::new("fsh-common", File::create(&cleanup.0).unwrap());
+        out.push2(*b"ab", 5).unwrap();
+        out.flush().unwrap();
+        drop(out);
+        assert_eq!(std::fs::read(&cleanup.0).unwrap(), b"ab");
     }
 
     #[test]
