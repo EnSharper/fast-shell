@@ -40,6 +40,8 @@ SHA-512 (512 ビット) のダイジェストを計算・検証する。GNU core
 - それ以外は `sha2` の圧縮関数 (AVX2 があれば `sha2` の AVX2 版)。`asm` 機能 (`sha2-asm`) は AVX2 が無い場合の
   代替にしか使われず、それも AVX2 版より遅いため使わない。
 
+起動処理は cksum と同じく減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
+
 ### 計測結果
 
 hyperfine による GNU coreutils 9.4 (`/usr/bin/sha512sum`) との比較 (Linux x86-64、4 コアの VM で他の作業と並行、

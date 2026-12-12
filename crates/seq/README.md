@@ -56,6 +56,7 @@ GNU seq は値を `long double` で読み (`strtold`)、`first + i * step` で�
   個数だけを持って出力するときに少しずつ書き出す (メモリ量は精度・幅によらず数 MB。GNU は出力の
   長さの 1〜2 倍程度を確保する)。
 - **出力**: 64 KiB (`fsh_common::OUT_BUF_SIZE`) ごとに `write` する。
+- 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
 
 ### 計測結果
 

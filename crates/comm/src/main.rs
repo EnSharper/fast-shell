@@ -1,4 +1,19 @@
 //! `comm`: ソート済みの 2 つのファイルを行ごとに比較する (GNU coreutils 互換)。
+//!
+//! 起動時間を短くするため、Rust の標準の起動処理 (`lang_start`) を省いて `#![no_main]` で
+//! C の `main` を直接定義する (`true` と同じ。理由は true の README を参照)。
+
+#![cfg_attr(not(test), no_main)]
+
+// `#![no_main]` のとき std が引数を受け取れるのは、glibc の Linux (`.init_array`) と
+// Apple (`_NSGetArgv`) と Windows (`GetCommandLineW`) だけ。それ以外の Unix (musl の Linux 等) では
+// `args_os()` が黙って空になるため、ビルドを止める
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
 mod comm;
@@ -6,7 +21,6 @@ mod comm;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
-use std::process::ExitCode;
 
 use args::{ArgError, Command, Env, Options};
 use comm::{Comm, Config, Error};
@@ -47,7 +61,24 @@ Examples:
 fast-shell: <https://github.com/EnSharper/fast-shell>
 ";
 
-fn main() -> ExitCode {
+/// C の `main`。標準の起動処理を経ずに呼ばれる。
+#[cfg(not(test))]
+#[no_mangle]
+pub extern "C" fn main(
+    _argc: std::ffi::c_int,
+    _argv: *const *const std::ffi::c_char,
+) -> std::ffi::c_int {
+    // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
+    fsh_common::signal::ignore_sigpipe();
+    start()
+}
+
+/// コマンドの入口。終了コードを返す。
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
+)]
+fn start() -> i32 {
     let utf8 = locale::ctype_is_utf8();
     let env = Env {
         posixly_correct: std::env::var_os("POSIXLY_CORRECT").is_some(),
@@ -57,11 +88,11 @@ fn main() -> ExitCode {
         Ok(cmd) => cmd,
         Err(ArgError::Usage(e)) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
-            return ExitCode::FAILURE;
+            return 1;
         }
         Err(ArgError::Fatal(msg)) => {
             fsh_common::report_error(PROG, msg);
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let result = match cmd {
@@ -70,7 +101,7 @@ fn main() -> ExitCode {
         Command::Run(opts) => return run(opts, utf8),
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => write_failure(&e),
     }
 }
@@ -80,11 +111,11 @@ fn write_stdout(data: &[u8]) -> io::Result<()> {
 }
 
 /// 書き込みエラーの終了処理 (GNU の `write_error` / `close_stdout`)。
-fn write_failure(e: &io::Error) -> ExitCode {
+fn write_failure(e: &io::Error) -> i32 {
     if fsh_common::report_write_failure(PROG, e) {
-        ExitCode::FAILURE
+        1
     } else {
-        ExitCode::SUCCESS
+        0
     }
 }
 
@@ -119,20 +150,20 @@ fn is_interactive(file: &File) -> bool {
 ///
 /// 書き出せなかった場合は、GNU (終了時の `close_stdout`) と同じく続けて
 /// `write error` を表示する (理由は起動時に標準出力が閉じていた場合だけ付ける)。
-fn fail<W: Write>(comm: &mut Comm<File, W>, msg: impl std::fmt::Display) -> ExitCode {
+fn fail<W: Write>(comm: &mut Comm<File, W>, msg: impl std::fmt::Display) -> i32 {
     let flushed = comm.flush();
     if flushed.as_ref().is_err_and(is_broken_pipe) {
-        return ExitCode::SUCCESS;
+        return 0;
     }
     fsh_common::report_error(PROG, msg);
     if flushed.is_err() {
         fsh_common::report_close_stdout_write_error(PROG);
     }
-    ExitCode::FAILURE
+    1
 }
 
 /// コマンド本体 (GNU の `compare_files`)。
-fn run(opts: Options, utf8: bool) -> ExitCode {
+fn run(opts: Options, utf8: bool) -> i32 {
     let output = match fsh_common::stdout_file() {
         Ok(f) => f,
         Err(e) => return write_failure(&e),
@@ -199,11 +230,11 @@ fn run(opts: Options, utf8: bool) -> ExitCode {
     if let Err(e) = comm.flush() {
         return write_failure(&e);
     }
-    ExitCode::SUCCESS
+    0
 }
 
 /// 処理中のエラーを表示する。
-fn report<W: Write>(comm: &mut Comm<File, W>, opts: &Options, e: Error, utf8: bool) -> ExitCode {
+fn report<W: Write>(comm: &mut Comm<File, W>, opts: &Options, e: Error, utf8: bool) -> i32 {
     match e {
         Error::Write(e) => write_failure(&e),
         Error::Read(i, e) => fail(

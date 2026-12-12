@@ -9,6 +9,12 @@ authors.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[[bin]]
+name = "sha256sum"
+path = "src/main.rs"
+# `#![no_main]` の C の main を定義するため、テストのハーネスでは作らない
+test = false
+
 [lints]
 workspace = true
 

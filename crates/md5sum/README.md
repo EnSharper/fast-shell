@@ -30,6 +30,8 @@ MD5 (128 ビット) のダイジェストを計算・検証する。GNU coreutil
 RustCrypto の `md-5` ではなく自前の実装 (`fsh_common::md5`。sort の `-R` と共通) を使う。入力の読み込み・出力・`--check` の解析は cksum と同じ (cksum の README の「実装」を参照)。
 実行ファイルの大きさは cksum とほぼ同じ (全アルゴリズムを含む。約 450 KB)。
 
+起動処理は cksum と同じく減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
+
 ### 計測結果
 
 hyperfine による GNU coreutils 9.4 (`/usr/bin/md5sum`) との比較 (Linux x86-64、4 コアの VM で他の作業と並行、

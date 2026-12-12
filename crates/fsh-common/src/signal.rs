@@ -211,8 +211,8 @@ pub fn operand2sig(operand: &[u8]) -> Option<i32> {
 
 /// SIGPIPE を無視する (Unix 以外では何もしない)。
 ///
-/// `#![no_main]` のコマンド (Rust の起動処理が SIGPIPE を無視に変えない) が、他のコマンドと
-/// 同じく出力先の読み手が終了したら EPIPE で静かに終了するために、書き込む前に呼ぶ。
+/// コマンドはすべて `#![no_main]` で、Rust の標準の起動処理 (SIGPIPE を無視に変える) を経ない。
+/// 出力先の読み手が終了したら EPIPE で静かに終了するために、書き込む前に呼ぶ。
 /// システムコールは `signal` の 1 回だけ。
 pub fn ignore_sigpipe() {
     #[cfg(unix)]

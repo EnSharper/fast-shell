@@ -15,8 +15,6 @@ mod sys;
 mod sys;
 mod timefmt;
 
-use std::process::ExitCode;
-
 use fsh_common::environ::getenv;
 
 /// どのコマンドとして動くか (GNU の `ls_mode`)。
@@ -93,16 +91,18 @@ pub enum FileKind {
 const HELP: &str = include_str!("help.txt");
 
 /// `--help`・`--version` を標準出力に書く。
-fn write_out(prog: &str, data: &[u8]) -> ExitCode {
+fn write_out(prog: &str, data: &[u8]) -> i32 {
     if fsh_common::write_info(prog, data) {
-        ExitCode::SUCCESS
+        0
     } else {
-        ExitCode::from(2)
+        2
     }
 }
 
 /// `mode` のコマンドとして動き、終了コードを返す。
-pub fn main(mode: Mode) -> ExitCode {
+pub fn main(mode: Mode) -> i32 {
+    // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
+    fsh_common::signal::ignore_sigpipe();
     // GNU の initialize_exit_failure: 標準エラーへの書き込みに失敗したときの終了コード
     fsh_common::closeout::set_exit_failure(i32::from(ls::LS_FAILURE));
     let prog = mode.prog();
@@ -130,12 +130,12 @@ pub fn main(mode: Mode) -> ExitCode {
         args::Command::Usage { message, code } => {
             fsh_common::report_error_bytes(prog, &message);
             fsh_common::report_try_help(prog);
-            return ExitCode::from(code);
+            return i32::from(code);
         }
         args::Command::Fatal(message) => {
             fsh_common::report_error_bytes(prog, &message);
-            return ExitCode::from(2);
+            return 2;
         }
     };
-    ExitCode::from(ls::run(prog, &config, &locale, &getenv))
+    i32::from(ls::run(prog, &config, &locale, &getenv))
 }

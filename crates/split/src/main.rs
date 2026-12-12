@@ -1,4 +1,19 @@
 //! `split`: ファイルを分割する (GNU coreutils 互換)。
+//!
+//! 起動時間を短くするため、Rust の標準の起動処理 (`lang_start`) を省いて `#![no_main]` で
+//! C の `main` を直接定義する (`true` と同じ。理由は true の README を参照)。
+
+#![cfg_attr(not(test), no_main)]
+
+// `#![no_main]` のとき std が引数を受け取れるのは、glibc の Linux (`.init_array`) と
+// Apple (`_NSGetArgv`) と Windows (`GetCommandLineW`) だけ。それ以外の Unix (musl の Linux 等) では
+// `args_os()` が黙って空になるため、ビルドを止める
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
 mod names;
@@ -8,7 +23,6 @@ mod sys;
 
 use std::fs::File;
 use std::io;
-use std::process::ExitCode;
 
 use args::{ArgError, Command, Options, SplitType};
 use fsh_common::quote::{shell_quote, Style};
@@ -64,18 +78,35 @@ fast-shell: <https://github.com/EnSharper/fast-shell>
 /// 読み込みバッファの既定の大きさ (GNU は `io_blksize` で通常 128 KiB)。
 const DEFAULT_BUF_SIZE: usize = 256 * 1024;
 
-fn main() -> ExitCode {
+/// C の `main`。標準の起動処理を経ずに呼ばれる。
+#[cfg(not(test))]
+#[no_mangle]
+pub extern "C" fn main(
+    _argc: std::ffi::c_int,
+    _argv: *const *const std::ffi::c_char,
+) -> std::ffi::c_int {
+    // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
+    fsh_common::signal::ignore_sigpipe();
+    start()
+}
+
+/// コマンドの入口。終了コードを返す。
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
+)]
+fn start() -> i32 {
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let utf8 = locale::ctype_is_utf8();
     let cmd = match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {
         Ok(cmd) => cmd,
         Err(ArgError::Usage(e)) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
-            return ExitCode::FAILURE;
+            return 1;
         }
         Err(ArgError::Fatal(msg)) => {
             fsh_common::report_error(PROG, msg);
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let text = match cmd {
@@ -84,9 +115,9 @@ fn main() -> ExitCode {
         Command::Run(opts) => return run(&opts, utf8),
     };
     if fsh_common::write_info(PROG, text.as_bytes()) {
-        ExitCode::SUCCESS
+        0
     } else {
-        ExitCode::FAILURE
+        1
     }
 }
 
@@ -109,12 +140,12 @@ fn stdout_buffering(file: &File) -> (usize, bool) {
     (4096, false)
 }
 
-fn run(opts: &Options, utf8: bool) -> ExitCode {
+fn run(opts: &Options, utf8: bool) -> i32 {
     let stdout = match fsh_common::stdout_file() {
         Ok(f) => f,
         Err(e) => {
             fsh_common::report_error(PROG, format!("standard output: {}", io_error_message(&e)));
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let (cap, line_buffered) = stdout_buffering(&stdout);
@@ -142,18 +173,18 @@ fn run(opts: &Options, utf8: bool) -> ExitCode {
 }
 
 /// 結果を表示して終了コードを返す。`Ok(Some(e))` は標準出力の書き込みエラー。
-fn report(result: Result<Option<io::Error>, Fatal>) -> ExitCode {
+fn report(result: Result<Option<io::Error>, Fatal>) -> i32 {
     match result {
-        Ok(None) => ExitCode::SUCCESS,
-        Ok(Some(e)) if fsh_common::is_broken_pipe(&e) => ExitCode::SUCCESS,
+        Ok(None) => 0,
+        Ok(Some(e)) if fsh_common::is_broken_pipe(&e) => 0,
         Ok(Some(e)) => {
             fsh_common::report_write_error(PROG, &e);
-            ExitCode::FAILURE
+            1
         }
-        Err(Fatal::BrokenPipe) => ExitCode::SUCCESS,
+        Err(Fatal::BrokenPipe) => 0,
         Err(Fatal::Exit { msg, code }) => {
             fsh_common::report_error_bytes(PROG, &msg);
-            ExitCode::from(code)
+            i32::from(code)
         }
     }
 }

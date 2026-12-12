@@ -1,4 +1,19 @@
 //! `sort`: テキストファイルの行を並べ替える (GNU coreutils 互換)。
+//!
+//! 起動時間を短くするため、Rust の標準の起動処理 (`lang_start`) を省いて `#![no_main]` で
+//! C の `main` を直接定義する (`true` と同じ。理由は true の README を参照)。
+
+#![cfg_attr(not(test), no_main)]
+
+// `#![no_main]` のとき std が引数を受け取れるのは、glibc の Linux (`.init_array`) と
+// Apple (`_NSGetArgv`) と Windows (`GetCommandLineW`) だけ。それ以外の Unix (musl の Linux 等) では
+// `args_os()` が黙って空になるため、ビルドを止める
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
 mod compare;
@@ -12,7 +27,6 @@ mod tempfile;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
-use std::process::ExitCode;
 
 use args::{ArgError, Command, Env, Options};
 use compare::Comparator;
@@ -103,7 +117,24 @@ native byte values.
 fast-shell: <https://github.com/EnSharper/fast-shell>
 ";
 
-fn main() -> ExitCode {
+/// C の `main`。標準の起動処理を経ずに呼ばれる。
+#[cfg(not(test))]
+#[no_mangle]
+pub extern "C" fn main(
+    _argc: std::ffi::c_int,
+    _argv: *const *const std::ffi::c_char,
+) -> std::ffi::c_int {
+    // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
+    fsh_common::signal::ignore_sigpipe();
+    start()
+}
+
+/// コマンドの入口。終了コードを返す。
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
+)]
+fn start() -> i32 {
     // GNU の initialize_exit_failure: 標準エラーへの書き込みに失敗したときの終了コード
     fsh_common::closeout::set_exit_failure(i32::from(SORT_FAILURE));
     sys::limit_malloc_arenas();
@@ -122,32 +153,32 @@ fn main() -> ExitCode {
         Ok(Command::Version) => return write_stdout(fsh_common::version_text(PROG).as_bytes()),
         Err(ArgError::Usage(e)) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
-            return ExitCode::from(SORT_FAILURE);
+            return i32::from(SORT_FAILURE);
         }
         Err(ArgError::ArgMatch(e)) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
-            return ExitCode::FAILURE;
+            return 1;
         }
         Err(ArgError::Fatal(msg)) => {
             fsh_common::report_error_bytes(PROG, &msg);
-            return ExitCode::from(SORT_FAILURE);
+            return i32::from(SORT_FAILURE);
         }
     };
     match run(*opts, utf8, &loc) {
         Ok(code) => code,
         Err(Failure::Fatal(msg)) => {
             fsh_common::report_error_bytes(PROG, &msg);
-            ExitCode::from(SORT_FAILURE)
+            i32::from(SORT_FAILURE)
         }
-        Err(Failure::BrokenPipe) => ExitCode::SUCCESS,
+        Err(Failure::BrokenPipe) => 0,
     }
 }
 
-fn write_stdout(data: &[u8]) -> ExitCode {
+fn write_stdout(data: &[u8]) -> i32 {
     if fsh_common::write_info(PROG, data) {
-        ExitCode::SUCCESS
+        0
     } else {
-        ExitCode::from(SORT_FAILURE)
+        i32::from(SORT_FAILURE)
     }
 }
 
@@ -354,7 +385,7 @@ fn same_as_output(name: &OsStr, outfile: Option<&OsStr>, out_id: Option<sys::Fil
     out_id.is_some_and(|out| sys::file_id_of(name) == Some(out))
 }
 
-fn run(o: Options, utf8: bool, loc: &sys::LocaleInfo) -> Result<ExitCode, Failure> {
+fn run(o: Options, utf8: bool, loc: &sys::LocaleInfo) -> Result<i32, Failure> {
     let Options {
         mut keys,
         gkey,
@@ -378,7 +409,7 @@ fn run(o: Options, utf8: bool, loc: &sys::LocaleInfo) -> Result<ExitCode, Failur
 
     if let Some(name) = &files0_from {
         files = match read_files0(name, &files, utf8) {
-            Err(Failure::Fatal(m)) if m.is_empty() => return Ok(ExitCode::from(SORT_FAILURE)),
+            Err(Failure::Fatal(m)) if m.is_empty() => return Ok(i32::from(SORT_FAILURE)),
             r => r?,
         };
     }
@@ -505,11 +536,7 @@ fn run(o: Options, utf8: bool, loc: &sys::LocaleInfo) -> Result<ExitCode, Failur
             )));
         }
         let ordered = set.check(&files[0], c == b'c')?;
-        return Ok(if ordered {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        });
+        return Ok(if ordered { 0 } else { 1 });
     }
 
     check_inputs(&files, utf8)?;
@@ -526,5 +553,5 @@ fn run(o: Options, utf8: bool, loc: &sys::LocaleInfo) -> Result<ExitCode, Failur
         set.sort(&files, &mut output)?;
     }
     output.finish(utf8)?;
-    Ok(ExitCode::SUCCESS)
+    Ok(0)
 }

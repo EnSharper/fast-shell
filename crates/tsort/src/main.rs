@@ -1,4 +1,19 @@
 //! `tsort`: 半順序からトポロジカルソートした全順序を出力する (GNU coreutils 互換)。
+//!
+//! 起動時間を短くするため、Rust の標準の起動処理 (`lang_start`) を省いて `#![no_main]` で
+//! C の `main` を直接定義する (`true` と同じ。理由は true の README を参照)。
+
+#![cfg_attr(not(test), no_main)]
+
+// `#![no_main]` のとき std が引数を受け取れるのは、glibc の Linux (`.init_array`) と
+// Apple (`_NSGetArgv`) と Windows (`GetCommandLineW`) だけ。それ以外の Unix (musl の Linux 等) では
+// `args_os()` が黙って空になるため、ビルドを止める
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
 mod graph;
@@ -6,7 +21,6 @@ mod graph;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read};
-use std::process::ExitCode;
 
 use args::Command;
 use fsh_common::out::Out;
@@ -28,21 +42,38 @@ With no FILE, or when FILE is -, read standard input.
 fast-shell: <https://github.com/EnSharper/fast-shell>
 ";
 
-fn main() -> ExitCode {
+/// C の `main`。標準の起動処理を経ずに呼ばれる。
+#[cfg(not(test))]
+#[no_mangle]
+pub extern "C" fn main(
+    _argc: std::ffi::c_int,
+    _argv: *const *const std::ffi::c_char,
+) -> std::ffi::c_int {
+    // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
+    fsh_common::signal::ignore_sigpipe();
+    run()
+}
+
+/// コマンドの入口。終了コードを返す。
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
+)]
+fn run() -> i32 {
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let utf8 = locale::ctype_is_utf8();
     let cmd = match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {
         Ok(cmd) => cmd,
         Err(e) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let file = match fsh_common::stdout_file() {
         Ok(file) => file,
         Err(e) => {
             fsh_common::report_error(PROG, format!("standard output: {}", io_error_message(&e)));
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let mut out = Output::new(file);
@@ -66,18 +97,18 @@ fn main() -> ExitCode {
                 Err(msg) => {
                     // GNU は出力の前にエラーで終了する
                     fsh_common::report_error(PROG, msg);
-                    return ExitCode::FAILURE;
+                    return 1;
                 }
             }
         }
     };
     // GNU の close_stdout と同じく、終了時に書き込みエラーを報告する
     match out.finish() {
-        Ok(()) if ok => ExitCode::SUCCESS,
-        Ok(()) => ExitCode::FAILURE,
+        Ok(()) if ok => 0,
+        Ok(()) => 1,
         Err(e) => {
             fsh_common::report_write_error(PROG, &e);
-            ExitCode::FAILURE
+            1
         }
     }
 }

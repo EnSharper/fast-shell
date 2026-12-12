@@ -1,4 +1,19 @@
 //! `numfmt`: 数値を人間が読みやすい形式に変換する (GNU coreutils 互換)。
+//!
+//! 起動時間を短くするため、Rust の標準の起動処理 (`lang_start`) を省いて `#![no_main]` で
+//! C の `main` を直接定義する (`true` と同じ。理由は true の README を参照)。
+
+#![cfg_attr(not(test), no_main)]
+
+// `#![no_main]` のとき std が引数を受け取れるのは、glibc の Linux (`.init_array`) と
+// Apple (`_NSGetArgv`) と Windows (`GetCommandLineW`) だけ。それ以外の Unix (musl の Linux 等) では
+// `args_os()` が黙って空になるため、ビルドを止める
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
 mod convert;
@@ -6,7 +21,6 @@ mod fields;
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::process::ExitCode;
 
 use args::{ArgError, Command, Invalid, Options};
 use convert::{Converter, Stop};
@@ -114,7 +128,24 @@ fast-shell: <https://github.com/EnSharper/fast-shell>
 /// 変換に失敗した数値があった場合の終了コード。
 const EXIT_CONVERSION_WARNINGS: u8 = 2;
 
-fn main() -> ExitCode {
+/// C の `main`。標準の起動処理を経ずに呼ばれる。
+#[cfg(not(test))]
+#[no_mangle]
+pub extern "C" fn main(
+    _argc: std::ffi::c_int,
+    _argv: *const *const std::ffi::c_char,
+) -> std::ffi::c_int {
+    // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
+    fsh_common::signal::ignore_sigpipe();
+    start()
+}
+
+/// コマンドの入口。終了コードを返す。
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
+)]
+fn start() -> i32 {
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let utf8 = locale::ctype_is_utf8();
     let opts = match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {
@@ -123,14 +154,14 @@ fn main() -> ExitCode {
         Ok(Command::Version) => return write_stdout(fsh_common::version_text(PROG).as_bytes()),
         Err(ArgError::Usage(e)) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
-            return ExitCode::FAILURE;
+            return 1;
         }
         Err(ArgError::Fatal { warnings, msg }) => {
             for w in warnings {
                 fsh_common::report_error(PROG, w);
             }
             fsh_common::report_error(PROG, msg);
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     for w in &opts.warnings {
@@ -140,7 +171,7 @@ fn main() -> ExitCode {
         Ok(file) => Out::new(PROG, file),
         Err(e) => {
             fsh_common::report_error(PROG, format!("standard output: {}", io_error_message(&e)));
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let result = run(&opts, &mut out, utf8);
@@ -154,14 +185,14 @@ fn main() -> ExitCode {
                 fsh_common::report_error(PROG, "failed to convert some of the input numbers");
             }
             if !valid && !matches!(opts.invalid, Invalid::Warn | Invalid::Ignore) {
-                ExitCode::from(EXIT_CONVERSION_WARNINGS)
+                i32::from(EXIT_CONVERSION_WARNINGS)
             } else {
-                ExitCode::SUCCESS
+                0
             }
         }
         Err(Stop::Exit(code)) => match flushed {
             Err(e) if !is_broken_pipe(&e) => write_failure(&e),
-            _ => ExitCode::from(code),
+            _ => i32::from(code),
         },
         Err(Stop::Write(e)) => write_failure(&e),
     }
@@ -321,18 +352,18 @@ impl LineReader {
     }
 }
 
-fn write_stdout(data: &[u8]) -> ExitCode {
+fn write_stdout(data: &[u8]) -> i32 {
     match fsh_common::write_stdout(data) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => write_failure(&e),
     }
 }
 
 /// 書き込みエラーの終了処理 (GNU の `close_stdout`)。
-fn write_failure(e: &io::Error) -> ExitCode {
+fn write_failure(e: &io::Error) -> i32 {
     if fsh_common::report_write_failure(PROG, e) {
-        ExitCode::FAILURE
+        1
     } else {
-        ExitCode::SUCCESS
+        0
     }
 }

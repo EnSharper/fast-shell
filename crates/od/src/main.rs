@@ -1,4 +1,19 @@
 //! `od`: ファイルを 8 進数などの形式でダンプする (GNU coreutils 互換)。
+//!
+//! 起動時間を短くするため、Rust の標準の起動処理 (`lang_start`) を省いて `#![no_main]` で
+//! C の `main` を直接定義する (`true` と同じ。理由は true の README を参照)。
+
+#![cfg_attr(not(test), no_main)]
+
+// `#![no_main]` のとき std が引数を受け取れるのは、glibc の Linux (`.init_array`) と
+// Apple (`_NSGetArgv`) と Windows (`GetCommandLineW`) だけ。それ以外の Unix (musl の Linux 等) では
+// `args_os()` が黙って空になるため、ビルドを止める
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
 mod dump;
@@ -8,7 +23,6 @@ mod output;
 mod spec;
 
 use std::ffi::OsString;
-use std::process::ExitCode;
 
 use args::{ArgError, Command, Options, Radix};
 use dump::{AddrFmt, Config};
@@ -112,7 +126,24 @@ impl From<Fatal> for Exit {
     }
 }
 
-fn main() -> ExitCode {
+/// C の `main`。標準の起動処理を経ずに呼ばれる。
+#[cfg(not(test))]
+#[no_mangle]
+pub extern "C" fn main(
+    _argc: std::ffi::c_int,
+    _argv: *const *const std::ffi::c_char,
+) -> std::ffi::c_int {
+    // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
+    fsh_common::signal::ignore_sigpipe();
+    start()
+}
+
+/// コマンドの入口。終了コードを返す。
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
+)]
+fn start() -> i32 {
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let utf8 = locale::ctype_is_utf8();
     let opts = match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {
@@ -128,7 +159,7 @@ fn main() -> ExitCode {
         Ok(file) => Output::new(file),
         Err(e) => {
             fsh_common::report_error(PROG, format!("standard output: {}", io_error_message(&e)));
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let result = match run(opts, &mut out, utf8) {
@@ -142,40 +173,40 @@ fn main() -> ExitCode {
         }
     };
     match result {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) | Err(Exit::Failure) => ExitCode::FAILURE,
+        Ok(true) => 0,
+        Ok(false) | Err(Exit::Failure) => 1,
         Err(Exit::Fatal(msg)) => {
             fsh_common::report_error_bytes(PROG, &msg);
-            ExitCode::FAILURE
+            1
         }
         // `od ... | head` のように読み手が先に終了した場合は静かに終了する
-        Err(Exit::Output(Fatal::BrokenPipe)) => ExitCode::SUCCESS,
+        Err(Exit::Output(Fatal::BrokenPipe)) => 0,
         Err(Exit::Output(Fatal::Write(e))) => {
             fsh_common::report_write_error(PROG, &e);
-            ExitCode::FAILURE
+            1
         }
     }
 }
 
 /// `--help` / `--version` の出力。
-fn print_and_exit(text: &[u8]) -> ExitCode {
+fn print_and_exit(text: &[u8]) -> i32 {
     let mut out = match fsh_common::stdout_file() {
         Ok(file) => Output::new(file),
-        Err(_) => return ExitCode::FAILURE,
+        Err(_) => return 1,
     };
     out.buf.extend_from_slice(text);
     match out.flush() {
-        Ok(()) | Err(Fatal::BrokenPipe) => ExitCode::SUCCESS,
+        Ok(()) | Err(Fatal::BrokenPipe) => 0,
         Err(Fatal::Write(e)) => {
             fsh_common::report_write_error(PROG, &e);
-            ExitCode::FAILURE
+            1
         }
     }
 }
 
-fn report_arg_error(e: &ArgError) -> ExitCode {
+fn report_arg_error(e: &ArgError) -> i32 {
     print_arg_error(e);
-    ExitCode::FAILURE
+    1
 }
 
 /// 引数のエラーを表示する (`ArgError::Abort` なら異常終了する)。

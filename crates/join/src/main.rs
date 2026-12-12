@@ -1,4 +1,19 @@
 //! `join`: 2 つのファイルの行を共通のフィールドで結合する (GNU coreutils 互換)。
+//!
+//! 起動時間を短くするため、Rust の標準の起動処理 (`lang_start`) を省いて `#![no_main]` で
+//! C の `main` を直接定義する (`true` と同じ。理由は true の README を参照)。
+
+#![cfg_attr(not(test), no_main)]
+
+// `#![no_main]` のとき std が引数を受け取れるのは、glibc の Linux (`.init_array`) と
+// Apple (`_NSGetArgv`) と Windows (`GetCommandLineW`) だけ。それ以外の Unix (musl の Linux 等) では
+// `args_os()` が黙って空になるため、ビルドを止める
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
 mod join;
@@ -6,7 +21,6 @@ mod join;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufWriter};
-use std::process::ExitCode;
 
 use args::{ArgError, Command, Options};
 use fsh_common::quote::{shell_quote_os, Style};
@@ -59,17 +73,34 @@ warning message will be given.
 fast-shell: <https://github.com/EnSharper/fast-shell>
 ";
 
-fn main() -> ExitCode {
+/// C の `main`。標準の起動処理を経ずに呼ばれる。
+#[cfg(not(test))]
+#[no_mangle]
+pub extern "C" fn main(
+    _argc: std::ffi::c_int,
+    _argv: *const *const std::ffi::c_char,
+) -> std::ffi::c_int {
+    // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
+    fsh_common::signal::ignore_sigpipe();
+    start()
+}
+
+/// コマンドの入口。終了コードを返す。
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "単体テストでは C の main から呼ばれない")
+)]
+fn start() -> i32 {
     let utf8 = locale::ctype_is_utf8();
     let cmd = match args::parse(std::env::args_os().skip(1), utf8) {
         Ok(cmd) => cmd,
         Err(ArgError::Usage(e)) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
-            return ExitCode::FAILURE;
+            return 1;
         }
         Err(ArgError::Fatal(msg)) => {
             fsh_common::report_error_bytes(PROG, &msg);
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let result = match cmd {
@@ -78,7 +109,7 @@ fn main() -> ExitCode {
         Command::Run(opts) => return run(&opts, utf8),
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => write_failure(&e),
     }
 }
@@ -88,11 +119,11 @@ fn write_stdout(data: &[u8]) -> io::Result<()> {
 }
 
 /// 書き込みエラーの終了処理 (GNU の `write_error` / `close_stdout`)。
-fn write_failure(e: &io::Error) -> ExitCode {
+fn write_failure(e: &io::Error) -> i32 {
     if fsh_common::report_write_failure(PROG, e) {
-        ExitCode::FAILURE
+        1
     } else {
-        ExitCode::SUCCESS
+        0
     }
 }
 
@@ -153,14 +184,14 @@ fn locale_is_set() -> bool {
 }
 
 /// コマンド本体。
-fn run(opts: &Options, utf8: bool) -> ExitCode {
+fn run(opts: &Options, utf8: bool) -> i32 {
     let mut inputs = Vec::with_capacity(2);
     for name in &opts.files {
         match open_input(name, utf8) {
             Ok(f) => inputs.push(f),
             Err(msg) => {
                 fsh_common::report_error(PROG, msg);
-                return ExitCode::FAILURE;
+                return 1;
             }
         }
     }
@@ -180,7 +211,7 @@ fn run(opts: &Options, utf8: bool) -> ExitCode {
             msg.push_str(&errno);
         }
         fsh_common::report_error(PROG, msg);
-        return ExitCode::FAILURE;
+        return 1;
     }
     let output = match fsh_common::stdout_file() {
         Ok(f) => f,
@@ -205,22 +236,22 @@ fn run(opts: &Options, utf8: bool) -> ExitCode {
     };
     let mut inputs = inputs.into_iter();
     let (Some(in1), Some(in2)) = (inputs.next(), inputs.next()) else {
-        return ExitCode::FAILURE;
+        return 1;
     };
     match join::join(&cfg, in1, in2, out) {
         Ok(outcome) => {
             if outcome.disorder {
                 fsh_common::report_error(PROG, "input is not in sorted order");
-                ExitCode::FAILURE
+                1
             } else {
-                ExitCode::SUCCESS
+                0
             }
         }
         Err(join::Error::Write(e)) => write_failure(&e),
         Err(join::Error::Read(e)) => {
             fsh_common::report_error(PROG, format!("read error: {}", io_error_message(&e)));
-            ExitCode::FAILURE
+            1
         }
-        Err(join::Error::Disorder) => ExitCode::FAILURE,
+        Err(join::Error::Disorder) => 1,
     }
 }

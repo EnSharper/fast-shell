@@ -79,7 +79,9 @@ tail の旧形式 (`tail -5`、`tail -5c` 等) は `xstrtoumax(digits, Some("b")
 
 ### 閉じた標準入出力 (`fsh_common::stdfds`)
 
-Rust の起動処理は閉じている fd 0〜2 に `/dev/null` を開くため、そのままでは `cmd >&-` が黙って成功する。
+Rust の標準の起動処理は閉じている fd 0〜2 に `/dev/null` を開くため、そのままでは `cmd >&-` が黙って成功する
+(コマンドはすべて `#![no_main]` で標準の起動処理を経ないが、閉じたままでは後で開いたファイルが fd 0〜2 を
+取ってしまうため、同じ扱いにしている)。
 fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init_array`、macOS の `__mod_init_func`) で
 閉じている fd を記録し、逆向きの `/dev/null` (fd 0 は書き込み専用、fd 1・2 は読み込み専用) で埋める。
 これで GNU と同じく、実際に読み書きしたときに `Bad file descriptor` のエラーになる。
@@ -98,9 +100,10 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 
 ### シグナルと環境 (`fsh_common::signal`・`fsh_common::environ`)
 
-- SIGPIPE: Rust の標準の起動処理は SIGPIPE を無視に設定するため、各コマンドは出力先の読み手が終了したら
-  (EPIPE) シグナルで終了せずに静かに終了する。`#![no_main]` のコマンドは書き込む前に
-  `fsh_common::signal::ignore_sigpipe` を呼んで同じ動作にする (コマンドを実行する env・nice・nohup・timeout・
+- SIGPIPE: 各コマンドは SIGPIPE を無視に設定し、出力先の読み手が終了したら (EPIPE) シグナルで終了せずに
+  静かに終了する (Rust の標準の起動処理と同じ動作)。コマンドはすべて `#![no_main]` で標準の起動処理を
+  経ないため (理由は [true の README](crates/true/README.md) を参照)、書き込む前に
+  `fsh_common::signal::ignore_sigpipe` を自分で呼ぶ (コマンドを実行する env・nice・nohup・timeout・
   stdbuf・chroot・runcon が実行するコマンドと、待っている間の sleep は、GNU と同じく SIGPIPE を既定の動作のままにする)。
 - シグナル名と番号の対応は `fsh_common::signal` の `sig2str`・`str2sig`・`operand2sig` (gnulib・coreutils と
   同じ規則) を使う。`sigaction`・`sigprocmask` は `is_ignored`・`set_disposition`・`SigMask` で扱い、

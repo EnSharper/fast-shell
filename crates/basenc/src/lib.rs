@@ -11,7 +11,6 @@ mod simd;
 
 use std::fs::File;
 use std::io;
-use std::process::ExitCode;
 
 use args::{ArgError, Command, Encoding, Options};
 use fsh_common::out::Out;
@@ -135,7 +134,9 @@ impl From<io::Error> for Stop {
 }
 
 /// コマンドの本体。`program` として引数を解析して実行する。
-pub fn main(program: Program) -> ExitCode {
+pub fn main(program: Program) -> i32 {
+    // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
+    fsh_common::signal::ignore_sigpipe();
     let prog = program.name();
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let utf8 = locale::ctype_is_utf8();
@@ -147,11 +148,11 @@ pub fn main(program: Program) -> ExitCode {
         }
         Err(ArgError::Usage(e)) => {
             fsh_common::getopt::report_usage_error(prog, &e);
-            return ExitCode::FAILURE;
+            return 1;
         }
         Err(ArgError::Fatal(msg)) => {
             fsh_common::report_error(prog, msg);
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let input = match open_input(&opts.file) {
@@ -165,14 +166,14 @@ pub fn main(program: Program) -> ExitCode {
                     io_error_message(&e)
                 ),
             );
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let mut out = match fsh_common::stdout_file() {
         Ok(file) => Out::new(prog, file),
         Err(e) => {
             fsh_common::report_error(prog, format!("standard output: {}", io_error_message(&e)));
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let mut input = Input { file: input };
@@ -182,12 +183,12 @@ pub fn main(program: Program) -> ExitCode {
         do_encode(&opts, &mut input, &mut out)
     };
     match result.and_then(|()| out.flush().map_err(Stop::Write)) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(Stop::Fatal(msg)) => {
             out.report_error(msg);
             match out.flush() {
                 Err(e) if !is_broken_pipe(&e) => write_failure(prog, &e),
-                _ => ExitCode::FAILURE,
+                _ => 1,
             }
         }
         Err(Stop::Write(e)) => write_failure(prog, &e),
@@ -326,19 +327,19 @@ fn do_decode(opts: &Options, input: &mut Input, out: &mut Out) -> Result<(), Sto
     Ok(())
 }
 
-fn write_stdout(prog: &str, data: &[u8]) -> ExitCode {
+fn write_stdout(prog: &str, data: &[u8]) -> i32 {
     match fsh_common::write_stdout(data) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => write_failure(prog, &e),
     }
 }
 
 /// 書き込みエラーの終了処理 (GNU の `write_error` / `close_stdout`)。
-fn write_failure(prog: &str, e: &io::Error) -> ExitCode {
+fn write_failure(prog: &str, e: &io::Error) -> i32 {
     if fsh_common::report_write_failure(prog, e) {
-        ExitCode::FAILURE
+        1
     } else {
-        ExitCode::SUCCESS
+        0
     }
 }
 
