@@ -21,7 +21,8 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 
 mod args;
 
-use std::ffi::OsString;
+use std::borrow::Cow;
+use std::ffi::OsStr;
 
 use args::{Command, ParseError};
 use cp::copy::{Copier, DstState, Reporter};
@@ -48,19 +49,24 @@ pub extern "C" fn main(
     run()
 }
 
-fn into_bytes(s: OsString) -> Vec<u8> {
-    #[cfg(unix)]
-    {
-        std::os::unix::ffi::OsStringExt::into_vec(s)
-    }
-    #[cfg(not(unix))]
-    {
-        osstr::to_bytes(&s).into_owned()
-    }
+fn bytes(s: &OsStr) -> Vec<u8> {
+    osstr::to_bytes(s).into_owned()
 }
 
-fn bytes(s: &std::ffi::OsStr) -> Vec<u8> {
-    osstr::to_bytes(s).into_owned()
+/// 引数のバイト列 (Unix では argv の文字列を写さずに借りる)。
+type ArgBytes = Cow<'static, [u8]>;
+
+/// オペランドのバイト列。`strip` が真なら末尾の `/` を除く (`--strip-trailing-slashes`)。
+fn operand(s: &'static OsStr, strip: bool) -> ArgBytes {
+    let mut b = osstr::to_bytes(s);
+    if strip {
+        let n = strip_trailing_slashes_len(&b);
+        match &mut b {
+            Cow::Borrowed(s) => *s = &s[..n],
+            Cow::Owned(v) => v.truncate(n),
+        }
+    }
+    b
 }
 
 fn write_stdout(data: &[u8]) -> i32 {
@@ -127,7 +133,7 @@ fn run() -> i32 {
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let utf8 = locale::ctype_is_utf8();
     let mut o = match args::parse(
-        std::env::args_os().skip(1),
+        fsh_common::argv::args_os().skip(1),
         posixly_correct,
         mv_option_init(),
         utf8,
@@ -144,10 +150,7 @@ fn run() -> i32 {
             return 1;
         }
     };
-    let files: Vec<Vec<u8>> = std::mem::take(&mut o.files)
-        .into_iter()
-        .map(into_bytes)
-        .collect();
+    let files = std::mem::take(&mut o.files);
     let rep = Reporter::new(PROG, utf8, o.x.verbose);
     let mut mv = Mover {
         cp: Copier::new(o.x.clone(), rep),
@@ -218,16 +221,16 @@ impl Mover {
     }
 
     /// GNU の mv.c の `main` のオペランドの処理。処理を始める前に終わる場合は終了コードを返す。
-    fn main(&mut self, mut files: Vec<Vec<u8>>, o: &args::Options) -> Result<bool, i32> {
+    fn main(&mut self, mut files: Vec<&'static OsStr>, o: &args::Options) -> Result<bool, i32> {
         let mut n_files = files.len();
-        let mut target_directory = o.target_directory.as_deref().map(bytes);
+        let mut target_directory = o.target_directory.map(osstr::to_bytes);
         if n_files <= usize::from(target_directory.is_none()) {
             let msg = if n_files == 0 {
                 "missing file operand".to_owned()
             } else {
                 format!(
                     "missing destination file operand after {}",
-                    self.q(&files[0])
+                    self.q(&osstr::to_bytes(files[0]))
                 )
             };
             return Err(usage_error(msg));
@@ -241,7 +244,10 @@ impl Mover {
                 ));
             }
             if 2 < n_files {
-                return Err(usage_error(format!("extra operand {}", self.q(&files[2]))));
+                return Err(usage_error(format!(
+                    "extra operand {}",
+                    self.q(&osstr::to_bytes(files[2]))
+                )));
             }
         } else if let Some(t) = &target_directory {
             match Dir::target_directory_operand(t) {
@@ -252,12 +258,13 @@ impl Mover {
                 }
             }
         } else {
-            let lastfile = files[n_files - 1].clone();
+            let lastfile = osstr::to_bytes(files[n_files - 1]);
             // 2 個なら、まず名前の変更を試す (作る先が既にあれば失敗する)
             if n_files == 2 {
                 let cwd = Dir::cwd();
                 self.cp.x.rename_errno = Some(
-                    match sys::renameat_noreplace(&cwd, &files[0], &cwd, &lastfile) {
+                    match sys::renameat_noreplace(&cwd, &osstr::to_bytes(files[0]), &cwd, &lastfile)
+                    {
                         Ok(()) => 0,
                         Err(e) => sys::errno(&e),
                     },
@@ -290,12 +297,9 @@ impl Mover {
         }
         files.truncate(n_files);
 
-        // rename の末尾の `/` の扱いの違いへの対処 (名前の変更を試した後で除く。GNU と同じ)
-        if o.remove_trailing_slashes {
-            for f in &mut files {
-                f.truncate(strip_trailing_slashes_len(f));
-            }
-        }
+        // rename の末尾の `/` の扱いの違いへの対処 (名前の変更を試した後で除く。GNU と同じ)。
+        // オペランドは使うときにバイト列にし、そこで除く
+        let strip = o.remove_trailing_slashes;
 
         let x = &mut self.cp.x;
         if x.interactive == Interactive::AlwaysNo {
@@ -307,7 +311,7 @@ impl Mover {
             ));
         }
         x.backup_type = if o.make_backups {
-            let version = o.version_control.as_deref().map(bytes);
+            let version = o.version_control.map(bytes);
             let env = std::env::var_os("VERSION_CONTROL").map(|v| bytes(&v));
             match backup::xget_version("backup type", version.as_deref(), env.as_deref(), self.utf8)
             {
@@ -320,7 +324,7 @@ impl Mover {
         } else {
             BackupType::None
         };
-        let suffix = o.backup_suffix.as_deref().map(bytes);
+        let suffix = o.backup_suffix.map(bytes);
         let env = std::env::var_os("SIMPLE_BACKUP_SUFFIX").map(|v| bytes(&v));
         x.backup_suffix = backup::simple_backup_suffix(suffix.as_deref(), env.as_deref());
 
@@ -331,16 +335,18 @@ impl Mover {
                 self.cp.dest_info_init();
             }
             let mut dest = Vec::new();
-            for (i, source) in files.iter().enumerate() {
+            for (i, &source) in files.iter().enumerate() {
                 self.cp.x.last_file = i + 1 == n_files;
-                let base = last_component(source);
+                let source = operand(source, strip);
+                let base = last_component(&source);
                 let rel = file_name_concat_into(&target_directory, base, &mut dest);
                 dest.truncate(rel + strip_trailing_slashes_len(&dest[rel..]));
-                ok &= self.do_move(source, &dest, &target_dir, rel);
+                ok &= self.do_move(&source, &dest, &target_dir, rel);
             }
         } else {
             self.cp.x.last_file = true;
-            ok = self.do_move(&files[0], &files[1], &Dir::cwd(), 0);
+            let (source, dest) = (operand(files[0], strip), operand(files[1], strip));
+            ok = self.do_move(&source, &dest, &Dir::cwd(), 0);
         }
         Ok(ok)
     }

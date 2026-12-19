@@ -364,6 +364,13 @@ fn target_directory_options() {
         run_in(&d, &["--strip-trailing-slashes", "-v", "e/", "f/"]),
         ok("renamed 'e' -> 'f'\n")
     );
+    // ディレクトリの中への移動でも元の名前から末尾の `/` を除く
+    fs::create_dir_all(d.join("g/x")).unwrap();
+    fs::create_dir(d.join("h")).unwrap();
+    assert_eq!(
+        run_in(&d, &["--strip-trailing-slashes", "-v", "g/x/", "h/"]),
+        ok("renamed 'g/x' -> 'h/x'\n")
+    );
 }
 
 #[test]

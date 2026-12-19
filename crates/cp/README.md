@@ -121,6 +121,8 @@ GNU の `copy_internal`・`copy_reg`・`copy_dir`・`same_file_ok`・`do_copy`�
 
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
   libselinux・libacl・libattr を読み込まない (拡張属性・ACL はシステムコールを直接呼ぶ)。
+- 引数は複製せずに argv の文字列をそのまま使う (`fsh_common::argv`。`std::env::args_os()` は引数ごとに
+  `OsString` を確保し、引数が数千個あると確保とページフォルトで GNU より遅くなる)。
 - システムコールの順序・回数は GNU とほぼ同じ (下の「計測結果」の 2 点を除く。`strace` で確認)。内容のコピーはカーネルの中で行う
   (`copy_file_range`。GNU と同じ)。
 - 再帰の 1 段あたりのスタックを GNU と同じ程度にする (エラーの表示の書式は別の関数に分け、
