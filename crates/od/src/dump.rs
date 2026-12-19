@@ -53,39 +53,51 @@ impl AddrFmt {
     }
 }
 
+/// アドレスを `base` 進数で `pad` 桁以上 (上位を `0` で埋める) で書く。
+///
+/// 行ごとに呼ぶので、一時バッファに作ってから可変長でコピーする代わりに、桁数を先に求めて
+/// 出力に直接書く (一時バッファの 1 バイトずつの書き込みをまとめて読み出すとストアフォワーディングが
+/// 効かず遅い)。
 #[inline]
 fn write_std_address(out: &mut Vec<u8>, mut addr: u64, base: u32, pad: usize) {
-    let mut tmp = [b'0'; 32];
-    let mut i = tmp.len();
+    const ZEROS: [u8; 32] = [b'0'; 32];
+    let bits = (64 - addr.leading_zeros()) as usize;
+    let digits = match base {
+        8 => bits.div_ceil(3),
+        16 => bits.div_ceil(4),
+        _ => {
+            let mut n = 1;
+            let mut x = addr;
+            while x >= 10 {
+                x /= 10;
+                n += 1;
+            }
+            n
+        }
+    };
+    // `pad` は 32 以下 (`-A` の形式ごとの固定値)、桁数は 22 以下
+    let n = digits.max(pad).max(1);
+    debug_assert!(n <= ZEROS.len());
+    let start = out.len();
+    out.extend_from_slice(&ZEROS);
+    out.truncate(start + n);
+    let dst = &mut out[start + n - digits.max(1)..];
     // 基数ごとに定数で割る (GNU と同じく、汎用の割り算より速い)
     match base {
-        8 => loop {
-            i -= 1;
-            tmp[i] = b'0' + (addr & 7) as u8;
-            addr >>= 3;
-            if addr == 0 {
-                break;
+        8 => write_octal(dst, addr),
+        16 => {
+            for d in dst.iter_mut().rev() {
+                *d = HEX_DIGITS[(addr & 15) as usize];
+                addr >>= 4;
             }
-        },
-        16 => loop {
-            i -= 1;
-            tmp[i] = HEX_DIGITS[(addr & 15) as usize];
-            addr >>= 4;
-            if addr == 0 {
-                break;
+        }
+        _ => {
+            for d in dst.iter_mut().rev() {
+                *d = b'0' + (addr % 10) as u8;
+                addr /= 10;
             }
-        },
-        _ => loop {
-            i -= 1;
-            tmp[i] = b'0' + (addr % 10) as u8;
-            addr /= 10;
-            if addr == 0 {
-                break;
-            }
-        },
+        }
     }
-    let start = (tmp.len() - pad).min(i);
-    out.extend_from_slice(&tmp[start..]);
 }
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -100,6 +112,38 @@ static HEX_PAIRS: [[u8; 2]; 256] = {
     }
     t
 };
+
+/// 9 ビットの値を 8 進数 3 桁にする表。
+static OCT_TRIPLES: [[u8; 3]; 512] = {
+    let mut t = [[0u8; 3]; 512];
+    let mut i = 0;
+    while i < 512 {
+        t[i] = [
+            b'0' + (i >> 6) as u8,
+            b'0' + ((i >> 3) & 7) as u8,
+            b'0' + (i & 7) as u8,
+        ];
+        i += 1;
+    }
+    t
+};
+
+/// `dst` (長さが桁数) に `v` の下位の桁を 8 進数で書く (上位の桁は捨てる)。
+///
+/// 1 桁ずつではなく、表で 3 桁ずつ書く。
+#[inline(always)]
+fn write_octal(dst: &mut [u8], mut v: u64) {
+    let mut i = dst.len();
+    while i >= 3 {
+        dst[i - 3..i].copy_from_slice(&OCT_TRIPLES[(v & 511) as usize]);
+        v >>= 9;
+        i -= 3;
+    }
+    for d in dst[..i].iter_mut().rev() {
+        *d = b'0' + (v & 7) as u8;
+        v >>= 3;
+    }
+}
 
 /// `-t c` の表示 (`print_ascii`)。C ロケールの `isprint` (0x20〜0x7e) で判定する。
 const fn char_repr(c: u8) -> ([u8; 3], usize) {
@@ -155,6 +199,29 @@ static NAMED_TABLE: [[u8; 4]; 256] = {
     t
 };
 
+/// 表の文字列を空白で 3 バイトに右詰めにした表 (要素の幅は 3 以上なので、行の中では
+/// 常に 3 バイトを書けばよく、長さが可変のコピーにならない)。
+const fn right_aligned(table: &[[u8; 4]; 256]) -> [[u8; 3]; 256] {
+    let mut t = [[b' '; 3]; 256];
+    let mut i = 0;
+    while i < 256 {
+        let n = table[i][3] as usize;
+        let mut j = 0;
+        while j < n {
+            t[i][3 - n + j] = table[i][j];
+            j += 1;
+        }
+        i += 1;
+    }
+    t
+}
+
+/// [`CHAR_TABLE`] を右詰めにしたもの。
+static CHAR_TABLE3: [[u8; 3]; 256] = right_aligned(&CHAR_TABLE);
+
+/// [`NAMED_TABLE`] を右詰めにしたもの。
+static NAMED_TABLE3: [[u8; 3]; 256] = right_aligned(&NAMED_TABLE);
+
 /// `-t a` の制御文字の名前 (`charname`)。
 const CHARNAME: [&[u8]; 33] = [
     b"nul", b"soh", b"stx", b"etx", b"eot", b"enq", b"ack", b"bel", b"bs", b"ht", b"nl", b"vt",
@@ -170,13 +237,17 @@ fn is_print(c: u8) -> bool {
 
 const SPACES: [u8; 64] = [b' '; 64];
 
+/// 空白を `n` 個書く。
+///
+/// 行ごとに呼ぶので、長さが可変の `memset` (関数呼び出し) を避け、64 バイトずつ定数の長さで
+/// 書いてから余分を切り詰める。
 #[inline]
-fn push_spaces(out: &mut Vec<u8>, mut n: usize) {
-    while n > SPACES.len() {
+fn push_spaces(out: &mut Vec<u8>, n: usize) {
+    let end = out.len() + n;
+    while out.len() < end {
         out.extend_from_slice(&SPACES);
-        n -= SPACES.len();
     }
-    out.extend_from_slice(&SPACES[..n]);
+    out.truncate(end);
 }
 
 /// `printf ("%*s", width, s)`。
@@ -196,6 +267,8 @@ pub struct Layout {
     pub fields: usize,
     /// 行全体で要素に振り分ける空白の量 (`pad_width`)。
     pub pad: usize,
+    /// すべての要素の幅が等しければその幅 (行ごとに割り算をしないよう先に求めておく)。
+    uniform: Option<usize>,
 }
 
 impl Layout {
@@ -211,8 +284,8 @@ impl Layout {
     }
 
     /// すべての要素の幅が等しければその幅。
-    fn uniform_width(&self) -> Option<usize> {
-        (self.pad % self.fields == 0).then(|| self.pad / self.fields + self.spec.field_width)
+    fn uniform_width(pad: usize, fields: usize, field_width: usize) -> Option<usize> {
+        (pad % fields == 0).then(|| pad / fields + field_width)
     }
 }
 
@@ -227,11 +300,13 @@ pub fn layouts(specs: &[Spec], bytes_per_block: usize) -> Vec<Layout> {
         .iter()
         .map(|&spec| {
             let fields = bytes_per_block / spec.size;
+            // 巨大な幅 (確保に失敗して終了する) でもあふれないようにする
+            let pad = width_per_block.saturating_sub(spec.field_width.saturating_mul(fields));
             Layout {
                 spec,
                 fields,
-                // 巨大な幅 (確保に失敗して終了する) でもあふれないようにする
-                pad: width_per_block.saturating_sub(spec.field_width.saturating_mul(fields)),
+                pad,
+                uniform: Layout::uniform_width(pad, fields, spec.field_width),
             }
         })
         .collect()
@@ -278,22 +353,32 @@ fn fmt_dec(mut v: u64, tmp: &mut [u8; 24]) -> usize {
 fn write_fields(out: &mut Vec<u8>, layout: &Layout, block: &[u8], count: usize, big: bool) {
     let spec = &layout.spec;
     let size = spec.size;
-    match (spec.kind, layout.uniform_width()) {
+    match (spec.kind, layout.uniform) {
         (kind, Some(w)) if kind != Kind::Float => {
             // 空白で埋めてから各要素を右詰めで書き込む (どの値も `field_width` 桁に収まる)
             let start = out.len();
-            out.resize(start + count * w, b' ');
+            push_spaces(out, count * w);
             let dst = &mut out[start..];
             let block = &block[..count * size];
+            // 要素の幅が `field_width + 1` (形式が 1 つだけのときなど) なら幅を定数にした版を使う
+            let tight = w == spec.field_width + 1;
             match (kind, size) {
-                (Kind::Octal, 1) => oct_fields::<1, 3>(dst, block, w, big),
-                (Kind::Octal, 2) => oct_fields::<2, 6>(dst, block, w, big),
-                (Kind::Octal, 4) => oct_fields::<4, 11>(dst, block, w, big),
-                (Kind::Octal, _) => oct_fields::<8, 22>(dst, block, w, big),
-                (Kind::Hex, 1) => hex_fields::<1>(dst, block, w, big),
-                (Kind::Hex, 2) => hex_fields::<2>(dst, block, w, big),
-                (Kind::Hex, 4) => hex_fields::<4>(dst, block, w, big),
-                (Kind::Hex, _) => hex_fields::<8>(dst, block, w, big),
+                (Kind::Octal, 1) if tight => oct_fields::<1, 3, 4>(dst, block, w, big),
+                (Kind::Octal, 1) => oct_fields::<1, 3, 0>(dst, block, w, big),
+                (Kind::Octal, 2) if tight => oct_fields::<2, 6, 7>(dst, block, w, big),
+                (Kind::Octal, 2) => oct_fields::<2, 6, 0>(dst, block, w, big),
+                (Kind::Octal, 4) if tight => oct_fields::<4, 11, 12>(dst, block, w, big),
+                (Kind::Octal, 4) => oct_fields::<4, 11, 0>(dst, block, w, big),
+                (Kind::Octal, _) if tight => oct_fields::<8, 22, 23>(dst, block, w, big),
+                (Kind::Octal, _) => oct_fields::<8, 22, 0>(dst, block, w, big),
+                (Kind::Hex, 1) if tight => hex_fields::<1, 3>(dst, block, w, big),
+                (Kind::Hex, 1) => hex_fields::<1, 0>(dst, block, w, big),
+                (Kind::Hex, 2) if tight => hex_fields::<2, 5>(dst, block, w, big),
+                (Kind::Hex, 2) => hex_fields::<2, 0>(dst, block, w, big),
+                (Kind::Hex, 4) if tight => hex_fields::<4, 9>(dst, block, w, big),
+                (Kind::Hex, 4) => hex_fields::<4, 0>(dst, block, w, big),
+                (Kind::Hex, _) if tight => hex_fields::<8, 17>(dst, block, w, big),
+                (Kind::Hex, _) => hex_fields::<8, 0>(dst, block, w, big),
                 (Kind::UnsignedDec | Kind::SignedDec, 1) => {
                     dec_fields::<1>(dst, block, w, big, kind)
                 }
@@ -306,8 +391,10 @@ fn write_fields(out: &mut Vec<u8>, layout: &Layout, block: &[u8], count: usize, 
                 (Kind::UnsignedDec | Kind::SignedDec, _) => {
                     dec_fields::<8>(dst, block, w, big, kind)
                 }
-                (Kind::Char, _) => table_fields(dst, block, w, &CHAR_TABLE),
-                (_, _) => table_fields(dst, block, w, &NAMED_TABLE),
+                (Kind::Char, _) if tight => table_fields::<4>(dst, block, w, &CHAR_TABLE3),
+                (Kind::Char, _) => table_fields::<0>(dst, block, w, &CHAR_TABLE3),
+                (_, _) if tight => table_fields::<4>(dst, block, w, &NAMED_TABLE3),
+                (_, _) => table_fields::<0>(dst, block, w, &NAMED_TABLE3),
             }
         }
         _ => {
@@ -318,29 +405,58 @@ fn write_fields(out: &mut Vec<u8>, layout: &Layout, block: &[u8], count: usize, 
     }
 }
 
-/// 幅 `w` の要素を空白で埋めた `dst` に、8 進数の数字を右詰めで書く
-/// (`SIZE` バイトの整数を `ND` 桁で)。
+/// `rest` の先頭の `w` バイトを切り出す。
+///
+/// `chunks_exact_mut(w)` は作るときに可変の `w` で割り算をするため、行ごとに使うと遅い。
 #[inline(always)]
-fn oct_fields<const SIZE: usize, const ND: usize>(
+fn next_field<'a>(rest: &mut &'a mut [u8], w: usize) -> &'a mut [u8] {
+    let (field, tail) = std::mem::take(rest).split_at_mut(w);
+    *rest = tail;
+    field
+}
+
+/// `block` の `SIZE` バイトずつの要素と、`dst` の幅 `w` の要素の組に `f` を適用する。
+///
+/// `W` が 0 でなければ `w` と等しい定数で、要素の位置の計算を定数にできる。
+#[inline(always)]
+fn each_field<const SIZE: usize, const W: usize>(
+    dst: &mut [u8],
+    block: &[u8],
+    w: usize,
+    mut f: impl FnMut(&mut [u8], &[u8]),
+) {
+    if W != 0 {
+        debug_assert_eq!(w, W);
+        for (field, chunk) in dst.chunks_exact_mut(W).zip(block.chunks_exact(SIZE)) {
+            f(field, chunk);
+        }
+    } else {
+        let mut rest = dst;
+        for chunk in block.chunks_exact(SIZE) {
+            f(next_field(&mut rest, w), chunk);
+        }
+    }
+}
+
+/// 幅 `w` の要素を空白で埋めた `dst` に、8 進数の数字を右詰めで書く
+/// (`SIZE` バイトの整数を `ND` 桁で。`W` は 0 でなければ `w` と等しい定数)。
+#[inline(always)]
+fn oct_fields<const SIZE: usize, const ND: usize, const W: usize>(
     dst: &mut [u8],
     block: &[u8],
     w: usize,
     big: bool,
 ) {
-    for (field, chunk) in dst.chunks_exact_mut(w).zip(block.chunks_exact(SIZE)) {
-        let mut v = read_uint(chunk, SIZE, big);
-        let digits = &mut field[w - ND..];
-        for d in digits.iter_mut().rev() {
-            *d = b'0' + (v & 7) as u8;
-            v >>= 3;
-        }
-    }
+    each_field::<SIZE, W>(dst, block, w, |field, chunk| {
+        let len = field.len();
+        write_octal(&mut field[len - ND..], read_uint(chunk, SIZE, big));
+    });
 }
 
 /// 幅 `w` の要素を空白で埋めた `dst` に、10 進数を右詰めで書く。
 #[inline(always)]
 fn dec_fields<const SIZE: usize>(dst: &mut [u8], block: &[u8], w: usize, big: bool, kind: Kind) {
-    for (field, chunk) in dst.chunks_exact_mut(w).zip(block.chunks_exact(SIZE)) {
+    each_field::<SIZE, 0>(dst, block, w, |field, chunk| {
         let raw = read_uint(chunk, SIZE, big);
         let (mut v, negative) = if kind == Kind::SignedDec {
             let x = sign_extend(raw, SIZE);
@@ -360,33 +476,38 @@ fn dec_fields<const SIZE: usize>(dst: &mut [u8], block: &[u8], w: usize, big: bo
         if negative {
             field[i - 1] = b'-';
         }
-    }
+    });
 }
 
-/// 幅 `w` の要素を空白で埋めた `dst` に、1 バイトごとの表の文字列を右詰めで書く
-/// (表の要素は最大 3 バイトで、4 バイト目が長さ)。
+/// 幅 `w` (3 以上) の要素を空白で埋めた `dst` に、1 バイトごとの表の文字列
+/// (空白で 3 バイトに右詰めにしたもの) を書く。`W` は [`each_field`] と同じ。
 #[inline(always)]
-fn table_fields(dst: &mut [u8], block: &[u8], w: usize, table: &[[u8; 4]; 256]) {
-    for (field, &b) in dst.chunks_exact_mut(w).zip(block) {
-        let e = &table[usize::from(b)];
-        let n = usize::from(e[3]);
-        field[w - n..].copy_from_slice(&e[..n]);
-    }
+fn table_fields<const W: usize>(dst: &mut [u8], block: &[u8], w: usize, table: &[[u8; 3]; 256]) {
+    each_field::<1, W>(dst, block, w, |field, chunk| {
+        let len = field.len();
+        field[len - 3..].copy_from_slice(&table[usize::from(chunk[0])]);
+    });
 }
 
 /// 幅 `w` の要素を空白で埋めた `dst` に、16 進数の数字を右詰めで書く
-/// (`SIZE` バイトの整数を `2 * SIZE` 桁で)。
+/// (`SIZE` バイトの整数を `2 * SIZE` 桁で。`W` は [`each_field`] と同じ)。
 #[inline(always)]
-fn hex_fields<const SIZE: usize>(dst: &mut [u8], block: &[u8], w: usize, big: bool) {
-    for (field, chunk) in dst.chunks_exact_mut(w).zip(block.chunks_exact(SIZE)) {
-        let digits = &mut field[w - 2 * SIZE..];
+fn hex_fields<const SIZE: usize, const W: usize>(
+    dst: &mut [u8],
+    block: &[u8],
+    w: usize,
+    big: bool,
+) {
+    each_field::<SIZE, W>(dst, block, w, |field, chunk| {
+        let len = field.len();
+        let digits = &mut field[len - 2 * SIZE..];
         for j in 0..SIZE {
             let b = if big { chunk[j] } else { chunk[SIZE - 1 - j] };
             let pair = HEX_PAIRS[usize::from(b)];
             digits[2 * j] = pair[0];
             digits[2 * j + 1] = pair[1];
         }
-    }
+    });
 }
 
 /// 1 要素を幅 `w` で書く。
@@ -473,6 +594,32 @@ struct Dup {
     prev_pair_equal: bool,
 }
 
+/// 2 つのブロック (同じ長さ) が等しいか。
+///
+/// 行ごとに呼ぶので、`memcmp` を呼ぶ代わりに 16 バイト (残りは 8 バイト) ずつ整数として比べる
+/// (乱数のような入力では最初の 16 バイトで決まる)。
+#[inline]
+fn blocks_equal(a: &[u8], b: &[u8]) -> bool {
+    debug_assert_eq!(a.len(), b.len());
+    let mut ca = a.chunks_exact(16);
+    let mut cb = b.chunks_exact(16);
+    for (x, y) in (&mut ca).zip(&mut cb) {
+        let x = u128::from_ne_bytes(x.try_into().unwrap());
+        let y = u128::from_ne_bytes(y.try_into().unwrap());
+        if x != y {
+            return false;
+        }
+    }
+    let (ra, rb) = (ca.remainder(), cb.remainder());
+    if ra.len() >= 8 {
+        let x = u64::from_ne_bytes(ra[..8].try_into().unwrap());
+        let y = u64::from_ne_bytes(rb[..8].try_into().unwrap());
+        x == y && ra[8..] == rb[8..]
+    } else {
+        ra == rb
+    }
+}
+
 /// 1 ブロックを出力する (`write_block`)。
 fn write_block(
     cfg: &Config,
@@ -484,7 +631,7 @@ fn write_block(
     curr: &[u8],
 ) {
     let bpb = cfg.bytes_per_block;
-    if cfg.abbreviate && !dup.first && n_bytes == bpb && prev[..bpb] == curr[..bpb] {
+    if cfg.abbreviate && !dup.first && n_bytes == bpb && blocks_equal(&prev[..bpb], &curr[..bpb]) {
         if !dup.prev_pair_equal {
             out.extend_from_slice(b"*\n");
             dup.prev_pair_equal = true;
@@ -492,10 +639,17 @@ fn write_block(
     } else {
         dup.prev_pair_equal = false;
         for (i, layout) in cfg.layouts.iter().enumerate() {
-            let size = layout.spec.size;
-            let blank = (bpb - n_bytes) / size;
+            // 行ごとの割り算を避ける (半端なのは最後の行だけ)
+            let blank = if n_bytes == bpb {
+                0
+            } else {
+                (bpb - n_bytes) / layout.spec.size
+            };
             if i == 0 {
-                cfg.addr.write(out, offset, None);
+                // `-A n` では関数を呼ばない (行ごとに呼ぶため)
+                if cfg.addr != AddrFmt::None {
+                    cfg.addr.write(out, offset, None);
+                }
             } else {
                 push_spaces(out, cfg.addr.pad_len());
             }
