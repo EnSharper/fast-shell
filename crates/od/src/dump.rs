@@ -75,7 +75,9 @@ fn write_std_address(out: &mut Vec<u8>, mut addr: u64, base: u32, pad: usize) {
             n
         }
     };
-    // `pad` は 32 以下 (`-A` の形式ごとの固定値)、桁数は 22 以下
+    // 呼び出し側の不変条件: `pad` は 32 以下 (`-A` の形式ごとの固定値で、実際は 6 か 7)。
+    // 桁数は 22 以下 (u64 の 8 進数) なので、`n` は `ZEROS` の長さに収まる。これを破ると
+    // 下の切り出しで panic する (release では debug_assert が無いため)。
     let n = digits.max(pad).max(1);
     debug_assert!(n <= ZEROS.len());
     let start = out.len();
@@ -239,15 +241,20 @@ const SPACES: [u8; 64] = [b' '; 64];
 
 /// 空白を `n` 個書く。
 ///
-/// 行ごとに呼ぶので、長さが可変の `memset` (関数呼び出し) を避け、64 バイトずつ定数の長さで
-/// 書いてから余分を切り詰める。
+/// 行ごとに呼ぶので、256 バイト以下 (`-w 32` の 1 行程度まで) なら長さが可変の `memset`
+/// (関数呼び出し) を避け、定数の 64 バイトずつ (4 回まで) 書いてから余分を切り詰める。
+/// それより長ければ (大きな `-w` 等) ループが長くならないよう `resize` に任せる。
 #[inline]
 fn push_spaces(out: &mut Vec<u8>, n: usize) {
-    let end = out.len() + n;
-    while out.len() < end {
-        out.extend_from_slice(&SPACES);
+    if n <= 4 * SPACES.len() {
+        let end = out.len() + n;
+        while out.len() < end {
+            out.extend_from_slice(&SPACES);
+        }
+        out.truncate(end);
+    } else {
+        out.resize(out.len() + n, b' ');
     }
-    out.truncate(end);
 }
 
 /// `printf ("%*s", width, s)`。
@@ -838,4 +845,59 @@ pub fn dump_strings(
         out.maybe_flush()?;
     }
     Ok(ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_equal_detects_any_differing_byte() {
+        for len in [0, 7, 8, 9, 15, 16, 17, 24, 25, 31, 33] {
+            let a: Vec<u8> = (0..len).map(|i| (i * 7 + 3) as u8).collect();
+            assert!(blocks_equal(&a, &a.clone()), "len={len}");
+            for k in 0..len {
+                let mut b = a.clone();
+                b[k] ^= 0x80;
+                assert!(!blocks_equal(&a, &b), "len={len} k={k}");
+            }
+        }
+    }
+
+    #[test]
+    fn right_aligned_tables_match() {
+        for (t4, t3) in [(&CHAR_TABLE, &CHAR_TABLE3), (&NAMED_TABLE, &NAMED_TABLE3)] {
+            for i in 0..256 {
+                let n = usize::from(t4[i][3]);
+                let mut want = [b' '; 3];
+                want[3 - n..].copy_from_slice(&t4[i][..n]);
+                assert_eq!(t3[i], want, "i={i}");
+            }
+        }
+    }
+
+    #[test]
+    fn write_octal_matches_format() {
+        let values = [
+            0u64,
+            1,
+            7,
+            8,
+            0o777,
+            0o1000,
+            0xffff,
+            0x1234_5678,
+            0xffff_ffff,
+            0x0123_4567_89ab_cdef,
+            u64::MAX,
+        ];
+        for nd in [3, 6, 11, 22] {
+            for &v in &values {
+                let mut dst = vec![0u8; nd];
+                write_octal(&mut dst, v);
+                let full = format!("{:0>22o}", v);
+                assert_eq!(dst, full.as_bytes()[22 - nd..], "nd={nd} v={v:o}");
+            }
+        }
+    }
 }
