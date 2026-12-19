@@ -410,3 +410,22 @@ fn decimal_fast_path() {
         "28823037615171170.5\n28823037615171170.6\n28823037615171170.7\n28823037615171170.8\n"
     );
 }
+
+#[test]
+fn decimal_long_separator() {
+    // 長い区切りでは行のひな形を使わずに 1 つずつ出力する (出力は同じ)
+    let sep = "x".repeat(100_000);
+    for (args, first, step, last, p) in [
+        (&["0", "0.1", "30"][..], 0, 1, 300, 1),
+        (&["100", "0.016", "101"][..], 100_000, 16, 101_000, 3),
+    ] {
+        let mut full = vec!["-s", &sep];
+        full.extend_from_slice(args);
+        let expected: Vec<String> = (0..)
+            .map(|i| first + i * step)
+            .take_while(|&n| n <= last)
+            .map(|n| fixed(n, p))
+            .collect();
+        assert_eq!(seq(&full), expected.join(&sep) + "\n", "{args:?}");
+    }
+}

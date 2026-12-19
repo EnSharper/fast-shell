@@ -20,7 +20,7 @@
 //!   「LAST を少し超えた値が LAST と同じに表示されるなら出力する」処理によって出力される。
 //!
 //! 正確な値が 0 になる値だけは、誤差の符号によって `-0.0` と表示されることがある
-//! (`seq -1 0.1 1`) ため、`long double` で計算して汎用の書式化で表示する。
+//! (`seq -6.3 0.7 1`) ため、`long double` で計算して汎用の書式化で表示する。
 
 use std::io;
 
@@ -29,8 +29,11 @@ use fsh_common::f80::F80;
 
 use crate::output::Output;
 
-/// 10 倍した整数の世界での値の大きさの上限 (誤差の見積もりはモジュールの説明を参照)。
+/// `10^q` 倍した整数の世界での値の大きさの上限 (誤差の見積もりはモジュールの説明を参照)。
 const MAG_LIMIT: i128 = 1 << 58;
+
+/// ブロックのひな形の大きさの上限 (バイト)。
+const MAX_TEMPLATE: usize = 64 * 1024;
 
 /// 小数部の桁数の上限 (`10^q` が `MAG_LIMIT` を超えない範囲)。
 const MAX_FRAC: u32 = 17;
@@ -115,7 +118,14 @@ pub fn seq_decimal(
         step_n: plan.step,
     };
     match block_size(plan.step) {
-        Some((k, pow)) if plan.step > 0 && plan.first >= 0 => {
+        // ひな形の大きさ (1 ブロックの値の個数 × 行の長さ) が限られる場合だけ使う
+        // (長い区切り・幅でメモリを使いすぎないため)
+        Some((k, pow))
+            if plan.step > 0
+                && plan.first >= 0
+                && (pow / plan.step) as usize * (sep.len() + width.max(COUNTER_LEN))
+                    <= MAX_TEMPLATE =>
+        {
             gen.ascending_nonneg(count, k, pow, out)?;
         }
         _ => gen.generic(count, out)?,
