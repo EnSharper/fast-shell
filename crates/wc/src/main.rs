@@ -16,6 +16,7 @@
 compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
+mod classify;
 mod count;
 
 use std::ffi::{OsStr, OsString};
