@@ -36,7 +36,7 @@ pub fn copy_contents(
     };
     let _ = opts.sparse_mode;
     if buf.len() < IO_BUFSIZE {
-        // `vec!` はゼロのページをそのまま使える確保 (calloc 相当) になり、埋め直さずに済む
+        // ゼロ埋めは確保に任せる (`vec!`)
         *buf = vec![0; IO_BUFSIZE];
     }
     loop {
