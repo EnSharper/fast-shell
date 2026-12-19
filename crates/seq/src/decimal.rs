@@ -123,7 +123,8 @@ pub fn seq_decimal(
         Some((k, pow))
             if plan.step > 0
                 && plan.first >= 0
-                && (pow / plan.step) as usize * (sep.len() + width.max(COUNTER_LEN))
+                && ((pow / plan.step) as usize)
+                    .saturating_mul(sep.len().saturating_add(width.max(COUNTER_LEN)))
                     <= MAX_TEMPLATE =>
         {
             gen.ascending_nonneg(count, k, pow, out)?;
