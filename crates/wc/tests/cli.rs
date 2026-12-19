@@ -108,6 +108,37 @@ fn large_input_spanning_buffers() {
 }
 
 #[test]
+fn words_in_large_input_with_neutral_bytes() {
+    // 64 バイトの塊・読み込みバッファの境界をまたぐ単語と、単語を区切らない制御文字・
+    // 0x80 以上のバイトを含む大きな入力 (4 MiB を超えると popcnt 命令を使う版に切り替わる)
+    let unit = b"ab\x00cd \x01\x7fz\x80\tq";
+    let input = unit.repeat(500_000);
+    let mut expected = 0u64;
+    let mut in_word = false;
+    for &b in &input {
+        match b {
+            0x21..=0x7e => {
+                expected += u64::from(!in_word);
+                in_word = true;
+            }
+            b' ' | 0x09..=0x0d => in_word = false,
+            _ => {}
+        }
+    }
+    assert_eq!(wc_stdin(&["-w"], &input, "C").0, format!("{expected}\n"));
+    assert_eq!(
+        wc_stdin(&["-lw"], &input, "C").0,
+        format!("{:7} {expected:7}\n", 0)
+    );
+
+    let unit = "日本語 a\u{a0}b\x01c\n";
+    let input = unit.repeat(400_000);
+    let (out, code) = wc_stdin(&["-lwm"], input.as_bytes(), "C.UTF-8");
+    assert_eq!(code, 0);
+    assert_eq!(out, " 400000 1200000 4000000\n");
+}
+
+#[test]
 fn files_and_total() {
     let dir = workdir!("files");
     std::fs::write(dir.join("a.txt"), "hello\nworld foo\n").unwrap();

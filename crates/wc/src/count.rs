@@ -6,7 +6,7 @@
 //! |---|---|
 //! | `-c` (と C ロケールの `-m`) のみ | 通常ファイルならサイズを `stat` から取得 (読み込まない) |
 //! | `-l` と `-c` | ベクトル化した改行カウント ([`fsh_common::bytes::count_byte`]) |
-//! | `-w` (C ロケール) | 分岐の無いテーブル駆動の状態機械 + 改行カウント |
+//! | `-w` (C ロケール) | 64 バイトの塊ごとのビットマスクによる単語の開始のカウント ([`crate::classify`]) + 改行カウント |
 //! | それ以外 | 1 文字ずつ処理する汎用の状態機械 (UTF-8 ロケールではデコードも行う) |
 //!
 //! 単語・表示幅の規則は GNU coreutils 9.x の `wc` に合わせている。
@@ -22,6 +22,8 @@ use std::io::{self, Seek, SeekFrom};
 use fsh_common::bytes::{count_byte, count_if};
 use fsh_common::safeio::safe_read;
 use unicode_width::UnicodeWidthChar;
+
+use crate::classify::{classify, count_word_starts, popcnt_available, word_starts, CHUNK};
 
 /// 1 つの入力のカウント結果。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -179,32 +181,39 @@ static C_WORD_CLASS: [u8; 256] = {
 
 /// C ロケールの単語数 (と行数・バイト数)。
 ///
-/// 状態 (単語の中かどうか) の更新を条件分岐なしで行い、分岐予測ミスを避ける。
+/// 単語数は 64 バイトの塊ごとに分類のビットマスクを作って数え ([`crate::classify`])、
+/// 行数は別に [`count_byte`] で数える。
 fn count_words_c(
     file: &mut File,
     buf: &mut [u8],
     counts: &mut Counts,
     lines: bool,
 ) -> io::Result<()> {
-    let mut in_word = 0u8;
+    if lines {
+        count_words_c_impl::<true>(file, buf, counts)
+    } else {
+        count_words_c_impl::<false>(file, buf, counts)
+    }
+}
+
+fn count_words_c_impl<const LINES: bool>(
+    file: &mut File,
+    buf: &mut [u8],
+    counts: &mut Counts,
+) -> io::Result<()> {
+    let mut in_word = 0u64;
     loop {
         let n = safe_read(file, buf)?;
         if n == 0 {
             return Ok(());
         }
-        let chunk = &buf[..n];
+        let data = &buf[..n];
+        let popcnt = popcnt_available(counts.bytes);
         counts.bytes += n as u64;
-        if lines {
-            counts.lines += count_byte(chunk, b'\n');
+        counts.words += count_word_starts(data, &mut in_word, popcnt);
+        if LINES {
+            counts.lines += count_byte(data, b'\n');
         }
-        let mut words = 0u64;
-        for &b in chunk {
-            let class = C_WORD_CLASS[usize::from(b)];
-            let next = if class == NEUTRAL { in_word } else { class };
-            words += u64::from(next > in_word);
-            in_word = next;
-        }
-        counts.words += words;
     }
 }
 
@@ -412,8 +421,8 @@ fn count_general(
 
 /// UTF-8 ロケールで `-L` を含まない場合 (単語数・文字数)。
 ///
-/// - 単語数: ASCII だけの 16 バイトはテーブル駆動で一括処理し、非 ASCII の文字だけ
-///   デコードする。
+/// - 単語数: ASCII が続く部分は 64 バイトの塊ごとにビットマスクで一括処理し
+///   ([`crate::classify`])、非 ASCII の文字だけデコードする。
 /// - 文字数のみ: チャンクが (標準の) UTF-8 として正しければ、継続バイト以外の
 ///   バイト数をベクトル化して数える。不正なバイト列を含むチャンクは 1 文字ずつ処理する。
 fn count_utf8(
@@ -429,7 +438,10 @@ fn count_utf8(
         posixly_correct: cfg.posixly_correct,
     };
     let mut lines = 0u64;
+    let mut seen = 0u64;
     let (bytes, result) = for_each_chunk(file, buf, |data, fresh, eof| {
+        let processed = seen;
+        seen += (data.len() - fresh) as u64;
         if cfg.lines {
             lines += count_byte(&data[fresh..], b'\n');
         }
@@ -448,7 +460,7 @@ fn count_utf8(
                 Err(_) => {}
             }
         }
-        w.scan(data, eof)
+        w.scan(data, eof, popcnt_available(processed))
     });
     counts.lines = lines;
     counts.words = w.words;
@@ -467,37 +479,76 @@ struct Utf8WordScanner {
     words: u64,
     chars: u64,
     /// 単語の中なら 1。
-    in_word: u8,
+    in_word: u64,
     posixly_correct: bool,
 }
 
 impl Utf8WordScanner {
     /// [`Scanner::scan`] と同じ規則で `data` を処理し、処理したバイト数を返す。
-    fn scan(&mut self, data: &[u8], eof: bool) -> usize {
-        const BLOCK: usize = 16;
+    ///
+    /// `popcnt` が真なら popcnt 命令を使う版を使う ([`popcnt_available`] で確かめた値を渡す)。
+    fn scan(&mut self, data: &[u8], eof: bool, popcnt: bool) -> usize {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if popcnt {
+            // SAFETY: `popcnt` が真なのは、popcnt_available が cpuid で popcnt 命令が使えることを
+            // 確かめた場合だけ。
+            return unsafe { self.scan_popcnt(data, eof) };
+        }
+        let _ = popcnt;
+        self.scan_impl(data, eof)
+    }
+
+    /// [`Self::scan`] の popcnt 命令を使う版。
+    ///
+    /// # Safety
+    ///
+    /// popcnt 命令が使える CPU でだけ呼べる。
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[target_feature(enable = "popcnt")]
+    unsafe fn scan_popcnt(&mut self, data: &[u8], eof: bool) -> usize {
+        self.scan_impl(data, eof)
+    }
+
+    #[inline(always)]
+    fn scan_impl(&mut self, data: &[u8], eof: bool) -> usize {
         let mut in_word = self.in_word;
         let mut words = 0u64;
         let mut chars = 0u64;
         let mut i = 0;
         while i < data.len() {
-            if let Some(block) = data.get(i..i + BLOCK) {
-                let block: &[u8; BLOCK] = block.try_into().expect("長さは BLOCK");
-                if u128::from_ne_bytes(*block) & 0x8080_8080_8080_8080_8080_8080_8080_8080 == 0 {
-                    for &b in block {
-                        let class = C_WORD_CLASS[usize::from(b)];
-                        let next = if class == NEUTRAL { in_word } else { class };
-                        words += u64::from(next > in_word);
-                        in_word = next;
-                    }
-                    chars += BLOCK as u64;
-                    i += BLOCK;
-                    continue;
-                }
-            }
             let b = data[i];
             if b < 0x80 {
-                let class = C_WORD_CLASS[usize::from(b)];
-                let next = if class == NEUTRAL { in_word } else { class };
+                // ASCII が 2 バイト以上続くときは、64 バイトをまとめて分類し、最初の
+                // 非 ASCII のバイトの手前までを一括処理する (非 ASCII の文字の間の 1 バイトの
+                // 空白などは、1 バイトずつ処理するほうが速い)
+                let block = data.get(i..i + CHUNK).filter(|block| block[1] < 0x80);
+                if let Some(block) = block {
+                    let mut m = classify(block.try_into().expect("長さは CHUNK"));
+                    if m.high == 0 {
+                        // 次の位置を分類の結果に依存させない (依存させると、次の塊の読み込みが
+                        // この塊の分類を待つことになり、ループが遅くなる)
+                        words += u64::from(word_starts(&m, &mut in_word));
+                        chars += CHUNK as u64;
+                        i += CHUNK;
+                        continue;
+                    }
+                    // 非 ASCII 以降のバイトを中立として扱うと、末尾の状態は ASCII の部分の
+                    // 末尾の状態になる
+                    let ascii = m.high.trailing_zeros();
+                    let prefix = (1u64 << ascii) - 1;
+                    m.word &= prefix;
+                    m.sep &= prefix;
+                    words += u64::from(word_starts(&m, &mut in_word));
+                    chars += u64::from(ascii);
+                    i += ascii as usize;
+                    continue;
+                }
+                let class = u64::from(C_WORD_CLASS[usize::from(b)]);
+                let next = if class == u64::from(NEUTRAL) {
+                    in_word
+                } else {
+                    class
+                };
                 words += u64::from(next > in_word);
                 in_word = next;
                 chars += 1;
