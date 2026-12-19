@@ -222,9 +222,9 @@ fn squeeze_range(
     w
 }
 
-/// x86 / x86-64 の AVX2 による実装 (実行時に AVX2 が使えるか確かめる)。
+/// x86 / x86-64 の AVX2 による実装 (実行時に AVX2 と POPCNT が使えるか確かめる)。
 ///
-/// [`Translator`]・[`SetMask`] は AVX2 が使える場合にだけ作られる。
+/// [`Translator`]・[`SetMask`] は AVX2 と POPCNT が使える場合にだけ作られる。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 // Rust 1.87 以降は `target_feature` の関数内で intrinsics を unsafe ブロック無しで呼べるが、
 // MSRV (1.85) では必要になる。ツールチェーンにより lint が出たり出なかったりするため
@@ -258,7 +258,13 @@ mod simd {
             return false;
         }
         static AVX2: OnceLock<bool> = OnceLock::new();
-        *AVX2.get_or_init(|| std::arch::is_x86_feature_detected!("avx2"))
+        // 削除・圧縮の `compact` はバイト数を `count_ones` で数える。`popcnt` を有効にしないと
+        // ソフトウェアの実装になって遅いので、`popcnt` も合わせて確認する
+        // (AVX2 を持つ CPU は `popcnt` も持つ)。
+        *AVX2.get_or_init(|| {
+            std::arch::is_x86_feature_detected!("avx2")
+                && std::arch::is_x86_feature_detected!("popcnt")
+        })
     }
 
     /// 8 ビットのマスクで残すバイトを前に詰める `pshufb` の添字 (使わない位置は 0x80)。
@@ -341,9 +347,9 @@ mod simd {
     }
 
     impl SetMask {
-        /// AVX2 が使えれば作る。
+        /// AVX2 と POPCNT が使えれば作る。
         pub fn new(set: &ByteSet) -> Option<Self> {
-            // SAFETY: AVX2 が使えることを確認した。
+            // SAFETY: AVX2 と POPCNT が使えることを確認した (`delete`・`squeeze` はこれを前提にする)。
             has_avx2().then(|| unsafe { Self::new_avx2(set) })
         }
 
@@ -398,14 +404,14 @@ mod simd {
 
         /// 集合に含まれるバイトを取り除いて残りの長さを返す。
         pub fn delete(&self, buf: &mut [u8]) -> usize {
-            // SAFETY: `SetMask` は AVX2 が使える場合にだけ作られる。
+            // SAFETY: `SetMask` は AVX2 と POPCNT が使える場合にだけ作られる。
             unsafe { self.delete_avx2(buf) }
         }
 
         /// # Safety
         ///
-        /// AVX2 が使えること。
-        #[target_feature(enable = "avx2")]
+        /// AVX2 と POPCNT が使えること。
+        #[target_feature(enable = "avx2,popcnt")]
         unsafe fn delete_avx2(&self, buf: &mut [u8]) -> usize {
             let len = buf.len();
             let ptr = buf.as_mut_ptr();
@@ -437,16 +443,16 @@ mod simd {
             if buf.is_empty() {
                 return 0;
             }
-            // SAFETY: `SetMask` は AVX2 が使える場合にだけ作られる。
+            // SAFETY: `SetMask` は AVX2 と POPCNT が使える場合にだけ作られる。
             // 書き込みの開始位置は `usize::from(keep_first) <= 1` で、`buf` は空でない。
             unsafe { self.squeeze_avx2(buf, usize::from(keep_first)) }
         }
 
         /// # Safety
         ///
-        /// AVX2 が使えること。`buf` が空でなく、`w <= 1` であること
+        /// AVX2 と POPCNT が使えること。`buf` が空でなく、`w <= 1` であること
         /// (書き込みが読み込みの位置を追い越さないことに依存している)。
-        #[target_feature(enable = "avx2")]
+        #[target_feature(enable = "avx2,popcnt")]
         unsafe fn squeeze_avx2(&self, buf: &mut [u8], mut w: usize) -> usize {
             let set = &*self.set;
             let len = buf.len();
@@ -485,8 +491,8 @@ mod simd {
     ///
     /// # Safety
     ///
-    /// AVX2 が使えること。`dst` から 32 バイトが書き込み可能であること。
-    #[target_feature(enable = "avx2")]
+    /// AVX2 と POPCNT が使えること。`dst` から 32 バイトが書き込み可能であること。
+    #[target_feature(enable = "avx2,popcnt")]
     #[inline]
     unsafe fn compact(v: __m256i, keep: u32, dst: *mut u8) -> usize {
         let mut tmp = [0u8; 32];
