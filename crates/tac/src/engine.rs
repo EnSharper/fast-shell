@@ -152,24 +152,40 @@ impl Tac {
                     if match_start >= 1 {
                         // 開始位置が match_start - 1 以下で、past_end を超えない一致
                         let end = (match_start as usize - 1 + sep_len).min(past_end);
-                        let mut limit = end;
-                        for start in memchr::memrchr_iter(sep[0], &self.buf[..end]) {
-                            // 直前に見つけた区切りと重ならないもの (GNU と同じ)
-                            if start + sep_len > limit
-                                || self.buf[start + 1..start + sep_len] != sep[1..]
-                            {
-                                continue;
+                        if let [byte] = sep[..] {
+                            // 1 バイトの区切りは見つけた位置がそのまま一致になる
+                            // (残りの比較や重なりの判定が要らない)
+                            for start in memchr::memrchr_iter(byte, &self.buf[..end]) {
+                                emit_record(
+                                    &self.buf,
+                                    out,
+                                    self.before,
+                                    start,
+                                    1,
+                                    &mut past_end,
+                                    &mut first_time,
+                                )?;
                             }
-                            emit_record(
-                                &self.buf,
-                                out,
-                                self.before,
-                                start,
-                                sep_len,
-                                &mut past_end,
-                                &mut first_time,
-                            )?;
-                            limit = start;
+                        } else {
+                            let mut limit = end;
+                            for start in memchr::memrchr_iter(sep[0], &self.buf[..end]) {
+                                // 直前に見つけた区切りと重ならないもの (GNU と同じ)
+                                if start + sep_len > limit
+                                    || self.buf[start + 1..start + sep_len] != sep[1..]
+                                {
+                                    continue;
+                                }
+                                emit_record(
+                                    &self.buf,
+                                    out,
+                                    self.before,
+                                    start,
+                                    sep_len,
+                                    &mut past_end,
+                                    &mut first_time,
+                                )?;
+                                limit = start;
+                            }
                         }
                     }
                     Found::None
