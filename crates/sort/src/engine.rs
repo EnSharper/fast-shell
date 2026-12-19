@@ -308,6 +308,7 @@ impl Settings<'_> {
             recs.sort_unstable_by(f);
             return;
         }
+        crate::sys::advise_huge_pages(&tmp);
         tmp.resize(n, Rec::default());
         let per = n.div_ceil(threads);
         parallel_scope(|s| {
@@ -602,7 +603,11 @@ fn split_lines(
 
 /// 行の配列に `additional` 個の空きを作る (倍々に広げ、だめなら必要な分だけ)。
 fn reserve_recs(recs: &mut Vec<Rec>, additional: usize) -> Option<()> {
+    let cap = recs.capacity();
     if recs.try_reserve(additional).is_ok() || recs.try_reserve_exact(additional).is_ok() {
+        if recs.capacity() != cap {
+            crate::sys::advise_huge_pages(recs);
+        }
         Some(())
     } else {
         None
@@ -710,7 +715,11 @@ impl ChunkReader<'_> {
         }
         let room = self.budget.saturating_sub(used);
         let want = data.capacity().min(room).max(block);
-        data.try_reserve_exact(want).is_ok() || data.try_reserve_exact(block).is_ok()
+        let ok = data.try_reserve_exact(want).is_ok() || data.try_reserve_exact(block).is_ok();
+        if ok {
+            crate::sys::advise_huge_pages(data);
+        }
+        ok
     }
 
     fn next_chunk(&mut self) -> Result<Chunk, Failure> {
@@ -767,7 +776,9 @@ impl ChunkReader<'_> {
                         .unwrap_or(usize::MAX)
                         .saturating_add(1)
                         .min(self.budget / 2);
-                    let _ = data.try_reserve_exact(want);
+                    if data.try_reserve_exact(want).is_ok() {
+                        crate::sys::advise_huge_pages(&data);
+                    }
                 }
                 self.current = Some(inp);
             }
