@@ -293,10 +293,14 @@ impl Sparse<'_> {
 
         let mut make_hole = false;
         let mut psize: i64 = 0;
-        if self.buf.len() < self.buf_size {
-            self.buf.resize(self.buf_size, 0);
-        }
         while max_n_read != 0 {
+            // GNU と同じく、読み書きでコピーするときだけ確保する (copy_file_range で
+            // 済んだファイルでは確保しない)。最初の繰り返しでだけ確保され、未読のデータは
+            // 無いので作り直してよい。`vec!` は calloc で確保するため、mmap で得たゼロの
+            // ページを memset で埋め直さずに済む
+            if self.buf.len() < self.buf_size {
+                *self.buf = vec![0; self.buf_size];
+            }
             let want = usize::try_from(max_n_read).map_or(self.buf_size, |m| m.min(self.buf_size));
             let mut n_read = match safe_read(&mut &*self.src, &mut self.buf[..want]) {
                 Ok(n) => n,

@@ -263,7 +263,9 @@ enum CopyError {
 /// 読み込みバッファを確保する。
 fn ensure_buf(buf: &mut Vec<u8>) {
     if buf.is_empty() {
-        buf.resize(IN_BUF_SIZE, 0);
+        // `vec!` は calloc で確保するため、mmap で得たゼロのページを memset で
+        // 埋め直さずに済む (小さい入力で触らないページをフォールトさせない)
+        *buf = vec![0; IN_BUF_SIZE];
     }
 }
 
