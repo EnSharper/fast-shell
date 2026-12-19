@@ -33,7 +33,9 @@ pub enum Fatal {
 /// 標準出力。
 pub struct Output {
     file: File,
-    buf: Vec<u8>,
+    /// 出力バッファ (`BUF_SIZE` バイト)。先頭の `len` バイトが未出力のデータ。
+    buf: Box<[u8]>,
+    len: usize,
     /// これまでに受け取ったバイト数。
     total: u64,
     /// 書き込みで起きたエラー。設定後の出力は数えるだけにする。
@@ -44,7 +46,8 @@ impl Output {
     pub fn new(file: File) -> Self {
         Output {
             file,
-            buf: Vec::with_capacity(BUF_SIZE),
+            buf: vec![0; BUF_SIZE].into_boxed_slice(),
+            len: 0,
             total: 0,
             failed: None,
         }
@@ -57,14 +60,16 @@ impl Output {
         if self.failed.is_some() {
             return Ok(());
         }
-        if self.buf.len() + data.len() > BUF_SIZE {
-            self.flush_buf(self.buf.len())?;
+        if data.len() > BUF_SIZE - self.len {
+            self.flush_buf(self.len)?;
             if data.len() >= BUF_SIZE {
                 let result = self.file.write_all(data);
                 return self.handle(result);
             }
         }
-        self.buf.extend_from_slice(data);
+        let end = self.len + data.len();
+        copy_bytes(&mut self.buf[self.len..end], data);
+        self.len = end;
         Ok(())
     }
 
@@ -83,7 +88,7 @@ impl Output {
         if self.failed.is_some() {
             return Ok(());
         }
-        let pending = self.buf.len() as u64;
+        let pending = self.len as u64;
         let written_by_gnu = self.total - self.total % GNU_WRITESIZE;
         let done = self.total - pending;
         if written_by_gnu > done {
@@ -97,7 +102,7 @@ impl Output {
     /// (`Some(エラー)`、errno を表示しない場合は `None`)。
     pub fn finish(mut self) -> Result<(), Option<io::Error>> {
         if self.failed.is_none() {
-            if let Err(Fatal::BrokenPipe) = self.flush_buf(self.buf.len()) {
+            if let Err(Fatal::BrokenPipe) = self.flush_buf(self.len) {
                 return Ok(());
             }
         }
@@ -114,7 +119,8 @@ impl Output {
             return Ok(());
         }
         let result = self.file.write_all(&self.buf[..n]);
-        self.buf.drain(..n);
+        self.buf.copy_within(n..self.len, 0);
+        self.len -= n;
         self.handle(result)
     }
 
@@ -124,10 +130,34 @@ impl Output {
             Err(e) if is_broken_pipe(&e) => Err(Fatal::BrokenPipe),
             Err(e) => {
                 self.failed = Some(e);
-                self.buf = Vec::new();
+                // バッファは確保したままにする (失敗した直後の `write` がこの後で写すため)
+                self.len = 0;
                 Ok(())
             }
         }
+    }
+}
+
+/// `src` を同じ長さの `dst` に写す。
+///
+/// レコードは短いことが多いので、64 バイト以下は前後から重ねて固定長で写す
+/// (`copy_from_slice` の可変長の `memcpy` の呼び出しを避ける)。
+#[inline(always)]
+fn copy_bytes(dst: &mut [u8], src: &[u8]) {
+    let n = src.len();
+    if (8..=64).contains(&n) {
+        if n >= 32 {
+            dst[..32].copy_from_slice(&src[..32]);
+            dst[n - 32..].copy_from_slice(&src[n - 32..]);
+        } else if n >= 16 {
+            dst[..16].copy_from_slice(&src[..16]);
+            dst[n - 16..].copy_from_slice(&src[n - 16..]);
+        } else {
+            dst[..8].copy_from_slice(&src[..8]);
+            dst[n - 8..].copy_from_slice(&src[n - 8..]);
+        }
+    } else {
+        dst.copy_from_slice(src);
     }
 }
 
@@ -174,6 +204,16 @@ fn gnu_reports_errno(total: u64, block: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_bytes_all_lengths() {
+        let src: Vec<u8> = (0..200u8).collect();
+        for n in 0..=src.len() {
+            let mut dst = vec![0xff; n];
+            copy_bytes(&mut dst, &src[..n]);
+            assert_eq!(dst, src[..n], "n = {n}");
+        }
+    }
 
     #[test]
     fn gnu_write_error_message() {
