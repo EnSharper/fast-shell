@@ -16,6 +16,7 @@
 compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
+mod decimal;
 mod fast;
 mod output;
 
@@ -422,7 +423,22 @@ fn run(opts: &Options, out: &mut Output, utf8: bool) -> Result<(), Fatal> {
         }
     }
 
-    let spec = user_spec.unwrap_or_else(|| default_format(&first, &step, &last, opts.equal_width));
+    let spec = match user_spec {
+        Some(spec) => spec,
+        None => {
+            let spec = default_format(&first, &step, &last, opts.equal_width);
+            // 単純な 10 進数なら値を固定小数点の整数として扱う
+            let texts: [&[u8]; 3] = match n_args {
+                1 => [b"1", b"1", &ops[0]],
+                2 => [&ops[0], b"1", &ops[1]],
+                _ => [&ops[0], &ops[1], &ops[2]],
+            };
+            if decimal::seq_decimal(texts, first.value, step.value, &spec, &opts.separator, out)? {
+                return Ok(());
+            }
+            spec
+        }
+    };
     print_numbers(
         spec,
         first.value,
