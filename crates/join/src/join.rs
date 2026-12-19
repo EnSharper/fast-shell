@@ -335,8 +335,53 @@ fn keycmp(a: &[u8], b: &[u8], ignore_case: bool) -> std::cmp::Ordering {
         a.len().cmp(&b.len())
     } else {
         // 空のキーは空でないキーより小さい (バイト列の順序と同じ)
-        a.cmp(b)
+        bytes_cmp(a, b)
     }
+}
+
+/// バイト列を辞書順で比べる (`a.cmp(b)` と同じ結果)。
+///
+/// 結合のキーは短いことが多く、`memcmp` の呼び出しの固定費が目立つため、
+/// 先頭の 32 バイトまでは 8 バイトずつ big-endian の `u64` として比べる。
+/// 残りが 8 バイト未満なら末尾の 8 バイトを重ねて読み、それより長い
+/// キーの残りは `memcmp` に任せる。
+#[inline]
+fn bytes_cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    #[inline(always)]
+    fn load(s: &[u8], i: usize) -> u64 {
+        let mut w = [0u8; 8];
+        w.copy_from_slice(&s[i..i + 8]);
+        u64::from_be_bytes(w)
+    }
+
+    let n = a.len().min(b.len());
+    if n < 8 {
+        for i in 0..n {
+            if a[i] != b[i] {
+                return a[i].cmp(&b[i]);
+            }
+        }
+        return a.len().cmp(&b.len());
+    }
+    let mut i = 0;
+    while i + 8 <= n {
+        let (x, y) = (load(a, i), load(b, i));
+        if x != y {
+            return x.cmp(&y);
+        }
+        i += 8;
+        if i >= 32 && i < n {
+            return a[i..].cmp(&b[i..]);
+        }
+    }
+    if i < n {
+        // 末尾の 8 バイト。`n - 8` から `i` までは一致を確かめてある
+        let (x, y) = (load(a, n - 8), load(b, n - 8));
+        if x != y {
+            return x.cmp(&y);
+        }
+    }
+    a.len().cmp(&b.len())
 }
 
 /// 出力の対象となる行。`None` は相手の無い側 (GNU の `uni_blank`)。
@@ -850,6 +895,28 @@ mod tests {
         assert!(!blanks_normalized(b" a"));
         assert!(!blanks_normalized(b"a  b"));
         assert!(!blanks_normalized(b"a\tb"));
+    }
+
+    #[test]
+    fn bytes_cmp_matches_slice_cmp() {
+        // 長さ・共通の接頭辞・異なる位置を組み合わせる
+        let mut keys: Vec<Vec<u8>> = vec![Vec::new()];
+        for len in 1..=70usize {
+            let base: Vec<u8> = (0..len).map(|i| b'a' + (i % 26) as u8).collect();
+            keys.push(base.clone());
+            for pos in [0, len / 2, len - 1] {
+                for d in [0u8, 0x7f, 0x80, 0xff] {
+                    let mut k = base.clone();
+                    k[pos] = d;
+                    keys.push(k);
+                }
+            }
+        }
+        for a in &keys {
+            for b in &keys {
+                assert_eq!(bytes_cmp(a, b), a.cmp(b), "{a:?} {b:?}");
+            }
+        }
     }
 
     #[test]
