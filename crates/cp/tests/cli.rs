@@ -198,6 +198,18 @@ fn directories() {
         run_in(&d, &["-r", "src", "src/sub"]),
         fail("cp: cannot copy a directory, 'src', into itself, 'src/sub/src'\n")
     );
+    // --strip-trailing-slashes はディレクトリの中へのコピーの元の名前から末尾の `/` を除く
+    fs::create_dir_all(d.join("p/q")).unwrap();
+    fs::write(d.join("p/q/f"), "f").unwrap();
+    fs::create_dir(d.join("y")).unwrap();
+    assert_eq!(
+        run_in(&d, &["-rv", "--strip-trailing-slashes", "p/q/", "y"]),
+        ok("'p/q' -> 'y/q'\n'p/q/f' -> 'y/q/f'\n")
+    );
+    assert_eq!(
+        run_in(&d, &["-rv", "p/q/", "y/z"]),
+        ok("'p/q/' -> 'y/z'\n'p/q/f' -> 'y/z/f'\n")
+    );
 }
 
 #[test]

@@ -181,7 +181,8 @@ enum Plan {
     Dir {
         dir: Dir,
         dir_name: ArgBytes,
-        files: Vec<ArgBytes>,
+        /// オペランド (argv の文字列を複製せずに持つ。バイト列には使うときに変換する)。
+        files: Vec<&'static OsStr>,
     },
     /// `TARGET LINK_NAME` (`link_errno` は既に試した結果)。
     Single {
@@ -194,10 +195,7 @@ enum Plan {
 /// GNU の main のオペランドの検査と、作る先のディレクトリの判定。
 fn prepare(mut opts: Options, utf8: bool) -> Result<(Ln, Plan), i32> {
     let quote = |s: &[u8]| shell_quote(s, Style::Always, utf8);
-    let mut files: Vec<ArgBytes> = std::mem::take(&mut opts.files)
-        .into_iter()
-        .map(osstr::to_bytes)
-        .collect();
+    let mut files = std::mem::take(&mut opts.files);
     if files.is_empty() {
         report_usage_error(PROG, &UsageError("missing file operand".to_owned()));
         return Err(1);
@@ -218,16 +216,16 @@ fn prepare(mut opts: Options, utf8: bool) -> Result<(Ln, Plan), i32> {
             let msg = if n_files < 2 {
                 format!(
                     "missing destination file operand after {}",
-                    quote(&files[0])
+                    quote(&osstr::to_bytes(files[0]))
                 )
             } else {
-                format!("extra operand {}", quote(&files[2]))
+                format!("extra operand {}", quote(&osstr::to_bytes(files[2])))
             };
             report_usage_error(PROG, &UsageError(msg));
             return Err(1);
         }
-        let dest = files.pop().expect("2 個");
-        let source = files.pop().expect("2 個");
+        let dest = osstr::to_bytes(files.pop().expect("2 個"));
+        let source = osstr::to_bytes(files.pop().expect("2 個"));
         Plan::Single {
             source,
             dest,
@@ -243,7 +241,11 @@ fn prepare(mut opts: Options, utf8: bool) -> Result<(Ln, Plan), i32> {
         let single = n_files == 2 && target_directory.is_none();
         let mut attempt = Attempt::NotTried;
         if single {
-            attempt = ln.atomic_link(&files[0], &Dir::cwd(), &files[1]);
+            attempt = ln.atomic_link(
+                &osstr::to_bytes(files[0]),
+                &Dir::cwd(),
+                &osstr::to_bytes(files[1]),
+            );
         }
         let retry = match &attempt {
             Attempt::NotTried => true,
@@ -256,7 +258,7 @@ fn prepare(mut opts: Options, utf8: bool) -> Result<(Ln, Plan), i32> {
         if retry {
             let d = target_directory
                 .take()
-                .unwrap_or_else(|| files[n_files - 1].clone());
+                .unwrap_or_else(|| osstr::to_bytes(files[n_files - 1]));
             match Dir::open(&d, opts.dereference_dest_dir_symlinks) {
                 Ok(dir) => opened = Some((dir, d)),
                 Err(e) if !single => {
@@ -281,8 +283,8 @@ fn prepare(mut opts: Options, utf8: bool) -> Result<(Ln, Plan), i32> {
                 }
             }
             None => {
-                let dest = files.pop().expect("2 個");
-                let source = files.pop().expect("2 個");
+                let dest = osstr::to_bytes(files.pop().expect("2 個"));
+                let source = osstr::to_bytes(files.pop().expect("2 個"));
                 Plan::Single {
                     source,
                     dest,
@@ -414,9 +416,11 @@ impl Ln {
             } => {
                 let mut ok = true;
                 let mut dest = Vec::new();
-                for file in &files {
-                    let base = dest_name(&dir_name, file, &mut dest);
-                    ok &= self.do_link(file, &dir, base, &dest, Attempt::NotTried);
+                for &file in &files {
+                    // Unix では借りるだけで複製しない
+                    let file = osstr::to_bytes(file);
+                    let base = dest_name(&dir_name, &file, &mut dest);
+                    ok &= self.do_link(&file, &dir, base, &dest, Attempt::NotTried);
                 }
                 ok
             }

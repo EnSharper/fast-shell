@@ -53,6 +53,8 @@ GNU と同じく次の順に処理する (システムコールの順序とエ�
 
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
   libselinux・libacl・libattr を読み込まない。
+- 引数は複製せずに argv の文字列をそのまま使う (`fsh_common::argv`。`std::env::args_os()` は引数ごとに
+  `OsString` を確保し、引数が数千個あると確保とページフォルトで GNU より遅くなる)。
 - コピーは cp と同じ (`copy_file_range`・`FICLONE`。cp の README を参照)。ファイルシステムの性質で
   決まるクローンの失敗を覚えて繰り返さない、小さなファイルでは `posix_fadvise` を省く、など cp で
   減らしたシステムコールの分だけ、別のファイルシステムへの小さなファイルの移動が速い。

@@ -4,7 +4,7 @@
 //! 短いオプション (`-b`・`-u`) は引数を取らない。GNU の `getopt_long` と同じく先頭から順に処理し、
 //! `--help`・`--version`・エラー (`--update` の不正な値を含む) は現れた時点で結果が決まる。
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 
 use cp::options::{CpOptions, Interactive};
 use fsh_common::argmatch::xargmatch;
@@ -18,17 +18,17 @@ pub struct Options {
     /// `-b`・`--backup`・`-S` (`make_backups`)。
     pub make_backups: bool,
     /// `--backup=CONTROL` の値 (`version_control_string`)。
-    pub version_control: Option<OsString>,
+    pub version_control: Option<&'static OsStr>,
     /// `-S SUFFIX` (`backup_suffix`)。
-    pub backup_suffix: Option<OsString>,
+    pub backup_suffix: Option<&'static OsStr>,
     /// `-t DIR` (`target_directory`)。
-    pub target_directory: Option<OsString>,
+    pub target_directory: Option<&'static OsStr>,
     /// `-T` (`no_target_directory`)。
     pub no_target_directory: bool,
     /// `--strip-trailing-slashes` (`remove_trailing_slashes`)。
     pub remove_trailing_slashes: bool,
     /// オペランド。
-    pub files: Vec<OsString>,
+    pub files: Vec<&'static OsStr>,
 }
 
 /// 引数解析の結果。
@@ -138,8 +138,9 @@ pub fn parse<I>(
     utf8: bool,
 ) -> Result<Command, ParseError>
 where
-    I: IntoIterator<Item = OsString>,
+    I: IntoIterator<Item = &'static OsStr>,
 {
+    let args = args.into_iter();
     let mut o = Options {
         x: base,
         make_backups: false,
@@ -148,7 +149,8 @@ where
         target_directory: None,
         no_target_directory: false,
         remove_trailing_slashes: false,
-        files: Vec::new(),
+        // オペランドの数は高々引数の数 (伸長のたびの再確保と触るページを減らす)
+        files: Vec::with_capacity(args.size_hint().0),
     };
     let usage = ParseError::Usage;
     let x = &mut o.x;
@@ -185,7 +187,7 @@ where
             Arg::Opt(Opt::UpdateArg, Some(v)) => {
                 // -n が優先する (GNU は値を照合もしない)
                 if x.interactive != Interactive::AlwaysNo {
-                    let v = fsh_common::osstr::to_bytes(&v);
+                    let v = fsh_common::osstr::to_bytes(v);
                     match xargmatch("--update", &v, UPDATE_ARGS, utf8).map_err(usage)? {
                         UpdateType::All => {
                             x.update = false;
@@ -220,16 +222,16 @@ where
 mod tests {
     use super::*;
 
-    fn run(args: &[&str]) -> Result<Command, ParseError> {
+    fn run(args: &[&'static str]) -> Result<Command, ParseError> {
         parse(
-            args.iter().map(OsString::from),
+            args.iter().copied().map(OsStr::new),
             false,
             CpOptions::default_for(false),
             false,
         )
     }
 
-    fn opts(args: &[&str]) -> Options {
+    fn opts(args: &[&'static str]) -> Options {
         match run(args) {
             Ok(Command::Run(o)) => *o,
             other => panic!("{args:?}: {other:?}"),
@@ -271,10 +273,10 @@ mod tests {
     fn backup_and_suffix() {
         let o = opts(&["--backup=t", "-b"]);
         assert!(o.make_backups);
-        assert_eq!(o.version_control, Some("t".into()));
+        assert_eq!(o.version_control, Some(OsStr::new("t")));
         let o = opts(&["-S", ".x"]);
         assert!(o.make_backups);
-        assert_eq!(o.backup_suffix, Some(".x".into()));
+        assert_eq!(o.backup_suffix, Some(OsStr::new(".x")));
     }
 
     #[test]

@@ -36,7 +36,8 @@ pub fn copy_contents(
     };
     let _ = opts.sparse_mode;
     if buf.len() < IO_BUFSIZE {
-        buf.resize(IO_BUFSIZE, 0);
+        // ゼロ埋めは確保に任せる (`vec!`)
+        *buf = vec![0; IO_BUFSIZE];
     }
     loop {
         let n = match safe_read(&mut src, &mut buf[..]) {

@@ -5,7 +5,7 @@
 //! 引数を取らない。GNU の `getopt_long` と同じく先頭から順に処理し、`--help`・`--version`・
 //! エラー (`--sparse` 等の不正な値を含む) は現れた時点で結果が決まる。
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 
 use fsh_common::argmatch::xargmatch;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
@@ -20,13 +20,13 @@ pub struct Options {
     /// `-b`・`--backup`・`-S` (`make_backups`)。
     pub make_backups: bool,
     /// `--backup=CONTROL` の値 (`version_control_string`)。
-    pub version_control: Option<OsString>,
+    pub version_control: Option<&'static OsStr>,
     /// `-S SUFFIX` (`backup_suffix`)。
-    pub backup_suffix: Option<OsString>,
+    pub backup_suffix: Option<&'static OsStr>,
     /// `--copy-contents` (`copy_contents`)。
     pub copy_contents: bool,
     /// `-t DIR` (`target_directory`)。
-    pub target_directory: Option<OsString>,
+    pub target_directory: Option<&'static OsStr>,
     /// `-T` (`no_target_directory`)。
     pub no_target_directory: bool,
     /// `--parents` (`parents_option`)。
@@ -34,7 +34,7 @@ pub struct Options {
     /// `--strip-trailing-slashes` (`remove_trailing_slashes`)。
     pub remove_trailing_slashes: bool,
     /// オペランド。
-    pub files: Vec<OsString>,
+    pub files: Vec<&'static OsStr>,
 }
 
 /// 引数解析の結果。
@@ -210,7 +210,7 @@ const PRESERVE_ARGS: &[(&str, Attr)] = &[
     ("all", Attr::All),
 ];
 
-fn bytes(s: &OsString) -> std::borrow::Cow<'_, [u8]> {
+fn bytes(s: &OsStr) -> std::borrow::Cow<'_, [u8]> {
     fsh_common::osstr::to_bytes(s)
 }
 
@@ -268,8 +268,9 @@ pub fn parse<I>(
     utf8: bool,
 ) -> Result<Command, ParseError>
 where
-    I: IntoIterator<Item = OsString>,
+    I: IntoIterator<Item = &'static OsStr>,
 {
+    let args = args.into_iter();
     // SELinux には対応しない (常に無効として扱う。README を参照)
     let selinux_enabled = false;
     let mut o = Options {
@@ -282,7 +283,8 @@ where
         no_target_directory: false,
         parents: false,
         remove_trailing_slashes: false,
-        files: Vec::new(),
+        // オペランドの数は高々引数の数 (伸長のたびの再確保と触るページを減らす)
+        files: Vec::with_capacity(args.size_hint().0),
     };
     let usage = ParseError::Usage;
     let x = &mut o.x;
@@ -293,13 +295,13 @@ where
             Arg::Opt(Opt::Sparse, v) => {
                 let v = v.unwrap_or_default();
                 x.sparse_mode =
-                    xargmatch("--sparse", &bytes(&v), SPARSE_ARGS, utf8).map_err(usage)?;
+                    xargmatch("--sparse", &bytes(v), SPARSE_ARGS, utf8).map_err(usage)?;
             }
             Arg::Opt(Opt::Reflink, v) => {
                 x.reflink_mode = match v {
                     None => ReflinkType::Always,
                     Some(v) => {
-                        xargmatch("--reflink", &bytes(&v), REFLINK_ARGS, utf8).map_err(usage)?
+                        xargmatch("--reflink", &bytes(v), REFLINK_ARGS, utf8).map_err(usage)?
                     }
                 };
             }
@@ -346,10 +348,10 @@ where
             Arg::Opt(Opt::NoDereference, _) => x.dereference = Dereference::Never,
             Arg::Opt(Opt::NoPreserve, v) => {
                 let v = v.unwrap_or_default();
-                decode_preserve_arg(&bytes(&v), x, false, selinux_enabled, utf8).map_err(usage)?;
+                decode_preserve_arg(&bytes(v), x, false, selinux_enabled, utf8).map_err(usage)?;
             }
             Arg::Opt(Opt::PreserveArg, Some(v)) => {
-                decode_preserve_arg(&bytes(&v), x, true, selinux_enabled, utf8).map_err(usage)?;
+                decode_preserve_arg(&bytes(v), x, true, selinux_enabled, utf8).map_err(usage)?;
                 x.require_preserve = true;
             }
             Arg::Opt(Opt::Preserve | Opt::PreserveArg, _) => {
@@ -376,7 +378,7 @@ where
             Arg::Opt(Opt::UpdateArg, Some(v)) => {
                 // -n が優先する (GNU は値を照合もしない)
                 if x.interactive != Interactive::AlwaysNo {
-                    match xargmatch("--update", &bytes(&v), UPDATE_ARGS, utf8).map_err(usage)? {
+                    match xargmatch("--update", &bytes(v), UPDATE_ARGS, utf8).map_err(usage)? {
                         UpdateType::All => {
                             x.update = false;
                             x.interactive = Interactive::Unspecified;
@@ -417,16 +419,16 @@ where
 mod tests {
     use super::*;
 
-    fn run(args: &[&str]) -> Result<Command, ParseError> {
+    fn run(args: &[&'static str]) -> Result<Command, ParseError> {
         parse(
-            args.iter().map(OsString::from),
+            args.iter().copied().map(OsStr::new),
             false,
             CpOptions::cp_default(false),
             false,
         )
     }
 
-    fn opts(args: &[&str]) -> Options {
+    fn opts(args: &[&'static str]) -> Options {
         match run(args) {
             Ok(Command::Run(o)) => *o,
             other => panic!("{args:?}: {other:?}"),

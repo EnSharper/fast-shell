@@ -22,7 +22,8 @@ pub mod sys;
 #[cfg(target_os = "linux")]
 mod xattr_linux;
 
-use std::ffi::OsString;
+use std::borrow::Cow;
+use std::ffi::OsStr;
 
 use args::{Command, ParseError};
 use copy::{Copier, DstState, Reporter};
@@ -42,18 +43,7 @@ const PROG: &str = "cp";
 
 const HELP: &str = include_str!("help.txt");
 
-fn into_bytes(s: OsString) -> Vec<u8> {
-    #[cfg(unix)]
-    {
-        std::os::unix::ffi::OsStringExt::into_vec(s)
-    }
-    #[cfg(not(unix))]
-    {
-        osstr::to_bytes(&s).into_owned()
-    }
-}
-
-fn bytes(s: &std::ffi::OsStr) -> Vec<u8> {
+fn bytes(s: &OsStr) -> Vec<u8> {
     osstr::to_bytes(s).into_owned()
 }
 
@@ -81,7 +71,12 @@ pub fn run() -> i32 {
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let utf8 = locale::ctype_is_utf8();
     let base = CpOptions::cp_default(posixly_correct);
-    let mut o = match args::parse(std::env::args_os().skip(1), posixly_correct, base, utf8) {
+    let mut o = match args::parse(
+        fsh_common::argv::args_os().skip(1),
+        posixly_correct,
+        base,
+        utf8,
+    ) {
         Ok(Command::Run(o)) => *o,
         Ok(Command::Help) => return write_stdout(HELP.as_bytes()),
         Ok(Command::Version) => return write_stdout(fsh_common::version_text(PROG).as_bytes()),
@@ -108,7 +103,7 @@ pub fn run() -> i32 {
         return usage_error("--reflink can be used only with --sparse=auto".to_owned());
     }
     x.backup_type = if o.make_backups {
-        let version = o.version_control.as_deref().map(bytes);
+        let version = o.version_control.map(bytes);
         let env = std::env::var_os("VERSION_CONTROL").map(|v| bytes(&v));
         match backup::xget_version("backup type", version.as_deref(), env.as_deref(), utf8) {
             Ok(t) => t,
@@ -120,7 +115,7 @@ pub fn run() -> i32 {
     } else {
         BackupType::None
     };
-    let suffix = o.backup_suffix.as_deref().map(bytes);
+    let suffix = o.backup_suffix.map(bytes);
     let env = std::env::var_os("SIMPLE_BACKUP_SUFFIX").map(|v| bytes(&v));
     x.backup_suffix = backup::simple_backup_suffix(suffix.as_deref(), env.as_deref());
     if x.dereference == Dereference::Undefined {
@@ -140,10 +135,7 @@ pub fn run() -> i32 {
         return fatal("cannot preserve extended attributes, cp is built without xattr support");
     }
 
-    let files: Vec<Vec<u8>> = std::mem::take(&mut o.files)
-        .into_iter()
-        .map(into_bytes)
-        .collect();
+    let files = std::mem::take(&mut o.files);
     let rep = Reporter::new(PROG, utf8, o.x.verbose);
     let mut cp = Copier::new(o.x.clone(), rep);
     let ok = match do_copy(&mut cp, files, &o) {
@@ -170,16 +162,22 @@ struct DirAttr {
 }
 
 /// GNU の `do_copy`。使い方の誤りなど、処理を始める前に終わる場合は終了コードを返す。
-fn do_copy(cp: &mut Copier, mut files: Vec<Vec<u8>>, o: &args::Options) -> Result<bool, i32> {
+///
+/// オペランドは argv の文字列のまま受け取り、使うときにバイト列にする (Unix では写さない)。
+fn do_copy(
+    cp: &mut Copier,
+    mut files: Vec<&'static OsStr>,
+    o: &args::Options,
+) -> Result<bool, i32> {
     let n_files = files.len();
-    let mut target_directory = o.target_directory.as_deref().map(bytes);
+    let mut target_directory = o.target_directory.map(osstr::to_bytes);
     if n_files <= usize::from(target_directory.is_none()) {
         let msg = if n_files == 0 {
             "missing file operand".to_owned()
         } else {
             format!(
                 "missing destination file operand after {}",
-                cp.rep.q(&files[0])
+                cp.rep.q(&osstr::to_bytes(files[0]))
             )
         };
         return Err(usage_error(msg));
@@ -196,7 +194,7 @@ fn do_copy(cp: &mut Copier, mut files: Vec<Vec<u8>>, o: &args::Options) -> Resul
         if 2 < n_files {
             return Err(usage_error(format!(
                 "extra operand {}",
-                cp.rep.q(&files[2])
+                cp.rep.q(&osstr::to_bytes(files[2]))
             )));
         }
     } else if let Some(t) = &target_directory {
@@ -211,11 +209,11 @@ fn do_copy(cp: &mut Copier, mut files: Vec<Vec<u8>>, o: &args::Options) -> Resul
             }
         }
     } else {
-        let lastfile = &files[n_files - 1];
-        match Dir::target_directory_operand(lastfile) {
+        let lastfile = osstr::to_bytes(files[n_files - 1]);
+        match Dir::target_directory_operand(&lastfile) {
             Ok(d) => {
                 target_dir = d;
-                target_directory = Some(lastfile.clone());
+                target_directory = Some(lastfile);
                 n -= 1;
             }
             Err(e) => {
@@ -226,11 +224,11 @@ fn do_copy(cp: &mut Copier, mut files: Vec<Vec<u8>>, o: &args::Options) -> Resul
                 if 2 < n_files
                     || (sys::OPEN_DIR_MAY_EACCES
                         && err == sys::EACCES
-                        && sys::stat(lastfile, true).is_ok_and(|s| s_isdir(s.mode)))
+                        && sys::stat(&lastfile, true).is_ok_and(|s| s_isdir(s.mode)))
                 {
                     return Err(fatal(format!(
                         "target {}: {}",
-                        cp.rep.q(lastfile),
+                        cp.rep.q(&lastfile),
                         io_error_message(&e)
                     )));
                 }
@@ -246,15 +244,18 @@ fn do_copy(cp: &mut Copier, mut files: Vec<Vec<u8>>, o: &args::Options) -> Resul
         }
         files.truncate(n);
         let mut dst_name = Vec::new();
-        for mut arg in files {
-            if o.remove_trailing_slashes {
-                arg.truncate(strip_trailing_slashes_len(&arg));
-            }
+        for arg in files {
+            let arg_bytes = osstr::to_bytes(arg);
+            let arg: &[u8] = if o.remove_trailing_slashes {
+                &arg_bytes[..strip_trailing_slashes_len(&arg_bytes)]
+            } else {
+                &arg_bytes
+            };
             let mut attr_list = Vec::new();
             let parent_exists;
             let arg_in_concat;
             if o.parents {
-                let stripped = &arg[..strip_trailing_slashes_len(&arg)];
+                let stripped = &arg[..strip_trailing_slashes_len(arg)];
                 arg_in_concat = file_name_concat_into(&target_directory, stripped, &mut dst_name);
                 parent_exists = make_dir_parents_private(
                     cp,
@@ -265,7 +266,7 @@ fn do_copy(cp: &mut Copier, mut files: Vec<Vec<u8>>, o: &args::Options) -> Resul
                     &mut new_dst,
                 );
             } else {
-                let mut arg_base = last_component(&arg);
+                let mut arg_base = last_component(arg);
                 arg_base = &arg_base[..strip_trailing_slashes_len(arg_base)];
                 // `cp -R source/.. dest` で `dest/..` にコピーしない
                 if arg_base == b".." {
@@ -286,16 +287,15 @@ fn do_copy(cp: &mut Copier, mut files: Vec<Vec<u8>>, o: &args::Options) -> Resul
                 } else {
                     DstState::Unknown
                 };
-                ok &= cp.copy(&arg, &dst_name, &target_dir, rel, dst).ok;
+                ok &= cp.copy(arg, &dst_name, &target_dir, rel, dst).ok;
                 if o.parents {
                     ok &= re_protect(cp, &dst_name, arg_in_concat, &target_dir, rel, &attr_list);
                 }
             }
         }
     } else {
-        let mut files = files.into_iter();
-        let source = files.next().expect("2 個");
-        let mut dest = files.next().expect("2 個");
+        let source = osstr::to_bytes(files[0]);
+        let mut dest = osstr::to_bytes(files[1]);
         if o.parents {
             return Err(usage_error(
                 "with --parents, the destination must be a directory".to_owned(),
@@ -309,12 +309,12 @@ fn do_copy(cp: &mut Copier, mut files: Vec<Vec<u8>>, o: &args::Options) -> Resul
         {
             let cwd = Dir::cwd();
             let mut fs = cwd.backup_fs();
-            dest = backup::find_backup_file_name(
+            dest = Cow::Owned(backup::find_backup_file_name(
                 &mut fs,
                 &dest,
                 cp.x.backup_type,
                 &cp.x.backup_suffix,
-            );
+            ));
             cp.x.backup_type = BackupType::None;
         }
         let dst = if new_dst {

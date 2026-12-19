@@ -147,7 +147,10 @@ impl Input {
                 None => BUF_SIZE,
             };
             if self.buf.len() < want {
-                self.buf.resize(want, 0);
+                // 未読のデータは無いので作り直してよい。`vec!` は calloc で確保するため、
+                // mmap で得たゼロのページを memset で埋め直さずに済む (小さい入力で
+                // 触らないページをフォールトさせない)
+                self.buf = vec![0; want];
             }
             match safe_read(&mut cur.file, &mut self.buf[..want]) {
                 Ok(0) => cur.eof = true,
