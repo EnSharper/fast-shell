@@ -518,10 +518,12 @@ impl Utf8WordScanner {
         while i < data.len() {
             let b = data[i];
             if b < 0x80 {
-                // ASCII が 2 バイト以上続くときは、64 バイトをまとめて分類し、最初の
-                // 非 ASCII のバイトの手前までを一括処理する (非 ASCII の文字の間の 1 バイトの
-                // 空白などは、1 バイトずつ処理するほうが速い)
-                let block = data.get(i..i + CHUNK).filter(|block| block[1] < 0x80);
+                // ASCII が ASCII_RUN バイト以上続くときは、64 バイトをまとめて分類し、最初の
+                // 非 ASCII のバイトの手前までを一括処理する (短い ASCII の並びと非 ASCII の文字が
+                // 交互に続く場合は、64 バイトの分類よりも 1 バイトずつ処理するほうが速い)
+                let block = data
+                    .get(i..i + CHUNK)
+                    .filter(|block| starts_with_ascii_run(block));
                 if let Some(block) = block {
                     let mut m = classify(block.try_into().expect("長さは CHUNK"));
                     if m.high == 0 {
@@ -577,6 +579,19 @@ impl Utf8WordScanner {
         self.chars += chars;
         i
     }
+}
+
+/// [`Utf8WordScanner`] が 64 バイトの塊をまとめて処理する条件の、先頭に続く ASCII のバイト数。
+///
+/// 計測で決めた (`'ab日'` の繰り返しのように短い ASCII と非 ASCII が交互に続く入力では、
+/// 2 バイトでは変更前の 1.6 倍遅くなり、16 バイトより 8 バイトのほうがわずかに速かった)。
+const ASCII_RUN: usize = 8;
+
+/// `block` の先頭 [`ASCII_RUN`] バイトがすべて ASCII なら真 (`block` はそれ以上の長さ)。
+#[inline(always)]
+fn starts_with_ascii_run(block: &[u8]) -> bool {
+    let head: [u8; ASCII_RUN] = block[..ASCII_RUN].try_into().expect("長さは ASCII_RUN");
+    u64::from_ne_bytes(head) & 0x8080_8080_8080_8080 == 0
 }
 
 /// UTF-8 ロケールでの非 ASCII 文字の分類。
