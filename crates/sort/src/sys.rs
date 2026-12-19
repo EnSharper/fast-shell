@@ -236,3 +236,90 @@ pub fn file_id_of(name: &std::ffi::OsStr) -> Option<FileId> {
         None
     }
 }
+
+/// 大きな領域に Transparent Huge Pages を使うよう、カーネルに助言する
+/// (`madvise (MADV_HUGEPAGE)`。Linux 以外では何もしない)。
+///
+/// THP の設定が `madvise` (多くのディストリビューションの既定) のときは、助言した領域
+/// だけが 2 MiB のページで割り当てられ、行の配列などに初めて触れるときのページフォールトが
+/// 減る。既に触れたページは小さいページのまま (khugepaged が後でまとめるまで) なので、
+/// 確保した直後 (書き込む前) に呼ぶ。
+///
+/// 領域はページの境界まで外側に広げて助言する。glibc が `mmap` で確保した場合はその領域の
+/// 全体になる (一部だけに助言すると領域の VMA が分かれ、`realloc` が `mremap` で広げられずに
+/// 複写するようになるため)。glibc は `mmap` を使う閾値を最大 32 MiB (32 ビットでは 16 MiB)
+/// まで引き上げるので、それより小さい確保は brk のヒープ上に置かれることがあり、その場合は
+/// 前後の確保と共有するページも含む。いずれも助言はメモリの内容を変えず、触れていない
+/// ページを割り当てることもない。2 MiB に揃った部分を含まないほど小さい領域には何もしない。
+/// 失敗しても並べ替えの結果は変わらないので無視する。
+pub fn advise_huge_pages<T>(v: &Vec<T>) {
+    #[cfg(target_os = "linux")]
+    {
+        /// x86-64 などの PMD の大きさ (THP の大きさ)。
+        const HUGE: usize = 2 << 20;
+        let bytes = v.capacity().saturating_mul(std::mem::size_of::<T>());
+        if bytes < HUGE {
+            return;
+        }
+        let start = v.as_ptr() as usize;
+        let Some(end) = start.checked_add(bytes) else {
+            return;
+        };
+        // 2 MiB に揃った部分が無ければ THP は使われない
+        if start.next_multiple_of(HUGE) >= end & !(HUGE - 1) {
+            return;
+        }
+        let page = page_size();
+        let from = start & !(page - 1);
+        let to = end.next_multiple_of(page);
+        // SAFETY: madvise (MADV_HUGEPAGE) はメモリの内容を変えず、VMA の属性を変えるだけ。
+        // 範囲は Vec が確保した領域を含むページの範囲で、このプロセスに割り当てられている。
+        unsafe {
+            libc::madvise(from as *mut libc::c_void, to - from, libc::MADV_HUGEPAGE);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = v;
+}
+
+/// ページの大きさ (バイト)。
+#[cfg(target_os = "linux")]
+fn page_size() -> usize {
+    use std::sync::OnceLock;
+    static PAGE: OnceLock<usize> = OnceLock::new();
+    *PAGE.get_or_init(|| {
+        // SAFETY: sysconf は引数の値を読むだけで、どの値でも安全に呼べる。
+        let n = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        usize::try_from(n)
+            .ok()
+            .filter(|n| n.is_power_of_two())
+            .unwrap_or(4096)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::advise_huge_pages;
+
+    #[test]
+    fn advise_huge_pages_accepts_any_vec() {
+        // 空の Vec (ダングリングポインタ)
+        advise_huge_pages(&Vec::<u8>::new());
+        advise_huge_pages(&Vec::<u64>::new());
+        // 大きさ 0 の型 (容量は usize::MAX)
+        let zst: Vec<()> = vec![(); 10];
+        advise_huge_pages(&zst);
+        // 2 MiB 未満
+        let small: Vec<u8> = Vec::with_capacity((2 << 20) - 1);
+        advise_huge_pages(&small);
+        // 4 MiB (確保しただけのものと、書き込んだもの)
+        let mut big: Vec<u8> = Vec::with_capacity(4 << 20);
+        advise_huge_pages(&big);
+        big.resize(4 << 20, 1);
+        advise_huge_pages(&big);
+        assert!(big.iter().all(|&b| b == 1));
+        let recs: Vec<u64> = vec![7; 1 << 19];
+        advise_huge_pages(&recs);
+        assert!(recs.iter().all(|&r| r == 7));
+    }
+}
