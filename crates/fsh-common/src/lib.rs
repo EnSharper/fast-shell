@@ -32,6 +32,7 @@ pub mod getopt;
 pub mod human;
 pub mod ids;
 pub mod locale;
+pub mod mapread;
 pub mod md5;
 pub mod modechange;
 pub mod mountlist;

@@ -76,6 +76,7 @@ impl Algo {
 }
 
 /// 計算途中の状態。
+#[derive(Clone)]
 pub enum Hasher {
     Bsd(u16),
     Sysv(u32),

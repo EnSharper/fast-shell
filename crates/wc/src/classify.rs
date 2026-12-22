@@ -5,6 +5,8 @@
 //! 64 バイトの塊ごとに各バイトの分類をビットマスクにし (x86 は SSE2、aarch64 は NEON)、
 //! 単語の開始の数をビット演算と popcount で求める。
 
+use fsh_common::bytes::prefetch_ahead;
+
 /// 64 バイトの塊の分類 (ビット `i` が塊の `i` バイト目に対応する)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Masks {
@@ -72,6 +74,7 @@ fn count_word_starts_impl(data: &[u8], in_word: &mut u64) -> u64 {
     let mut words = 0u64;
     let mut chunks = data.chunks_exact(CHUNK);
     for chunk in &mut chunks {
+        prefetch_ahead(chunk);
         let m = classify(chunk.try_into().expect("chunks_exact の長さは CHUNK"));
         words += u64::from(word_starts(&m, in_word));
     }

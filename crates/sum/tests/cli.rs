@@ -74,3 +74,33 @@ fn help_and_version() {
     fsh_testutil::assert_help(BIN, &["--help"], "Usage: sum [OPTION]... [FILE]...\n");
     fsh_testutil::assert_version(BIN, &["--version"], "sum");
 }
+
+/// 大きいファイルを写像で読んだ結果が、パイプから `read` で読んだ結果と同じになる。
+#[test]
+fn large_file_matches_pipe() {
+    use std::io::{Seek, SeekFrom};
+    let dir = workdir!("large");
+    let path = dir.join("f");
+    let data: Vec<u8> = (0..(3u32 << 20) + 12_345)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    std::fs::write(&path, &data).unwrap();
+    for start in [0, 5, 4099] {
+        for args in [&["-r"][..], &["-s"]] {
+            let mut file = std::fs::File::open(&path).unwrap();
+            file.seek(SeekFrom::Start(start as u64)).unwrap();
+            let got = Command::new(BIN)
+                .args(args)
+                .env("LC_ALL", "C")
+                .stdin(file.try_clone().unwrap())
+                .output()
+                .unwrap();
+            let want = sum_in(&dir, args, &data[start..]);
+            assert_eq!(stdout_of(&got), stdout_of(&want), "start={start} {args:?}");
+            // 標準入力の位置は終わりまで進む
+            if cfg!(unix) {
+                assert_eq!(file.stream_position().unwrap(), data.len() as u64);
+            }
+        }
+    }
+}
