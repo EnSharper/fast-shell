@@ -233,6 +233,17 @@ def gen_utmp(d, rng):
     write(os.path.join(d, "wtmp.big"), b"".join(recs), "wb")
 
 
+def gen_decimal(d, rng):
+    # 小数 200 万個 (整数部 1〜9 桁、小数部 1〜6 桁、2 割が負)
+    out = []
+    for _ in range(2000000):
+        ip = rng.randrange(10 ** rng.randint(1, 9))
+        k = rng.randint(1, 6)
+        sign = "-" if rng.random() < 0.2 else ""
+        out.append("%s%d.%0*d\n" % (sign, ip, k, rng.randrange(10 ** k)))
+    write(os.path.join(d, "dec.txt"), "".join(out))
+
+
 SEED = 20261208
 
 
@@ -251,6 +262,7 @@ def main():
         ("binary", lambda rng: gen_binary(d, rng)),
         ("trees", lambda rng: gen_trees(d, rng)),
         ("utmp", lambda rng: gen_utmp(d, rng)),
+        ("decimal", lambda rng: gen_decimal(d, rng)),
     ]
     only = sys.argv[2:]
     unknown = set(only) - {name for name, _ in steps}

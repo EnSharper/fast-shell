@@ -215,3 +215,10 @@ c chroot misc "N unshare" '{{chroot}} / /usr/bin/true'
 c runcon misc "N i" '{{runcon}}'
 c kill misc "N" '{{kill}} -l'
 c kill misc "N" '{{kill}} -0 1'
+
+# ---------------------------------------------------------------- 後から足したケース
+# 前の計測とケースの ID (通し番号) を比べられるよう、新しいケースは末尾に足す
+c sort text "" '{{sort}} -n text-64m.txt'
+c sort text "" '{{sort}} -g dec.txt'
+c numfmt text "in=dec.txt" '{{numfmt}} --to=si'
+c dd file "" '{{dd}} if=rand-512m.bin bs=1M | {{gnu:cat}} > /dev/null'
