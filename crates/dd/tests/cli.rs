@@ -648,3 +648,101 @@ fn signals_while_output_pipe_is_blocked() {
         "{second}"
     );
 }
+
+/// 大きい単位で書くときだけ、既定の容量の出力のパイプを広げる。
+#[cfg(target_os = "linux")]
+#[test]
+fn output_pipe_capacity() {
+    use std::fs::File;
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    /// 容量を `set` (0 なら既定のまま)・追加のフラグを `flags` にしたパイプに dd で書かせ、
+    /// 書き終えた後の容量と読めた量を返す。
+    fn run(dir: &Path, args: &[&str], set: i32, flags: i32) -> (i32, i32, usize) {
+        let mut fds = [0; 2];
+        // SAFETY: 要素が 2 つの配列を渡す。成功すれば新しい記述子なので、所有してよい。
+        let (mut reader, writer) = unsafe {
+            assert_eq!(libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1]))
+        };
+        // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
+        let before = unsafe {
+            if set != 0 {
+                assert!(libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, set) >= 0);
+            }
+            if flags != 0 {
+                assert_eq!(libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, flags), 0);
+            }
+            libc::fcntl(reader.as_raw_fd(), libc::F_GETPIPE_SZ)
+        };
+        // 書き込み側を持つ Command は、この文の終わりで捨てられる (残ると終端にならない)
+        let mut child = command(dir, args)
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut data = Vec::new();
+        reader.read_to_end(&mut data).unwrap();
+        assert!(child.wait().unwrap().success());
+        // SAFETY: 同上。
+        let after = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_GETPIPE_SZ) };
+        (before, after, data.len())
+    }
+
+    const DEFAULT: i32 = 64 * 1024;
+    const GROWN: i32 = 128 * 1024;
+    let dir = workdir!("pipe-capacity");
+    let zero = "if=/dev/zero";
+
+    let (before, after, len) = run(&dir, &[zero, "bs=64k", "count=16"], 0, 0);
+    assert_eq!(len, 1 << 20);
+    if before != DEFAULT {
+        // ページが 4 KiB でない・ユーザーごとの上限に達している環境
+        assert_eq!(after, before);
+        return;
+    }
+    assert_eq!(after, GROWN);
+    // 128 KiB を書いた後の書き込みで広げる
+    assert_eq!(run(&dir, &[zero, "bs=64k", "count=2"], 0, 0).1, DEFAULT);
+    assert_eq!(run(&dir, &[zero, "bs=64k", "count=3"], 0, 0).1, GROWN);
+    assert_eq!(run(&dir, &[zero, "obs=1M", "count=8k"], 0, 0).1, GROWN);
+    // 単位が小さい
+    assert_eq!(run(&dir, &[zero, "bs=32k", "count=32"], 0, 0).1, DEFAULT);
+    assert_eq!(run(&dir, &[zero, "count=2048"], 0, 0).1, DEFAULT);
+    assert_eq!(
+        run(&dir, &[zero, "ibs=1M", "obs=512", "count=1"], 0, 0).1,
+        DEFAULT
+    );
+    // 既定と違う容量は変えない
+    for set in [4096, GROWN * 2] {
+        assert_eq!(run(&dir, &[zero, "bs=64k", "count=16"], set, 0).1, set);
+    }
+    // O_DIRECT のパイプ (小さい read は書き込みの残りを捨てるので、読めた量は確かめない)
+    let direct = run(&dir, &[zero, "bs=64k", "count=16"], 0, libc::O_DIRECT);
+    assert_eq!(direct.1, DEFAULT);
+}
+
+/// 読み手が最初から止まっていれば、パイプを広げる前に止まるので、途中の統計は GNU と同じになる。
+#[cfg(target_os = "linux")]
+#[test]
+fn statistics_while_reader_is_stopped_from_start() {
+    use std::io::{BufRead, BufReader, Read};
+
+    let dir = workdir!("stalled-reader");
+    let mut cmd = command(&dir, &["if=/dev/zero", "bs=64k", "count=16"]);
+    let mut child = cmd.stdin(Stdio::null()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    // SAFETY: 起動した子プロセスにシグナルを送るだけ。
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGUSR1) };
+    let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
+    assert_eq!(err.next().unwrap().unwrap(), "2+0 records in");
+    assert_eq!(err.next().unwrap().unwrap(), "1+0 records out");
+    let mut data = Vec::new();
+    child.stdout.take().unwrap().read_to_end(&mut data).unwrap();
+    assert_eq!(data.len(), 1 << 20);
+    // 途中の統計の残りの 1 行と、最後の統計の 3 行
+    assert_eq!(err.count(), 4);
+    assert!(child.wait().unwrap().success());
+}
