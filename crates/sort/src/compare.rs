@@ -473,13 +473,12 @@ impl Comparator {
         }
     }
 
-    /// キーで比べる (GNU の `keycompare`)。`first` は最初のキーの範囲 (計算済みなら)。
-    pub fn keycompare(&self, a: &[u8], b: &[u8], first: Option<KeyPos>) -> Ordering {
+    /// キーで比べる (GNU の `keycompare`)。`first` は最初のキーの範囲 (計算済みの行だけ)。
+    pub fn keycompare(&self, a: &[u8], b: &[u8], first: KeyPos) -> Ordering {
         for (n, key) in self.keys.iter().enumerate() {
-            let ((ba, la), (bb, lb)) = match first {
-                Some(p) if n == 0 => p,
-                _ => (key_bounds(a, key, self.tab), key_bounds(b, key, self.tab)),
-            };
+            let (pa, pb) = if n == 0 { first } else { (None, None) };
+            let (ba, la) = pa.unwrap_or_else(|| key_bounds(a, key, self.tab));
+            let (bb, lb) = pb.unwrap_or_else(|| key_bounds(b, key, self.tab));
             // 終了位置が開始位置より前なら空のキー
             let ta = &a[ba..la.max(ba)];
             let tb = &b[bb..lb.max(bb)];
@@ -492,7 +491,7 @@ impl Comparator {
     }
 
     /// 行を比べる (GNU の `compare`)。
-    pub fn compare(&self, a: &[u8], b: &[u8], first: Option<KeyPos>) -> Ordering {
+    pub fn compare(&self, a: &[u8], b: &[u8], first: KeyPos) -> Ordering {
         if !self.keys.is_empty() {
             let diff = self.keycompare(a, b, first);
             if diff != Ordering::Equal || self.unique || self.stable {
@@ -508,8 +507,8 @@ impl Comparator {
     }
 }
 
-/// 最初のキーの範囲 (行 a と行 b の `(開始, 終了)`)。
-pub type KeyPos = ((usize, usize), (usize, usize));
+/// 行 a と行 b の最初のキーの範囲 (`(開始, 終了)`。`None` なら比べるときに求める)。
+pub type KeyPos = (Option<(usize, usize)>, Option<(usize, usize)>);
 
 /// `-d` / `-i` / `-f` を適用したキーの写し。
 fn transform(s: &[u8], key: &Key) -> Vec<u8> {
@@ -598,8 +597,8 @@ pub fn numeric_prefix(s: &[u8]) -> (u64, bool) {
     }
     let int_len = i - int_start;
     const CAP: usize = 0x7fff;
-    // 整数部と小数部のすべての桁が入ったか
-    let mut exact = int_len <= 12;
+    // 整数部と小数部の桁がすべて入ったか (入らなかった桁がすべて 0 の場合を含む)
+    let mut exact = int_len < CAP;
     let code: u64 = if int_len >= CAP {
         (CAP as u64) << 48
     } else {
@@ -612,11 +611,15 @@ pub fn numeric_prefix(s: &[u8]) -> (u64, bool) {
             n += 1;
             j += 1;
         }
+        exact &= s[j..i].iter().all(|&c| c == b'0');
         if at(s, i) == b'.' {
             let mut k = i + 1;
             while n < 12 && is_digit(at(s, k)) {
                 bcd = bcd << 4 | u64::from(s[k] - b'0');
                 n += 1;
+                k += 1;
+            }
+            while at(s, k) == b'0' {
                 k += 1;
             }
             exact &= !is_digit(at(s, k));
@@ -842,6 +845,11 @@ mod tests {
             "1234567890124",
             "12345678901.2",
             "12345678901.23",
+            "1234567890120",
+            "1234567890120.0",
+            "1234567890120.01",
+            "-1234567890120",
+            "12345678901200",
             "12345678901.24",
             "1.00000000000",
             "1.000000000001",
@@ -888,6 +896,11 @@ mod tests {
         }
         assert!(numeric_prefix(b"abc").1);
         assert!(!numeric_prefix(b"1234567890123").1);
+        // 入らなかった桁がすべて 0 なら正確
+        assert!(numeric_prefix(b"1.0000000000000").1);
+        assert!(numeric_prefix(b"-1234567890120.00").1);
+        assert!(!numeric_prefix(b"1.0000000000001").1);
+        assert!(!numeric_prefix(b"1234567890120.01").1);
         assert!(general_prefix(None).1);
     }
 
@@ -905,6 +918,35 @@ mod tests {
         assert_eq!(getmonth(b"  jan"), (1, 5));
         assert_eq!(getmonth(b"Decx"), (12, 3));
         assert_eq!(getmonth(b"ja"), (0, 0));
+    }
+
+    #[test]
+    fn month_prefix_is_exact() {
+        let cmp = Comparator {
+            keys: vec![Key {
+                month: true,
+                ..Key::new()
+            }],
+            tab: None,
+            reverse: false,
+            stable: false,
+            unique: false,
+            hard_collate: false,
+            random_state: None,
+        };
+        let vals = ["", "x", "ja", "JAN", " jan", "Janx", "feb", "FEB 2", "DEC"];
+        for a in vals {
+            for b in vals {
+                let (x, y) = (a.as_bytes(), b.as_bytes());
+                let (pa, pb) = (cmp.prefix(x, (0, x.len())), cmp.prefix(y, (0, y.len())));
+                assert!(pa.1 && pb.1, "{a} {b}");
+                assert_eq!(
+                    pa.0.cmp(&pb.0),
+                    getmonth(x).0.cmp(&getmonth(y).0),
+                    "{a} {b}"
+                );
+            }
+        }
     }
 
     #[test]

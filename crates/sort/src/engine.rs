@@ -253,11 +253,7 @@ impl Settings<'_> {
             }
             return ra.aux.cmp(&rb.aux).then_with(|| cmp.compare_lines(la, lb));
         }
-        let first = match (ra.bounds(), rb.bounds()) {
-            (Some(a), Some(b)) => Some((a, b)),
-            _ => None,
-        };
-        cmp.compare(la, lb, first)
+        cmp.compare(la, lb, (ra.bounds(), rb.bounds()))
     }
 
     #[inline]
