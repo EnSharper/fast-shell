@@ -10,7 +10,6 @@ use fsh_common::f80::{self, Kind, F80};
 use fsh_common::filevercmp::filevercmp;
 use fsh_common::md5::Md5;
 
-use crate::fastdec;
 use crate::key::{key_bounds, Ignore, Key, Tab};
 
 /// 比較の設定。
@@ -330,11 +329,8 @@ pub fn human_numcompare(a: &[u8], b: &[u8]) -> Ordering {
 
 /// `strtold` で読んだ値。`None` は数値として読めなかった。
 pub fn parse_general(s: &[u8]) -> Option<F80> {
-    if let Some(v) = fastdec::parse(s) {
-        return Some(v);
-    }
-    let end = s.iter().position(|&c| c == 0).unwrap_or(s.len());
-    let r = f80::strtold(&s[..end]);
+    // `strtold` は数値に使えない文字 (NUL を含む) で止まるので、NUL を先に探さなくてよい
+    let r = f80::strtold(s);
     (r.len != 0).then_some(r.value)
 }
 
