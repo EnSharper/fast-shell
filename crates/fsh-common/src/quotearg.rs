@@ -31,6 +31,20 @@ pub enum QuotingStyle {
     CLocale,
 }
 
+impl QuotingStyle {
+    /// 引用が要らない名前にも外側の引用符を付ける方式か。
+    pub fn always_quotes(self) -> bool {
+        matches!(
+            self,
+            QuotingStyle::ShellAlways
+                | QuotingStyle::ShellEscapeAlways
+                | QuotingStyle::C
+                | QuotingStyle::Locale
+                | QuotingStyle::CLocale
+        )
+    }
+}
+
 /// `QUOTING_STYLE` に書ける名前 (gnulib の `quoting_style_args` と同じ順)。
 pub const QUOTING_STYLE_ARGS: &[(&str, QuotingStyle)] = &[
     ("literal", QuotingStyle::Literal),
@@ -52,6 +66,29 @@ pub fn quotearg(arg: &[u8], style: QuotingStyle, utf8: bool) -> Vec<u8> {
     out
 }
 
+/// どの方式でも引用やエスケープが要らない文字 (英数字と、シェルで特別な意味を持たない ASCII の記号)。
+/// `:` も当たるが、`quotef` やディレクトリの見出しで引用の対象に加えられるので含めない。
+static PLAIN: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut i = 0;
+    while i < 256 {
+        let c = i as u8;
+        t[i] = c.is_ascii_alphanumeric()
+            || matches!(c, b'%' | b'+' | b',' | b'-' | b'.' | b'/' | b']' | b'_');
+        i += 1;
+    }
+    t
+};
+
+/// `arg` が、外側の引用符を必ず付ける方式 ([`QuotingStyle::always_quotes`]) を除くどの方式でも
+/// そのまま表示される普通の名前か (偽でも、そのまま表示されることはある)。
+///
+/// 真なら、どのロケールでも表示幅は `arg.len()`。
+#[inline]
+pub fn is_plain(arg: &[u8]) -> bool {
+    !arg.is_empty() && arg.iter().all(|&b| PLAIN[usize::from(b)])
+}
+
 /// `arg` を `style` で引用して `out` の末尾に加える (`quotearg_buffer`)。`these_too` は
 /// `set_char_quoting` で引用の対象に加えた文字。
 pub fn quotearg_buffer(
@@ -61,6 +98,12 @@ pub fn quotearg_buffer(
     these_too: &[u8],
     utf8: bool,
 ) {
+    // ほとんどの名前は引用が要らないので、1 文字ずつ調べる処理の前に判定する
+    if !style.always_quotes() && is_plain(arg) && !these_too.iter().any(|&b| PLAIN[usize::from(b)])
+    {
+        out.extend_from_slice(arg);
+        return;
+    }
     restyled(out, arg, style, these_too, false, utf8);
 }
 
@@ -517,5 +560,29 @@ mod tests {
             String::from_utf8(quotearg(b"\xc3", QuotingStyle::C, true)).unwrap(),
             "\"\\303\""
         );
+    }
+
+    /// 普通の名前の近道は、1 文字ずつ調べる処理と同じ結果になる。
+    #[test]
+    fn plain_shortcut() {
+        for c in 1..=255u8 {
+            for name in [vec![c], vec![b'a', c], vec![c, b'a'], vec![b'-', c, b'9']] {
+                for &(_, style) in QUOTING_STYLE_ARGS {
+                    for these_too in [&b""[..], b":", b" *=>@|"] {
+                        for utf8 in [false, true] {
+                            let (mut fast, mut slow) = (Vec::new(), Vec::new());
+                            quotearg_buffer(&mut fast, &name, style, these_too, utf8);
+                            restyled(&mut slow, &name, style, these_too, false, utf8);
+                            assert_eq!(fast, slow);
+                            if is_plain(&name) && !style.always_quotes() {
+                                assert_eq!(slow, name);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(!is_plain(b""));
+        assert_eq!(quotearg(b"", QuotingStyle::ShellEscape, true), b"''");
     }
 }
