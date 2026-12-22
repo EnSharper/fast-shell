@@ -116,6 +116,8 @@ pub struct Dd {
     o_pending: i64,
     /// 出力のファイル位置 (`invalidate_cache` 用。-2 は未取得、-1 は不明)。
     output_offset: i64,
+    /// 出力のパイプの容量を広げるのを試すか (`copy_loop` で決め、1 回試したら下ろす)。
+    grow_pipe: bool,
 }
 
 /// 最小公倍数 (あふれたら `None`)。
@@ -188,6 +190,7 @@ impl Dd {
             i_pending: 0,
             o_pending: 0,
             output_offset: -2,
+            grow_pipe: false,
         };
         dd.apply_translations();
         dd
@@ -656,6 +659,13 @@ impl Dd {
             self.o_nocache_eof = true;
             let _ = self.invalidate_cache(Which::Output, 0);
             self.conversions |= conv::FSYNC;
+        }
+
+        // 読み手が読み進めていることが分かってから広げる (量が少なければ呼ばず、読み手が最初から
+        // 止まっている場合に書けた数も GNU と同じになる)
+        if self.grow_pipe && self.w_bytes >= sys::GROWN_PIPE_SIZE {
+            self.grow_pipe = false;
+            sys::grow_output_pipe(self.file(Which::Output));
         }
 
         let mut total = 0;
@@ -1405,6 +1415,7 @@ impl Dd {
     ) -> Result<Option<i32>, Exit> {
         let ibs = self.ibs;
         let swab = self.conversions & conv::SWAB != 0;
+        self.grow_pipe = self.obs as u64 >= sys::DEFAULT_PIPE_SIZE;
         loop {
             self.maybe_progress();
 
