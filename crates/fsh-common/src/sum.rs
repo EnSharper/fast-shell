@@ -2,6 +2,8 @@
 //!
 //! sum と cksum (`-a bsd` / `-a sysv`) が使う。
 
+use crate::bytes::prefetch_ahead;
+
 /// BSD のチェックサムを更新する (1 バイトごとに右に 1 ビット回転して加える)。
 #[inline]
 pub fn bsd_update(mut c: u16, data: &[u8]) -> u16 {
@@ -20,9 +22,12 @@ pub fn sysv_update(s: u32, data: &[u8]) -> u32 {
     let mut blocks = data.chunks_exact(8192);
     for block in &mut blocks {
         let mut lanes = [0u16; 32];
-        for w in block.chunks_exact(32) {
-            for (l, &b) in lanes.iter_mut().zip(w) {
-                *l += u16::from(b);
+        for line in block.chunks_exact(64) {
+            prefetch_ahead(line);
+            for w in line.chunks_exact(32) {
+                for (l, &b) in lanes.iter_mut().zip(w) {
+                    *l += u16::from(b);
+                }
             }
         }
         let total: u32 = lanes.iter().map(|&l| u32::from(l)).sum();

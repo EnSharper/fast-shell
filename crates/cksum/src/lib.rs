@@ -18,9 +18,9 @@ use std::io;
 
 use algo::{Algo, Hasher};
 use args::{ArgError, Command, Options};
+use fsh_common::mapread::{for_each_chunk, Mapping};
 use fsh_common::out::LineOut;
 use fsh_common::quote::{shell_quote_os, Style};
-use fsh_common::safeio::safe_read;
 use fsh_common::{io_error_message, locale, IN_BUF_SIZE};
 
 /// `mode` のコマンドとして動き、終了コードを返す。
@@ -134,19 +134,25 @@ impl Digester {
             show_crc_debug(self.prog);
         }
         let mut hasher = Hasher::new(algo, digest_bits);
-        let mut length = 0u64;
-        loop {
-            match safe_read(&mut file, &mut self.buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    hasher.update(&self.buf[..n]);
-                    length += n as u64;
-                }
-                Err(e) => {
-                    self.report(name, &e);
-                    return Err(DigestError::Failed);
-                }
-            }
+        // 計算が軽く、カーネルからのコピーが時間の大半を占めるものだけを写像する。他は計算が律速で、
+        // 写像しても速くならない
+        let mapping = match algo {
+            Algo::Crc | Algo::Sysv => Mapping::Allowed,
+            _ => Mapping::Never,
+        };
+        let (length, result) = for_each_chunk(
+            &mut file,
+            &mut self.buf,
+            mapping,
+            &mut hasher,
+            |hasher, data, _| {
+                hasher.update(data);
+                data.len()
+            },
+        );
+        if let Err(e) = result {
+            self.report(name, &e);
+            return Err(DigestError::Failed);
         }
         Ok((hasher.finish(length), length))
     }
