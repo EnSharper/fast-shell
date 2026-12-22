@@ -21,8 +21,9 @@
 - System V: 16 ビットの 32 レーンに 32 バイトずつ加え (8 KiB ごとにレーンを合計する)、ベクトル化する。
 - 入力は 256 KiB のバッファで `read` する。`-s` は、x86 の Linux (glibc) でページキャッシュに載った大きい通常ファイル
   (残りが 1 MiB 以上) を `mmap` で読む (`fsh_common::mapread`。`cksum` と共通)。既定 (`-r`) は計算が律速で、
-  `mmap` では速くならない (計測では約 7% 遅くなった) ため `read` のまま。tmpfs・overlayfs (Docker のコンテナの中の普通のファイル) など `RWF_NOWAIT` に対応しないファイルシステム
-  でも `read` のまま。
+  `mmap` では速くならない (計測では約 7% 遅くなった) ため `read` のまま。`RWF_NOWAIT` に
+  対応しないファイルシステム (tmpfs・overlayfs など。Docker のコンテナの中の普通のファイルも当たる) でも
+  `read` のまま。
 - 計算の処理 (`fsh_common::sum`) と行ごとの出力 (`fsh_common::out::LineOut`) は `cksum` と共通。
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
 

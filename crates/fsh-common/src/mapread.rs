@@ -28,6 +28,9 @@
 //! 自分が読む範囲を決める (Linux では、記述子を共有する通常ファイルの `lseek` と `read` は、位置の更新まで
 //! 互いに排他される)。確保した範囲は、写像できなければ `pread` で読み、終わりを越えた分は位置を戻す。
 //!
+//! 同時に読んでいる途中でファイルが伸びたり切り詰められたりした場合や、I/O エラーになった場合は、戻した
+//! 位置と他のプロセスの範囲が食い違い、一部を読み落としたり重ねて読んだりすることがありうる。
+//!
 //! # 読んでいる途中の切り詰めと I/O エラー
 //!
 //! 写像したファイルが切り詰められたり、ページを読めなかったりすると、触れたときに SIGBUS が届く。
@@ -37,7 +40,8 @@
 //! 2. 塊の処理を終えたら、印と、ファイルが塊の末尾より短くなっていないかを確かめる (末尾を含むページの
 //!    途中で切り詰められた場合は SIGBUS にならず、切り詰めた後ろがゼロに見える)。
 //! 3. どちらかに当たれば、呼び出し側の状態を塊の処理前の複製に戻し、塊の先頭から `pread` で読み直す。
-//!    以後は `read` で読む。I/O エラーなら読めなかった所に位置を戻し、その `read` にエラーを返させる。
+//!    以後は `read` で読む。`pread` が I/O エラーになれば、そこで終わってエラーを返す (続きの `read` に
+//!    見つけさせると、他のプロセスが位置を進めていたときに別の所を読んで成功してしまう)。
 //!
 //! 切り詰めの直後に、確かめる前に元の長さまで書き直された場合は検出できず、切り詰めた部分をゼロとして
 //! 処理することがある (SIGBUS も起きていない場合)。`read` でも、書き換えの途中を読めば同じ範囲の内容になる。
@@ -114,7 +118,12 @@ where
         carry = avail - used;
         debug_assert!(carry < buf.len(), "f が塊を処理しなかった");
         if n == space && std::mem::take(&mut try_map) {
-            bytes += mapped::run(file, buf, &mut carry, state, &mut f);
+            let (n, result) = mapped::run(file, buf, &mut carry, state, &mut f);
+            bytes += n;
+            if let Err(e) = result {
+                f(state, &buf[..carry], true);
+                return (bytes, Err(e));
+            }
         }
     }
 }
@@ -127,6 +136,7 @@ where
 )))]
 mod mapped {
     use std::fs::File;
+    use std::io;
 
     pub(super) const SUPPORTED: bool = false;
     #[cfg(test)]
@@ -138,8 +148,8 @@ mod mapped {
         _: &mut usize,
         _: &mut S,
         _: &mut F,
-    ) -> u64 {
-        0
+    ) -> (u64, io::Result<()>) {
+        (0, Ok(()))
     }
 }
 
@@ -176,33 +186,35 @@ mod mapped {
     /// 繰り越した分につなげて渡す長さ (写像した塊の先頭から複写する)。
     const BRIDGE: usize = 4096;
 
-    /// 現在位置から、写像で読める所まで `f` に渡す。新たに読んだバイト数を返し、その分だけ位置を進める。
+    /// 現在位置から、写像で読める所まで `f` に渡す。新たに読んだバイト数 (その分だけ位置を進める) と、
+    /// 読み直しで起きたエラーを返す。
     ///
     /// `buf[..*carry]` は前の読み込みから繰り越した分で、続きとつなげて渡す。戻るときも同じ形で残す。
-    /// 残りは呼び出し側が `read` で読む (エラーもそこで見つかる)。
+    /// エラーが無ければ、残りは
+    /// 呼び出し側が `read` で読む。
     pub(super) fn run<S, F>(
         file: &mut File,
         buf: &mut [u8],
         carry: &mut usize,
         state: &mut S,
         f: &mut F,
-    ) -> u64
+    ) -> (u64, io::Result<()>)
     where
         S: Clone,
         F: FnMut(&mut S, &[u8], bool) -> usize,
     {
         let Ok(Some(meta)) = crate::regular_file_metadata(file) else {
-            return 0;
+            return (0, Ok(()));
         };
         let size = meta.len();
         let Ok(mut pos) = file.stream_position() else {
-            return 0;
+            return (0, Ok(()));
         };
         if size.saturating_sub(pos) < MIN_MAPPED {
-            return 0;
+            return (0, Ok(()));
         }
         let Some(region) = Region::acquire() else {
-            return 0;
+            return (0, Ok(()));
         };
         let mut bytes = 0u64;
         while size.saturating_sub(pos) >= MIN_TAIL {
@@ -219,7 +231,7 @@ mod mapped {
                 pos = end;
                 continue;
             }
-            let done = process_read(file, start..end, buf, carry, state, f);
+            let (done, result) = process_read(file, start..end, buf, carry, state, f);
             bytes += done;
             if done < len {
                 // 終わりを越えて確保した分と、エラーで読めなかった分を返す。他のプロセスが後ろを確保して
@@ -227,9 +239,9 @@ mod mapped {
                 // ならないので失敗しない
                 let _ = file.seek(SeekFrom::Current(-((len - done) as i64)));
             }
-            break;
+            return (bytes, result);
         }
-        bytes
+        (bytes, Ok(()))
     }
 
     /// 確保した `range` を写像して `f` に渡す。渡せなければ `None` を返し、`state`・`buf`・`carry` を
@@ -256,6 +268,10 @@ mod mapped {
             && is_cached(file, range.end - 1);
         // 単体テストでは、ファイルシステムやキャッシュの状態によらず写像の経路を通す
         if !(cached || cfg!(test)) || !map.populate() {
+            return None;
+        }
+        #[cfg(test)]
+        if BROKEN.get().is_some_and(|b| range.contains(&b)) {
             return None;
         }
         let saved_state = state.clone();
@@ -314,8 +330,8 @@ mod mapped {
         }
     }
 
-    /// 確保した `range` を `pread` で読んで `f` に渡し、読んだバイト数を返す。終わりに達するか、エラーが
-    /// 起きたらそこでやめる。
+    /// 確保した `range` を `pread` で読んで `f` に渡し、読んだバイト数と起きたエラーを返す。終わりに達したら
+    /// そこでやめる。
     fn process_read<S, F>(
         file: &File,
         range: Range<u64>,
@@ -323,7 +339,7 @@ mod mapped {
         carry: &mut usize,
         state: &mut S,
         f: &mut F,
-    ) -> u64
+    ) -> (u64, io::Result<()>)
     where
         F: FnMut(&mut S, &[u8], bool) -> usize,
     {
@@ -331,11 +347,11 @@ mod mapped {
         while at < range.end {
             // CHUNK 以下なので usize に収まる
             let space = (buf.len() - *carry).min((range.end - at) as usize);
-            let n = match file.read_at(&mut buf[*carry..*carry + space], at) {
+            let n = match pread(file, &mut buf[*carry..*carry + space], at) {
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+                Err(e) => return (at - range.start, Err(e)),
             };
             at += n as u64;
             let avail = *carry + n;
@@ -344,7 +360,26 @@ mod mapped {
             *carry = avail - used;
             assert!(*carry < buf.len(), "f が塊を処理しなかった");
         }
-        at - range.start
+        (at - range.start, Ok(()))
+    }
+
+    /// `pread` を 1 回行う。
+    fn pread(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
+        #[cfg(test)]
+        if let Some(broken) = BROKEN.get() {
+            if at == broken {
+                return Err(io::Error::from_raw_os_error(libc::EIO));
+            }
+            let len = buf.len().min((broken - at.min(broken)) as usize);
+            return file.read_at(&mut buf[..len], at);
+        }
+        file.read_at(buf, at)
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// 単体テストで、この位置のバイトを読めなくする (写像と `pread` だけに効き、`read` は成功する)。
+        pub(super) static BROKEN: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     }
 
     /// `offset` のバイトがページキャッシュにあり、待たずに読めるか。
@@ -839,6 +874,48 @@ mod tests {
             // 自分が受け取ったのは、他方が読んだ範囲を除いた全体
             let expected = [&data[..taken.start], &data[taken.end..]].concat();
             assert!(state == expected, "leave={leave} other={other}");
+        }
+    }
+
+    /// 確保した範囲で起きた I/O エラーは、続きの `read` が成功する場合でも必ず返す。
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86", target_arch = "x86_64")
+    ))]
+    #[test]
+    fn error_in_claimed_range_is_reported() {
+        let _serial = serial();
+        let data = pattern(4 * MIB);
+        let temp = Temp::new("eio", &data);
+        for (broken, leave) in [(BUF, 3), (BUF + 100_000, 0), (2 * MIB + 5, 3)] {
+            let mut file = temp.open();
+            let mut buf = vec![0; BUF];
+            let mut state = (Vec::new(), 0);
+            mapped::BROKEN.set(Some(broken as u64));
+            let (bytes, result) = for_each_chunk(
+                &mut file,
+                &mut buf,
+                Mapping::Allowed,
+                &mut state,
+                |(out, eofs), d, eof| {
+                    *eofs += u32::from(eof);
+                    let used = if eof {
+                        d.len()
+                    } else {
+                        d.len().saturating_sub(leave)
+                    };
+                    out.extend_from_slice(&d[..used]);
+                    used
+                },
+            );
+            mapped::BROKEN.set(None);
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
+            // エラーの手前までは、繰り越した分も含めて渡し終え、位置もそこで止まる
+            assert_eq!(bytes, broken as u64);
+            assert!(state.0 == data[..broken], "broken={broken}");
+            assert_eq!(state.1, 1);
+            assert_eq!(file.stream_position().unwrap(), broken as u64);
         }
     }
 
