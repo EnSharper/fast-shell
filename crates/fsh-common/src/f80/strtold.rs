@@ -3,6 +3,9 @@
 //! 10 進数は正確に丸める (最近接偶数)。ほとんどの値は [`dec2f80`] の 128 ビットの計算で決まり、
 //! 決まらない場合だけ多倍長整数で割り算する。あふれと 0 以外へのアンダーフローは glibc と同じく
 //! `ERANGE` になる。
+//!
+//! glibc との差: 1 万桁を超える数字で書いた非正規化数 (`1e-4932` 程度より小さい値) では、glibc が
+//! 最後の桁を誤って丸めたり `ERANGE` にしなかったりすることがあるが、ここでは正確に丸める。
 
 use super::{dec2f80, round_parts, Kind, RoundFlags, F80};
 use crate::bignum::{self, BigUint};
@@ -53,7 +56,13 @@ pub fn strtold(s: &[u8]) -> Strtold {
         _ => false,
     };
     let rest = &s[i..];
-    let (value, len, flags) = if starts_with_ignore_case(rest, b"inf") {
+    // ほとんどの入力は数字で始まるので、先に見分ける
+    let (value, len, flags) = if matches!(rest.first(), Some(b'0'..=b'9' | b'.')) {
+        match parse_hex(rest).or_else(|| parse_dec(rest)) {
+            Some(r) => r,
+            None => return none,
+        }
+    } else if starts_with_ignore_case(rest, b"inf") {
         let n = if starts_with_ignore_case(rest, b"infinity") {
             8
         } else {
@@ -79,10 +88,6 @@ pub fn strtold(s: &[u8]) -> Strtold {
             n,
             RoundFlags::default(),
         )
-    } else if let Some(r) = parse_hex(rest) {
-        r
-    } else if let Some(r) = parse_dec(rest) {
-        r
     } else {
         return none;
     };
@@ -233,6 +238,10 @@ fn parse_dec(s: &[u8]) -> Option<(F80, usize, RoundFlags)> {
         return Some((F80::ZERO, end, RoundFlags::default()));
     }
     let exp = exp - (frac_end - frac_start) as i64;
+    if exp == 0 && sig.len <= PART_DIGITS {
+        // 19 桁までの整数は正確に表せる
+        return Some((F80::from_u64(sig.parts[0]), end, RoundFlags::default()));
+    }
     let top_exp = exp + sig.dropped as i64;
     // 値は [10^(magnitude - 1), 10^magnitude)
     let magnitude = top_exp + sig.len as i64;
@@ -351,6 +360,44 @@ mod tests {
         assert!(strtold(b"1e-99999").range_error);
         assert!(strtold(b"1e99999").range_error);
         assert!(!strtold(b"1e4000").range_error);
+    }
+
+    #[test]
+    fn parse_stops_at_non_numeric() {
+        // (文字列, 同じ値の文字列, 読むバイト数)
+        for (s, value, len) in [
+            ("00001", "1", 5),
+            ("1.5.2", "1.5", 3),
+            ("1.5abc", "1.5", 3),
+            ("1ex", "1", 1),
+            ("1e-", "1", 1),
+            ("1E+2", "100", 4),
+            (" \t7", "7", 3),
+            ("\n1", "1", 2),
+            ("\u{b}1", "1", 2),
+            ("-.5x", "-0.5", 3),
+            ("0.000", "0", 5),
+            ("0e99", "0", 4),
+            // NUL は数値に含まれないので、C の文字列と同じくその前で止まる
+            ("1\x002", "1", 1),
+            ("1.\x005", "1", 2),
+            ("1e\x005", "1", 1),
+            ("0x1\x002", "1", 3),
+            ("inf\0inity", "inf", 3),
+        ] {
+            let r = strtold(s.as_bytes());
+            assert_eq!(
+                (Some(r.value), r.len),
+                (xstrtold(value.as_bytes()), len),
+                "{s:?}"
+            );
+        }
+        assert_eq!(strtold(b"nan(1\0)").len, 3);
+        for s in [
+            "", " ", "-", ".", "-.", "e5", ".e5", "- 1", "+-1", "\x001", "in", "na",
+        ] {
+            assert_eq!(strtold(s.as_bytes()).len, 0, "{s:?}");
+        }
     }
 
     #[test]

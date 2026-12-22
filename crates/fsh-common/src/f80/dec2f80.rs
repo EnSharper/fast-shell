@@ -142,6 +142,25 @@ fn mul_high_small(a: u128, b: u64) -> u128 {
 ///   幅は `4 × 36 = 144` 未満。
 const WIDTH: u64 = 144;
 
+/// `w × 10^q` 以下の近似値 `low × 2^e` の `(low, e)`。`low` は最上位ビットが立っている。
+/// 誤差は [`WIDTH`] を参照。
+#[inline]
+fn approximate(w: u128, q: i64) -> (u128, i64) {
+    let k = q.div_euclid(STEP as i64);
+    let r = q.rem_euclid(STEP as i64);
+    let small = SMALL[r as usize];
+    let (lz_w, lz_s) = (w.leading_zeros(), small.leading_zeros());
+    let a = mul_high_small(w << lz_w, small << lz_s);
+    let b = mul_high(a, LARGE[(k - MIN_K) as usize]);
+    let lz_b = b.leading_zeros();
+    let low = b << lz_b;
+    let e = q + floor_log2_pow5(k * STEP as i64) + 65
+        - i64::from(lz_w)
+        - i64::from(lz_s)
+        - i64::from(lz_b);
+    (low, e)
+}
+
 /// `v × 10^q` を丸める。`v` は `w` (`more` なら `w` より大きく `w + 1` より小さい値)。
 ///
 /// 丸めの結果を決められなければ `None`。条件: `w != 0`、値が `10^-4953` 以上 `10^4934` 未満、
@@ -155,19 +174,8 @@ pub(super) fn decimal(w: u128, more: bool, q: i64) -> Option<(F80, RoundFlags)> 
             return Some(round_parts(false, n, q, false));
         }
     }
-    let k = q.div_euclid(STEP as i64);
-    let r = q.rem_euclid(STEP as i64);
-    let small = SMALL[r as usize];
-    let (lz_w, lz_s) = (w.leading_zeros(), small.leading_zeros());
-    let a = mul_high_small(w << lz_w, small << lz_s);
-    let b = mul_high(a, LARGE[(k - MIN_K) as usize]);
-    let lz_b = b.leading_zeros();
     // 値は [low, low + WIDTH) × 2^e の中にある
-    let low = b << lz_b;
-    let e = q + floor_log2_pow5(k * STEP as i64) + 65
-        - i64::from(lz_w)
-        - i64::from(lz_s)
-        - i64::from(lz_b);
+    let (low, e) = approximate(w, q);
     let te = e + 64;
     let rest = low as u64;
     const HALF: u64 = 1 << 63;
@@ -183,8 +191,9 @@ pub(super) fn decimal(w: u128, more: bool, q: i64) -> Option<(F80, RoundFlags)> 
         }
         return if more { None } else { tie(w, q) };
     }
-    // 非正規化数やあふれの付近。どちらも `q` の絶対値が 27 より大きいので、桁を切り捨てて
-    // いなければ、値は `low × 2^e` に等しくなく (`q < 0`)、また中間点でもない
+    // 非正規化数やあふれの付近。ここに来るのは `|q|` が 4800 より大きいときだけで、`5^|q|` は
+    // `w` (128 ビット未満) を割り切らず、65 ビットにも収まらない。したがって桁を切り捨てて
+    // いなければ、値は `q < 0` なら `low × 2^e` に等しくなく、`q > 0` でも中間点ではない
     let below = round_parts(false, low, e, true);
     let above = round_parts(false, low.checked_add(u128::from(WIDTH))?, e, true);
     // 桁を切り捨てた非正規化数は、ちょうど表せる値 (アンダーフローにならない) かもしれない
@@ -208,6 +217,7 @@ fn tie(w: u128, q: i64) -> Option<(F80, RoundFlags)> {
 mod tests {
     use super::*;
     use crate::bignum::{self, BigUint};
+    use std::cmp::Ordering;
 
     /// `5^e` の上位 128 ビット (切り捨て) と `floor(log2(5^e))`。
     fn exact_pow5(e: i64) -> (u128, i64) {
@@ -243,5 +253,52 @@ mod tests {
         assert_eq!(mul_high(1 << 127, 1 << 127), 1 << 126);
         assert_eq!(mul_high_small(u128::MAX, u64::MAX), u128::MAX - (1 << 64));
         assert_eq!(mul_high_small(1 << 127, 1 << 63), 1 << 126);
+    }
+
+    /// `a × 10^q` と `b × 2^e` を多倍長で正確に比べる。
+    fn compare(mut a: BigUint, q: i64, mut b: BigUint, e: i64) -> Ordering {
+        // 負の指数は反対側に移して整数どうしで比べる
+        if q >= 0 { &mut a } else { &mut b }.mul_pow10(q.unsigned_abs());
+        if e >= 0 { &mut b } else { &mut a }.shl(e.unsigned_abs());
+        a.cmp(&b)
+    }
+
+    /// 真の値が `low × 2^e` 以上 `(low + width) × 2^e` 未満か。
+    fn within(w: u128, more: bool, q: i64, width: u32) -> bool {
+        let (low, e) = approximate(w, q);
+        assert_eq!(low >> 127, 1);
+        let lower = compare(BigUint::from_u128(w), q, BigUint::from_u128(low), e);
+        assert_ne!(lower, Ordering::Less, "{w}e{q}");
+        let mut end = BigUint::from_u128(low);
+        end.mul_add_small(1, width);
+        compare(BigUint::from_u128(w + u128::from(more)), q, end, e) == Ordering::Less
+    }
+
+    #[test]
+    fn error_is_within_width() {
+        let width = u32::try_from(WIDTH).unwrap();
+        // `W` のずらしが 5 ビット、`B` のずらしが 2 ビットで、誤差が特に大きい値
+        let w = 5_355_201_737_447_138_432_244_714_901_092_173_466;
+        assert!(within(w, true, -28, width));
+        assert!(!within(w, true, -28, 70));
+        // xorshift の乱数
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for i in 0..4000 {
+            let w = (u128::from(next()) << 64 | u128::from(next())) % 10u128.pow(38);
+            let more = i % 2 == 0 && w >= 10u128.pow(37);
+            let w = if i % 4 == 1 { w >> 64 } else { w } | 1;
+            let q = if i % 8 == 0 {
+                (next() % 9880) as i64 - 4950
+            } else {
+                (next() % 700) as i64 - 350
+            };
+            assert!(within(w, more, q, width), "{w}e{q}");
+        }
     }
 }
