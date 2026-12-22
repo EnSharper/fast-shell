@@ -122,6 +122,52 @@ fn numeric_reverse_stable() {
     );
 }
 
+/// 数値が等しい行は行全体で比べる。比較用の値に入りきらない桁の多い数値も混ぜる。
+#[test]
+fn numeric_ties() {
+    let input = b"prefix__b\n1.50 z\nprefix__\n1234567890123 b\nprefix__a\n1.5 y\n\
+        1234567890124 a\n1234567890123 a\n-0 q\nab\n";
+    check(
+        &["-n"],
+        input,
+        0,
+        b"-0 q\nab\nprefix__\nprefix__a\nprefix__b\n1.5 y\n1.50 z\n\
+        1234567890123 a\n1234567890123 b\n1234567890124 a\n",
+        b"",
+    );
+    check(
+        &["-nr"],
+        input,
+        0,
+        b"1234567890124 a\n1234567890123 b\n1234567890123 a\n1.50 z\n1.5 y\n\
+        prefix__b\nprefix__a\nprefix__\nab\n-0 q\n",
+        b"",
+    );
+    check(
+        &["-n", "-s"],
+        input,
+        0,
+        b"prefix__b\nprefix__\nprefix__a\n-0 q\nab\n1.50 z\n1.5 y\n\
+        1234567890123 b\n1234567890123 a\n1234567890124 a\n",
+        b"",
+    );
+    check(
+        &["-n", "-u"],
+        input,
+        0,
+        b"prefix__b\n1.50 z\n1234567890123 b\n1234567890124 a\n",
+        b"",
+    );
+    // キーだけを逆順にしても、最後の手段の比較は逆順にならない
+    check(
+        &["-k1,1nr"],
+        b"prefix__b\n2 b\nprefix__a\n2 a\n",
+        0,
+        b"2 a\n2 b\nprefix__a\nprefix__b\n",
+        b"",
+    );
+}
+
 #[test]
 fn general_numeric() {
     check(
