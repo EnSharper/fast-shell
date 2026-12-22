@@ -17,6 +17,7 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 
 mod args;
 mod convert;
+mod fast;
 mod fields;
 
 use std::fs::File;
@@ -235,6 +236,9 @@ fn run(opts: &Options, out: &mut Out, utf8: bool) -> Result<bool, Stop> {
         }
     }
     loop {
+        while let Some(n) = conv.fast_line(reader.buffered(), out)? {
+            reader.consume(n);
+        }
         let l = match reader.next_line(&mut input, out) {
             Ok(Some(l)) => l,
             Ok(None) => break,
@@ -286,6 +290,19 @@ impl LineReader {
             end: 0,
             eof: false,
         }
+    }
+
+    /// 読み込んだがまだ処理していない部分。
+    #[inline(always)]
+    fn buffered(&self) -> &[u8] {
+        &self.buf[self.start..self.end]
+    }
+
+    /// [`LineReader::buffered`] の先頭の `n` バイトを処理済みにする。
+    #[inline(always)]
+    fn consume(&mut self, n: usize) {
+        debug_assert!(n <= self.end - self.start);
+        self.start += n;
     }
 
     /// 読み込んだがまだ処理していない部分の分だけ、入力の位置を戻す。
