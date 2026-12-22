@@ -322,3 +322,51 @@ fn help_and_version() {
     assert!(help.contains("  -Z, --context "), "{help}");
     fsh_testutil::assert_version(BIN, &["--version"], "ls");
 }
+
+/// 共通の接頭辞の長い名前の並べ替えと、複数列の幅の計算。
+#[test]
+fn common_prefix_names() {
+    let dir = TempDir(std::env::temp_dir().join(format!("fsh-ls-{}-prefix", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    std::fs::create_dir_all(&dir.0).unwrap();
+    for f in [
+        "report_10",
+        "report_1",
+        "report_",
+        "report_2",
+        "report_100000002",
+        "report_100000001",
+        "report_1 b",
+        "report_1b",
+        "Z",
+        "a",
+    ] {
+        std::fs::write(dir.join(f), "").unwrap();
+    }
+    assert_eq!(
+        run(&dir, &["-C"]),
+        ok("Z  report_   report_1 b  report_100000001  report_1b\n\
+            a  report_1  report_10\t report_100000002  report_2\n")
+    );
+    assert_eq!(
+        run(&dir, &["-C", "--quoting-style=shell-escape"]),
+        ok(
+            " Z   report_   'report_1 b'   report_100000001\t report_1b\n \
+            a   report_1   report_10     report_100000002\t report_2\n"
+        )
+    );
+    assert_eq!(
+        run(&dir, &["-x"]),
+        ok(
+            "Z\t\t  a\t\t    report_    report_1  report_1 b  report_10\n\
+            report_100000001  report_100000002  report_1b  report_2\n"
+        )
+    );
+    assert_eq!(
+        run(&dir, &["-r", "--quoting-style=c"]),
+        ok(
+            "\"report_2\"\n\"report_1b\"\n\"report_100000002\"\n\"report_100000001\"\n\
+            \"report_10\"\n\"report_1 b\"\n\"report_1\"\n\"report_\"\n\"a\"\n\"Z\"\n"
+        )
+    );
+}

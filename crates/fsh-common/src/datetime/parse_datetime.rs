@@ -12,7 +12,10 @@
 //! 地方時の変換は [`super::tm`] (gnulib の `time_rz.c`) を使い、`TZ="..."` で始まる文字列では
 //! そのタイムゾーンで解釈する。
 
-use super::tm::{getenv_tz, localtime_rz, mktime_z, Tm, Tz};
+use std::borrow::Cow;
+use std::cell::Cell;
+
+use super::tm::{getenv_tz, localtime_rz, mktime_z, Tm, Tz, Zone};
 use super::Timespec;
 use crate::ctype::is_space;
 use crate::strftime;
@@ -20,7 +23,9 @@ use crate::strftime;
 /// 整数と、その文字列の桁数 (`textint`)。
 #[derive(Clone, Copy, Debug, Default)]
 struct TextInt {
-    negative: bool,
+    /// 負なら 1、それ以外は 0。`bool` にすると詰め物のバイトができ、構文解析での [`Val`] の複製が
+    /// 重なり合う読み書きになって遅い (ストアフォワーディングの失敗)。
+    negative: i64,
     value: i64,
     digits: i64,
 }
@@ -309,8 +314,48 @@ const R2: [i8; 93] = [
 /// 地方のタイムゾーンの略称の表の 1 項目 (`local_time_zone_table`)。
 #[derive(Clone, Debug)]
 struct LocalZone {
-    name: Vec<u8>,
+    name: Zone,
     isdst: i32,
+}
+
+/// 字句の単語 (`yylex` の `buff`。GNU と同じく [`Word::MAX`] バイトを超える分は捨てる)。
+#[derive(Default)]
+struct Word {
+    buf: [u8; Word::MAX],
+    len: usize,
+}
+
+impl Word {
+    const MAX: usize = 19;
+
+    fn push(&mut self, c: u8) {
+        if let Some(b) = self.buf.get_mut(self.len) {
+            *b = c;
+            self.len += 1;
+        }
+    }
+
+    fn get(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+
+    fn remove_periods(&mut self) {
+        let old = std::mem::take(self);
+        old.get()
+            .iter()
+            .filter(|&&b| b != b'.')
+            .for_each(|&b| self.push(b));
+    }
+}
+
+/// `table` から `word` を探し、(字句, 値) を返す。
+fn lookup(table: &[Entry], word: &[u8]) -> Option<(i32, i32)> {
+    // 最初の 1 文字で候補を絞る (表の項目ごとに memcmp を呼ばない)
+    let first = word.first()?;
+    table
+        .iter()
+        .find(|t| t.name.first() == Some(first) && t.name == word)
+        .map(|t| (t.ty, t.value))
 }
 
 /// 解析の状態 (`parser_control`)。
@@ -350,7 +395,8 @@ struct Pc<'a> {
     debug_zones_seen: bool,
     debug_year_seen: bool,
     debug_ordinal_day_seen: bool,
-    local_time_zone_table: Vec<LocalZone>,
+    /// 今の略称と、夏時間かどうかの異なる略称 (あれば)。
+    local_time_zone_table: [Option<LocalZone>; 2],
 }
 
 /// `dbg_printf`: `prog: ` を付けて標準エラーに書く (gnulib は `date: ` 固定)。
@@ -651,7 +697,7 @@ impl Pc<'_> {
             Some((s.value / 100) * 60 + s.value % 100)
         } else {
             s.value.checked_mul(60).and_then(|n| {
-                if s.negative {
+                if s.negative != 0 {
                     n.checked_sub(mm)
                 } else {
                     n.checked_add(mm)
@@ -669,24 +715,25 @@ impl Pc<'_> {
 
     /// `lookup_zone`。
     fn lookup_zone(&self, name: &[u8]) -> Option<(i32, i32)> {
-        if let Some(t) = UNIVERSAL_TIME_ZONE_TABLE.iter().find(|t| t.name == name) {
-            return Some((t.ty, t.value));
+        if let Some(r) = lookup(&UNIVERSAL_TIME_ZONE_TABLE, name) {
+            return Some(r);
         }
-        if let Some(t) = self.local_time_zone_table.iter().find(|t| t.name == name) {
+        if let Some(t) = self
+            .local_time_zone_table
+            .iter()
+            .flatten()
+            .find(|t| *t.name == *name)
+        {
             return Some((T_LOCAL_ZONE, t.isdst));
         }
-        TIME_ZONE_TABLE
-            .iter()
-            .find(|t| t.name == name)
-            .map(|t| (t.ty, t.value))
+        lookup(&TIME_ZONE_TABLE, name)
     }
 
     /// `lookup_word`: 単語 (大文字にする) を表から探し、(字句, 値) を返す。
-    fn lookup_word(&self, word: &mut Vec<u8>) -> Option<(i32, i32)> {
-        word.make_ascii_uppercase();
-        let found =
-            |table: &[Entry], w: &[u8]| table.iter().find(|t| t.name == w).map(|t| (t.ty, t.value));
-        if let Some(r) = found(&MERIDIAN_TABLE, word) {
+    fn lookup_word(&self, buff: &mut Word) -> Option<(i32, i32)> {
+        buff.buf[..buff.len].make_ascii_uppercase();
+        let word = buff.get();
+        if let Some(r) = lookup(&MERIDIAN_TABLE, word) {
             return Some(r);
         }
         let wordlen = word.len();
@@ -695,7 +742,7 @@ impl Pc<'_> {
             let hit = if abbrev {
                 t.name[..3] == word[..3]
             } else {
-                t.name == &word[..]
+                t.name == word
             };
             if hit {
                 return Some((t.ty, t.value));
@@ -707,16 +754,16 @@ impl Pc<'_> {
         if word == b"DST" {
             return Some((T_DST, 0));
         }
-        if let Some(r) = found(&TIME_UNITS_TABLE, word) {
+        if let Some(r) = lookup(&TIME_UNITS_TABLE, word) {
             return Some(r);
         }
         // 複数形の `S` を除いて単位の表をもう一度探す
         if word.last() == Some(&b'S') {
-            if let Some(r) = found(&TIME_UNITS_TABLE, &word[..wordlen - 1]) {
+            if let Some(r) = lookup(&TIME_UNITS_TABLE, &word[..wordlen - 1]) {
                 return Some(r);
             }
         }
-        if let Some(r) = found(&RELATIVE_TIME_TABLE, word) {
+        if let Some(r) = lookup(&RELATIVE_TIME_TABLE, word) {
             return Some(r);
         }
         // 軍用のタイムゾーン
@@ -727,8 +774,8 @@ impl Pc<'_> {
         }
         // ピリオドを除いてタイムゾーンの表をもう一度探す
         if word.contains(&b'.') {
-            word.retain(|&b| b != b'.');
-            if let Some(r) = self.lookup_zone(word) {
+            buff.remove_periods();
+            if let Some(r) = self.lookup_zone(buff.get()) {
                 return Some(r);
             }
         }
@@ -829,7 +876,7 @@ impl Pc<'_> {
                     };
                 }
                 lval.textint = TextInt {
-                    negative: sign < 0,
+                    negative: i64::from(sign < 0),
                     value,
                     digits: (p - self.pos) as i64,
                 };
@@ -838,11 +885,9 @@ impl Pc<'_> {
             }
 
             if c.is_ascii_alphabetic() {
-                let mut buff = Vec::with_capacity(19);
+                let mut buff = Word::default();
                 loop {
-                    if buff.len() < 19 {
-                        buff.push(c);
-                    }
+                    buff.push(c);
                     self.pos += 1;
                     c = self.at(self.pos);
                     if !(c.is_ascii_alphabetic() || c == b'.') {
@@ -858,7 +903,7 @@ impl Pc<'_> {
                         if self.debug {
                             // GNU と同じく、大文字にしてピリオドを除いた単語を表示する
                             let mut msg = b"error: unknown word '".to_vec();
-                            msg.extend_from_slice(&buff);
+                            msg.extend_from_slice(buff.get());
                             msg.extend_from_slice(b"'\n");
                             dbg(self.prog, &msg);
                         }
@@ -908,11 +953,26 @@ fn translate(tok: i32) -> i32 {
     }
 }
 
+thread_local! {
+    /// 構文解析のスタックの領域 (状態と意味値)。
+    static STACKS: Cell<(Vec<i32>, Vec<Val>)> = const { Cell::new((Vec::new(), Vec::new())) };
+}
+
 impl Pc<'_> {
     /// `yyparse`: 表で駆動する LALR(1) の構文解析。受理すれば真。
     fn yyparse(&mut self) -> bool {
-        let mut ss: Vec<i32> = Vec::with_capacity(YYMAXDEPTH);
-        let mut vs: Vec<Val> = Vec::with_capacity(YYMAXDEPTH);
+        // スタックの領域は呼び出しの間で使い回す (`date -f` で行ごとに確保しない)
+        let (mut ss, mut vs) = STACKS.take();
+        ss.clear();
+        vs.clear();
+        ss.reserve(YYMAXDEPTH);
+        vs.reserve(YYMAXDEPTH);
+        let ok = self.yyparse_with(&mut ss, &mut vs);
+        STACKS.set((ss, vs));
+        ok
+    }
+
+    fn yyparse_with(&mut self, ss: &mut Vec<i32>, vs: &mut Vec<Val>) -> bool {
         vs.push(Val::default());
         let mut state: i32 = 0;
         // 先読みの字句 (`None` は YYEMPTY)
@@ -1515,7 +1575,7 @@ pub fn parse_datetime2(
 
     // 先頭の TZ="..." (`\\` と `\"` はエスケープ)
     let mut tz_own: Option<Tz> = None;
-    let mut tzstring: Option<Vec<u8>> = tzstring.map(<[u8]>::to_vec);
+    let mut tzstring: Option<Cow<[u8]>> = tzstring.map(Cow::Borrowed);
     if p.starts_with(b"TZ=\"") {
         let base = &p[4..];
         let mut k = 0;
@@ -1536,7 +1596,7 @@ pub fn parse_datetime2(
                     j += 1;
                 }
                 tz_own = Some(Tz::new(Some(&name)));
-                tzstring = Some(name);
+                tzstring = Some(Cow::Owned(name));
                 let mut q = k + 1;
                 while q < base.len() && is_space(base[q]) {
                     q += 1;
@@ -1564,7 +1624,7 @@ pub fn parse_datetime2(
         time_zone: 0,
         meridian: MER24,
         year: TextInt {
-            negative: false,
+            negative: 0,
             value: i64::from(tmp.year) + 1900,
             digits: 0,
         },
@@ -1596,17 +1656,18 @@ pub fn parse_datetime2(
         debug_zones_seen: false,
         debug_year_seen: false,
         debug_ordinal_day_seen: false,
-        local_time_zone_table: Vec::with_capacity(2),
+        local_time_zone_table: [None, None],
     };
     let mut tm = Tm {
         isdst: tmp.isdst,
         ..Tm::default()
     };
 
-    pc.local_time_zone_table.push(LocalZone {
-        name: tmp.zone.clone(),
+    let mut current = LocalZone {
+        name: tmp.zone,
         isdst: tmp.isdst,
-    });
+    };
+    let mut other = None;
     // 次の 3 つの四半期の略称を調べ、夏時間かどうかの異なるものを探す
     for quarter in 1..=3i64 {
         let Some(probe) = now
@@ -1617,8 +1678,8 @@ pub fn parse_datetime2(
             break;
         };
         if let Some(ptm) = localtime_rz(Some(tz), probe) {
-            if ptm.isdst != pc.local_time_zone_table[0].isdst {
-                pc.local_time_zone_table.push(LocalZone {
+            if ptm.isdst != current.isdst {
+                other = Some(LocalZone {
                     name: ptm.zone,
                     isdst: ptm.isdst,
                 });
@@ -1626,13 +1687,12 @@ pub fn parse_datetime2(
             }
         }
     }
-    if pc.local_time_zone_table.len() == 2
-        && pc.local_time_zone_table[0].name == pc.local_time_zone_table[1].name
-    {
+    if other.as_ref().is_some_and(|o| o.name == current.name) {
         // 標準時と夏時間で同じ略称を使うなら、どちらか分からない
-        pc.local_time_zone_table[0].isdst = -1;
-        pc.local_time_zone_table.truncate(1);
+        current.isdst = -1;
+        other = None;
     }
+    pc.local_time_zone_table = [Some(current), other];
 
     if !pc.yyparse() {
         if debug {
@@ -1657,7 +1717,7 @@ pub fn parse_datetime2(
         } else if let Some(ts) = &tzstring {
             if !tz_is_default {
                 s.push_str(&format!("TZ=\"{}\" in date string", lossy(ts)));
-            } else if ts == b"UTC0" {
+            } else if ts[..] == b"UTC0"[..] {
                 s.push_str("TZ=\"UTC0\" environment value or -u");
             } else {
                 s.push_str(&format!("TZ=\"{}\" environment value", lossy(ts)));
@@ -1684,7 +1744,7 @@ pub fn parse_datetime2(
     if debug {
         match &tzstring {
             None => dbg(prog, b"timezone: system default\n"),
-            Some(ts) if ts == b"UTC0" => dbg(prog, b"timezone: Universal Time\n"),
+            Some(ts) if ts[..] == b"UTC0"[..] => dbg(prog, b"timezone: Universal Time\n"),
             Some(ts) => dbg(
                 prog,
                 format!("timezone: TZ=\"{}\" environment value\n", lossy(ts)).as_bytes(),

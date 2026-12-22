@@ -21,11 +21,11 @@ pub const TIME_T_MAX: i64 = libc::time_t::MAX as i64;
 /// libc の `struct tm` を [`Tm`] にする。
 fn from_c(tm: &libc::tm) -> Tm {
     let zone = if tm.tm_zone.is_null() {
-        Vec::new()
+        super::tm::Zone::default()
     } else {
         // SAFETY: tm_zone は libc が返した NUL で終わる文字列 (libc の静的な領域) を指し、次の tzset
         // より前のここでコピーする。
-        unsafe { CStr::from_ptr(tm.tm_zone) }.to_bytes().to_vec()
+        unsafe { CStr::from_ptr(tm.tm_zone) }.to_bytes().into()
     };
     Tm {
         sec: tm.tm_sec,
@@ -142,7 +142,7 @@ pub fn strftime(format: &[u8], tm: &Tm) -> Vec<u8> {
     let Ok(fmt) = std::ffi::CString::new(format) else {
         return Vec::new();
     };
-    let zone = std::ffi::CString::new(tm.zone.clone()).unwrap_or_default();
+    let zone = std::ffi::CString::new(&*tm.zone).unwrap_or_default();
     let mut c = to_c(tm);
     c.tm_yday = tm.yday;
     #[allow(

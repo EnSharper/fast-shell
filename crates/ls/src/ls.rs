@@ -5,7 +5,6 @@
 //! スタック `pending_dirs`) をそのまま移植する。出力はバッファに溜めて書き出し、`--dired` の
 //! 位置は書いたバイト数から色の指定のバイト数を引いて求める。
 
-use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -29,7 +28,7 @@ use crate::glob::Glob;
 use crate::sys::{self, Dir, Locale};
 use crate::timefmt::TimeFormat;
 use crate::{FileKind, Stat, TimeType, Ts};
-use fsh_common::quotearg::{quotearg_buffer, QuotingStyle, QUOTING_STYLE_ARGS};
+use fsh_common::quotearg::{is_plain, quotearg_buffer, QuotingStyle, QUOTING_STYLE_ARGS};
 
 /// `LS_MINOR_PROBLEM`・`LS_FAILURE`。
 const LS_MINOR_PROBLEM: u8 = 1;
@@ -50,17 +49,37 @@ enum AclType {
     Yes,
 }
 
+/// [`Ls::names`] の中の名前の位置。
+#[derive(Clone, Copy, Debug, Default)]
+struct Span {
+    start: usize,
+    len: usize,
+}
+
+impl Span {
+    #[inline]
+    fn of(self, names: &[u8]) -> &[u8] {
+        &names[self.start..self.start + self.len]
+    }
+}
+
+/// 一部のファイルだけが持つ情報 (多くのファイルでは無いので [`FileInfo`] を小さくするために分ける)。
+#[derive(Default)]
+struct Extra {
+    linkname: Option<Vec<u8>>,
+    absolute_name: Option<Vec<u8>>,
+    /// セキュリティコンテキスト (`None` は `?`)。
+    scontext: Option<Vec<u8>>,
+}
+
 /// 1 つのファイル (`struct fileinfo`)。
 #[derive(Default)]
 struct FileInfo {
-    name: Vec<u8>,
-    linkname: Option<Vec<u8>>,
-    absolute_name: Option<Vec<u8>>,
+    name: Span,
+    extra: Option<Box<Extra>>,
     stat: Stat,
     filetype: FileKind,
     linkmode: u32,
-    /// セキュリティコンテキスト (`None` は `?`)。
-    scontext: Option<Vec<u8>>,
     stat_ok: bool,
     linkok: bool,
     acl_type: AclType,
@@ -71,6 +90,18 @@ struct FileInfo {
 }
 
 impl FileInfo {
+    fn extra_mut(&mut self) -> &mut Extra {
+        self.extra.get_or_insert_default()
+    }
+
+    fn linkname(&self) -> Option<&Vec<u8>> {
+        self.extra.as_ref()?.linkname.as_ref()
+    }
+
+    fn scontext(&self) -> Option<&Vec<u8>> {
+        self.extra.as_ref()?.scontext.as_ref()
+    }
+
     fn is_directory(&self) -> bool {
         matches!(self.filetype, FileKind::Directory | FileKind::ArgDirectory)
     }
@@ -93,6 +124,53 @@ struct Pending {
     name: Option<Vec<u8>>,
     realname: Option<Vec<u8>>,
     command_line_arg: bool,
+}
+
+/// ユーザー・グループの名前 (ID ごとに一度だけ引く)。
+struct IdNames {
+    lookup: fn(u32) -> Option<Vec<u8>>,
+    index: HashMap<u32, usize>,
+    entries: Vec<IdName>,
+    /// 前に引いた (ID, `entries` の位置)。同じ所有者のファイルが続くことが多いので、先にこれと比べる。
+    last: Option<(u32, usize)>,
+}
+
+/// 1 つの ID の名前 (無ければ番号を表示する) と、その表示幅。
+struct IdName {
+    name: Option<Vec<u8>>,
+    width: usize,
+}
+
+impl IdNames {
+    fn new(lookup: fn(u32) -> Option<Vec<u8>>) -> IdNames {
+        IdNames {
+            lookup,
+            index: HashMap::new(),
+            entries: Vec::new(),
+            last: None,
+        }
+    }
+
+    fn get(&mut self, id: u32, utf8: bool) -> &IdName {
+        let k = match self.last {
+            Some((last, k)) if last == id => k,
+            _ => {
+                let entries = &mut self.entries;
+                let k = *self.index.entry(id).or_insert_with(|| {
+                    let name = (self.lookup)(id);
+                    let width = match &name {
+                        Some(n) => mbswidth(n, utf8).max(0) as usize,
+                        None => digits(u64::from(id)),
+                    };
+                    entries.push(IdName { name, width });
+                    entries.len() - 1
+                });
+                self.last = Some((id, k));
+                k
+            }
+        };
+        &self.entries[k]
+    }
 }
 
 /// 標準出力 (書き込みのエラーは最初のものを覚えて以降を捨てる)。
@@ -145,6 +223,8 @@ struct Ls<'a> {
     out: Output,
     tf: TimeFormat,
     files: Vec<FileInfo>,
+    /// `files` の名前を続けて置いたもの (名前ごとに確保しない)。
+    names: Vec<u8>,
     sorted: Vec<usize>,
     cwd_some_quoted: bool,
     any_has_acl: bool,
@@ -163,8 +243,8 @@ struct Ls<'a> {
     dev_ino_stack: Vec<(u64, u64)>,
     exit_status: u8,
     current_time: Ts,
-    users: HashMap<u32, Option<Vec<u8>>>,
-    groups: HashMap<u32, Option<Vec<u8>>>,
+    users: IdNames,
+    groups: IdNames,
     dired_pos: Vec<u64>,
     subdired_pos: Vec<u64>,
     first_dir: bool,
@@ -178,7 +258,10 @@ struct Ls<'a> {
     scontext_unsupported_dev: Option<u64>,
     acl_unsupported_dev: Option<u64>,
     long_time_width: Option<usize>,
-    column_info: Vec<ColumnInfo>,
+    /// 列の数を決めるのに使う、項目ごとの長さ。
+    lengths: Vec<usize>,
+    /// 決めた列の幅 (`column_info[cols - 1].col_arr`)。
+    column_widths: Vec<usize>,
     max_idx: usize,
     tabsize: u64,
     scratch: Vec<u8>,
@@ -187,13 +270,52 @@ struct Ls<'a> {
     line: Vec<u8>,
     tmp: Vec<u8>,
     tm: fsh_common::datetime::tm::Tm,
+    /// `tm` に変換した時刻。続くファイルの時刻が同じ秒なら変換を省く。
+    tm_sec: Option<i64>,
+    /// `dir/name` を組み立てるバッファ。
+    path: Vec<u8>,
 }
 
-#[derive(Clone, Default)]
-struct ColumnInfo {
-    valid_len: bool,
-    line_len: usize,
-    col_arr: Vec<usize>,
+/// `sorted` (`files` の添字) を名前のバイト順に並べる (安定)。
+///
+/// 比較のたびに名前を読みに行かずに済むよう、全部の名前に共通の接頭辞の次の 8 バイトを添字と並べて
+/// 持ち、それが等しいときだけ名前を比べる。
+fn sort_by_name(files: &[FileInfo], names: &[u8], sorted: &mut [usize], reverse: bool) {
+    let Some((&first, rest)) = sorted.split_first() else {
+        return;
+    };
+    let name = |i: usize| files[i].name.of(names);
+    let mut prefix = name(first);
+    for &i in rest {
+        let n = prefix
+            .iter()
+            .zip(name(i))
+            .take_while(|(a, b)| a == b)
+            .count();
+        prefix = &prefix[..n];
+    }
+    let skip = prefix.len();
+    let mut keyed: Vec<(u64, usize)> = sorted
+        .iter()
+        .map(|&i| {
+            // 足りない分は 0 で埋める。名前に NUL は無いので、短い名前が先になる
+            let mut key = [0u8; 8];
+            for (k, &b) in key.iter_mut().zip(&name(i)[skip..]) {
+                *k = b;
+            }
+            (u64::from_be_bytes(key), i)
+        })
+        .collect();
+    let cmp =
+        |a: &(u64, usize), b: &(u64, usize)| a.0.cmp(&b.0).then_with(|| name(a.1).cmp(name(b.1)));
+    if reverse {
+        keyed.sort_by(|a, b| cmp(b, a));
+    } else {
+        keyed.sort_by(cmp);
+    }
+    for (slot, (_, i)) in sorted.iter_mut().zip(keyed) {
+        *slot = i;
+    }
 }
 
 /// GNU の `basename_is_dot_or_dotdot`。
@@ -202,8 +324,8 @@ fn basename_is_dot_or_dotdot(name: &[u8]) -> bool {
 }
 
 /// `attach (dest, dirname, name)`。
-fn attach(dirname: &[u8], name: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(dirname.len() + 1 + name.len());
+fn attach(out: &mut Vec<u8>, dirname: &[u8], name: &[u8]) {
+    out.clear();
     if dirname != b"." {
         out.extend_from_slice(dirname);
         if !dirname.is_empty() && !dirname.ends_with(b"/") {
@@ -211,7 +333,6 @@ fn attach(dirname: &[u8], name: &[u8]) -> Vec<u8> {
         }
     }
     out.extend_from_slice(name);
-    out
 }
 
 /// `human_readable` の結果を `out` に加える。単位の変換だけで書ける場合 (`-h` 等が無く、単位が
@@ -400,6 +521,7 @@ pub fn run(
         },
         tf,
         files: Vec::new(),
+        names: Vec::new(),
         sorted: Vec::new(),
         cwd_some_quoted: false,
         any_has_acl: false,
@@ -421,8 +543,8 @@ pub fn run(
             sec: i64::MIN,
             nsec: -1,
         },
-        users: HashMap::new(),
-        groups: HashMap::new(),
+        users: IdNames::new(sys::user_name),
+        groups: IdNames::new(sys::group_name),
         dired_pos: Vec::new(),
         subdired_pos: Vec::new(),
         first_dir: true,
@@ -440,7 +562,8 @@ pub fn run(
         scontext_unsupported_dev: None,
         acl_unsupported_dev: None,
         long_time_width: None,
-        column_info: Vec::new(),
+        lengths: Vec::new(),
+        column_widths: Vec::new(),
         max_idx,
         tabsize,
         scratch: Vec::new(),
@@ -448,6 +571,8 @@ pub fn run(
         line: Vec::new(),
         tmp: Vec::new(),
         tm: fsh_common::datetime::tm::Tm::default(),
+        tm_sec: None,
+        path: Vec::new(),
     };
     match ls.main() {
         Ok(()) => {}
@@ -599,6 +724,7 @@ impl Ls<'_> {
 
     fn clear_files(&mut self) {
         self.files.clear();
+        self.names.clear();
         self.sorted.clear();
         self.cwd_some_quoted = false;
         self.any_has_acl = false;
@@ -696,6 +822,7 @@ impl Ls<'_> {
             && !c.print_block_size
             && !c.recursive;
         let mut total_blocks: u64 = 0;
+        let mut entname = Vec::new();
         loop {
             let ent = match dir.read() {
                 None => break,
@@ -712,7 +839,8 @@ impl Ls<'_> {
             if self.file_ignored(ent.name) {
                 continue;
             }
-            let entname = ent.name.to_vec();
+            entname.clear();
+            entname.extend_from_slice(ent.name);
             let kind = ent.kind;
             let blocks = self.gobble_file(&entname, kind, false, name, Some(&dir));
             total_blocks = total_blocks.wrapping_add(blocks);
@@ -771,6 +899,9 @@ impl Ls<'_> {
     /// `needs_quoting`。
     fn needs_quoting(&mut self, name: &[u8]) -> bool {
         let c = self.c;
+        if !c.quoting_style.always_quotes() && is_plain(name) {
+            return false;
+        }
         let mut buf = std::mem::take(&mut self.scratch);
         buf.clear();
         quotearg_buffer(
@@ -785,35 +916,27 @@ impl Ls<'_> {
         r
     }
 
-    fn user_name(&mut self, uid: u32) -> Option<&[u8]> {
-        self.users
-            .entry(uid)
-            .or_insert_with(|| sys::user_name(uid))
-            .as_deref()
-    }
-
-    fn group_name(&mut self, gid: u32) -> Option<&[u8]> {
-        self.groups
-            .entry(gid)
-            .or_insert_with(|| sys::group_name(gid))
-            .as_deref()
-    }
-
     /// `format_user_width`・`format_group_width`。
     fn owner_width_of(&mut self, id: u32, group: bool) -> usize {
-        let utf8 = self.utf8;
         if self.c.numeric_ids {
             return digits(u64::from(id));
         }
-        let name = if group {
-            self.group_name(id)
+        let names = if group {
+            &mut self.groups
         } else {
-            self.user_name(id)
+            &mut self.users
         };
-        match name {
-            Some(n) => mbswidth(n, utf8).max(0) as usize,
-            None => digits(u64::from(id)),
-        }
+        names.get(id, self.utf8).width
+    }
+
+    /// `files` に `name` という名前で加える。
+    fn push_file(&mut self, mut f: FileInfo, name: &[u8]) {
+        f.name = Span {
+            start: self.names.len(),
+            len: name.len(),
+        };
+        self.names.extend_from_slice(name);
+        self.files.push(f);
     }
 
     /// `gobble_file`。ファイルを表に加え、ブロック数を返す。
@@ -874,10 +997,12 @@ impl Ls<'_> {
                                     || self.is_colored(Ind::Cap)))))));
 
         if need_stat {
-            let full_name: Cow<[u8]> = if name.first() == Some(&b'/') || dirname.is_empty() {
-                Cow::Borrowed(name)
+            let mut path = std::mem::take(&mut self.path);
+            let full_name: &[u8] = if name.first() == Some(&b'/') || dirname.is_empty() {
+                name
             } else {
-                Cow::Owned(attach(dirname, name))
+                attach(&mut path, dirname, name);
+                &path
             };
             // 相対の名前で取る (ディレクトリの記述子から。絶対パスはそのまま)
             let (sdir, sname) = if name.first() == Some(&b'/') {
@@ -886,10 +1011,10 @@ impl Ls<'_> {
                 (dir, name)
             };
             if c.print_hyperlink {
-                f.absolute_name = sys::canonicalize(&full_name);
-                if f.absolute_name.is_none() {
+                f.extra_mut().absolute_name = sys::canonicalize(full_name);
+                if f.extra_mut().absolute_name.is_none() {
                     let e = io::Error::last_os_error();
-                    self.file_failure(command_line_arg, "error canonicalizing", &full_name, &e);
+                    self.file_failure(command_line_arg, "error canonicalizing", full_name, &e);
                 }
             }
             let time = c.time_type;
@@ -918,12 +1043,11 @@ impl Ls<'_> {
             let st = match r {
                 Ok(st) => st,
                 Err(e) => {
-                    self.file_failure(command_line_arg, "cannot access", &full_name, &e);
+                    self.file_failure(command_line_arg, "cannot access", full_name, &e);
                     if command_line_arg {
                         return 0;
                     }
-                    f.name = name.to_vec();
-                    self.files.push(f);
+                    self.push_file(f, name);
                     return 0;
                 }
             };
@@ -941,7 +1065,7 @@ impl Ls<'_> {
                 {
                     None
                 } else {
-                    sys::list_xattr(&full_name, do_deref).ok()
+                    sys::list_xattr(full_name, do_deref).ok()
                 };
                 let con = match &list {
                     // SELinux が有効なら、一覧に無くても LSM がラベルを返しうる (FUSE・NFS 等) ので
@@ -954,18 +1078,17 @@ impl Ls<'_> {
                     _ if self.scontext_unsupported_dev == Some(st.dev) => {
                         Err(io::Error::from(io::ErrorKind::Unsupported))
                     }
-                    _ => sys::getfilecon(&full_name, do_deref),
+                    _ => sys::getfilecon(full_name, do_deref),
                 };
                 match con {
                     Ok(con) => {
                         have_scontext = con.as_slice() != b"unlabeled";
-                        f.scontext = Some(con);
+                        f.extra_mut().scontext = Some(con);
                     }
                     Err(e) => {
                         if sys::errno_unsupported(&e) {
                             self.scontext_unsupported_dev = Some(st.dev);
                         }
-                        f.scontext = None;
                         if !(sys::errno_unsupported(&e)
                             || e.kind() == io::ErrorKind::Unsupported
                             || sys::is_enodata(&e))
@@ -980,8 +1103,8 @@ impl Ls<'_> {
                     && self.acl_unsupported_dev != Some(st.dev)
                 {
                     let a = match &list {
-                        Some(l) => sys::acl_from_list(l, &full_name, s_isdir(st.mode)),
-                        None => sys::file_has_acl(&full_name, s_isdir(st.mode)),
+                        Some(l) => sys::acl_from_list(l, full_name, s_isdir(st.mode)),
+                        None => sys::file_has_acl(full_name, s_isdir(st.mode)),
                     };
                     // file_has_acl_cache: 対応しないことを表すエラーならデバイスを覚える
                     if a.n <= 0 && a.errno.as_ref().is_some_and(sys::errno_unsupported) {
@@ -1002,7 +1125,7 @@ impl Ls<'_> {
                 if let Some(e) = err {
                     let msg = format!(
                         "{}: {}",
-                        shell_quote(&full_name, Style::IfNeeded, self.utf8),
+                        shell_quote(full_name, Style::IfNeeded, self.utf8),
                         io_error_message(&e)
                     );
                     self.error(msg.as_bytes());
@@ -1011,17 +1134,17 @@ impl Ls<'_> {
 
             if s_islnk(st.mode) && (c.format == Format::Long || self.check_symlink_mode) {
                 match sys::read_link_at(sdir, sname) {
-                    Ok(l) => f.linkname = Some(l),
+                    Ok(l) => f.extra_mut().linkname = Some(l),
                     Err(e) => {
                         self.file_failure(
                             command_line_arg,
                             "cannot read symbolic link",
-                            &full_name,
+                            full_name,
                             &e,
                         );
                     }
                 }
-                if let Some(l) = &f.linkname {
+                if let Some(l) = f.linkname() {
                     if f.quoted == 0 {
                         let l = l.clone();
                         if self.needs_quoting(&l) {
@@ -1029,7 +1152,7 @@ impl Ls<'_> {
                         }
                     }
                 }
-                if f.linkname.is_some()
+                if f.linkname().is_some()
                     && (c.indicator_style >= IndicatorStyle::FileType || self.check_symlink_mode)
                 {
                     if let Ok(ls) = sys::stat_at(sdir, sname, true, TimeType::Mtime) {
@@ -1080,7 +1203,7 @@ impl Ls<'_> {
                 }
             }
             if c.print_scontext {
-                let len = f.scontext.as_ref().map_or(1, Vec::len);
+                let len = f.scontext().map_or(1, Vec::len);
                 self.scontext_width = self.scontext_width.max(len);
             }
             if c.format == Format::Long {
@@ -1106,12 +1229,12 @@ impl Ls<'_> {
                     self.scratch = b;
                 }
             }
+            self.path = path;
         }
         if c.print_inode {
             self.inode_number_width = self.inode_number_width.max(digits(f.stat.ino));
         }
-        f.name = name.to_vec();
-        self.files.push(f);
+        self.push_file(f, name);
         blocks
     }
 
@@ -1125,15 +1248,13 @@ impl Ls<'_> {
         }
         for i in (0..self.sorted.len()).rev() {
             let f = &self.files[self.sorted[i]];
-            if f.is_directory() && (!ignore_dot_and_dot_dot || !basename_is_dot_or_dotdot(&f.name))
-            {
+            let fname = f.name.of(&self.names);
+            if f.is_directory() && (!ignore_dot_and_dot_dot || !basename_is_dot_or_dotdot(fname)) {
                 let name = match dirname {
-                    Some(d) if f.name.first() != Some(&b'/') => {
-                        filename::file_name_concat(d, &f.name)
-                    }
-                    _ => f.name.clone(),
+                    Some(d) if fname.first() != Some(&b'/') => filename::file_name_concat(d, fname),
+                    _ => fname.to_vec(),
                 };
-                let realname = f.linkname.clone();
+                let realname = f.linkname().cloned();
                 self.queue_directory(Some(name), realname, command_line_arg);
             }
         }
@@ -1202,41 +1323,43 @@ impl Ls<'_> {
     fn sort_with(&mut self, use_strcoll: bool, failed: &mut Option<(Vec<u8>, Vec<u8>, io::Error)>) {
         let c = self.c;
         let files = &self.files;
+        let names = &self.names[..];
         let mut cmp = Self::name_cmp(use_strcoll, failed);
         let sort_type = c.sort_type;
         let key = |a: &FileInfo, b: &FileInfo, cmp: &mut dyn FnMut(&[u8], &[u8]) -> Ordering| {
             match sort_type {
-                SortType::Name => cmp(&a.name, &b.name),
+                SortType::Name => cmp(a.name.of(names), b.name.of(names)),
                 SortType::Extension => {
                     let ext = |n: &[u8]| -> usize {
                         n.iter().rposition(|&ch| ch == b'.').unwrap_or(n.len())
                     };
-                    let (ea, eb) = (&a.name[ext(&a.name)..], &b.name[ext(&b.name)..]);
-                    cmp(ea, eb).then_with(|| cmp(&a.name, &b.name))
+                    let (a, b) = (a.name.of(names), b.name.of(names));
+                    cmp(&a[ext(a)..], &b[ext(b)..]).then_with(|| cmp(a, b))
                 }
-                SortType::Width => a.width.cmp(&b.width).then_with(|| cmp(&a.name, &b.name)),
+                SortType::Width => a
+                    .width
+                    .cmp(&b.width)
+                    .then_with(|| cmp(a.name.of(names), b.name.of(names))),
                 SortType::Size => b
                     .stat
                     .size
                     .cmp(&a.stat.size)
-                    .then_with(|| cmp(&a.name, &b.name)),
-                SortType::Version => fsh_common::filevercmp::filevercmp(&a.name, &b.name)
-                    .then_with(|| a.name.cmp(&b.name)),
-                SortType::Time => b.when().cmp(&a.when()).then_with(|| cmp(&a.name, &b.name)),
+                    .then_with(|| cmp(a.name.of(names), b.name.of(names))),
+                SortType::Version => {
+                    let (a, b) = (a.name.of(names), b.name.of(names));
+                    fsh_common::filevercmp::filevercmp(a, b).then_with(|| a.cmp(b))
+                }
+                SortType::Time => b
+                    .when()
+                    .cmp(&a.when())
+                    .then_with(|| cmp(a.name.of(names), b.name.of(names))),
                 SortType::None => Ordering::Equal,
             }
         };
         let reverse = c.sort_reverse;
         let dirs_first = c.directories_first;
         if !use_strcoll && !dirs_first && sort_type == SortType::Name {
-            // よくある場合 (名前のバイト順) は比較を直接書く
-            if reverse {
-                self.sorted
-                    .sort_by(|&ia, &ib| files[ib].name.cmp(&files[ia].name));
-            } else {
-                self.sorted
-                    .sort_by(|&ia, &ib| files[ia].name.cmp(&files[ib].name));
-            }
+            sort_by_name(files, names, &mut self.sorted, reverse);
             return;
         }
         self.sorted.sort_by(|&ia, &ib| {
@@ -1261,10 +1384,11 @@ impl Ls<'_> {
         if f.width != 0 {
             return f.width;
         }
-        let quoted = f.quoted;
-        let name = std::mem::take(&mut self.files[i].name);
-        let (_, width, pad) = self.quote_name_buf(&name, QuoteOpts::Filename, quoted, true);
-        self.files[i].name = name;
+        let (quoted, name) = (f.quoted, f.name);
+        let names = std::mem::take(&mut self.names);
+        let (_, width, pad) =
+            self.quote_name_buf(name.of(&names), QuoteOpts::Filename, quoted, true);
+        self.names = names;
         width + usize::from(pad)
     }
 
@@ -1280,6 +1404,11 @@ impl Ls<'_> {
         let c = self.c;
         let utf8 = self.utf8;
         let qs = c.quoting_style;
+        if !qs.always_quotes() && is_plain(name) {
+            // 引用も `?` への置き換えも要らない普通の名前
+            let pad = c.align_variable_outer_quotes && self.cwd_some_quoted;
+            return (false, name.len(), pad);
+        }
         let these_too: &[u8] = match opts {
             QuoteOpts::Filename => &c.filename_these_too,
             QuoteOpts::Dirname => b":",
@@ -1455,30 +1584,27 @@ impl Ls<'_> {
         };
         let used_color_this_time =
             self.colors.is_some() && (color.is_some() || self.is_colored(Ind::Norm));
+        let names = std::mem::take(&mut self.names);
         let f = &mut self.files[fi];
+        let extra = f.extra.take();
+        let e = extra.as_deref();
         let name = if symlink_target {
-            f.linkname.take().unwrap_or_default()
+            e.and_then(|e| e.linkname.as_deref()).unwrap_or_default()
         } else {
-            std::mem::take(&mut f.name)
+            f.name.of(&names)
         };
-        let abs = f.absolute_name.take();
         let quoted = f.quoted;
         let len = self.quote_name(
-            &name,
+            name,
             QuoteOpts::Filename,
             quoted,
             color,
             !symlink_target,
             stack,
-            abs.as_deref(),
+            e.and_then(|e| e.absolute_name.as_deref()),
         );
-        let f = &mut self.files[fi];
-        if symlink_target {
-            f.linkname = Some(name);
-        } else {
-            f.name = name;
-        }
-        f.absolute_name = abs;
+        self.files[fi].extra = extra;
+        self.names = names;
         if used_color_this_time {
             self.prep_non_filename_text();
             let ll = self.c.line_length as usize;
@@ -1568,7 +1694,7 @@ impl Ls<'_> {
         let f = &self.files[fi];
         let (name, mode, linkok): (&[u8], u32, i8) = if symlink_target {
             (
-                f.linkname.as_deref().unwrap_or_default(),
+                f.linkname().map_or(b"", Vec::as_slice),
                 f.linkmode,
                 if f.linkok { 0 } else { -1 },
             )
@@ -1578,7 +1704,7 @@ impl Ls<'_> {
             } else {
                 f.stat.mode
             };
-            (&f.name, mode, i8::from(f.linkok))
+            (f.name.of(&self.names), mode, i8::from(f.linkok))
         };
         let mut ty = if linkok == -1 && cl.is_colored(Ind::Missing) {
             Ind::Missing
@@ -1739,12 +1865,9 @@ impl Ls<'_> {
             self.out.buf.push(b' ');
         }
         if c.print_scontext {
-            let s = self.files[fi]
-                .scontext
-                .clone()
-                .unwrap_or_else(|| b"?".to_vec());
+            let s = self.files[fi].scontext().map_or(&b"?"[..], Vec::as_slice);
             let w = if commas { 0 } else { self.scontext_width };
-            push_right(&mut self.out.buf, &s, w);
+            push_right(&mut self.out.buf, s, w);
             self.out.buf.push(b' ');
         }
         let mut width = self.print_name_with_quoting(fi, false, None, start_col);
@@ -1779,7 +1902,7 @@ impl Ls<'_> {
         }
         if c.print_scontext {
             len += 1 + if commas {
-                self.files[fi].scontext.as_ref().map_or(1, Vec::len)
+                self.files[fi].scontext().map_or(1, Vec::len)
             } else {
                 self.scontext_width
             };
@@ -1832,6 +1955,14 @@ impl Ls<'_> {
         Ok(())
     }
 
+    /// `t` を地方時に変換して `self.tm` に置く。変換できなければ偽。
+    fn localtime(&mut self, t: i64) -> bool {
+        if self.tm_sec != Some(t) {
+            self.tm_sec = sys::localtime_into(t, &mut self.tm).then_some(t);
+        }
+        self.tm_sec.is_some()
+    }
+
     /// `long_time_expected_width`。
     fn long_time_expected_width(&mut self) -> usize {
         if let Some(w) = self.long_time_width {
@@ -1851,18 +1982,16 @@ impl Ls<'_> {
         w
     }
 
-    /// `format_user_or_group` (名前があれば名前と空白、無ければ番号を右に揃える)。
+    /// `format_user_or_group` (名前 (とその表示幅) があれば名前と空白、無ければ番号を右に揃える)。
     fn format_user_or_group(
         out: &mut Vec<u8>,
-        name: Option<&[u8]>,
+        name: Option<(&[u8], usize)>,
         id: u64,
         width: usize,
-        utf8: bool,
     ) {
         match name {
-            Some(n) => {
+            Some((n, w)) => {
                 out.extend_from_slice(n);
-                let w = mbswidth(n, utf8).max(0) as usize;
                 let pad = width.saturating_sub(w);
                 out.resize(out.len() + pad + 1, b' ');
             }
@@ -1876,23 +2005,20 @@ impl Ls<'_> {
     }
 
     fn format_owner(&mut self, id: u32, width: usize, stat_ok: bool, group: bool) {
-        let utf8 = self.utf8;
-        let name: Option<&[u8]> = if !stat_ok {
-            Some(b"?")
+        let name: Option<(&[u8], usize)> = if !stat_ok {
+            Some((b"?", 1))
         } else if self.c.numeric_ids {
             None
-        } else if group {
-            self.groups
-                .entry(id)
-                .or_insert_with(|| sys::group_name(id))
-                .as_deref()
         } else {
-            self.users
-                .entry(id)
-                .or_insert_with(|| sys::user_name(id))
-                .as_deref()
+            let names = if group {
+                &mut self.groups
+            } else {
+                &mut self.users
+            };
+            let e = names.get(id, self.utf8);
+            e.name.as_deref().map(|n| (n, e.width))
         };
-        Self::format_user_or_group(&mut self.out.buf, name, u64::from(id), width, utf8);
+        Self::format_user_or_group(&mut self.out.buf, name, u64::from(id), width);
     }
 
     /// `print_long_format`。
@@ -1902,7 +2028,6 @@ impl Ls<'_> {
     )]
     fn print_long_format(&mut self, fi: usize) {
         let c = self.c;
-        let utf8 = self.utf8;
         let f = &self.files[fi];
         let stat_ok = f.stat_ok;
         let st = f.stat;
@@ -1969,13 +2094,12 @@ impl Ls<'_> {
                 self.format_owner(st.uid, self.author_width, stat_ok, false);
             }
             if c.print_scontext {
-                let s = self.files[fi].scontext.as_deref().unwrap_or(b"?");
+                let s = self.files[fi].scontext().map_or(&b"?"[..], Vec::as_slice);
                 Self::format_user_or_group(
                     &mut self.out.buf,
-                    Some(s),
+                    Some((s, mbswidth(s, self.utf8).max(0) as usize)),
                     0,
                     self.scontext_width,
-                    utf8,
                 );
             }
         }
@@ -2009,7 +2133,7 @@ impl Ls<'_> {
         }
 
         let mut done = false;
-        if stat_ok && btime_ok && sys::localtime_into(when.sec, &mut self.tm) {
+        if stat_ok && btime_ok && self.localtime(when.sec) {
             if self.current_time < when {
                 self.current_time = Ts::from_now();
             }
@@ -2048,7 +2172,7 @@ impl Ls<'_> {
         let w = self.print_name_with_quoting(fi, false, Some(true), start_col);
         let f = &self.files[fi];
         if f.filetype == FileKind::SymbolicLink {
-            if f.linkname.is_some() {
+            if f.linkname().is_some() {
                 let linkmode = f.linkmode;
                 self.out.buf.extend_from_slice(b" -> ");
                 self.print_name_with_quoting(fi, true, None, start_col + w + 4);
@@ -2074,7 +2198,7 @@ impl Ls<'_> {
             loop {
                 let fi = self.sorted[filesno];
                 let name_length = self.length_of_file_name_and_frills(fi);
-                let max_name_length = self.column_info[cols - 1].col_arr[col];
+                let max_name_length = self.column_widths[col];
                 col += 1;
                 self.print_file_name_and_frills(fi, pos);
                 filesno += rows;
@@ -2097,7 +2221,7 @@ impl Ls<'_> {
         let cols = self.calculate_columns(false);
         let fi = self.sorted[0];
         let mut name_length = self.length_of_file_name_and_frills(fi);
-        let mut max_name_length = self.column_info[cols - 1].col_arr[0];
+        let mut max_name_length = self.column_widths[0];
         self.print_file_name_and_frills(fi, 0);
         for filesno in 1..n {
             let col = filesno % cols;
@@ -2112,7 +2236,7 @@ impl Ls<'_> {
             let fi = self.sorted[filesno];
             self.print_file_name_and_frills(fi, pos);
             name_length = self.length_of_file_name_and_frills(fi);
-            max_name_length = self.column_info[cols - 1].col_arr[col];
+            max_name_length = self.column_widths[col];
         }
         self.out.buf.push(self.c.eolbyte);
         self.maybe_flush()
@@ -2173,42 +2297,71 @@ impl Ls<'_> {
         } else {
             n
         };
-        if self.column_info.len() < max_cols {
-            self.column_info.resize(max_cols, ColumnInfo::default());
+        let mut lengths = std::mem::take(&mut self.lengths);
+        lengths.clear();
+        for k in 0..n {
+            lengths.push(self.length_of_file_name_and_frills(self.sorted[k]));
         }
-        for (i, ci) in self.column_info[..max_cols].iter_mut().enumerate() {
-            ci.valid_len = true;
-            ci.line_len = (i + 1) * MIN_COLUMN_WIDTH;
-            ci.col_arr.clear();
-            ci.col_arr.resize(i + 1, MIN_COLUMN_WIDTH);
+        // GNU は全部の列の数を並行して試すが、使うのは収まる最大の列の数だけなので、多い方から
+        // 1 つずつ試す (収まらない列の数は途中で打ち切る)
+        let cols = (2..=max_cols)
+            .rev()
+            .find(|&cols| {
+                fit_columns(
+                    &mut self.column_widths,
+                    &lengths,
+                    cols,
+                    line_length,
+                    by_columns,
+                )
+            })
+            .unwrap_or(1);
+        if cols == 1 {
+            // 1 列なら幅は使わない (次の列が無い)
+            self.column_widths.clear();
+            self.column_widths.push(MIN_COLUMN_WIDTH);
         }
-        for filesno in 0..n {
-            let fi = self.sorted[filesno];
-            let name_length = self.length_of_file_name_and_frills(fi);
-            for (i, ci) in self.column_info[..max_cols].iter_mut().enumerate() {
-                if ci.valid_len {
-                    let idx = if by_columns {
-                        filesno / ((n + i) / (i + 1))
-                    } else {
-                        filesno % (i + 1)
-                    };
-                    let real_length = name_length + if idx == i { 0 } else { 2 };
-                    if ci.col_arr[idx] < real_length {
-                        ci.line_len += real_length - ci.col_arr[idx];
-                        ci.col_arr[idx] = real_length;
-                        ci.valid_len = ci.line_len < line_length;
-                    }
-                }
-            }
-        }
-        let mut cols = max_cols;
-        while 1 < cols {
-            if self.column_info[cols - 1].valid_len {
-                break;
-            }
-            cols -= 1;
-        }
+        self.lengths = lengths;
         cols
+    }
+}
+
+/// 長さ `lengths` の項目を `cols` 列に並べたときの列の幅を `widths` に求め、行の長さが `line_length`
+/// に収まるかを返す (`calculate_columns` の `column_info[cols - 1]`)。`by_columns` は列の方向に
+/// 並べるか。収まらなければ途中で打ち切り、`widths` は途中までの値になる。
+fn fit_columns(
+    widths: &mut Vec<usize>,
+    lengths: &[usize],
+    cols: usize,
+    line_length: usize,
+    by_columns: bool,
+) -> bool {
+    widths.clear();
+    widths.resize(cols, MIN_COLUMN_WIDTH);
+    let mut line_len = cols * MIN_COLUMN_WIDTH;
+    // 最後の列を除いて 2 桁の間隔を加える
+    let gap = |col: usize| if col == cols - 1 { 0 } else { 2 };
+    let mut widen = |col: usize, len: usize| -> bool {
+        if widths[col] < len {
+            line_len += len - widths[col];
+            widths[col] = len;
+            // GNU と同じく、幅を広げたときだけ調べる
+            return line_len < line_length;
+        }
+        true
+    };
+    if by_columns {
+        let rows = lengths.len().div_ceil(cols);
+        lengths.chunks(rows).enumerate().all(|(col, names)| {
+            let longest = names.iter().copied().max().unwrap_or(0);
+            widen(col, longest + gap(col))
+        })
+    } else {
+        lengths.chunks(cols).all(|row| {
+            row.iter()
+                .enumerate()
+                .all(|(col, &len)| widen(col, len + gap(col)))
+        })
     }
 }
 
@@ -2286,8 +2439,113 @@ mod tests {
 
     #[test]
     fn attach_dot() {
-        assert_eq!(attach(b".", b"x"), b"x");
-        assert_eq!(attach(b"d", b"x"), b"d/x");
-        assert_eq!(attach(b"d/", b"x"), b"d/x");
+        let mut out = Vec::new();
+        attach(&mut out, b".", b"x");
+        assert_eq!(out, b"x");
+        attach(&mut out, b"d", b"x");
+        assert_eq!(out, b"d/x");
+        attach(&mut out, b"d/", b"x");
+        assert_eq!(out, b"d/x");
+    }
+
+    #[test]
+    fn name_order() {
+        let list: [&[u8]; 9] = [
+            b"file_10",
+            b"file_1",
+            b"file_100000002",
+            b"file_100000001",
+            b"file_",
+            b"file_\xff",
+            b"file_1",
+            b"file_1000000",
+            b"file_2",
+        ];
+        let mut names = Vec::new();
+        let files: Vec<FileInfo> = list
+            .iter()
+            .map(|n| {
+                let start = names.len();
+                names.extend_from_slice(n);
+                FileInfo {
+                    name: Span {
+                        start,
+                        len: n.len(),
+                    },
+                    ..FileInfo::default()
+                }
+            })
+            .collect();
+        for reverse in [false, true] {
+            for n in 0..=list.len() {
+                let mut got: Vec<usize> = (0..n).collect();
+                let mut want = got.clone();
+                sort_by_name(&files, &names, &mut got, reverse);
+                want.sort_by(|&a, &b| {
+                    if reverse {
+                        list[b].cmp(list[a])
+                    } else {
+                        list[a].cmp(list[b])
+                    }
+                });
+                assert_eq!(got, want);
+            }
+        }
+    }
+
+    /// GNU の `calculate_columns` (全部の列の数を並行して試す) と同じ結果か。
+    #[test]
+    fn columns_match_gnu() {
+        fn gnu(lengths: &[usize], max_cols: usize, line_length: usize, by: bool) -> Vec<usize> {
+            let n = lengths.len();
+            let mut info: Vec<(bool, usize, Vec<usize>)> = (1..=max_cols)
+                .map(|c| (true, c * MIN_COLUMN_WIDTH, vec![MIN_COLUMN_WIDTH; c]))
+                .collect();
+            for (filesno, &len) in lengths.iter().enumerate() {
+                for (i, (valid, line_len, cols)) in info.iter_mut().enumerate() {
+                    if *valid {
+                        let idx = if by {
+                            filesno / ((n + i) / (i + 1))
+                        } else {
+                            filesno % (i + 1)
+                        };
+                        let real = len + if idx == i { 0 } else { 2 };
+                        if cols[idx] < real {
+                            *line_len += real - cols[idx];
+                            cols[idx] = real;
+                            *valid = *line_len < line_length;
+                        }
+                    }
+                }
+            }
+            let mut cols = max_cols;
+            while 1 < cols && !info[cols - 1].0 {
+                cols -= 1;
+            }
+            info.swap_remove(cols - 1).2
+        }
+        let mut seed: u32 = 1;
+        let mut rand = |n: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) as usize % n
+        };
+        for _ in 0..3000 {
+            let n = 1 + rand(40);
+            let longest = 1 + rand(20);
+            let lengths: Vec<usize> = (0..n).map(|_| 1 + rand(longest)).collect();
+            let line_length = 1 + rand(90);
+            let max_cols = n.min(line_length.div_ceil(MIN_COLUMN_WIDTH));
+            let by = rand(2) == 0;
+            let want = gnu(&lengths, max_cols, line_length, by);
+            let mut widths = Vec::new();
+            let cols = (2..=max_cols)
+                .rev()
+                .find(|&c| fit_columns(&mut widths, &lengths, c, line_length, by))
+                .unwrap_or(1);
+            assert_eq!(cols, want.len());
+            if cols > 1 {
+                assert_eq!(widths, want);
+            }
+        }
     }
 }
