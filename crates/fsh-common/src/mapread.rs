@@ -1,9 +1,12 @@
 //! ファイルの終わりまでを塊に分けて処理に渡す読み込み。ページキャッシュに載った大きい通常ファイルは
-//! `mmap` で読む (glibc の Linux だけ。他では常に `read`)。
+//! `mmap` で読む (x86・x86_64 の glibc の Linux だけ。他では常に `read`)。
 //!
 //! 行数や CRC のように計算が軽い処理では、`read` によるカーネルからのコピーが時間の大半を占める。
 //! 写像すればコピーが無くなる。利用者は [`for_each_chunk`] を呼ぶだけでよく、結果・エラー・終了後の
 //! ファイル位置は `read` を繰り返したときと同じになる。
+//!
+//! aarch64 を対象にしないのは、写像したデータを読むのに要る先読み ([`crate::bytes::prefetch_ahead`]) が
+//! x86 にしか無く、速さも計測していないため。
 //!
 //! # 写像を使う条件
 //!
@@ -12,10 +15,18 @@
 //! 次の場合は `read` のまま続ける。
 //!
 //! - 塊がページキャッシュに載っていない。`mmap` の先読みは `read` より遅いため。`mincore` と、塊の両端の
-//!   1 バイトを `preadv2` の `RWF_NOWAIT` で読むことで確かめる。`RWF_NOWAIT` に対応しないファイルシステム
-//!   (`/proc`・`/sys`・tmpfs など) もここで外れる。
+//!   1 バイトを `preadv2` の `RWF_NOWAIT` で読むことで確かめる。
+//! - ファイルシステムが `RWF_NOWAIT` に対応していない (`EOPNOTSUPP`)。`/proc`・`/sys` のほか、tmpfs と
+//!   overlayfs (Docker のコンテナの中の普通のファイル) も当たる。
 //! - 写像か、その全体の読み込み (`MADV_POPULATE_READ`。Linux 5.14 以降) に失敗した。
-//! - SIGBUS がブロックされている。
+//! - SIGBUS がブロックされている (最初に写像しようとしたスレッドのマスクを 1 度だけ調べる)。
+//!
+//! # ファイル位置の共有
+//!
+//! `(wc -l & wc -l) < f` のように、同じファイル位置を共有するプロセスが同時に読んでも、`read` と同じく
+//! 同じ部分を重ねて読まない。塊を読む前に `lseek` の `SEEK_CUR` で位置を塊の長さだけ進め、返った位置から
+//! 自分が読む範囲を決める (Linux では、記述子を共有する通常ファイルの `lseek` と `read` は、位置の更新まで
+//! 互いに排他される)。確保した範囲は、写像できなければ `pread` で読み、終わりを越えた分は位置を戻す。
 //!
 //! # 読んでいる途中の切り詰めと I/O エラー
 //!
@@ -25,8 +36,11 @@
 //! 1. SIGBUS のハンドラが、障害の起きたページから写像の末尾までをゼロのページに置き換え、印を付けて戻る。
 //! 2. 塊の処理を終えたら、印と、ファイルが塊の末尾より短くなっていないかを確かめる (末尾を含むページの
 //!    途中で切り詰められた場合は SIGBUS にならず、切り詰めた後ろがゼロに見える)。
-//! 3. どちらかに当たれば、呼び出し側の状態を塊の処理前の複製に戻し、塊の先頭から `read` で読み直す。
-//!    I/O エラーはその `read` が返す。
+//! 3. どちらかに当たれば、呼び出し側の状態を塊の処理前の複製に戻し、塊の先頭から `pread` で読み直す。
+//!    以後は `read` で読む。I/O エラーなら読めなかった所に位置を戻し、その `read` にエラーを返させる。
+//!
+//! 切り詰めの直後に、確かめる前に元の長さまで書き直された場合は検出できず、切り詰めた部分をゼロとして
+//! 処理することがある (SIGBUS も起きていない場合)。`read` でも、書き換えの途中を読めば同じ範囲の内容になる。
 
 use std::fs::File;
 use std::io;
@@ -63,9 +77,6 @@ pub enum Mapping {
 /// `f` は、同じ位置を 2 度読んで値が違っても範囲外のアクセスなどが起きないようにする
 /// (添字には検査を通すか、`u8` を 256 要素の表に使う。検査済みの `str` を作らない)。
 ///
-/// 写像で読んでいる間は `file` の位置が進まない (終わったときに進める)。同じ位置を共有する別の
-/// プロセスが同時に読むと、`read` だけの場合と違い、同じ部分を重ねて読むことがある。
-///
 /// # Panics
 ///
 /// `buf` が空の場合。
@@ -83,7 +94,7 @@ where
     assert!(!buf.is_empty(), "読み込みのバッファが空");
     let mut carry = 0;
     let mut bytes = 0u64;
-    let mut try_map = mapping == Mapping::Allowed;
+    let mut try_map = mapped::SUPPORTED && mapping == Mapping::Allowed;
     loop {
         let space = buf.len() - carry;
         let n = match safe_read(file, &mut buf[carry..]) {
@@ -103,39 +114,52 @@ where
         carry = avail - used;
         debug_assert!(carry < buf.len(), "f が塊を処理しなかった");
         if n == space && std::mem::take(&mut try_map) {
-            match mapped::run(file, carry, state, &mut f) {
-                Ok(0) => {}
-                // 残していた分も写像から渡し直している
-                Ok(done) => {
-                    bytes += done - carry as u64;
-                    carry = 0;
-                }
-                Err(e) => return (bytes, Err(e)),
-            }
+            bytes += mapped::run(file, buf, &mut carry, state, &mut f);
         }
     }
 }
 
-/// 写像に対応していない OS 用 (常に `read` に任せる)。
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+/// 写像に対応していないターゲット用 (`SUPPORTED` が偽なので呼ばれない)。
+#[cfg(not(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86", target_arch = "x86_64")
+)))]
 mod mapped {
     use std::fs::File;
-    use std::io;
 
-    #[expect(clippy::unnecessary_wraps, reason = "Linux 版と形を揃える")]
-    pub(super) fn run<S, F>(_: &mut File, _: usize, _: &mut S, _: &mut F) -> io::Result<u64> {
-        Ok(0)
+    pub(super) const SUPPORTED: bool = false;
+    #[cfg(test)]
+    pub(super) const MIN_MAPPED: u64 = u64::MAX;
+
+    pub(super) fn run<S, F>(
+        _: &mut File,
+        _: &mut [u8],
+        _: &mut usize,
+        _: &mut S,
+        _: &mut F,
+    ) -> u64 {
+        0
     }
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86", target_arch = "x86_64")
+))]
 mod mapped {
     use std::fs::File;
     use std::io::{self, Seek, SeekFrom};
+    use std::ops::Range;
     use std::os::fd::AsRawFd;
+    use std::os::unix::fs::FileExt;
     use std::ptr;
     use std::sync::atomic::{compiler_fence, AtomicBool, AtomicUsize, Ordering};
     use std::sync::OnceLock;
+
+    /// このターゲットで写像を使うか。
+    pub(super) const SUPPORTED: bool = true;
 
     /// 残りがこれ以上ある通常ファイルだけを写像する。
     pub(super) const MIN_MAPPED: u64 = 1024 * 1024;
@@ -149,81 +173,178 @@ mod mapped {
     /// 写像して読むのをやめ、残りを `read` に任せる長さ。
     const MIN_TAIL: u64 = 256 * 1024;
 
-    /// 現在位置の `carry` バイト手前から、写像で読める所まで `f` に渡す。渡したバイト数 (`carry` の分も
-    /// 含む) を返し、`file` の位置をその直後に移す。何も渡していなければ 0 を返し、位置も変えない。
+    /// 繰り越した分につなげて渡す長さ (写像した塊の先頭から複写する)。
+    const BRIDGE: usize = 4096;
+
+    /// 現在位置から、写像で読める所まで `f` に渡す。新たに読んだバイト数を返し、その分だけ位置を進める。
+    ///
+    /// `buf[..*carry]` は前の読み込みから繰り越した分で、続きとつなげて渡す。戻るときも同じ形で残す。
+    /// 残りは呼び出し側が `read` で読む (エラーもそこで見つかる)。
     pub(super) fn run<S, F>(
         file: &mut File,
-        carry: usize,
+        buf: &mut [u8],
+        carry: &mut usize,
         state: &mut S,
         f: &mut F,
-    ) -> io::Result<u64>
+    ) -> u64
     where
         S: Clone,
         F: FnMut(&mut S, &[u8], bool) -> usize,
     {
         let Ok(Some(meta)) = crate::regular_file_metadata(file) else {
-            return Ok(0);
+            return 0;
         };
         let size = meta.len();
-        let Ok(pos) = file.stream_position() else {
-            return Ok(0);
+        let Ok(mut pos) = file.stream_position() else {
+            return 0;
         };
         if size.saturating_sub(pos) < MIN_MAPPED {
-            return Ok(0);
+            return 0;
         }
-        // 直前に `carry` バイト以上を読んでいるので負にならないが、位置を共有する他のプロセスが
-        // 戻していることはありうる
-        let Some(start) = pos.checked_sub(carry as u64) else {
-            return Ok(0);
-        };
         let Some(region) = Region::acquire() else {
-            return Ok(0);
+            return 0;
         };
-        let page = region.page as u64;
-        let mut cur = start;
-        while size - cur >= MIN_TAIL {
-            let map_start = cur - cur % page;
-            let end = size.min(map_start + CHUNK);
-            // CHUNK 以下なので usize に収まる
-            let Some(map) = region.map(file, map_start, (end - map_start) as usize) else {
+        let mut bytes = 0u64;
+        while size.saturating_sub(pos) >= MIN_TAIL {
+            // 次の塊からはページの境界で始まるように、最初の塊を短くする
+            let len = (CHUNK - pos % region.page as u64).min(size - pos);
+            // 先に位置を進めて範囲を確保する。位置を共有する他のプロセスが間に読んでいれば、
+            // `start` は `pos` より後ろになる
+            let Ok(end) = file.seek(SeekFrom::Current(len as i64)) else {
                 break;
             };
-            // `mincore` を先に調べる (is_cached は、穴のように待たずに読めるページを載せてしまう)
-            let cached =
-                map.last_page_resident() && is_cached(file, cur) && is_cached(file, end - 1);
-            // 単体テストでは、ファイルシステムやキャッシュの状態によらず写像の経路を通す
-            if !(cached || cfg!(test)) || !map.populate() {
-                break;
+            let start = end - len;
+            if process_mapped(file, &region, start..end, buf, carry, state, f).is_some() {
+                bytes += len;
+                pos = end;
+                continue;
             }
-            let saved = state.clone();
-            // SAFETY: `map` はこの反復の終わりまで生きていて、`map_start..end` の全体を写像している
-            // (ファイルが短くなっても、SIGBUS のハンドラがゼロのページに置き換えるので読める)。
-            // `&[u8]` は「借用中に中身が変わらない」ことを前提にするが、他のプロセスがファイルを
-            // 書き換えればこの前提は破れ、Rust の規則の上では未定義動作になる。防ぐ手段は無いため、
-            // 変わっても害が無いことで補う。渡す先 (wc・sum・cksum の処理) は、読んだ値を範囲の検査
-            // 無しの添字・長さに使わず (`u8` で引く 256 要素の表を除く)、`str` も作らないので、
-            // 起きるのは結果が書き換えの前後の混ざった値になることだけで、`read` の途中で書き換え
-            // られた場合と同じ範囲に収まる。
-            let data = unsafe { map.bytes((cur - map_start) as usize) };
-            let used = f(state, data, false);
-            // `data` を読み終えてから印を確かめる (コンパイラに順序を入れ替えさせない)
-            compiler_fence(Ordering::SeqCst);
-            let shrunk = file.metadata().map_or(true, |m| m.len() < end);
-            if shrunk || map.faulted() {
-                *state = saved;
-                break;
+            let done = process_read(file, start..end, buf, carry, state, f);
+            bytes += done;
+            if done < len {
+                // 終わりを越えて確保した分と、エラーで読めなかった分を返す。他のプロセスが後ろを確保して
+                // いても、それぞれが自分の分だけを戻すので、最後は終わりの位置に揃う。位置が負には
+                // ならないので失敗しない
+                let _ = file.seek(SeekFrom::Current(-((len - done) as i64)));
             }
-            drop(map);
-            cur += used as u64;
-            if used == 0 {
-                break;
+            break;
+        }
+        bytes
+    }
+
+    /// 確保した `range` を写像して `f` に渡す。渡せなければ `None` を返し、`state`・`buf`・`carry` を
+    /// 元のままにする。
+    fn process_mapped<S, F>(
+        file: &File,
+        region: &Region,
+        range: Range<u64>,
+        buf: &mut [u8],
+        carry: &mut usize,
+        state: &mut S,
+        f: &mut F,
+    ) -> Option<()>
+    where
+        S: Clone,
+        F: FnMut(&mut S, &[u8], bool) -> usize,
+    {
+        let map_start = range.start - range.start % region.page as u64;
+        // CHUNK と 1 ページの和以下なので usize に収まる
+        let map = region.map(file, map_start, (range.end - map_start) as usize)?;
+        // `mincore` を先に調べる (is_cached は、穴のように待たずに読めるページを載せてしまう)
+        let cached = map.last_page_resident()
+            && is_cached(file, range.start)
+            && is_cached(file, range.end - 1);
+        // 単体テストでは、ファイルシステムやキャッシュの状態によらず写像の経路を通す
+        if !(cached || cfg!(test)) || !map.populate() {
+            return None;
+        }
+        let saved_state = state.clone();
+        let saved_carry = buf[..*carry].to_vec();
+        // SAFETY: スライスはこの関数の中だけで使い、`map` はその間生きている。`map` は範囲の全体を写像して
+        // いる (ファイルが短くなっても、SIGBUS のハンドラがゼロのページに置き換えるので読める)。
+        // `&[u8]` は「借用中に中身が変わらない」ことを前提にするが、他のプロセスがファイルを
+        // 書き換えればこの前提は破れ、Rust の規則の上では未定義動作になる。防ぐ手段は無いため、
+        // 変わっても害が無いことで補う。渡す先 (wc・sum・cksum の処理) は、読んだ値を範囲の検査
+        // 無しの添字・長さに使わず (`u8` で引く 256 要素の表を除く)、`str` も作らないので、
+        // 起きるのは結果が書き換えの前後の混ざった値になることだけで、`read` の途中で書き換え
+        // られた場合と同じ範囲に収まる。
+        let data = unsafe { map.bytes((range.start - map_start) as usize) };
+        feed(data, buf, carry, state, f);
+        // `data` を読み終えてから印を確かめる (コンパイラに順序を入れ替えさせない)
+        compiler_fence(Ordering::SeqCst);
+        let shrunk = file.metadata().map_or(true, |m| m.len() < range.end);
+        if shrunk || map.faulted() {
+            *state = saved_state;
+            *carry = saved_carry.len();
+            buf[..*carry].copy_from_slice(&saved_carry);
+            return None;
+        }
+        Some(())
+    }
+
+    /// `buf[..*carry]` に続くデータとして `data` を `f` に渡し、残った分を `buf` に繰り越す。
+    fn feed<S, F>(data: &[u8], buf: &mut [u8], carry: &mut usize, state: &mut S, f: &mut F)
+    where
+        F: FnMut(&mut S, &[u8], bool) -> usize,
+    {
+        let mut rest = data;
+        // 繰り越した分は `data` の先頭を複写してつなげる
+        while *carry > 0 && !rest.is_empty() {
+            let n = rest.len().min(BRIDGE).min(buf.len() - *carry);
+            let avail = *carry + n;
+            buf[*carry..avail].copy_from_slice(&rest[..n]);
+            let used = f(state, &buf[..avail], false);
+            if used >= *carry {
+                // 残りはすべて `data` の中にある
+                rest = &rest[used - *carry..];
+                *carry = 0;
+            } else {
+                rest = &rest[n..];
+                buf.copy_within(used..avail, 0);
+                *carry = avail - used;
+                assert!(*carry < buf.len(), "f が塊を処理しなかった");
             }
         }
-        if cur == start {
-            return Ok(0);
+        if !rest.is_empty() {
+            let used = f(state, rest, false);
+            let tail = &rest[used..];
+            assert!(tail.len() < buf.len(), "f が塊を処理しなかった");
+            buf[..tail.len()].copy_from_slice(tail);
+            *carry = tail.len();
         }
-        file.seek(SeekFrom::Start(cur))?;
-        Ok(cur - start)
+    }
+
+    /// 確保した `range` を `pread` で読んで `f` に渡し、読んだバイト数を返す。終わりに達するか、エラーが
+    /// 起きたらそこでやめる。
+    fn process_read<S, F>(
+        file: &File,
+        range: Range<u64>,
+        buf: &mut [u8],
+        carry: &mut usize,
+        state: &mut S,
+        f: &mut F,
+    ) -> u64
+    where
+        F: FnMut(&mut S, &[u8], bool) -> usize,
+    {
+        let mut at = range.start;
+        while at < range.end {
+            // CHUNK 以下なので usize に収まる
+            let space = (buf.len() - *carry).min((range.end - at) as usize);
+            let n = match file.read_at(&mut buf[*carry..*carry + space], at) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            at += n as u64;
+            let avail = *carry + n;
+            let used = f(state, &buf[..avail], false);
+            buf.copy_within(used..avail, 0);
+            *carry = avail - used;
+            assert!(*carry < buf.len(), "f が塊を処理しなかった");
+        }
+        at - range.start
     }
 
     /// `offset` のバイトがページキャッシュにあり、待たずに読めるか。
@@ -358,7 +479,7 @@ mod mapped {
         /// # Safety
         ///
         /// 返したスライスを使う間に、写像したファイルが書き換えられても問題が無いこと
-        /// (`&[u8]` の前提は保証できない。[`run`] のコメントを参照)。
+        /// (`&[u8]` の前提は保証できない。[`process_mapped`] のコメントを参照)。
         unsafe fn bytes(&self, from: usize) -> &[u8] {
             // SAFETY: `addr` から `len` バイトは、`self` が生きている間は読めるように写像されている
             // (読めなくなったページはハンドラが置き換える)。中身が変わりうることは呼び出し側が引き受ける。
@@ -384,6 +505,10 @@ mod mapped {
     }
 
     /// SIGBUS のハンドラを登録し、ページの大きさを返す。使えなければ `None`。2 回目以降は最初の結果を返す。
+    ///
+    /// SIGBUS がブロックされているかは、最初に呼んだスレッドのマスクだけで判断する。後からブロックしたり、
+    /// 別のスレッドでブロックしたりしている場合は守れない (利用するコマンドはどれも 1 スレッドで、
+    /// マスクも変えない)。
     fn install() -> Option<usize> {
         static RESULT: OnceLock<Option<usize>> = OnceLock::new();
         *RESULT.get_or_init(|| {
@@ -500,22 +625,17 @@ mod tests {
 
     const MIB: usize = 1024 * 1024;
     const BUF: usize = 64 * 1024;
-    /// この環境で写像を使えるか (Linux でも、古いカーネルや qemu では使えない)。
+    /// この環境で写像を使えるか (対応するターゲットでも、古いカーネルや qemu では使えない)。
     fn maps() -> bool {
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        #[cfg(target_os = "linux")]
         {
-            static MAPS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            *MAPS.get_or_init(|| {
-                let page = [0u8; 1];
-                // SAFETY: 長さ 0 の範囲への助言。対応していれば何もせずに成功し、無ければ EINVAL になる。
-                unsafe {
-                    let addr = (page.as_ptr() as usize & !0xffff) as *mut libc::c_void;
-                    libc::madvise(addr, 0, libc::MADV_POPULATE_READ) == 0
-                }
-            })
+            // SAFETY: 長さ 0 の範囲への助言。対応していれば何もせずに成功し、無ければ EINVAL になる。
+            let populate =
+                unsafe { libc::madvise(std::ptr::null_mut(), 0, libc::MADV_POPULATE_READ) } == 0;
+            mapped::SUPPORTED && populate
         }
-        #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-        false
+        #[cfg(not(target_os = "linux"))]
+        mapped::SUPPORTED
     }
 
     /// 写像はプロセスで同時に 1 つなので、必ず写像の経路を通るようにテストを 1 つずつ実行する。
@@ -613,7 +733,7 @@ mod tests {
                     let expected = data[..len].get(start..).unwrap_or_default();
                     assert!(out == expected, "len={len} start={start} leave={leave}");
                     let remaining = len.saturating_sub(start + BUF);
-                    let should_map = maps() && remaining >= mapped_min();
+                    let should_map = maps() && remaining as u64 >= mapped::MIN_MAPPED;
                     assert_eq!(mapped > 0, should_map, "len={len} start={start}");
                 }
             }
@@ -678,6 +798,50 @@ mod tests {
         }
     }
 
+    /// 位置を共有する複製が写像の途中で読んでも、同じ部分を重ねて渡さず、取りこぼしもしない。
+    #[test]
+    fn shared_position_is_not_read_twice() {
+        let _serial = serial();
+        let data = pattern(5 * MIB + 77);
+        let temp = Temp::new("shared", &data);
+        for (leave, other) in [(0, 10), (3, 4096), (3, 70_001), (0, 2 * MIB), (3, 5 * MIB)] {
+            let mut file = temp.open();
+            let mut shared = file.try_clone().unwrap();
+            let mut buf = vec![0; BUF];
+            let mut state = Vec::new();
+            let mut others = vec![0; other];
+            let mut taken = 0..0;
+            let (bytes, result) = for_each_chunk(
+                &mut file,
+                &mut buf,
+                Mapping::Allowed,
+                &mut state,
+                |out, d, eof| {
+                    if d.len() > BUF && taken.is_empty() {
+                        let n = crate::safeio::full_read(&mut shared, &mut others).0;
+                        let end = shared.stream_position().unwrap() as usize;
+                        taken = end - n..end;
+                    }
+                    let used = if eof {
+                        d.len()
+                    } else {
+                        d.len() - leave.min(d.len())
+                    };
+                    out.extend_from_slice(&d[..used]);
+                    used
+                },
+            );
+            result.unwrap();
+            assert_eq!(bytes, state.len() as u64);
+            assert_eq!(file.stream_position().unwrap(), data.len() as u64);
+            assert_eq!(!taken.is_empty(), maps());
+            assert!(others[..taken.len()] == data[taken.clone()]);
+            // 自分が受け取ったのは、他方が読んだ範囲を除いた全体
+            let expected = [&data[..taken.start], &data[taken.end..]].concat();
+            assert!(state == expected, "leave={leave} other={other}");
+        }
+    }
+
     #[test]
     fn appended_while_mapped() {
         let _serial = serial();
@@ -715,13 +879,5 @@ mod tests {
         );
         assert_eq!((bytes, calls), (0, 1));
         assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EBADF));
-    }
-
-    /// 写像を始める残りの長さ。
-    fn mapped_min() -> usize {
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        return usize::try_from(mapped::MIN_MAPPED).unwrap();
-        #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-        return 0;
     }
 }

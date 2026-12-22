@@ -518,3 +518,40 @@ fn external_sigbus_kills() {
     assert_eq!(r, 0);
     assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGBUS));
 }
+
+/// 標準入力の位置を共有する複数の `wc` が同時に読んでも、合計はファイル全体の数になる
+/// (`(wc -lc & wc -lc; wait) < f`。配分は不定)。
+#[cfg(unix)]
+#[test]
+fn concurrent_readers_share_position() {
+    use std::io::Seek;
+    let dir = workdir!("concurrent");
+    let path = dir.join("f");
+    let data = large_text((24 << 20) + 321);
+    std::fs::write(&path, &data).unwrap();
+    let lines = data.iter().filter(|&&b| b == b'\n').count();
+    for _ in 0..10 {
+        let mut file = std::fs::File::open(&path).unwrap();
+        let children: Vec<_> = (0..3)
+            .map(|_| {
+                Command::new(BIN)
+                    .arg("-lc")
+                    .env("LC_ALL", "C")
+                    .stdin(file.try_clone().unwrap())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        let mut total = [0; 2];
+        for child in children {
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success());
+            for (sum, n) in total.iter_mut().zip(stdout_of(&out).split_whitespace()) {
+                *sum += n.parse::<usize>().unwrap();
+            }
+        }
+        assert_eq!(total, [lines, data.len()]);
+        assert_eq!(file.stream_position().unwrap(), data.len() as u64);
+    }
+}
