@@ -729,10 +729,19 @@ fn output_pipe_capacity() {
 #[test]
 fn statistics_while_reader_is_stopped_from_start() {
     use std::io::{BufRead, BufReader, Read};
+    use std::os::fd::AsRawFd;
 
     let dir = workdir!("stalled-reader");
     let mut cmd = command(&dir, &["if=/dev/zero", "bs=64k", "count=16"]);
     let mut child = cmd.stdin(Stdio::null()).spawn().unwrap();
+    let stdout = child.stdout.as_ref().unwrap().as_raw_fd();
+    // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
+    let capacity = unsafe { libc::fcntl(stdout, libc::F_GETPIPE_SZ) };
+    if capacity != 64 * 1024 {
+        // ページが 4 KiB でない・ユーザーごとの上限に達している環境では、止まる位置が変わる
+        assert!(child.wait_with_output().unwrap().status.success());
+        return;
+    }
     std::thread::sleep(std::time::Duration::from_millis(500));
     // SAFETY: 起動した子プロセスにシグナルを送るだけ。
     unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGUSR1) };

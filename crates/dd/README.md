@@ -131,8 +131,8 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
   止まっている間に SIGUSR1 等で表示する途中の統計の数が、パイプの容量が既定 (64 KiB) の GNU と異なることが
   ある (`bs=1M` で GNU は `1+0 records in`・`0+0 records out`、fast-shell は `2+0`・`1+0`)。
   ブロックがパイプの容量より大きい場合 (`bs=4M` 等) は同じになる。カーネル内コピーを使わない場合も、
-  `obs` が 64 KiB 以上なら途中からパイプの容量を 128 KiB に広げるため、読み手が途中で止まると 1 ブロック程度
-  異なることがある。
+  `obs` が 64 KiB 以上なら途中からパイプの容量を 128 KiB に広げるため、読み手が途中で止まると、SIGUSR1・
+  SIGINT で表示する統計と、SIGINT で終わるまでにパイプへ書けた量が 1 ブロック程度異なることがある。
 - **macOS**: `nocache` は受け付けるが `posix_fadvise` が無いため効果が無く、`count=0` と組み合わせると
   GNU と同じく `failed to discard cache` のエラーになる。`fdatasync` は `fsync` で代わりに行う。
 - **Windows**: シグナル (SIGUSR1・SIGINT での統計) は扱わない (Ctrl+C ではそのまま終了する)。
