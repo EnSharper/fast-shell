@@ -19,7 +19,8 @@
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 
-use fsh_common::bytes::{count_byte, count_if};
+use fsh_common::bytes::{count_byte, count_if, prefetch_ahead};
+use fsh_common::mapread::{for_each_chunk, Mapping};
 use fsh_common::safeio::safe_read;
 use unicode_width::UnicodeWidthChar;
 
@@ -147,14 +148,18 @@ fn skip_by_size(file: &mut File) -> Option<Skipped> {
 
 /// 行数 (とバイト数)。
 fn count_lines(file: &mut File, buf: &mut [u8], counts: &mut Counts) -> io::Result<()> {
-    loop {
-        let n = safe_read(file, buf)?;
-        if n == 0 {
-            return Ok(());
-        }
-        counts.bytes += n as u64;
-        counts.lines += count_byte(&buf[..n], b'\n');
-    }
+    let (bytes, result) = for_each_chunk(
+        file,
+        buf,
+        Mapping::Allowed,
+        &mut counts.lines,
+        |lines, data, _| {
+            *lines += count_byte(data, b'\n');
+            data.len()
+        },
+    );
+    counts.bytes = bytes;
+    result
 }
 
 /// C ロケールでの文字の分類 (単語の判定用)。
@@ -201,23 +206,32 @@ fn count_words_c_impl<const LINES: bool>(
     buf: &mut [u8],
     counts: &mut Counts,
 ) -> io::Result<()> {
-    let mut in_word = 0u64;
-    loop {
-        let n = safe_read(file, buf)?;
-        if n == 0 {
-            return Ok(());
-        }
-        let data = &buf[..n];
-        let popcnt = popcnt_available(counts.bytes);
-        counts.bytes += n as u64;
-        counts.words += count_word_starts(data, &mut in_word, popcnt);
-        if LINES {
-            counts.lines += count_byte(data, b'\n');
-        }
+    #[derive(Clone, Default)]
+    struct State {
+        lines: u64,
+        words: u64,
+        in_word: u64,
+        /// 処理したバイト数。
+        seen: u64,
     }
+    let mut s = State::default();
+    let (bytes, result) = for_each_chunk(file, buf, Mapping::Allowed, &mut s, |s, data, _| {
+        let popcnt = popcnt_available(s.seen);
+        s.seen += data.len() as u64;
+        s.words += count_word_starts(data, &mut s.in_word, popcnt);
+        if LINES {
+            s.lines += count_byte(data, b'\n');
+        }
+        data.len()
+    });
+    counts.lines = s.lines;
+    counts.words = s.words;
+    counts.bytes = bytes;
+    result
 }
 
 /// 汎用の状態機械 (1 文字ずつ処理する)。
+#[derive(Clone)]
 struct Scanner {
     counts: Counts,
     in_word: bool,
@@ -364,39 +378,6 @@ impl Scanner {
     }
 }
 
-/// 読み込みを繰り返し、各チャンクを `scan` に渡す。読んだバイト数を返す。
-///
-/// `scan(data, fresh, eof)` は処理したバイト数を返す。UTF-8 の文字が末尾で切れて
-/// いる場合は、その手前までを処理済みとして返せば、残りは次のチャンクの先頭に
-/// 繰り越される。`data[fresh..]` が今回新たに読んだ部分 (繰り越し分は改行を含まない)。
-/// `eof` が真のときは `data` をすべて処理しなければならない。
-fn for_each_chunk<F>(file: &mut File, buf: &mut [u8], mut scan: F) -> (u64, io::Result<()>)
-where
-    F: FnMut(&[u8], usize, bool) -> usize,
-{
-    let mut carry = 0;
-    let mut bytes = 0u64;
-    loop {
-        let n = match safe_read(file, &mut buf[carry..]) {
-            Ok(n) => n,
-            Err(e) => {
-                // 読めた分の途中で切れた文字は不正なバイトとして処理しておく
-                scan(&buf[..carry], carry, true);
-                return (bytes, Err(e));
-            }
-        };
-        bytes += n as u64;
-        let avail = carry + n;
-        let eof = n == 0;
-        let used = scan(&buf[..avail], carry, eof);
-        if eof {
-            return (bytes, Ok(()));
-        }
-        buf.copy_within(used..avail, 0);
-        carry = avail - used;
-    }
-}
-
 /// 汎用の状態機械で数える (`-L` を含む場合)。
 fn count_general(
     file: &mut File,
@@ -412,7 +393,8 @@ fn count_general(
         posixly_correct: cfg.posixly_correct,
         want_width: cfg.max_line_length,
     };
-    let (bytes, result) = for_each_chunk(file, buf, |data, _, eof| s.scan(data, eof));
+    // 1 文字ずつの処理が律速なので、写像しても速くならない
+    let (bytes, result) = for_each_chunk(file, buf, Mapping::Never, &mut s, Scanner::scan);
     s.end_line();
     *counts = s.counts;
     counts.bytes = bytes;
@@ -436,33 +418,31 @@ fn count_utf8(
         chars: 0,
         in_word: 0,
         posixly_correct: cfg.posixly_correct,
+        lines: 0,
+        seen: 0,
     };
-    let mut lines = 0u64;
-    let mut seen = 0u64;
-    let (bytes, result) = for_each_chunk(file, buf, |data, fresh, eof| {
-        let processed = seen;
-        seen += (data.len() - fresh) as u64;
+    // 文字数だけの場合は `str` として検証するので、内容が変わりうる写像は使わない (速さも変わらない)
+    let mapping = if cfg.words {
+        Mapping::Allowed
+    } else {
+        Mapping::Never
+    };
+    let (bytes, result) = for_each_chunk(file, buf, mapping, &mut w, |w, data, eof| {
+        // 重い処理を先に行い、写像したデータをメモリーから読む待ち時間を計算と重ねる
+        let used = if cfg.words {
+            let popcnt = popcnt_available(w.seen);
+            w.scan(data, eof, popcnt)
+        } else {
+            w.scan_chars(data, eof)
+        };
+        w.seen += data.len() as u64;
         if cfg.lines {
-            lines += count_byte(&data[fresh..], b'\n');
+            // 次の塊に繰り越す分 (途中で切れた文字) は改行を含まないので、二重には数えない
+            w.lines += count_byte(data, b'\n');
         }
-        if !cfg.words {
-            match std::str::from_utf8(data) {
-                Ok(_) => {
-                    w.chars += count_char_starts(data);
-                    return data.len();
-                }
-                // 末尾で文字が切れているだけなら、正しい部分を一括処理して残りを繰り越す
-                Err(e) if e.error_len().is_none() && !eof => {
-                    let valid = &data[..e.valid_up_to()];
-                    w.chars += count_char_starts(valid);
-                    return valid.len();
-                }
-                Err(_) => {}
-            }
-        }
-        w.scan(data, eof, popcnt_available(processed))
+        used
     });
-    counts.lines = lines;
+    counts.lines = w.lines;
     counts.words = w.words;
     counts.chars = w.chars;
     counts.bytes = bytes;
@@ -475,15 +455,39 @@ fn count_char_starts(valid: &[u8]) -> u64 {
 }
 
 /// UTF-8 ロケールの単語数・文字数を数える状態機械 (`-L` 無し用)。
+#[derive(Clone)]
 struct Utf8WordScanner {
     words: u64,
     chars: u64,
     /// 単語の中なら 1。
     in_word: u64,
     posixly_correct: bool,
+    lines: u64,
+    /// 渡されたバイト数 (popcnt 命令を使うかの判断用。繰り越した分は重複して数える)。
+    seen: u64,
 }
 
 impl Utf8WordScanner {
+    /// 文字数だけを数える ([`Self::scan`] と同じ規則)。処理したバイト数を返す。
+    fn scan_chars(&mut self, data: &[u8], eof: bool) -> usize {
+        match std::str::from_utf8(data) {
+            Ok(_) => {
+                self.chars += count_char_starts(data);
+                data.len()
+            }
+            // 末尾で文字が切れているだけなら、正しい部分を一括処理して残りを繰り越す
+            Err(e) if e.error_len().is_none() && !eof => {
+                let valid = &data[..e.valid_up_to()];
+                self.chars += count_char_starts(valid);
+                valid.len()
+            }
+            Err(_) => {
+                let popcnt = popcnt_available(self.seen);
+                self.scan(data, eof, popcnt)
+            }
+        }
+    }
+
     /// [`Scanner::scan`] と同じ規則で `data` を処理し、処理したバイト数を返す。
     ///
     /// `popcnt` が真なら popcnt 命令を使う版を使う ([`popcnt_available`] で確かめた値を渡す)。
@@ -525,6 +529,7 @@ impl Utf8WordScanner {
                     .get(i..i + CHUNK)
                     .filter(|block| starts_with_ascii_run(block));
                 if let Some(block) = block {
+                    prefetch_ahead(block);
                     let mut m = classify(block.try_into().expect("長さは CHUNK"));
                     if m.high == 0 {
                         // 次の位置を分類の結果に依存させない (依存させると、次の塊の読み込みが
