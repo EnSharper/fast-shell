@@ -440,3 +440,81 @@ fn closed_stdin_is_read_error() {
     assert_eq!(stderr_of(&out), "");
     assert_eq!(out.status.code(), Some(0));
 }
+
+/// 写像で読む大きさのテキスト (改行・非 ASCII・塊の境界をまたぐ文字を含む) を作る。
+fn large_text(len: usize) -> Vec<u8> {
+    let line = "alpha beta\tgamma 日本語 café\u{a0}x\n\u{3000}delta \u{1f600}\n";
+    let mut data = line.as_bytes().repeat(len / line.len() + 1);
+    data.truncate(len);
+    data
+}
+
+/// `file` を標準入力にして `wc args` を実行する。
+fn wc_file_stdin(file: std::fs::File, args: &[&str], locale: &str) -> String {
+    let out = Command::new(BIN)
+        .args(args)
+        .env_remove("POSIXLY_CORRECT")
+        .env("LC_ALL", locale)
+        .stdin(file)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    stdout_of(&out)
+}
+
+/// 大きいファイルを写像で読んだ結果が、パイプから `read` で読んだ結果と同じになる。
+#[test]
+fn large_file_matches_pipe() {
+    use std::io::{Seek, SeekFrom};
+    let dir = workdir!("large");
+    let data = large_text((3 << 20) + 12_345);
+    for len in [1 << 20, (3 << 20) - 1, data.len()] {
+        let path = dir.join("f");
+        std::fs::write(&path, &data[..len]).unwrap();
+        // 途中の位置 (ページの境界でなく、文字の途中) からも読む
+        for start in [0, 5, 4099, len - 10] {
+            for locale in ["C", "C.UTF-8"] {
+                for args in [&["-lwmc"][..], &["-l"], &["-m"], &["-L"]] {
+                    let mut file = std::fs::File::open(&path).unwrap();
+                    file.seek(SeekFrom::Start(start as u64)).unwrap();
+                    let shared = file.try_clone().unwrap();
+                    let got = wc_file_stdin(shared, args, locale);
+                    // 桁揃えは入力の種類で変わるので、数だけを比べる
+                    let (want, _) = wc_stdin(args, &data[start..len], locale);
+                    assert!(
+                        got.split_whitespace().eq(want.split_whitespace()),
+                        "len={len} start={start} {locale} {args:?}: {got} != {want}"
+                    );
+                    // 標準入力の位置は終わりまで進む (`(wc -l; cat) < f` が何も出さない)
+                    if cfg!(unix) {
+                        assert_eq!(file.stream_position().unwrap(), len as u64);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 写像で読んだ後に外部から SIGBUS が送られたら、GNU と同じくそのシグナルで終了する。
+#[cfg(target_os = "linux")]
+#[test]
+fn external_sigbus_kills() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = workdir!("sigbus");
+    std::fs::write(dir.join("f"), large_text(4 << 20)).unwrap();
+    let mut child = Command::new(BIN)
+        .args(["-l", "--files0-from=-"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // 1 つ目の結果が出たら、次の名前を待っている
+    child.stdin.as_mut().unwrap().write_all(b"f\0").unwrap();
+    let mut first = [0u8; 1];
+    std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut first).unwrap();
+    // SAFETY: まだ wait していない自分の子プロセスにシグナルを送るだけ。
+    let r = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGBUS) };
+    assert_eq!(r, 0);
+    assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGBUS));
+}

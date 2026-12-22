@@ -140,6 +140,8 @@ mod x86 {
     #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
+    use fsh_common::bytes::prefetch_ahead;
+
     use super::{update_bytes, update_table, FOUR_MULT, SINGLE_MULT};
 
     pub fn supported() -> bool {
@@ -180,6 +182,7 @@ mod x86 {
                 let mut a3 = load!(48);
                 pos = 64;
                 while data.len() - pos >= 64 {
+                    prefetch_ahead(&data[pos..]);
                     let f0 = _mm_xor_si128(
                         _mm_clmulepi64_si128(a0, k4, 0x11),
                         _mm_clmulepi64_si128(a0, k4, 0x00),

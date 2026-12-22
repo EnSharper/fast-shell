@@ -20,9 +20,9 @@ use std::fs::File;
 use std::io::{self, Write};
 
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
+use fsh_common::mapread::{for_each_chunk, Mapping};
 use fsh_common::out::LineOut;
 use fsh_common::quote::{shell_quote_os, Style};
-use fsh_common::safeio::safe_read;
 use fsh_common::{io_error_message, locale, IN_BUF_SIZE};
 use fsh_common::{osstr, sum};
 
@@ -215,28 +215,24 @@ fn sum_file(name: &OsStr, sysv: bool, buf: &mut [u8]) -> io::Result<(u16, u64)> 
     } else {
         File::open(name)?
     };
-    let mut bsd = 0u16;
-    let mut sysv_sum = 0u32;
-    let mut length = 0u64;
-    loop {
-        let n = match safe_read(&mut file, buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) => return Err(e),
-        };
-        if sysv {
-            sysv_sum = sum::sysv_update(sysv_sum, &buf[..n]);
-        } else {
-            bsd = sum::bsd_update(bsd, &buf[..n]);
-        }
-        length += n as u64;
-    }
-    let checksum = if sysv {
-        sum::sysv_finish(sysv_sum)
+    if sysv {
+        let mut s = 0u32;
+        let (length, result) =
+            for_each_chunk(&mut file, buf, Mapping::Allowed, &mut s, |s, data, _| {
+                *s = sum::sysv_update(*s, data);
+                data.len()
+            });
+        result.map(|()| (sum::sysv_finish(s), length))
     } else {
-        bsd
-    };
-    Ok((checksum, length))
+        // 計算が律速なので、写像しても速くならない
+        let mut c = 0u16;
+        let (length, result) =
+            for_each_chunk(&mut file, buf, Mapping::Never, &mut c, |c, data, _| {
+                *c = sum::bsd_update(*c, data);
+                data.len()
+            });
+        result.map(|()| (c, length))
+    }
 }
 
 #[cfg(test)]

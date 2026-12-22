@@ -27,6 +27,31 @@ pub fn until_nul(s: &[u8]) -> &[u8] {
     }
 }
 
+/// `at` から順に処理していくループで、この先のデータをキャッシュに載せ始める (x86 だけ。他では何もしない)。
+///
+/// 写像したファイル ([`crate::mapread`]) のデータはキャッシュに載っていない。計算が軽くないループでは
+/// CPU の自動の先読みだけではメモリーを待つ時間が長く、写像すると `read` より遅くなるため、
+/// 64 バイト (キャッシュの行) に 1 回呼ぶ。キャッシュに載っているデータでは費用は無視できる。
+#[inline(always)]
+pub fn prefetch_ahead(at: &[u8]) {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        #[cfg(target_arch = "x86")]
+        use std::arch::x86::{_mm_prefetch, _MM_HINT_T0};
+        #[cfg(target_arch = "x86_64")]
+        use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+        /// 先読みする距離 (バイト数)。計測で決めた (`wc -w` で 512 バイトから 4 KiB まで試し、遠いほど
+        /// 速かった)。
+        const DISTANCE: usize = 4096;
+        // SAFETY: 先読みは助言で、どんな番地を渡しても障害を起こさず、メモリーの値にも影響しない
+        // (範囲の外の番地は参照せず `wrapping_add` で作るだけ)。対象の x86 のターゲットは SSE が基本の
+        // 命令セットに含まれる。
+        unsafe { _mm_prefetch::<_MM_HINT_T0>(at.as_ptr().wrapping_add(DISTANCE).cast()) };
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    let _ = at;
+}
+
 /// `hay` に含まれる `needle` の個数を数える (`wc -l` の行数カウント等)。
 pub fn count_byte(hay: &[u8], needle: u8) -> u64 {
     count_if(hay, |b| b == needle)
@@ -54,6 +79,7 @@ fn count_block<F: Fn(u8) -> bool + Copy>(block: &[u8], pred: F) -> u64 {
     let mut acc = [0u8; LANES];
     let mut chunks = block.chunks_exact(LANES);
     for chunk in &mut chunks {
+        prefetch_ahead(chunk);
         let chunk: &[u8; LANES] = chunk.try_into().expect("chunks_exact の長さは LANES");
         for (a, &b) in acc.iter_mut().zip(chunk) {
             *a = a.wrapping_add(u8::from(pred(b)));
