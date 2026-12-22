@@ -122,6 +122,195 @@ fn numeric_reverse_stable() {
     );
 }
 
+/// 数値が等しい行は行全体で比べる。比較用の値に入りきらない桁の多い数値も混ぜる。
+#[test]
+fn numeric_ties() {
+    let input = b"prefix__b\n1.50 z\nprefix__\n1234567890123 b\nprefix__a\n1.5 y\n\
+        1234567890124 a\n1234567890123 a\n-0 q\nab\n";
+    check(
+        &["-n"],
+        input,
+        0,
+        b"-0 q\nab\nprefix__\nprefix__a\nprefix__b\n1.5 y\n1.50 z\n\
+        1234567890123 a\n1234567890123 b\n1234567890124 a\n",
+        b"",
+    );
+    check(
+        &["-nr"],
+        input,
+        0,
+        b"1234567890124 a\n1234567890123 b\n1234567890123 a\n1.50 z\n1.5 y\n\
+        prefix__b\nprefix__a\nprefix__\nab\n-0 q\n",
+        b"",
+    );
+    check(
+        &["-n", "-s"],
+        input,
+        0,
+        b"prefix__b\nprefix__\nprefix__a\n-0 q\nab\n1.50 z\n1.5 y\n\
+        1234567890123 b\n1234567890123 a\n1234567890124 a\n",
+        b"",
+    );
+    check(
+        &["-n", "-u"],
+        input,
+        0,
+        b"prefix__b\n1.50 z\n1234567890123 b\n1234567890124 a\n",
+        b"",
+    );
+    // キーだけを逆順にしても、最後の手段の比較は逆順にならない
+    check(
+        &["-k1,1nr"],
+        b"prefix__b\n2 b\nprefix__a\n2 a\n",
+        0,
+        b"2 a\n2 b\nprefix__a\nprefix__b\n",
+        b"",
+    );
+}
+
+/// 比較用の値の 64 ビットに入りきらない差と、表記の違う同じ値。
+#[test]
+fn long_values() {
+    let input = b"0.10000000000000000001 b\n0.1 b\n1e-1 a\n-0.1 b\n-0.10000000000000000001 a\n\
+        -1e-1 a\n0.1000000000000000000000001 c\n";
+    check(
+        &["-g"],
+        input,
+        0,
+        b"-0.10000000000000000001 a\n-0.1 b\n-1e-1 a\n0.1 b\n0.1000000000000000000000001 c\n\
+        1e-1 a\n0.10000000000000000001 b\n",
+        b"",
+    );
+    check(
+        &["-g", "-r"],
+        input,
+        0,
+        b"0.10000000000000000001 b\n1e-1 a\n0.1000000000000000000000001 c\n0.1 b\n-1e-1 a\n\
+        -0.1 b\n-0.10000000000000000001 a\n",
+        b"",
+    );
+    check(
+        &["-g", "-u"],
+        input,
+        0,
+        b"-0.10000000000000000001 a\n-0.1 b\n0.1 b\n0.10000000000000000001 b\n",
+        b"",
+    );
+    check(
+        &["-n"],
+        b"18446744073709551615 b\n-18446744073709551614\n18446744073709551614\n\
+        18446744073709551615 a\n-18446744073709551615\n123456789012345678902\n\
+        123456789012345678901\n",
+        0,
+        b"-18446744073709551615\n-18446744073709551614\n18446744073709551614\n\
+        18446744073709551615 a\n18446744073709551615 b\n123456789012345678901\n\
+        123456789012345678902\n",
+        b"",
+    );
+}
+
+/// `-g`・`-h`・`-M` のキーが等しい行は行全体で比べる。
+#[test]
+fn special_ties() {
+    check(
+        &["-g"],
+        b"zz\n1e1 b\n0.1 b\n10 a\nyy\n0.10 a\nnan z\nnan y\n",
+        0,
+        b"yy\nzz\nnan y\nnan z\n0.1 b\n0.10 a\n10 a\n1e1 b\n",
+        b"",
+    );
+    check(
+        &["-h"],
+        b"2K b\n1M\n2.0K a\nzz\n12345678901K b\n12345678901K a\nyy\n",
+        0,
+        b"yy\nzz\n2.0K a\n2K b\n12345678901K a\n12345678901K b\n1M\n",
+        b"",
+    );
+    let months = b"zz\nJAN b\njan a\nyy\nJan\nFEB\n";
+    check(&["-M"], months, 0, b"yy\nzz\nJAN b\nJan\njan a\nFEB\n", b"");
+    check(
+        &["-Mr"],
+        months,
+        0,
+        b"FEB\njan a\nJan\nJAN b\nzz\nyy\n",
+        b"",
+    );
+}
+
+/// 先頭 8 バイトが同じ行・8 バイト未満の行・末尾が NUL の行の、最後の手段の比較。
+#[test]
+fn ties_line_prefix() {
+    let input = b"samehead2\nab\0\nsamehead\nsamehead1\nab\nabcdefg\nabcdefgh\nabcdefg\0\n\n";
+    let sorted = b"\nab\nab\0\nabcdefg\nabcdefg\0\nabcdefgh\nsamehead\nsamehead1\nsamehead2\n";
+    check(&["-n"], input, 0, sorted, b"");
+    check(&["-g"], input, 0, sorted, b"");
+    check(
+        &["-nr"],
+        input,
+        0,
+        b"samehead2\nsamehead1\nsamehead\nabcdefgh\nabcdefg\0\nabcdefg\nab\0\nab\n\n",
+        b"",
+    );
+}
+
+/// `-c` でも、キーが等しい行は行全体で比べる (`-s` では比べない)。
+#[test]
+fn check_ties() {
+    check(
+        &["-n", "-c"],
+        b"ab\nab\0\nsamehead1\nsamehead2\n1 a\n1 b\n",
+        0,
+        b"",
+        b"",
+    );
+    check(
+        &["-n", "-c"],
+        b"ab\0\nab\n",
+        1,
+        b"",
+        b"sort: -:2: disorder: ab\n",
+    );
+    let input = b"samehead2\nsamehead1\n";
+    check(
+        &["-n", "-c"],
+        input,
+        1,
+        b"",
+        b"sort: -:2: disorder: samehead1\n",
+    );
+    check(&["-n", "-s", "-c"], input, 0, b"", b"");
+    check(
+        &["-n", "-u", "-c"],
+        b"x\ny\n",
+        1,
+        b"",
+        b"sort: -:2: disorder: y\n",
+    );
+}
+
+/// `-m` でも、キーが等しい行は行全体で比べる (`-s` では入力の順)。
+#[test]
+fn merge_ties() {
+    let dir = workdir!("merge_ties");
+    std::fs::write(dir.join("a"), b"b\nsamehead2\n1 b\n").unwrap();
+    std::fs::write(dir.join("b"), b"a\nsamehead1\n1 a\n1.00000000000001 a\n").unwrap();
+    let merged = |opts: &[&str]| {
+        let args: Vec<&str> = opts.iter().copied().chain(["-m", "a", "b"]).collect();
+        let out = sort_in(&dir, &args, b"");
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(
+        merged(&["-n"]),
+        "a\nb\nsamehead1\nsamehead2\n1 a\n1 b\n1.00000000000001 a\n"
+    );
+    assert_eq!(
+        merged(&["-n", "-s"]),
+        "b\nsamehead2\na\nsamehead1\n1 b\n1 a\n1.00000000000001 a\n"
+    );
+    assert_eq!(merged(&["-n", "-u"]), "b\n1 b\n1.00000000000001 a\n");
+}
+
 #[test]
 fn general_numeric() {
     check(

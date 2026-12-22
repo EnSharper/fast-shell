@@ -19,6 +19,7 @@ mod args;
 mod compare;
 mod debug;
 mod engine;
+mod fastdec;
 mod input;
 mod key;
 mod sys;

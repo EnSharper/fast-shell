@@ -444,6 +444,39 @@ pub fn fast_output_ok(meta: &Metadata) -> bool {
     }
 }
 
+/// Linux のパイプの既定の容量 (4 KiB ページの環境で 16 ページ分)。
+///
+/// 1 回の書き込みがこれ以上なら、書き込みのたびにパイプがいっぱいになって読み手を待つ。
+pub const DEFAULT_PIPE_SIZE: u64 = 64 * 1024;
+
+/// [`grow_output_pipe`] で広げた後の容量 (根拠の計測は README を参照)。
+pub const GROWN_PIPE_SIZE: i64 = 128 * 1024;
+
+/// 出力が既定の容量のパイプなら、[`GROWN_PIPE_SIZE`] まで広げる。
+///
+/// 容量が既定と違うパイプ (他のプロセスが変えたもの・ユーザーごとの上限で小さく作られたもの) は
+/// 変えない。`O_NONBLOCK` (`EAGAIN` になる位置が変わる) と `O_DIRECT` (書き込みごとに区切られる)
+/// のパイプも変えない。速度が変わるだけなので、失敗は無視する。
+pub fn grow_output_pipe(file: &File) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::AsRawFd;
+        let fd = file.as_raw_fd();
+        // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。パイプでなければ失敗するだけ。
+        unsafe {
+            if libc::fcntl(fd, libc::F_GETPIPE_SZ) != DEFAULT_PIPE_SIZE as libc::c_int {
+                return;
+            }
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags != -1 && flags & (libc::O_NONBLOCK | libc::O_DIRECT) == 0 {
+                libc::fcntl(fd, libc::F_SETPIPE_SZ, GROWN_PIPE_SIZE as libc::c_int);
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = file;
+}
+
 /// シグナルの処理 (GNU の `install_signal_handlers` と `process_signals` の受け取り側)。
 pub mod signals {
     #[cfg(unix)]

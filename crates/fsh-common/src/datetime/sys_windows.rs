@@ -9,7 +9,7 @@
 
 use std::ffi::{c_char, c_int, CString};
 
-use super::tm::Tm;
+use super::tm::{Tm, Zone};
 
 /// `time_t` の範囲 (UCRT の `__time64_t`)。
 pub const TIME_T_MIN: i64 = i64::MIN;
@@ -53,12 +53,12 @@ fn plain(tm: &CTm) -> Tm {
         yday: tm.tm_yday,
         isdst: tm.tm_isdst,
         gmtoff: 0,
-        zone: Vec::new(),
+        zone: Zone::default(),
     }
 }
 
 /// タイムゾーンの略称 (`_get_tzname`)。
-fn tzname(isdst: bool) -> Vec<u8> {
+fn tzname(isdst: bool) -> Zone {
     let mut buf = [0u8; 64];
     let mut len = 0usize;
     // SAFETY: buf は書き込める 64 バイトの領域。
@@ -71,10 +71,10 @@ fn tzname(isdst: bool) -> Vec<u8> {
         )
     };
     if r != 0 {
-        return Vec::new();
+        return Zone::default();
     }
     let n = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    buf[..n].to_vec()
+    buf[..n].into()
 }
 
 /// `a - b` (秒。gnulib の `tm_diff`)。
@@ -123,7 +123,7 @@ pub fn gmtime(t: i64) -> Option<Tm> {
         return None;
     }
     let mut tm = plain(&c);
-    tm.zone = b"GMT".to_vec();
+    tm.zone = b"GMT"[..].into();
     Some(tm)
 }
 
@@ -161,7 +161,7 @@ pub fn timegm(tm: &Tm) -> Option<(i64, Tm)> {
         return None;
     }
     let mut out = plain(&c);
-    out.zone = b"GMT".to_vec();
+    out.zone = b"GMT"[..].into();
     Some((t, out))
 }
 
@@ -239,6 +239,9 @@ pub fn localtime_os(t: i64) -> Option<Tm> {
     let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
     let zone = String::from_utf16_lossy(&name[..len]).into_bytes();
     Some(super::civil::tm_from_local_secs(
-        local_secs, gmtoff, isdst, zone,
+        local_secs,
+        gmtoff,
+        isdst,
+        zone[..].into(),
     ))
 }

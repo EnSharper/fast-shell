@@ -1,9 +1,9 @@
 //! 暦の計算 (先発グレゴリオ暦)。Windows の [`super::localtime_os`] で使う。
 
-use super::tm::Tm;
+use super::tm::{Tm, Zone};
 
 /// 地方時の通算秒 (1970-01-01 00:00:00 からの秒) から `Tm` を作る。
-pub(super) fn tm_from_local_secs(local_secs: i64, gmtoff: i64, isdst: i32, zone: Vec<u8>) -> Tm {
+pub(super) fn tm_from_local_secs(local_secs: i64, gmtoff: i64, isdst: i32, zone: Zone) -> Tm {
     let days = local_secs.div_euclid(86_400);
     let rem = local_secs.rem_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
@@ -67,7 +67,7 @@ mod tests {
     fn tm_fields() {
         // 2024-02-29 12:34:56 (木曜)
         let t = days_from_civil(2024, 2, 29) * 86_400 + 12 * 3600 + 34 * 60 + 56;
-        let tm = tm_from_local_secs(t, 0, 0, b"UTC".to_vec());
+        let tm = tm_from_local_secs(t, 0, 0, b"UTC"[..].into());
         assert_eq!(
             (tm.year, tm.mon, tm.mday, tm.hour, tm.min, tm.sec, tm.wday, tm.yday),
             (124, 1, 29, 12, 34, 56, 4, 59)

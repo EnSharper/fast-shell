@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use fsh_common::out::Out;
 use fsh_common::quote::{shell_quote_os, Style};
 
-use crate::compare::{bytes_prefix, Comparator};
+use crate::compare::Comparator;
 use crate::debug;
 use crate::input::{self, die, Failure, Input, LineReader};
 use crate::key::key_bounds;
@@ -31,11 +31,55 @@ pub struct Rec {
     pub pfx: u64,
     /// 行の開始位置。
     pub start: usize,
-    /// 行の長さ (区切りを含まない)。
-    pub len: usize,
-    /// 最初のキーの範囲 (行の先頭からの位置)。`u32::MAX` なら比較のたびに求める。
-    pub kb: u32,
-    pub kl: u32,
+    /// 行の長さ (区切りを含まない)。最上位のビットは `EXACT`。
+    len: usize,
+    /// `EXACT` なら `pfx` に入りきらなかったキーの残り (`Prefix::rest`) と、余ったビットに
+    /// 行全体の比較の順序を保つ値 (`Comparator::line_prefix`) の上位 (`-s`・`-u` では 0)。
+    /// そうでなければ最初のキーの範囲 (`pack_bounds`)。
+    aux: u64,
+}
+
+/// `Rec::len` の印: `pfx` と `aux` が等しい `EXACT` の行同士は、キーも等しい
+/// (行を読まずに分かる)。`aux` が異なれば、その順序がキー・行全体の順の比較と一致する。
+/// 行の長さは `isize::MAX` 以下なので最上位のビットは空いている。
+const EXACT: usize = 1 << (usize::BITS - 1);
+
+/// キーの範囲を記録できない (比較のたびに求める) ことを表す `Rec::aux` の値。
+const NO_BOUNDS: u64 = u64::MAX;
+
+/// 最初のキーの範囲 (行の先頭からの位置) を `Rec::aux` に詰める。
+fn pack_bounds(b: usize, l: usize) -> u64 {
+    match (u32::try_from(b), u32::try_from(l)) {
+        (Ok(b), Ok(l)) => u64::from(b) << 32 | u64::from(l),
+        _ => NO_BOUNDS,
+    }
+}
+
+impl Rec {
+    /// まだ `pfx` を求めていない行。
+    fn new(start: usize, len: usize) -> Rec {
+        Rec {
+            pfx: 0,
+            start,
+            len,
+            aux: 0,
+        }
+    }
+
+    #[inline]
+    fn line_len(&self) -> usize {
+        self.len & !EXACT
+    }
+
+    /// 記録した最初のキーの範囲 (`EXACT` の行と、記録できなかった行では `None`)。
+    #[inline]
+    fn bounds(&self) -> Option<(usize, usize)> {
+        if self.len & EXACT != 0 || self.aux == NO_BOUNDS {
+            None
+        } else {
+            Some(((self.aux >> 32) as usize, self.aux as u32 as usize))
+        }
+    }
 }
 
 /// 行の記録の大きさ。
@@ -194,7 +238,7 @@ impl Sink for TempSink {
 impl Settings<'_> {
     #[inline]
     fn line<'d>(&self, data: &'d [u8], r: &Rec) -> &'d [u8] {
-        &data[r.start..r.start + r.len]
+        &data[r.start..r.start + r.line_len()]
     }
 
     /// 行を比べる (`pfx` が等しいときに呼ぶ)。
@@ -202,18 +246,17 @@ impl Settings<'_> {
     fn full_cmp(&self, la: &[u8], ra: &Rec, lb: &[u8], rb: &Rec) -> Ordering {
         let cmp = self.cmp;
         if cmp.keys.is_empty() {
-            let o = la.cmp(lb);
-            return if cmp.reverse { o.reverse() } else { o };
+            return cmp.compare_lines(la, lb);
         }
-        let first = if ra.kb == u32::MAX || rb.kb == u32::MAX {
-            None
-        } else {
-            Some((
-                (ra.kb as usize, ra.kl as usize),
-                (rb.kb as usize, rb.kl as usize),
-            ))
-        };
-        cmp.compare(la, lb, first)
+        if ra.len & rb.len & EXACT != 0 {
+            let o = ra.aux.cmp(&rb.aux);
+            if o != Ordering::Equal || cmp.stable || cmp.unique {
+                return o;
+            }
+            // キーは等しい。残るのは最後の手段の行全体の比較だけ
+            return cmp.compare_lines(la, lb);
+        }
+        cmp.compare(la, lb, (ra.bounds(), rb.bounds()))
     }
 
     #[inline]
@@ -224,28 +267,27 @@ impl Settings<'_> {
         }
     }
 
-    /// 行 `line` の `pfx` とキーの範囲を求める。
+    /// 行 `line` の記録の `pfx`・`aux` と `EXACT` の印を求める。
     fn prepare_one(&self, line: &[u8], r: &mut Rec) {
         let cmp = self.cmp;
+        r.len = line.len();
         match cmp.keys.first() {
             None => {
-                let p = bytes_prefix(line);
-                r.pfx = if cmp.reverse { !p } else { p };
-                r.kb = u32::MAX;
-                r.kl = u32::MAX;
+                r.pfx = cmp.line_prefix(line);
+                r.aux = NO_BOUNDS;
             }
             Some(key) => {
                 let (b, l) = key_bounds(line, key, cmp.tab);
-                r.pfx = cmp.prefix(line, (b, l));
-                match (u32::try_from(b), u32::try_from(l)) {
-                    (Ok(b), Ok(l)) if b != u32::MAX && l != u32::MAX => {
-                        r.kb = b;
-                        r.kl = l;
+                let p = cmp.prefix(line, (b, l));
+                r.pfx = p.code;
+                if p.exact && cmp.keys.len() == 1 {
+                    r.len |= EXACT;
+                    r.aux = p.rest;
+                    if !cmp.stable && !cmp.unique {
+                        r.aux |= cmp.line_prefix(line) >> p.rest_bits;
                     }
-                    _ => {
-                        r.kb = u32::MAX;
-                        r.kl = u32::MAX;
-                    }
+                } else {
+                    r.aux = pack_bounds(b, l);
                 }
             }
         }
@@ -264,7 +306,7 @@ impl Settings<'_> {
         let threads = self.threads_for(recs.len());
         if threads <= 1 {
             for r in recs.iter_mut() {
-                let line = &data[r.start..r.start + r.len];
+                let line = self.line(data, r);
                 self.prepare_one(line, r);
             }
             return;
@@ -274,7 +316,7 @@ impl Settings<'_> {
             for part in recs.chunks_mut(per) {
                 s.spawn(move || {
                     for r in part.iter_mut() {
-                        let line = &data[r.start..r.start + r.len];
+                        let line = self.line(data, r);
                         self.prepare_one(line, r);
                     }
                 });
@@ -527,13 +569,7 @@ fn split_lines(
         let mut start = line_start;
         for p in memchr::memchr_iter(eol, &data[scanned..]) {
             let end = scanned + p;
-            recs.push(Rec {
-                pfx: 0,
-                start,
-                len: end - start,
-                kb: 0,
-                kl: 0,
-            });
+            recs.push(Rec::new(start, end - start));
             start = end + 1;
         }
         return Some(start);
@@ -577,13 +613,7 @@ fn split_lines(
                     .zip(memchr::memchr_iter(eol, &data[from..to]))
                 {
                     let end = from + p;
-                    slot.write(Rec {
-                        pfx: 0,
-                        start,
-                        len: end - start,
-                        kb: 0,
-                        kl: 0,
-                    });
+                    slot.write(Rec::new(start, end - start));
                     start = end + 1;
                 }
             });

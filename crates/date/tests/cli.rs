@@ -647,3 +647,48 @@ fn batch_write_error() {
     );
     assert_eq!(out.status.code(), Some(1));
 }
+
+/// `-f` の行の間で使い回す変換の結果と作業領域が、異なる TZ・同じ時刻・解釈できない行が混ざっても
+/// 影響しない。
+#[cfg(unix)]
+#[test]
+fn file_reuses_state_between_lines() {
+    let input = b"2024-01-02 03:04:05\n\
+        TZ=\"EST5EDT,M3.2.0,M11.1.0\" 2024-07-01 12:00\n\
+        @1700000000\n\
+        @1700000000\n\
+        2023-11-14 22:13:20 UTC\n\
+        TZ=\"<LONGERTHANTHEINLINEBUFFER>-1\" 2024-01-01\n\
+        2024-02-30\n\
+        2024-03-31 a.m.\n\
+        17-JUN-1992 12:00 +0900 3 days ago\n";
+    let invalid = "date: invalid date '2024-02-30'\ndate: invalid date '2024-03-31 a.m.'\n";
+    let cases = [
+        (
+            "<+09>-9",
+            "2024-01-02 03:04:05 +09 1704132245\n\
+             2024-07-02 01:00:00 +09 1719849600\n\
+             2023-11-15 07:13:20 +09 1700000000\n\
+             2023-11-15 07:13:20 +09 1700000000\n\
+             2023-11-15 07:13:20 +09 1700000000\n\
+             2024-01-01 08:00:00 +09 1704063600\n\
+             1992-06-14 12:00:00 +09 708490800\n",
+        ),
+        (
+            "<LONGERTHANTHEINLINEBUFFER>-1",
+            "2024-01-02 03:04:05 LONGERTHANTHEINLINEBUFFER 1704161045\n\
+             2024-07-01 17:00:00 LONGERTHANTHEINLINEBUFFER 1719849600\n\
+             2023-11-14 23:13:20 LONGERTHANTHEINLINEBUFFER 1700000000\n\
+             2023-11-14 23:13:20 LONGERTHANTHEINLINEBUFFER 1700000000\n\
+             2023-11-14 23:13:20 LONGERTHANTHEINLINEBUFFER 1700000000\n\
+             2024-01-01 00:00:00 LONGERTHANTHEINLINEBUFFER 1704063600\n\
+             1992-06-14 04:00:00 LONGERTHANTHEINLINEBUFFER 708490800\n",
+        ),
+    ];
+    for (tz, want) in cases {
+        let out = date(&["-f", "-", "+%F %T %Z %s"], tz, input);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want);
+        assert_eq!(String::from_utf8_lossy(&out.stderr), invalid);
+        assert_eq!(out.status.code(), Some(1));
+    }
+}
