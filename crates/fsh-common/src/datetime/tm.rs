@@ -323,7 +323,7 @@ mod tests {
         assert_eq!(c.get(&Tz::new(None), 99), None);
     }
 
-    /// `mktime_z` の後で覚えた結果が `localtime_r` の結果と同じか (夏時間の境目を含む)。
+    /// `mktime_z` の後で覚えた結果が `localtime_r` の結果と同じか。
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     fn mktime_result_is_localtime() {
