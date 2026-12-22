@@ -14,6 +14,7 @@ use fsh_common::out::Out;
 use fsh_common::quote::locale_quote_bytes;
 
 use crate::args::{Invalid, Options, Round, Scale};
+use crate::fast::{Fast, Text};
 use crate::fields;
 
 /// 精度を失わずに扱える桁数 (`LDBL_DIG`)。
@@ -76,6 +77,14 @@ pub struct Converter<'a> {
     /// 現在の埋める幅 (自動で埋める場合はフィールドごとに変わる)。
     padding_width: u64,
     auto_padding: bool,
+    /// よくある形の数値の高速な変換 (オプションによっては使えない)。
+    fast: Option<Fast>,
+    /// 高速な方法で変換した数値。
+    text: Text,
+    /// 行の全体が 1 つの数値なら [`Converter::fast_line`] で処理できるか。
+    whole_line: bool,
+    /// 変換した文字列に何も付けずに出力するか (`--suffix` と `--format` の前後の文字列が無い)。
+    plain: bool,
     fixed: Formatter,
     general: Formatter,
     /// `10^n` (GNU の `powerld (10, n)` と同じ順序で計算した値)。
@@ -93,7 +102,17 @@ impl<'a> Converter<'a> {
             let last = pow10[pow10.len() - 1];
             pow10.push(last * ten);
         }
+        // 数値や単位の一部になり得る文字が区切りなら、行の先頭の数値がフィールドの全体とは限らない
+        let splits_number = o
+            .delimiter
+            .is_some_and(|d| d.is_ascii_alphanumeric() || matches!(d, b'.' | b'-'));
         Converter {
+            fast: Fast::new(o),
+            text: Text::new(),
+            whole_line: o.suffix.is_none()
+                && !splits_number
+                && fields::includes(o.fields.as_deref(), 1),
+            plain: o.suffix.is_none() && o.format_prefix.is_empty() && o.format_suffix.is_empty(),
             o,
             utf8,
             abort: o.invalid == Invalid::Abort,
@@ -144,6 +163,52 @@ impl<'a> Converter<'a> {
 
     fn q(&self, s: &[u8]) -> String {
         locale_quote_bytes(s, self.utf8)
+    }
+
+    /// `buf` の先頭の行の全体が 1 つの数値で、高速な方法で変換できれば、変換して出力し、
+    /// 次の行の位置を返す。できなければ何も出力せずに `None` を返す
+    /// (行を [`Converter::process_line`] で処理する)。
+    #[inline(always)]
+    pub fn fast_line(&mut self, buf: &[u8], out: &mut Out) -> Result<Option<usize>, Stop> {
+        let Some(fast) = self.fast.as_ref().filter(|_| self.whole_line) else {
+            return Ok(None);
+        };
+        let delim = self.o.line_delim;
+        let Some((n, end)) = fast.parse(buf, 0, delim) else {
+            return Ok(None);
+        };
+        let text = &mut self.text;
+        if fast.convert(&n, text).is_none() {
+            return Ok(None);
+        }
+        // 行の先頭に空白は無いので、自動で埋める場合の幅は 0
+        if self.plain && self.o.padding_width == 0 {
+            let (buf, start, end) = text.terminated(delim);
+            out.write_range(buf, start, end)?;
+        } else {
+            self.padding_width = self.o.padding_width;
+            self.write_text(out)?;
+            out.push(delim)?;
+        }
+        Ok(Some(end + 1))
+    }
+
+    /// 高速な方法で変換した数値を、接尾辞を付けて幅を揃えて出力する。
+    fn write_text(&mut self, out: &mut Out) -> io::Result<()> {
+        if self.plain && self.padding_width == 0 {
+            return out.write(self.text.bytes());
+        }
+        self.num.clear();
+        self.num.extend_from_slice(self.text.bytes());
+        self.pad_number();
+        self.write_padded(out)
+    }
+
+    /// `self.padded` を `--format` の前後の文字列とともに出力する (GNU の `print_padded_number`)。
+    fn write_padded(&self, out: &mut Out) -> io::Result<()> {
+        out.write(&self.o.format_prefix)?;
+        out.write(&self.padded)?;
+        out.write(&self.o.format_suffix)
     }
 
     /// 1 行を処理する (GNU の `process_line`)。`buf` は行の内容の後ろに NUL を 2 つ付けたもの。
@@ -215,28 +280,33 @@ impl<'a> Converter<'a> {
             out.write(cstr(buf, start))?;
             return Ok(true);
         }
-        let (mut valid, val, precision) = self.process_suffixed_number(buf, start, field, out)?;
+        let p = self.trim_field(buf, start, field);
+        if let Some(fast) = &self.fast {
+            let text = &mut self.text;
+            if fast
+                .parse(buf, p, 0)
+                .and_then(|(n, _)| fast.convert(&n, text))
+                .is_some()
+            {
+                self.write_text(out)?;
+                return Ok(true);
+            }
+        }
+        let (mut valid, val, precision) = self.process_suffixed_number(buf, p, out)?;
         if valid {
             valid = self.prepare_padded_number(val, precision, out)?;
         }
         if valid {
-            out.write(&self.o.format_prefix)?;
-            out.write(&self.padded)?;
-            out.write(&self.o.format_suffix)?;
+            self.write_padded(out)?;
         } else {
             out.write(cstr(buf, start))?;
         }
         Ok(valid)
     }
 
-    /// GNU の `process_suffixed_number`。
-    fn process_suffixed_number(
-        &mut self,
-        buf: &mut [u8],
-        start: usize,
-        field: u64,
-        out: &mut Out,
-    ) -> Result<(bool, F80, u64), Stop> {
+    /// GNU の `process_suffixed_number` の前半。末尾の `--suffix` を取り除き、自動で埋める幅を
+    /// 決めて、先頭の空白を除いた位置を返す。
+    fn trim_field(&mut self, buf: &mut [u8], start: usize, field: u64) -> usize {
         let len = cstr(buf, start).len();
         if let Some(suffix) = &self.o.suffix {
             if len > suffix.len()
@@ -256,6 +326,16 @@ impl<'a> Converter<'a> {
                 0
             };
         }
+        p
+    }
+
+    /// GNU の `process_suffixed_number` の後半。
+    fn process_suffixed_number(
+        &mut self,
+        buf: &[u8],
+        p: usize,
+        out: &mut Out,
+    ) -> Result<(bool, F80, u64), Stop> {
         let (e, mut val, precision) = self.parse_human_number(buf, p, out)?;
         if e == Sse::PrecisionLoss && self.o.debug {
             out.report_error(format_args!(
@@ -416,6 +496,13 @@ impl<'a> Converter<'a> {
             return Ok(false);
         }
         self.double_to_human(val, precision_used, out)?;
+        self.pad_number();
+        Ok(true)
+    }
+
+    /// `self.num` に `--suffix` を付け、幅を揃えて `self.padded` に入れる。
+    fn pad_number(&mut self) {
+        let o = self.o;
         if let Some(suffix) = &o.suffix {
             let room = BUF_SIZE - 1 - self.num.len();
             self.num
@@ -435,7 +522,6 @@ impl<'a> Converter<'a> {
         } else {
             self.padded.extend_from_slice(&self.num);
         }
-        Ok(true)
     }
 
     /// `%Lg`。
@@ -1031,5 +1117,105 @@ mod tests {
             buf.extend_from_slice(b"x\0\0");
             assert_eq!(strtod_int(&buf, 0), strtod_int_slow(&buf, 0), "{s}");
         }
+    }
+
+    /// 高速な方法で変換できる数値は、`F80` の計算と同じ文字列になる。
+    #[test]
+    fn fast_matches_f80() {
+        use crate::args::{parse, Command};
+
+        // 桁数・丸めの境目・乱数の入力
+        let mut inputs: Vec<String> = Vec::new();
+        for m in [1u64, 5, 9, 10, 95, 99, 100, 995, 999, 1000, 1023, 1024] {
+            for p in 0..6 {
+                for unit in [1000u64.pow(p), 1024u64.pow(p)] {
+                    for den in [1, 2, 10, 20, 100] {
+                        for v in [m * unit / den, m * unit / den + 1] {
+                            inputs.push(v.to_string());
+                            inputs.push(v.saturating_sub(1).to_string());
+                        }
+                    }
+                }
+            }
+        }
+        for int in [0, 1, 4, 9, 10, 99, 100, 999, 1000, 1023, 1024] {
+            for frac in [
+                "0",
+                "05",
+                "1",
+                "4999999999999",
+                "5",
+                "95",
+                "95000001",
+                "999",
+            ] {
+                inputs.push(format!("{int}.{frac}"));
+            }
+        }
+        let mut rng = Rng(7);
+        for _ in 0..300 {
+            let int = rng.next() >> (4 + rng.next() % 60);
+            inputs.push(int.to_string());
+            inputs.push(format!("{int}.{}", rng.next() >> (4 + rng.next() % 60)));
+        }
+        let mut cases: Vec<Vec<u8>> = Vec::new();
+        for (i, s) in inputs.iter().enumerate() {
+            let unit = ["", "K", "M", "G", "T", "P", "E", "Z", "Y", "R", "Q"][i % 11];
+            for s in [s.clone(), format!("-{s}"), format!("{s}{unit}")] {
+                let mut buf = s.into_bytes();
+                buf.extend_from_slice(b"\0\0");
+                cases.push(buf);
+            }
+        }
+
+        let mut out = Out::new("numfmt", fsh_common::stdout_file().unwrap());
+        let mut checked = 0;
+        for to in ["none", "si", "iec", "iec-i"] {
+            for round in ["up", "down", "from-zero", "towards-zero", "nearest"] {
+                for extra in [
+                    "--from=si",
+                    "--from=iec",
+                    "--format=%.0f",
+                    "--format=%.1f",
+                    "--format=%.2f",
+                    "--format=%.7f",
+                    "--from-unit=3",
+                    "--to-unit=7",
+                ] {
+                    let args = [
+                        format!("--to={to}"),
+                        format!("--round={round}"),
+                        extra.to_owned(),
+                        "--invalid=ignore".to_owned(),
+                    ];
+                    let Ok(Command::Run(o)) = parse(args.into_iter().map(Into::into), false, false)
+                    else {
+                        panic!("{extra}");
+                    };
+                    let mut conv = Converter::new(&o, false);
+                    for buf in &cases {
+                        let fast = conv.fast.as_ref().unwrap();
+                        let Some((n, _)) = fast.parse(buf, 0, 0) else {
+                            continue;
+                        };
+                        if fast.convert(&n, &mut conv.text).is_none() {
+                            continue;
+                        }
+                        let (ok, val, prec) =
+                            conv.process_suffixed_number(buf, 0, &mut out).unwrap();
+                        let printed = conv.prepare_padded_number(val, prec, &mut out).unwrap();
+                        assert!(ok && printed);
+                        assert_eq!(
+                            String::from_utf8_lossy(conv.text.bytes()),
+                            String::from_utf8_lossy(&conv.num),
+                            "{} --to={to} --round={round} {extra}",
+                            String::from_utf8_lossy(buf)
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 200_000, "{checked}");
     }
 }
