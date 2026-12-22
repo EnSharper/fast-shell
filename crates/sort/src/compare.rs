@@ -10,6 +10,7 @@ use fsh_common::f80::{self, Kind, F80};
 use fsh_common::filevercmp::filevercmp;
 use fsh_common::md5::Md5;
 
+use crate::fastdec;
 use crate::key::{key_bounds, Ignore, Key, Tab};
 
 /// 比較の設定。
@@ -329,6 +330,9 @@ pub fn human_numcompare(a: &[u8], b: &[u8]) -> Ordering {
 
 /// `strtold` で読んだ値。`None` は数値として読めなかった。
 pub fn parse_general(s: &[u8]) -> Option<F80> {
+    if let Some(v) = fastdec::parse(s) {
+        return Some(v);
+    }
     let end = s.iter().position(|&c| c == 0).unwrap_or(s.len());
     let r = f80::strtold(&s[..end]);
     (r.len != 0).then_some(r.value)
@@ -541,47 +545,84 @@ fn f80_magnitude_code(v: F80) -> u64 {
         Kind::Zero => 0,
         Kind::Finite { mant, exp } => {
             let e = (i64::from(exp) - i64::from(f80::MIN_EXP)) as u64;
-            1 + ((e << 46) | (mant >> 18))
+            1 + ((e << 46) | (mant >> F80_REST_BITS))
         }
         Kind::Inf => 1 << 62,
         Kind::Nan => 0,
     }
 }
 
-/// `-g` の比較の順序を保つ 64 ビットの値と、値が正確か (`Comparator::prefix` を参照)。
-pub fn general_prefix(v: Option<F80>) -> (u64, bool) {
-    // 仮数の下位 18 ビットは入らない (NaN は符号だけで比べるので、値で決まる)
-    let exact = match v {
-        Some(F80 {
-            kind: Kind::Finite { mant, .. },
-            ..
-        }) => mant & ((1 << 18) - 1) == 0,
-        _ => true,
-    };
-    let code = match v {
-        None => 0,
-        Some(v) if v.is_nan() => {
-            if v.neg {
-                1
-            } else {
-                2
-            }
-        }
-        Some(v) => {
-            let m = f80_magnitude_code(v);
-            if v.neg {
-                (1 << 63) - m
-            } else {
-                (1 << 63) + m
-            }
-        }
-    };
-    (code, exact)
+/// 最初のキーの比較用の値。
+///
+/// `code` は比較の順序を保つ (小さければキーも小さいか等しい)。`exact` な値同士は、
+/// `(code, rest)` の順序がキーの順序と一致し、どちらも等しければキーも必ず等しい。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Prefix {
+    pub code: u64,
+    pub exact: bool,
+    /// `code` に入りきらなかった部分 (上位の `rest_bits` ビットに詰め、残りは 0)。
+    pub rest: u64,
+    /// `rest` の幅 (64 未満)。`exact` で `code` が等しい値同士では必ず等しい。
+    pub rest_bits: u32,
 }
 
-/// `-n` の比較の順序を保つ 64 ビットの値と、値が正確か (`Comparator::prefix` を参照)。
-/// `s` は空白を読み飛ばす前のキー。
-pub fn numeric_prefix(s: &[u8]) -> (u64, bool) {
+impl Prefix {
+    /// `code` だけで表した値。
+    fn new(code: u64, exact: bool) -> Prefix {
+        Prefix {
+            code,
+            exact,
+            rest: 0,
+            rest_bits: 0,
+        }
+    }
+
+    /// `rest` を逆の順序にする。
+    fn reverse_rest(&mut self) {
+        self.rest ^= !(u64::MAX >> self.rest_bits);
+    }
+
+    /// 比較の順序を逆にする。
+    fn reversed(mut self) -> Prefix {
+        self.code = !self.code;
+        self.reverse_rest();
+        self
+    }
+
+    /// 絶対値の値 `self` (`code` は 2^63 以下) に符号を付ける。
+    fn signed(mut self, neg: bool) -> Prefix {
+        if neg {
+            self.code = (1 << 63) - self.code;
+            self.reverse_rest();
+        } else {
+            self.code += 1 << 63;
+        }
+        self
+    }
+}
+
+/// F80 の仮数のうち `f80_magnitude_code` に入らない下位のビット数。
+const F80_REST_BITS: u32 = 18;
+
+/// `-g` の比較用の値。
+pub fn general_prefix(v: Option<F80>) -> Prefix {
+    match v {
+        None => Prefix::new(0, true),
+        // NaN は符号だけで比べる
+        Some(v) if v.is_nan() => Prefix::new(if v.neg { 1 } else { 2 }, true),
+        Some(v) => {
+            let mut p = Prefix::new(f80_magnitude_code(v), true);
+            if let Kind::Finite { mant, .. } = v.kind {
+                p.rest = mant << (64 - F80_REST_BITS);
+                p.rest_bits = F80_REST_BITS;
+            }
+            p.signed(v.neg)
+        }
+    }
+}
+
+/// `-n` の比較用の値。`s` は空白を読み飛ばす前のキー。
+pub fn numeric_prefix(s: &[u8]) -> Prefix {
     let s = skip_blanks(s);
     let mut i = 0;
     let neg = at(s, 0) == b'-';
@@ -597,8 +638,12 @@ pub fn numeric_prefix(s: &[u8]) -> (u64, bool) {
     }
     let int_len = i - int_start;
     const CAP: usize = 0x7fff;
+    /// `rest` に詰める整数部の桁数の上限 (合わせて 20 桁で、64 ビットの整数がすべて入る)。
+    const REST_DIGITS: usize = 8;
     // 整数部と小数部の桁がすべて入ったか (入らなかった桁がすべて 0 の場合を含む)
     let mut exact = int_len < CAP;
+    let mut rest = 0;
+    let mut rest_bits = 0;
     let code: u64 = if int_len >= CAP {
         (CAP as u64) << 48
     } else {
@@ -611,7 +656,16 @@ pub fn numeric_prefix(s: &[u8]) -> (u64, bool) {
             n += 1;
             j += 1;
         }
-        exact &= s[j..i].iter().all(|&c| c == b'0');
+        if int_len > 12 {
+            // 整数部の残りの桁は rest に詰める (幅は code に入っている桁数で決まる)
+            let end = i.min(int_start + 12 + REST_DIGITS);
+            for &c in &s[j..end] {
+                rest = rest << 4 | u64::from(c - b'0');
+            }
+            rest_bits = 4 * (end - j) as u32;
+            rest <<= 64 - rest_bits;
+            exact &= s[end..i].iter().all(|&c| c == b'0');
+        }
         if at(s, i) == b'.' {
             let mut k = i + 1;
             while n < 12 && is_digit(at(s, k)) {
@@ -627,21 +681,26 @@ pub fn numeric_prefix(s: &[u8]) -> (u64, bool) {
         bcd <<= 4 * (12 - n);
         ((int_len as u64) << 48) | bcd
     };
-    let v = if neg {
-        (1 << 63) - code
-    } else {
-        (1 << 63) + code
-    };
-    (v, exact)
+    Prefix {
+        code,
+        exact,
+        rest,
+        rest_bits,
+    }
+    .signed(neg)
 }
 
-/// `-h` の比較の順序を保つ 64 ビットの値と、値が正確か (`Comparator::prefix` を参照)。
-pub fn human_prefix(s: &[u8]) -> (u64, bool) {
+/// `-h` の比較用の値。
+pub fn human_prefix(s: &[u8]) -> Prefix {
     let t = skip_blanks(s);
     let order = find_unit_order(t);
-    let (num, exact) = numeric_prefix(t);
-    let v = (((order + 10) as u64) << 59) | (num >> 5);
-    (v, exact && num & 0x1f == 0)
+    let num = numeric_prefix(t);
+    let code = (((order + 10) as u64) << 59) | (num.code >> 5);
+    // rest は使わないので、あれば正確でない扱いにする
+    Prefix::new(
+        code,
+        num.exact && num.rest_bits == 0 && num.code & 0x1f == 0,
+    )
 }
 
 /// テキストのキー (`-d` / `-i` / `-f` を適用) の先頭 8 バイト (足りなければ 0 で埋める)。
@@ -699,28 +758,31 @@ impl Comparator {
         }
     }
 
-    /// 行 `line` の最初のキー (キーが無ければ行全体) の比較の順序を保つ 64 ビットの値と、
-    /// 値が正確か。正確な値が等しい行同士は、キーの比較も必ず等しい。
+    /// 行 `line` の最初のキー (キーが無ければ行全体) の比較用の値。
     /// `bounds` は最初のキーの範囲。
-    pub fn prefix(&self, line: &[u8], bounds: (usize, usize)) -> (u64, bool) {
+    pub fn prefix(&self, line: &[u8], bounds: (usize, usize)) -> Prefix {
         let Some(key) = self.keys.first() else {
-            return (self.line_prefix(line), false);
+            return Prefix::new(self.line_prefix(line), false);
         };
         let (b, l) = bounds;
         let text = &line[b..l.max(b)];
         let special = key.is_numeric() || key.month || key.random || key.version;
-        let (p, exact) = if special && (key.ignore != Ignore::None || key.translate) {
+        let p = if special && (key.ignore != Ignore::None || key.translate) {
             let t = transform(text, key);
             self.special_prefix(key, &t)
         } else if special {
             self.special_prefix(key, text)
         } else {
-            (text_prefix(text, Some(key)), false)
+            Prefix::new(text_prefix(text, Some(key)), false)
         };
-        (if key.reverse { !p } else { p }, exact)
+        if key.reverse {
+            p.reversed()
+        } else {
+            p
+        }
     }
 
-    fn special_prefix(&self, key: &Key, text: &[u8]) -> (u64, bool) {
+    fn special_prefix(&self, key: &Key, text: &[u8]) -> Prefix {
         if key.numeric {
             numeric_prefix(text)
         } else if key.general_numeric {
@@ -728,16 +790,16 @@ impl Comparator {
         } else if key.human_numeric {
             human_prefix(text)
         } else if key.month {
-            (u64::from(getmonth(text).0), true)
+            Prefix::new(u64::from(getmonth(text).0), true)
         } else if key.random {
             let d = self.random_digest(text);
-            (
+            Prefix::new(
                 u64::from_be_bytes(d[..8].try_into().unwrap_or([0; 8])),
                 false,
             )
         } else {
             // -V は先頭で決められないので、常に比べ直す
-            (0, false)
+            Prefix::new(0, false)
         }
     }
 }
@@ -788,9 +850,9 @@ mod tests {
         for a in vals {
             for b in vals {
                 let o = n(a, b);
-                let (pa, ea) = numeric_prefix(a.as_bytes());
-                let (pb, eb) = numeric_prefix(b.as_bytes());
-                assert_prefix(o, (pa, ea), (pb, eb), a, b);
+                let pa = numeric_prefix(a.as_bytes());
+                let pb = numeric_prefix(b.as_bytes());
+                assert_prefix(o, pa, pb, a, b);
                 if o == Ordering::Equal {
                     assert_eq!(pa, pb, "{a} {b}");
                 }
@@ -798,15 +860,20 @@ mod tests {
         }
     }
 
-    /// 値が比較の順序 `o` を保ち、正確な値が等しければキーも等しいことを確かめる。
-    fn assert_prefix(o: Ordering, pa: (u64, bool), pb: (u64, bool), a: &str, b: &str) {
-        match o {
-            Ordering::Less => assert!(pa.0 <= pb.0, "{a} {b}"),
-            Ordering::Greater => assert!(pa.0 >= pb.0, "{a} {b}"),
-            Ordering::Equal => {}
-        }
-        if pa.1 && pb.1 && pa.0 == pb.0 {
-            assert_eq!(o, Ordering::Equal, "{a} {b}");
+    /// 値が比較の順序 `o` を保ち、正確な値同士ならキーの順序と一致することを確かめる。
+    fn assert_prefix(o: Ordering, pa: Prefix, pb: Prefix, a: &str, b: &str) {
+        for (pa, pb) in [(pa, pb), (pb.reversed(), pa.reversed())] {
+            match o {
+                Ordering::Less => assert!(pa.code <= pb.code, "{a} {b}"),
+                Ordering::Greater => assert!(pa.code >= pb.code, "{a} {b}"),
+                Ordering::Equal => {}
+            }
+            if pa.exact && pb.exact {
+                assert_eq!((pa.code, pa.rest).cmp(&(pb.code, pb.rest)), o, "{a} {b}");
+                if pa.code == pb.code {
+                    assert_eq!(pa.rest_bits, pb.rest_bits, "{a} {b}");
+                }
+            }
         }
     }
 
@@ -850,6 +917,25 @@ mod tests {
             "1234567890120.01",
             "-1234567890120",
             "12345678901200",
+            "123456789012345678901",
+            "123456789012345678902",
+            "123456789012345678900",
+            "-18446744073709551615",
+            "-18446744073709551614",
+            "-0.1",
+            "1e-1",
+            "0.10000000000000000001",
+            "0.1000000000000000000001",
+            "-0.10000000000000000001",
+            "0x1.8p1",
+            "3",
+            "0x1.8000000000000002p1",
+            "0x1p-16444",
+            "-0x1p-16445",
+            "3.3621031431120935063e-4932",
+            "3.3621031431120935059e-4932",
+            "1e-5000",
+            "-1e5000",
             "12345678901.24",
             "1.00000000000",
             "1.000000000001",
@@ -894,14 +980,16 @@ mod tests {
                 assert_prefix(o, general_prefix(ga), general_prefix(gb), a, b);
             }
         }
-        assert!(numeric_prefix(b"abc").1);
-        assert!(!numeric_prefix(b"1234567890123").1);
+        assert!(numeric_prefix(b"abc").exact);
+        assert!(numeric_prefix(b"18446744073709551615").exact);
+        assert!(!numeric_prefix(b"123456789012345678901").exact);
+        assert!(!human_prefix(b"1234567890123").exact);
         // 入らなかった桁がすべて 0 なら正確
-        assert!(numeric_prefix(b"1.0000000000000").1);
-        assert!(numeric_prefix(b"-1234567890120.00").1);
-        assert!(!numeric_prefix(b"1.0000000000001").1);
-        assert!(!numeric_prefix(b"1234567890120.01").1);
-        assert!(general_prefix(None).1);
+        assert!(numeric_prefix(b"1.0000000000000").exact);
+        assert!(numeric_prefix(b"-1234567890120.00").exact);
+        assert!(!numeric_prefix(b"1.0000000000001").exact);
+        assert!(!numeric_prefix(b"1234567890120.01").exact);
+        assert!(general_prefix(None).exact);
     }
 
     #[test]
@@ -939,9 +1027,9 @@ mod tests {
             for b in vals {
                 let (x, y) = (a.as_bytes(), b.as_bytes());
                 let (pa, pb) = (cmp.prefix(x, (0, x.len())), cmp.prefix(y, (0, y.len())));
-                assert!(pa.1 && pb.1, "{a} {b}");
+                assert!(pa.exact && pb.exact, "{a} {b}");
                 assert_eq!(
-                    pa.0.cmp(&pb.0),
+                    pa.code.cmp(&pb.code),
                     getmonth(x).0.cmp(&getmonth(y).0),
                     "{a} {b}"
                 );

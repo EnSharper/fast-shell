@@ -33,12 +33,14 @@ pub struct Rec {
     pub start: usize,
     /// 行の長さ (区切りを含まない)。最上位のビットは `EXACT`。
     len: usize,
-    /// `EXACT` なら行全体の比較の順序を保つ値 (`Comparator::line_prefix`)。
+    /// `EXACT` なら `pfx` に入りきらなかったキーの残り (`Prefix::rest`) と、余ったビットに
+    /// 行全体の比較の順序を保つ値 (`Comparator::line_prefix`) の上位 (`-s`・`-u` では 0)。
     /// そうでなければ最初のキーの範囲 (`pack_bounds`)。
     aux: u64,
 }
 
-/// `Rec::len` の印: `pfx` が等しい `EXACT` の行同士は、キーも等しい (行を読まずに分かる)。
+/// `Rec::len` の印: `pfx` と `aux` が等しい `EXACT` の行同士は、キーも等しい
+/// (行を読まずに分かる)。`aux` が異なれば、その順序がキー・行全体の順の比較と一致する。
 /// 行の長さは `isize::MAX` 以下なので最上位のビットは空いている。
 const EXACT: usize = 1 << (usize::BITS - 1);
 
@@ -247,11 +249,12 @@ impl Settings<'_> {
             return cmp.compare_lines(la, lb);
         }
         if ra.len & rb.len & EXACT != 0 {
-            // キーは等しい。残るのは最後の手段の行全体の比較だけ
-            if cmp.stable || cmp.unique {
-                return Ordering::Equal;
+            let o = ra.aux.cmp(&rb.aux);
+            if o != Ordering::Equal || cmp.stable || cmp.unique {
+                return o;
             }
-            return ra.aux.cmp(&rb.aux).then_with(|| cmp.compare_lines(la, lb));
+            // キーは等しい。残るのは最後の手段の行全体の比較だけ
+            return cmp.compare_lines(la, lb);
         }
         cmp.compare(la, lb, (ra.bounds(), rb.bounds()))
     }
@@ -275,11 +278,14 @@ impl Settings<'_> {
             }
             Some(key) => {
                 let (b, l) = key_bounds(line, key, cmp.tab);
-                let (pfx, exact) = cmp.prefix(line, (b, l));
-                r.pfx = pfx;
-                if exact && cmp.keys.len() == 1 {
+                let p = cmp.prefix(line, (b, l));
+                r.pfx = p.code;
+                if p.exact && cmp.keys.len() == 1 {
                     r.len |= EXACT;
-                    r.aux = cmp.line_prefix(line);
+                    r.aux = p.rest;
+                    if !cmp.stable && !cmp.unique {
+                        r.aux |= cmp.line_prefix(line) >> p.rest_bits;
+                    }
                 } else {
                     r.aux = pack_bounds(b, l);
                 }
