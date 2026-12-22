@@ -615,3 +615,49 @@ fn abort_restores_stdin_position() {
     assert_eq!(out_ok.stdout, b"2000\n3000\n");
     assert_eq!(pos_ok, 17);
 }
+
+/// 丸めの境目 (整数の計算で処理する経路と、そうでない経路の両方)。
+#[test]
+fn rounding_boundaries() {
+    let input =
+        b"999\n1000\n9900\n9901\n9950\n99949\n999500\n999501\n1023\n-1500\n-0\n9.95\n-0.4\n\
+        999.5\n1023.5\n12 34\n";
+    check(
+        &["--to=si"],
+        input,
+        b"999\n1.0K\n9.9K\n10K\n10K\n100K\n1.0M\n1.0M\n1.1K\n-1.5K\n0\n10\n-0\n1.0K\n1.1K\n12 34\n",
+        b"",
+        0,
+    );
+    check(
+        &["--to=iec-i", "--round=nearest"],
+        input,
+        b"999\n1000\n9.7Ki\n9.7Ki\n9.7Ki\n98Ki\n976Ki\n976Ki\n1023\n-1.5Ki\n0\n10\n-0\n1000\n\
+          1.0Ki\n12 34\n",
+        b"",
+        0,
+    );
+}
+
+#[test]
+fn unit_to_unit_with_suffix() {
+    check(
+        &["--from=si", "--to=iec", "--suffix=B", "--padding=8"],
+        b"1.1K\n3.1G\n-9.99M\n500E\n1Q\n2.5KB\n",
+        b"   1.1KB\n   2.9GB\n  -9.6MB\n   434EB\n   808RB\n   2.5KB\n",
+        b"",
+        0,
+    );
+}
+
+/// 変換できない行が混ざっても、その行だけをエラーにして続ける。
+#[test]
+fn invalid_lines_between_numbers() {
+    check(
+        &["--to=si", "--invalid=warn", "--format=<%6f>"],
+        b"5\n1000\n\n77",
+        b"<     5>\n<  1.0K>\n\n<    77>",
+        b"numfmt: invalid number: ''\n",
+        0,
+    );
+}
