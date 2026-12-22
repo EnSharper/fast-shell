@@ -301,7 +301,7 @@ mod tests {
             mon: 11,
             year: 126,
             gmtoff: 9 * 3600,
-            zone: b"JST".to_vec(),
+            zone: b"JST"[..].into(),
             ..Tm::default()
         }
     }

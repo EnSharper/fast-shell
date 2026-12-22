@@ -7,6 +7,8 @@
 //!
 //! `%s` と libc に任せる指定 (`%c` 等) は [`crate::datetime`] の変換を使うため、シングルスレッド専用。
 
+use std::borrow::Cow;
+
 use crate::datetime::tm::Tm;
 
 /// 書式化の出力先。
@@ -165,36 +167,38 @@ impl State<'_> {
 
 /// `underlying_strftime`: libc の strftime で `" %<modifier><format_char>"` を書式化し、先頭の
 /// 空白を除いた結果 (gnulib は C ロケールの名前や `E`・`O` の修飾子をこうして libc に任せる)。
-fn underlying(modifier: u8, format_char: u8, tm: &Tm) -> Vec<u8> {
-    let mut ufmt = vec![b' ', b'%'];
-    if modifier != 0 {
-        ufmt.push(modifier);
-    }
-    ufmt.push(format_char);
+fn underlying(modifier: u8, format_char: u8, tm: &Tm) -> Cow<'static, [u8]> {
+    let ufmt: &[u8] = if modifier != 0 {
+        &[b' ', b'%', modifier, format_char]
+    } else {
+        &[b' ', b'%', format_char]
+    };
     #[cfg(unix)]
     {
         // C ロケールの名前は libc に聞かずに表から引く (結果は同じ。単体テストで確かめている)
         if let b'a' | b'A' | b'b' | b'h' | b'B' | b'p' = format_char {
-            return emulate(&ufmt, tm);
+            return emulate(ufmt, tm);
         }
-        crate::datetime::sys::strftime(&ufmt, tm)
+        Cow::Owned(crate::datetime::sys::strftime(ufmt, tm))
     }
     #[cfg(not(unix))]
     {
-        emulate(&ufmt, tm)
+        emulate(ufmt, tm)
     }
 }
 
 /// glibc の C ロケールの strftime の 1 つの指定 (`" %Od"` など) を真似る (libc の strftime が
 /// glibc と異なる Windows で使う。Unix でも曜日・月の名前と AM/PM はこれで求める)。年は 4 桁に埋める (glibc は埋めないが、
 /// 1000 年以降 (Windows で扱える 1601〜30827 年を含む) では同じ)。
-fn emulate(ufmt: &[u8], tm: &Tm) -> Vec<u8> {
+fn emulate(ufmt: &[u8], tm: &Tm) -> Cow<'static, [u8]> {
     let fc = *ufmt.last().unwrap_or(&0);
-    let name = |table: &[&[u8]], i: i32| -> Vec<u8> {
+    let name = |table: &[&'static [u8]], i: i32| -> Cow<'static, [u8]> {
         usize::try_from(i)
             .ok()
             .and_then(|i| table.get(i))
-            .map_or(b"?".to_vec(), |n| n.to_vec())
+            .copied()
+            .unwrap_or(b"?")
+            .into()
     };
     let sub: Vec<u8> = match fc {
         b'a' => return name(&ABDAY, tm.wday),
@@ -203,9 +207,9 @@ fn emulate(ufmt: &[u8], tm: &Tm) -> Vec<u8> {
         b'B' => return name(&MON, tm.mon),
         b'p' => {
             return if tm.hour > 11 {
-                b"PM".to_vec()
+                b"PM"[..].into()
             } else {
-                b"AM".to_vec()
+                b"AM"[..].into()
             }
         }
         b'c' => b"%a %b %e %H:%M:%S %Y".to_vec(),
@@ -215,7 +219,7 @@ fn emulate(ufmt: &[u8], tm: &Tm) -> Vec<u8> {
         b'C' | b'Y' | b'y' | b'd' | b'e' | b'H' | b'I' | b'k' | b'l' | b'j' | b'M' | b'm'
         | b'S' | b'U' | b'u' | b'V' | b'g' | b'G' | b'W' | b'w' | b'z' => vec![b'%', fc],
         // glibc が知らない指定はそのまま
-        _ => return ufmt[1..].to_vec(),
+        _ => return ufmt[1..].to_vec().into(),
     };
     let mut out = Vec::new();
     let mut st = State {
@@ -230,7 +234,7 @@ fn emulate(ufmt: &[u8], tm: &Tm) -> Vec<u8> {
         secs: None,
     };
     let _ = internal(&mut st, &sub, &time, false, 0, -1);
-    out
+    out.into()
 }
 
 /// 年が閏年か (`__isleap`)。
@@ -927,7 +931,7 @@ mod tests {
             yday: 225,
             isdst: 1,
             gmtoff: -6 * 3600,
-            zone: b"MDT".to_vec(),
+            zone: b"MDT"[..].into(),
         }
     }
 

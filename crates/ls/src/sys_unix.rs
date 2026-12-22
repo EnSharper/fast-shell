@@ -699,9 +699,8 @@ pub fn localtime_into(t: i64, tm: &mut fsh_common::datetime::tm::Tm) -> bool {
         // SAFETY: tm_zone は localtime_r が設定した NUL で終わる文字列。
         unsafe { CStr::from_ptr(c.tm_zone) }.to_bytes()
     };
-    if tm.zone != zone {
-        tm.zone.clear();
-        tm.zone.extend_from_slice(zone);
+    if *tm.zone != *zone {
+        tm.zone = zone.into();
     }
     true
 }
