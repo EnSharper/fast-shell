@@ -111,6 +111,28 @@ mod linux {
         result(run_env(&args, envs))
     }
 
+    /// 32 ビットの glibc の GNU と同じく、2038 年より後の時刻 (符号ビットが立つ) を扱う。
+    #[cfg(all(target_env = "gnu", target_pointer_width = "32"))]
+    #[test]
+    fn times_after_2038() {
+        // 2040-01-01 00:00:00 UTC
+        let mut recs = sample();
+        for r in &mut recs {
+            r.sec = 2_208_988_800_u32 as i32;
+        }
+        let f = temp_file("after-2038", &utmp_bytes(&recs));
+        assert_eq!(
+            who(&f, &["-b"], &[]),
+            ok("         system boot  Jan  1 00:00\n")
+        );
+        let (out, err, code) = who(&f, &["-a"], &[]);
+        assert_eq!((err.as_str(), code), ("", 0));
+        for line in out.lines() {
+            assert!(line.contains(" Jan  1 00:00"), "{line}");
+        }
+        std::fs::remove_file(f).unwrap();
+    }
+
     #[test]
     fn formats() {
         let f = temp_file("formats", &utmp_bytes(&sample()));

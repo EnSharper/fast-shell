@@ -259,12 +259,28 @@ fn parse_record(rec: &[u8]) -> Utmp<'_> {
         id: field(offset_of!(utmpx, ut_id), ut.ut_id.len()),
         line: field(offset_of!(utmpx, ut_line), ut.ut_line.len()),
         host: field(offset_of!(utmpx, ut_host), ut.ut_host.len()),
-        #[allow(clippy::useless_conversion, reason = "tv_sec の型はターゲットで異なる")]
-        sec: i64::from(ut.ut_tv.tv_sec),
+        sec: tv_sec(&ut),
         pid: ut.ut_pid,
         ut_type: ut.ut_type,
         termination: i32::from(ut.ut_exit.e_termination),
         exit: i32::from(ut.ut_exit.e_exit),
+    }
+}
+
+/// 記録の時刻 (秒)。
+///
+/// 32 ビットの glibc でビルドした GNU (`_TIME_BITS == 64`) は、gnulib の `struct utmpx32` の `unsigned int`
+/// として読む (2038 年より後、2106 年まで)。それ以外の GNU は `struct utmpx` の符号付きの値のまま読む。
+#[cfg(target_os = "linux")]
+fn tv_sec(ut: &libc::utmpx) -> i64 {
+    #[cfg(all(target_env = "gnu", target_pointer_width = "32"))]
+    {
+        i64::from(ut.ut_tv.tv_sec as u32)
+    }
+    #[cfg(not(all(target_env = "gnu", target_pointer_width = "32")))]
+    {
+        #[allow(clippy::useless_conversion, reason = "tv_sec の型はターゲットで異なる")]
+        i64::from(ut.ut_tv.tv_sec)
     }
 }
 
