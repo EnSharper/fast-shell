@@ -5,7 +5,7 @@ use std::ffi::{c_int, CStr};
 use std::io;
 
 use fsh_common::cpath::{c_path, with_c_path};
-use fsh_common::time64::{fstatat as c_fstatat, stat_t};
+use fsh_common::time64::{fstatat as c_fstatat, openat, stat_t};
 
 /// 作る先のディレクトリ (`AT_FDCWD` か、開いた記述子)。
 #[derive(Debug)]
@@ -42,7 +42,7 @@ const O_PATHSEARCH: c_int = libc::O_RDONLY;
 /// `openat (dirfd, path, flags)`。macOS で `O_SEARCH` を知らない (`EINVAL`) なら `O_RDONLY` で開き直す。
 fn open_dir_fd(dirfd: c_int, path: &CStr, flags: c_int) -> c_int {
     // SAFETY: path は NUL で終わる有効な文字列。
-    let fd = unsafe { libc::openat(dirfd, path.as_ptr(), flags) };
+    let fd = unsafe { openat(dirfd, path.as_ptr(), flags) };
     #[cfg(target_vendor = "apple")]
     if fd < 0
         && flags & libc::O_EXEC != 0
@@ -50,7 +50,7 @@ fn open_dir_fd(dirfd: c_int, path: &CStr, flags: c_int) -> c_int {
     {
         // SAFETY: 同上。
         return unsafe {
-            libc::openat(
+            openat(
                 dirfd,
                 path.as_ptr(),
                 flags & !libc::O_SEARCH | libc::O_RDONLY | libc::O_DIRECTORY,

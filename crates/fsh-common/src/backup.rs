@@ -467,7 +467,7 @@ mod unix {
                 | libc::O_NOCTTY
                 | libc::O_NONBLOCK;
             // SAFETY: p は NUL で終わる有効な文字列。
-            let fd = unsafe { libc::openat(self.dir_fd, p.as_ptr(), flags) };
+            let fd = unsafe { crate::time64::openat(self.dir_fd, p.as_ptr(), flags) };
             if fd < 0 {
                 return false;
             }

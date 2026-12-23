@@ -11,7 +11,10 @@
 //! それ以外では libc クレートの関数と型そのもの (64 ビットの glibc では `stat64` など) で、呼び出す
 //! 関数もシステムコールも変わらない。
 //!
-//! 時刻やファイルの情報を扱うときは、libc クレートの関数を直接使わず、こちらを使う。
+//! 開くときの `open`・`openat` も、32 ビットの glibc では 2 GiB 以上のファイルを開ける版 (`open64`・
+//! `openat64`) にしている (x86-64 では同じ関数)。
+//!
+//! ファイルを開くときや、時刻・ファイルの情報を扱うときは、libc クレートの関数を直接使わず、こちらを使う。
 //! `.github/scripts/check-linux-binaries.sh` が、i686 の実行ファイルに 32 ビットの版への参照が
 //! 残っていないかを調べる。
 //!
@@ -41,6 +44,11 @@ pub use libc::{
     clock_getres, clock_gettime, fstat, fstatat, futimens, gmtime_r, localtime_r, lstat, mktime,
     settimeofday, stat, stat as stat_t, time_t, timegm, timespec, timeval, utimensat,
 };
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub use libc::{open, openat};
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub use libc::{open64 as open, openat64 as openat};
 
 /// 秒とナノ秒 (`UTIME_NOW`・`UTIME_OMIT` を含む) から `struct timespec` を作る。
 ///

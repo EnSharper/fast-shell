@@ -24,14 +24,6 @@ use fsh_common::{osstr, perm, time64};
 
 use crate::{Report, Settings};
 
-// 32bit の glibc では、libc クレートの `open` は LFS でない版 (`open@GLIBC_2.0`) に結び付き、inode
-// 番号などが 32bit に収まらないファイルシステムで `EOVERFLOW` になる。GNU と同じく 64bit 版
-// (`open64`) を使う (`stat` は `fsh_common::time64`)
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-use libc::open as open64;
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-use libc::open64;
-
 /// `savewd_chdir` の選択肢: シンボリックリンクを辿らない (`O_NOFOLLOW` で開いて `fchdir`)。
 const CHDIR_NOFOLLOW: u32 = 1;
 /// `savewd_chdir` の選択肢: 開けたら `chdir` しない (記述子だけ使う)。
@@ -212,7 +204,7 @@ impl Mkdir<'_> {
     fn save(&mut self) -> bool {
         if self.wd == SaveWd::Initial {
             // SAFETY: 引数は NUL で終わる有効な文字列。
-            let fd = unsafe { open64(c".".as_ptr(), libc::O_RDONLY) };
+            let fd = unsafe { time64::open(c".".as_ptr(), libc::O_RDONLY) };
             if fd >= 0 {
                 self.wd = SaveWd::Fd(fd);
                 return false;
@@ -262,7 +254,7 @@ impl Mkdir<'_> {
                     0
                 };
             // SAFETY: path は NUL で終わる有効な文字列。
-            fd = unsafe { open64(path.as_ptr(), flags) };
+            fd = unsafe { time64::open(path.as_ptr(), flags) };
             if fd < 0 {
                 let e = errno();
                 if e != libc::EACCES {

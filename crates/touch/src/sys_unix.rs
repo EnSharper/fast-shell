@@ -23,15 +23,10 @@ fn last_error() -> io::Error {
 /// GNU と同じく fd 0 (標準入力) に開き直す。`/dev/stdin` などを 2 回指定したときの結果も
 /// GNU と同じになる。
 pub fn open(name: &OsStr) -> io::Result<Opened> {
-    // 32bit の glibc では LFS の版 (open64) を使う (大きいファイルで EOVERFLOW にならないように)
-    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-    use libc::open;
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    use libc::open64 as open;
     let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NONBLOCK | libc::O_NOCTTY;
     // SAFETY: path は NUL で終わる文字列。可変長引数のモードは C の昇格後の型 (unsigned int) で渡す。
     let fd = with_c_path(name.as_bytes(), libc::ENOENT, |path| unsafe {
-        open(path.as_ptr(), flags, 0o666 as libc::c_uint)
+        time64::open(path.as_ptr(), flags, 0o666 as libc::c_uint)
     })?;
     if fd < 0 {
         return Err(last_error());

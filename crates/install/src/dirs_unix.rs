@@ -107,7 +107,7 @@ fn fstatat(dir: &Parent, name: &CStr, flags: c_int) -> Result<Stat, i32> {
 
 fn openat(dir: &Parent, name: &CStr, flags: c_int) -> Result<Parent, i32> {
     // SAFETY: name は NUL で終わる有効な文字列。
-    let fd = unsafe { libc::openat(dir.0, name.as_ptr(), flags) };
+    let fd = unsafe { time64::openat(dir.0, name.as_ptr(), flags) };
     if fd < 0 {
         Err(errno())
     } else {

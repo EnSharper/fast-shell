@@ -101,12 +101,12 @@ impl Dir {
         let p = c_path(file, libc::EINVAL)?;
         let flags = O_PATHSEARCH | libc::O_DIRECTORY | libc::O_CLOEXEC;
         // SAFETY: p は NUL で終わる有効な文字列。
-        let fd = unsafe { libc::open(p.as_ptr(), flags) };
+        let fd = unsafe { time64::open(p.as_ptr(), flags) };
         #[cfg(target_vendor = "apple")]
         let fd = if fd < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
             // SAFETY: 同上。
             unsafe {
-                libc::open(
+                time64::open(
                     p.as_ptr(),
                     libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
                 )
@@ -582,7 +582,7 @@ pub(crate) fn fadvise_sequential(f: &File) {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     // SAFETY: f は開いた記述子。posix_fadvise は助言だけで、失敗しても影響しない。
     unsafe {
-        libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_SEQUENTIAL);
+        libc::posix_fadvise64(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_SEQUENTIAL);
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let _ = f;

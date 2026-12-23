@@ -10,16 +10,9 @@ use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
 
 use fsh_common::filemode::{s_isdir, s_isreg};
 use fsh_common::fts::{self, Entry};
-use fsh_common::time64::{fstat, stat_t};
+use fsh_common::time64::{fstat, openat, stat_t};
 
 use crate::{EntryOps, FileStat, Rch, NO_ID};
-
-// 32bit の glibc では、libc クレートの `openat` は LFS でない版に結び付き、i-node 番号が 32bit に
-// 収まらないファイルで `EOVERFLOW` になる。fts と同じく 64bit 版を使う
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-use libc::openat;
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-use libc::openat64 as openat;
 
 /// `--reference` のファイルの (所有者, グループ) (シンボリックリンクは辿る)。
 pub fn reference_ids(name: &OsStr) -> io::Result<(u32, u32)> {
