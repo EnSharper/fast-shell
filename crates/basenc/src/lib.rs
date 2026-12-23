@@ -219,9 +219,7 @@ fn read_error(e: &io::Error) -> Stop {
 fn do_encode(opts: &Options, input: &mut Input, out: &mut Out) -> Result<(), Stop> {
     let encoding = opts.encoding;
     let mut buf = vec![0u8; ENC_CHUNK];
-    let mut encoded = Vec::with_capacity(encoding.encoded_len(ENC_CHUNK));
-    let mut wrapped = Vec::new();
-    let mut wrapper = encode::Wrapper::new(opts.wrap);
+    let mut encoder = Encoder::new(encoding, opts.wrap);
     loop {
         let (n, err) = input.read_full(&mut buf);
         let data = &buf[..n];
@@ -229,58 +227,56 @@ fn do_encode(opts: &Options, input: &mut Input, out: &mut Out) -> Result<(), Sto
             // GNU は 30720 バイトのブロックごとに符号化し、長さが 4 の倍数でない最後の
             // ブロックで (そのブロックを出力せずに) エラーにする
             let keep = n / 30720 * 30720;
-            emit(
-                encoding,
-                &data[..keep],
-                &mut wrapper,
-                &mut encoded,
-                &mut wrapped,
-                out,
-            )?;
+            out.write(encoder.encode(&data[..keep]))?;
             return Err(Stop::Fatal(
                 "invalid input (length must be multiple of 4 characters)".to_owned(),
             ));
         }
         if n > 0 {
-            emit(
-                encoding,
-                data,
-                &mut wrapper,
-                &mut encoded,
-                &mut wrapped,
-                out,
-            )?;
+            out.write(encoder.encode(data))?;
         }
         if let Some(e) = err {
-            finish_wrap(&mut wrapper, out)?;
+            out.write(encoder.wrapper.finish())?;
             return Err(read_error(&e));
         }
         if n < buf.len() {
             break;
         }
     }
-    finish_wrap(&mut wrapper, out)
-}
-
-/// `data` を符号化し、折り返して書く。
-fn emit(
-    encoding: Encoding,
-    data: &[u8],
-    wrapper: &mut encode::Wrapper,
-    encoded: &mut Vec<u8>,
-    wrapped: &mut Vec<u8>,
-    out: &mut Out,
-) -> io::Result<()> {
-    wrapped.clear();
-    wrapper.encode(encoding, data, wrapped, encoded);
-    out.write(wrapped)
-}
-
-fn finish_wrap(wrapper: &mut encode::Wrapper, out: &mut Out) -> Result<(), Stop> {
-    let mut tail = Vec::new();
-    wrapper.finish(&mut tail);
-    out.write(&tail)?;
+    out.write(encoder.wrapper.finish())?;
     Ok(())
+}
+
+/// 符号化と折り返しの状態と、[`ENC_CHUNK`] バイトまでの入力のための作業用の領域。
+///
+/// 領域は最初に 1 度だけ確保して使い回す (大きいので OS が 0 で埋めたページが使われ、書いた分だけ
+/// 実際に割り当てられる)。
+struct Encoder {
+    encoding: Encoding,
+    wrapper: encode::Wrapper,
+    encoded: Vec<u8>,
+    wrapped: Vec<u8>,
+}
+
+impl Encoder {
+    fn new(encoding: Encoding, wrap: usize) -> Self {
+        let wrapper = encode::Wrapper::new(wrap);
+        let max = encoding.encoded_len(ENC_CHUNK);
+        Encoder {
+            encoding,
+            encoded: vec![0; max],
+            wrapped: vec![0; wrapper.buffer_len(max)],
+            wrapper,
+        }
+    }
+
+    /// `data` ([`ENC_CHUNK`] バイト以下) を符号化して折り返した結果を返す。
+    fn encode(&mut self, data: &[u8]) -> &[u8] {
+        let n = self
+            .wrapper
+            .encode(self.encoding, data, &mut self.wrapped, &mut self.encoded);
+        &self.wrapped[..n]
+    }
 }
 
 /// 復号 (GNU の `do_decode`)。
