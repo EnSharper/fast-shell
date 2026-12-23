@@ -8,23 +8,30 @@ const CHILD: &str = "FSH_TEST_CAPACITY_OVERFLOW";
 
 #[test]
 fn capacity_overflow_is_memory_exhausted() {
-    if std::env::var_os(CHILD).is_some() {
+    if let Some(kind) = std::env::var_os(CHILD) {
         fsh_common::closeout::close_stdout_at_exit("prog");
         fsh_common::closeout::set_exit_failure(3);
         let len = std::hint::black_box(usize::MAX);
-        let v = Vec::<u8>::with_capacity(len);
+        // panic の payload は、Vec では &str、repeat では String になる
+        let v = if kind == "repeat" {
+            b"ab".repeat(len)
+        } else {
+            Vec::<u8>::with_capacity(len)
+        };
         unreachable!("{}", v.capacity());
     }
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "capacity_overflow_is_memory_exhausted",
-            "--nocapture",
-        ])
-        .env(CHILD, "1")
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(stderr.trim_end(), "prog: memory exhausted");
-    assert_eq!(out.status.code(), Some(3));
+    for kind in ["with_capacity", "repeat"] {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "capacity_overflow_is_memory_exhausted",
+                "--nocapture",
+            ])
+            .env(CHILD, kind)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(stderr.trim_end(), "prog: memory exhausted", "{kind}");
+        assert_eq!(out.status.code(), Some(3), "{kind}");
+    }
 }
