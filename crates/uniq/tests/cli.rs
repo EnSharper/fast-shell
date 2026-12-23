@@ -297,3 +297,19 @@ fn help_and_version() {
     );
     fsh_testutil::assert_version(BIN, &["--version"], "uniq");
 }
+
+/// 書き込みは成功し、`close` で初めて失敗が分かった場合も、GNU と同じく失敗として報告する。
+#[test]
+fn close_errors_are_reported() {
+    let dir = fsh_testutil::workdir!("close_errors");
+    let input: Vec<u8> = (0..30000)
+        .flat_map(|i| format!("{i}\n").into_bytes())
+        .collect();
+    std::fs::write(dir.join("in"), input).unwrap();
+    let args = &["in", "out"];
+    let Some(out) = fsh_testutil::run_with_close_failure(BIN, args, &dir, "out", None) else {
+        return;
+    };
+    assert_eq!(out.stderr, "uniq: write error: Input/output error\n");
+    assert_eq!(out.code, Some(1));
+}

@@ -63,6 +63,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     run()
 }
 
@@ -169,7 +170,7 @@ fn truncate_all(opts: &Options, utf8: bool) -> i32 {
             fsh_common::report_error(PROG, msg);
             errors = true;
         }
-        if let Err(e) = sys::close(file) {
+        if let Err(e) = fsh_common::close_file(file) {
             fsh_common::report_error(
                 PROG,
                 format!(

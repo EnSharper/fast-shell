@@ -1,5 +1,17 @@
-//! 標準エラーへの書き込みの失敗の記録と、終了時のその反映 (gnulib の `close_stdout` の標準エラーの
-//! 確認と `exit_failure`)。
+//! 終了時に標準出力を閉じて行うエラーの確認と、標準エラーへの書き込みの失敗の記録・反映
+//! (gnulib の `close_stdout` と `exit_failure`)。
+//!
+//! # 標準出力
+//!
+//! NFS やクォータのあるファイルシステムでは、`write` が成功しても、`close` で初めて書き込みの失敗
+//! (`EIO`・`ENOSPC`・`EDQUOT`) が返ることがある。GNU の各コマンドは `atexit (close_stdout)` で終了時に
+//! 標準出力を閉じ、失敗していれば `PROG: write error: <エラー>` を表示して `exit_failure` で終了する。
+//! fast-shell でも、各コマンドの `main` の最初で [`close_stdout_at_exit`] を呼んで同じ確認を登録する
+//! (登録を忘れると、このクレートの `tests/close_stdout.rs` が失敗する)。
+//!
+//! 書き込みの失敗 (`write` のエラー) は、各コマンドが報告する。
+//!
+//! # 標準エラー
 //!
 //! GNU の各コマンドは `atexit (close_stdout)` を登録し、終了時に標準エラーを `close_stream` で閉じる。
 //! それまでに標準エラーへの書き込みに失敗していれば (`ferror (stderr)`)、本来の終了コードに関係なく
@@ -9,9 +21,13 @@
 //! [`crate::report_error`] など) で行い、失敗を記録する。`std::io::stderr()` は `EBADF` を成功として
 //! 扱うため直接使わない (`clippy.toml` で禁止している)。
 //!
+//! GNU は標準エラーの `close` の失敗も `exit_failure` にするが、本実装は標準エラーを閉じないので、
+//! 書き込みが成功して `close` で初めて分かる失敗は反映しない。
+//!
 //! 終了時の反映は次のとおり。
 //!
-//! - 初めて失敗を記録したときに `atexit` でフックを登録し、フックが `_exit (exit_failure)` で終了する。
+//! - 初めて失敗を記録したとき (標準出力の確認を登録していればそのとき) に `atexit` でフックを登録し、
+//!   フックが `_exit (exit_failure)` で終了する。
 //!   `main` から戻る経路 (`ExitCode`・C の `main`) は、どのプラットフォームでも C ランタイムの `exit`
 //!   を通るので、コマンド側の変更は要らない。
 //! - `std::process::exit` は Windows では `ExitProcess` を直接呼び、`atexit` のフックが動かない。
@@ -36,6 +52,16 @@ static FAILED: AtomicBool = AtomicBool::new(false);
 
 /// GNU の `exit_failure`。
 static EXIT_FAILURE: AtomicI32 = AtomicI32::new(1);
+
+/// 終了時に標準出力を閉じるときの、エラーの表示に使うコマンドの名前 (登録していなければ閉じない)。
+#[cfg(unix)]
+static STDOUT_PROG: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// 標準出力への書き込みの失敗を表示したか。
+static STDOUT_REPORTED: AtomicBool = AtomicBool::new(false);
+
+/// 終了時に標準出力を閉じないか ([`ignore_stdout`])。
+static STDOUT_IGNORED: AtomicBool = AtomicBool::new(false);
 
 /// 終了時のフックの登録。
 static HOOK: Once = Once::new();
@@ -80,8 +106,69 @@ mod sys {
     }
 }
 
-/// 終了時のフック。標準エラーへの書き込みに失敗していれば `exit_failure` で終了する。
+/// 終了時に標準出力を閉じて、エラーを `prog: write error: <エラー>` と表示するよう登録する
+/// (GNU の `atexit (close_stdout)`)。`main` の最初に呼ぶ。
+///
+/// - 失敗したら、本来の終了コードに関係なく [`exit_failure`] で終了する。
+/// - 標準出力が既に閉じていれば (`EBADF`) 何もしない。GNU と同じく、閉じた標準出力で起動しても、
+///   何も書かなければ成功する。`EPIPE` も、書き込みと同じく静かに扱う。
+/// - 他のプログラムを `exec` で実行した場合は、GNU と同じく確認しない。
+///
+/// Windows では、ハンドルを閉じるときに書き込みの失敗が返らないので、何もしない。
+pub fn close_stdout_at_exit(prog: &'static str) {
+    #[cfg(unix)]
+    {
+        // 2 回目以降の呼び出しは無視する
+        let _ = STDOUT_PROG.set(prog);
+        register_hook();
+    }
+    #[cfg(not(unix))]
+    let _ = prog;
+}
+
+/// 終了時に標準出力を確認しないようにする。出力ファイルを指定されたコマンドが、そのファイルを開いた
+/// 後に呼ぶ (GNU の sort・shuf・uniq・ptx は、出力ファイルを標準出力に付け替えるので、元の標準出力の
+/// `close` のエラーは確認されない)。出力ファイルは [`crate::OutFile::close`] で確かめること。
+pub fn ignore_stdout() {
+    STDOUT_IGNORED.store(true, Ordering::Relaxed);
+}
+
+/// 標準出力への書き込みの失敗を表示したことを記録する (終了時の `close` も失敗したときに、同じ失敗を
+/// 二重に表示しない)。
+pub(crate) fn stdout_failure_reported() {
+    STDOUT_REPORTED.store(true, Ordering::Relaxed);
+}
+
+/// 標準出力を閉じ、失敗したら表示して終了する (gnulib の `close_stdout` の前半)。
+#[cfg(unix)]
+fn close_stdout() {
+    let Some(prog) = STDOUT_PROG.get() else {
+        return;
+    };
+    if STDOUT_IGNORED.load(Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: プロセスの終了時で、この後に標準出力を使う処理は無い (`OutFile` は fd 1 を借りるだけで
+    // drop では閉じず、`atexit` のフックが動く時点で各コマンドの出力は終わっている)。
+    if unsafe { libc::close(1) } == 0 {
+        return;
+    }
+    let e = io::Error::last_os_error();
+    if e.raw_os_error() == Some(libc::EBADF) || crate::is_broken_pipe(&e) {
+        return;
+    }
+    if !STDOUT_REPORTED.load(Ordering::Relaxed) {
+        crate::report_write_error(prog, &e);
+    }
+    // SAFETY: `on_exit` の `_exit` と同じ。
+    unsafe { sys::_exit(exit_failure()) }
+}
+
+/// 終了時のフック (gnulib の `close_stdout`)。標準出力を閉じるのに失敗したか、標準エラーへの書き込みに
+/// 失敗していれば `exit_failure` で終了する。
 extern "C" fn on_exit() {
+    #[cfg(unix)]
+    close_stdout();
     if stderr_failed() {
         // SAFETY: `_exit` はプロセスを直ちに終了するだけで、メモリの安全性に関わる前提は無い。
         // fast-shell は `std::io::stdout()` を使わず、標準出力のバッファは各コマンドが `main` から

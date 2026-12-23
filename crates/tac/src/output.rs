@@ -9,11 +9,11 @@
 //!   報告する。errno を付けるかどうかは、GNU の `fwrite` の呼び出しの並びを glibc の stdio が
 //!   どう処理するかを (すべての書き込みが失敗するものとして) たどって決める。
 
-use std::fs::File;
 use std::io::{self, Write};
 
 use fsh_common::is_broken_pipe;
 use fsh_common::out::stdio_block_size;
+use fsh_common::OutFile;
 
 /// GNU tac の出力バッファの大きさ (`WRITESIZE`)。
 const GNU_WRITESIZE: u64 = 8192;
@@ -32,7 +32,7 @@ pub enum Fatal {
 
 /// 標準出力。
 pub struct Output {
-    file: File,
+    file: OutFile,
     /// 出力バッファ (`BUF_SIZE` バイト)。先頭の `len` バイトが未出力のデータ。
     buf: Box<[u8]>,
     len: usize,
@@ -43,7 +43,7 @@ pub struct Output {
 }
 
 impl Output {
-    pub fn new(file: File) -> Self {
+    pub fn new(file: OutFile) -> Self {
         Output {
             file,
             buf: vec![0; BUF_SIZE].into_boxed_slice(),

@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom};
-use std::os::fd::{AsRawFd, IntoRawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 
 use crate::{FileInfo, FileKind};
@@ -222,13 +222,6 @@ pub fn sync(file: &File) -> Result<(), (&'static str, io::Error)> {
             Ok(())
         }
     }
-}
-
-/// ファイルを閉じ、`close` のエラーを返す。
-pub fn close(file: File) -> io::Result<()> {
-    let fd = file.into_raw_fd();
-    // SAFETY: `into_raw_fd` で所有権を受け取った記述子を一度だけ閉じる。
-    check(unsafe { libc::close(fd) })
 }
 
 /// `--remove=wipesync` で同期するためにディレクトリを開く

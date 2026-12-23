@@ -68,6 +68,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     let failure = internal_failure();
     fsh_common::closeout::set_exit_failure(failure);
     // GNU の close_stdout と同じく、標準エラーへの書き込みに失敗していたら nohup 自体のエラー
@@ -480,7 +481,7 @@ mod sys {
             }
             let target = match &out {
                 Some(f) => f.try_clone(),
-                None => fsh_common::stdout_file(),
+                None => fsh_common::stdout_file().map(fsh_common::OutFile::into_file),
             };
             match target {
                 Ok(f) => {

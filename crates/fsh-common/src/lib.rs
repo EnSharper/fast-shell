@@ -39,6 +39,7 @@ pub mod modechange;
 pub mod mountlist;
 pub mod osstr;
 pub mod out;
+pub mod outfile;
 pub mod perm;
 pub mod posixver;
 pub mod process;
@@ -67,6 +68,8 @@ pub mod winhost;
 pub mod xstrtod;
 pub mod xstrtol;
 pub mod yesno;
+
+pub use outfile::OutFile;
 
 /// 標準出力用のバッファサイズ (64 KiB)。
 ///
@@ -137,7 +140,10 @@ pub fn report_try_help(prog: &str) {
 pub fn report_close_stdout_write_error(prog: &str) {
     match stdfds::closed_error(1) {
         Some(e) => report_write_error(prog, &e),
-        None => report_error(prog, "write error"),
+        None => {
+            closeout::stdout_failure_reported();
+            report_error(prog, "write error");
+        }
     }
 }
 
@@ -157,6 +163,7 @@ pub fn version_text(prog: &str) -> String {
 ///
 /// 書き込みに失敗したら記録し、終了コードに反映する ([`closeout`])。
 pub fn report_write_error(prog: &str, err: &io::Error) {
+    closeout::stdout_failure_reported();
     report_error(prog, format_args!("write error: {}", io_error_message(err)));
 }
 
@@ -238,38 +245,77 @@ pub fn stdin_file() -> io::Result<File> {
     }
 }
 
-/// 標準出力を `File` として取得する (ファイル記述子/ハンドルを複製する)。
+/// 標準出力を取得する (Unix では fd 1 をそのまま使い、Windows ではハンドルを複製する。[`OutFile`])。
 ///
 /// `std::io::Stdout` を経由せずに書くことで、行バッファリングや
 /// (Windows のコンソールでの) UTF-8 の検証を避け、任意のバイト列をそのまま書き込める。
-#[expect(
-    clippy::disallowed_methods,
-    reason = "標準出力の記述子を借りて複製するだけで、`std::io` 経由では読み書きしない"
-)]
-pub fn stdout_file() -> io::Result<File> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsFd;
-        Ok(File::from(io::stdout().as_fd().try_clone_to_owned()?))
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsHandle;
-        Ok(File::from(io::stdout().as_handle().try_clone_to_owned()?))
-    }
+///
+/// # Errors
+///
+/// Windows でハンドルを複製できない場合。Unix では失敗しない。
+pub fn stdout_file() -> io::Result<OutFile> {
+    OutFile::stdout()
 }
 
 /// `data` を標準出力に書く (`--help`・`--version` の出力など、1 回で書き終える出力用)。
 ///
 /// `std::io::Stdout` は書き込みの `EBADF` (Windows は `ERROR_INVALID_HANDLE`) を握りつぶして
-/// 成功扱いにするため、`cmd --help >&-` が黙って成功してしまう。[`stdout_file`] の複製に直接
+/// 成功扱いにするため、`cmd --help >&-` が黙って成功してしまう。[`stdout_file`] に直接
 /// 書き、GNU と同じく書き込みエラーを返す ([`stdfds`] を参照)。
 ///
 /// # Errors
 ///
-/// 標準出力の複製か書き込みに失敗した場合 (EPIPE を含む。扱いは呼び出し側で決める)。
+/// 標準出力の取得か書き込みに失敗した場合 (EPIPE を含む。扱いは呼び出し側で決める)。
 pub fn write_stdout(data: &[u8]) -> io::Result<()> {
     stdout_file()?.write_all(data)
+}
+
+/// ファイルを閉じ、`close` のエラーを返す (`File` の drop は `close` のエラーを捨てるため)。
+///
+/// NFS やクォータのあるファイルシステムでは、`write` が成功しても、`close` で初めて書き込みの失敗
+/// (`EIO`・`ENOSPC`・`EDQUOT`) が返ることがある。書き込んだファイルは、drop せずにこれで閉じて
+/// エラーを報告する (GNU の `fclose`・`close` の確認に当たる)。
+///
+/// Windows ではハンドルを閉じるときのエラーを報告しない (常に `Ok`)。
+///
+/// # Errors
+///
+/// `close` が失敗した場合。
+pub fn close_file(file: File) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::IntoRawFd;
+        // SAFETY: `into_raw_fd` で所有権を受け取った記述子を一度だけ閉じる。
+        if unsafe { libc::close(file.into_raw_fd()) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        drop(file);
+        Ok(())
+    }
+}
+
+/// ファイルを開いたまま、`close` で返るはずの書き込みのエラーを確かめる。
+///
+/// 記述子を複製して、複製のほうを閉じる (`close` は記述子ごとに書き出しの確認を行うので、元の記述子を
+/// 閉じるのと同じエラーが返る)。記述子が足りずに複製できなければ `fdatasync` で確かめる。
+/// Windows では何もしない。
+///
+/// # Errors
+///
+/// 書き込みの失敗が分かった場合。
+pub fn check_written(file: &File) -> io::Result<()> {
+    if cfg!(windows) {
+        return Ok(());
+    }
+    match file.try_clone() {
+        Ok(dup) => close_file(dup),
+        Err(_) => file.sync_data(),
+    }
 }
 
 /// 入力のファイル `name` (`-` は標準入力) を開く。
@@ -417,6 +463,23 @@ mod tests {
         // EPIPE は何も表示せず (標準エラーに書かず) に偽
         let e = io::Error::from(io::ErrorKind::BrokenPipe);
         assert!(!report_write_failure("prog", &e));
+    }
+
+    /// 閉じた記述子の `close` のエラー (`EBADF`) を捨てずに返す。
+    #[cfg(unix)]
+    #[test]
+    fn close_file_reports_errors() {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let f = File::open("/dev/null").unwrap();
+        check_written(&f).unwrap();
+        close_file(f).unwrap();
+        // 他のテストが開く記述子と重ならない、開いていない番号
+        let f = File::open("/dev/null").unwrap();
+        let fd = f.as_raw_fd() + 100_000;
+        // SAFETY: 開いていない番号なので、閉じても他の記述子に影響しない (EBADF になるだけ)。
+        let bad = unsafe { File::from_raw_fd(fd) };
+        let e = close_file(bad).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::EBADF));
     }
 
     #[test]

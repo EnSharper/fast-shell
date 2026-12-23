@@ -381,7 +381,7 @@ impl Chown {
             None
         };
         // 標準出力は -c・-v のときだけ使う (GNU も表示が無ければ何も書かず、閉じた標準出力でも
-        // 成功する)。複製できなくても (EMFILE 等) 処理は続け、終了時に書き込みエラーとして報告する
+        // 成功する)。取得できなくても (Windows だけ) 処理は続け、終了時に書き込みエラーとして報告する
         let (out, write_error) =
             match (opts.verbosity != Verbosity::Off).then(fsh_common::stdout_file) {
                 None => (None, None),
@@ -801,7 +801,7 @@ impl Chown {
             (Ok(()), None) => true,
             (Err(e), _) => write_failure(prog, &e) == 0,
             (Ok(()), Some(e)) if is_broken_pipe(&e) => true,
-            // 標準出力を複製できなかった (fast-shell だけで起きる。原因を付ける)
+            // 標準出力を取得できなかった (Windows でハンドルを複製できないときだけ。原因を付ける)
             (Ok(()), Some(e)) if self.out.is_none() => write_failure(prog, &e) == 0,
             (Ok(()), Some(_)) => {
                 fsh_common::report_close_stdout_write_error(prog);

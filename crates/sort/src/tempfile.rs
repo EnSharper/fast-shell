@@ -157,7 +157,7 @@ impl TempFactory {
                     file,
                     name,
                     dir: i,
-                    spill: named.then(|| Spill::register(path)),
+                    spill: named.then(|| Spill::register(path, self.utf8)),
                 })
             })
         })
@@ -335,25 +335,32 @@ impl TempFactory {
     }
 
     /// 書き終えた一時ファイル。名前を残したものは閉じ、そうでなければ開いたまま数える。
-    fn finished(&self, file: File, name: OsString, compressed: bool, spill: Option<Spill>) -> Temp {
+    fn finished(
+        &self,
+        file: File,
+        name: OsString,
+        compressed: bool,
+        spill: Option<Spill>,
+    ) -> Result<Temp, Failure> {
         if spill.is_some() {
-            drop(file);
-            return Temp {
+            fsh_common::close_file(file)
+                .map_err(|e| die("close failed", Some(&name), &e, self.utf8))?;
+            return Ok(Temp {
                 file: None,
                 name,
                 compressed,
                 _slot: None,
                 spill,
-            };
+            });
         }
         self.open.fetch_add(1, Ordering::Relaxed);
-        Temp {
+        Ok(Temp {
             file: Some(file),
             name,
             compressed,
             _slot: Some(OpenSlot(Arc::clone(&self.open))),
             spill: None,
-        }
+        })
     }
 }
 
@@ -437,7 +444,13 @@ impl TempWriter {
                 let file = w
                     .into_inner()
                     .map_err(|e| die("write failed", Some(&name), e.error(), factory.utf8))?;
-                Ok(factory.finished(file, name, false, spill))
+                // GNU は書き終えると閉じ (fclose)、そこで分かった失敗を報告する。開いたまま使う
+                // ファイルでも同じ時点で確かめる (閉じるファイルは finished が確かめる)
+                if spill.is_none() {
+                    fsh_common::check_written(&file)
+                        .map_err(|e| die("close failed", Some(&name), &e, factory.utf8))?;
+                }
+                factory.finished(file, name, false, spill)
             }
             Sink::Compress {
                 file,
@@ -449,7 +462,7 @@ impl TempWriter {
                 if flushed.is_err() || !status.success() {
                     return Err(factory.abnormal());
                 }
-                Ok(factory.finished(file, name, true, spill))
+                factory.finished(file, name, true, spill)
             }
         }
     }

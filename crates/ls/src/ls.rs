@@ -7,7 +7,6 @@
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
 use std::io::{self, Write};
 
 use fsh_common::datetime::tm::Tz;
@@ -18,6 +17,7 @@ use fsh_common::filemode::{
 use fsh_common::filename;
 use fsh_common::human::human_readable_to;
 use fsh_common::mbchar::{self, Decoded};
+use fsh_common::OutFile;
 
 use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
 use fsh_common::width::mbswidth;
@@ -176,7 +176,7 @@ impl IdNames {
 
 /// 標準出力 (書き込みのエラーは最初のものを覚えて以降を捨てる)。
 struct Output {
-    file: Option<File>,
+    file: Option<OutFile>,
     buf: Vec<u8>,
     /// 書き出したバイト数。
     written: u64,

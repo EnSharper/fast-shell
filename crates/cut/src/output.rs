@@ -18,10 +18,10 @@
 //! 本実装は実際の書き込みを GNU とは異なる単位で行うので、GNU のバッファの量だけを数え、
 //! 書き込みに失敗した後は GNU が気付く時点で報告する (失敗は以降も続くものとみなす)。
 
-use std::fs::File;
 use std::io::{self, Write};
 
 use fsh_common::out::stdio_block_size;
+use fsh_common::OutFile;
 use fsh_common::{is_broken_pipe, OUT_BUF_SIZE};
 
 /// 書き込みエラーで処理を打ち切る理由。
@@ -37,7 +37,7 @@ pub enum WriteFailure {
 
 /// 標準出力。
 pub struct Out {
-    file: File,
+    file: OutFile,
     buf: Vec<u8>,
     /// 実際の書き込みで起きたエラー (EPIPE 以外)。以降の出力は捨てる。
     failed: Option<io::Error>,
@@ -54,7 +54,8 @@ pub struct Out {
 }
 
 impl Out {
-    pub fn new(file: File) -> Self {
+    pub fn new(file: impl Into<OutFile>) -> Self {
+        let file = file.into();
         let gnu_block = stdio_block_size(&file);
         Out {
             file,

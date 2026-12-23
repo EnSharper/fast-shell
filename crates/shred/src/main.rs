@@ -117,6 +117,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     run()
 }
 
@@ -320,7 +321,7 @@ impl Shredder<'_> {
             }
         };
         let mut ok = self.wipe_fd(&file, qname)?;
-        if let Err(e) = sys::close(file) {
+        if let Err(e) = fsh_common::close_file(file) {
             report_errno(qname, "failed to close", &e);
             ok = false;
         }
@@ -855,7 +856,7 @@ fn wipe_name(name: &OsStr, qname: &str, opts: &Options) -> bool {
     }
     sync_dir(&mut ok);
     if let Some(d) = dir_file {
-        if let Err(e) = sys::close(d) {
+        if let Err(e) = fsh_common::close_file(d) {
             report_errno(&qdir, "failed to close", &e);
             ok = false;
         }

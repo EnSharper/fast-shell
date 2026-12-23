@@ -396,3 +396,16 @@ fn question_marks_beyond_unicode() {
     c.env("LC_ALL", "C.UTF-8");
     assert_eq!(result(c.output().unwrap()), ok("1?.\n2?.\n3???.\n4?\n5?\n"));
 }
+
+/// 書き込みは成功し、終了時の標準出力の `close` で初めて失敗が分かった場合も、GNU と同じく失敗として報告する。
+#[test]
+fn stdout_close_errors_are_reported() {
+    let dir = fsh_testutil::workdir!("stdout_close_errors");
+    std::fs::write(dir.join("in"), "a\n").unwrap();
+    let args = &["in"];
+    let Some(out) = fsh_testutil::run_with_close_failure(BIN, args, &dir, "so", Some("so")) else {
+        return;
+    };
+    assert_eq!(out.stderr, "ls: write error: Input/output error\n");
+    assert_eq!(out.code, Some(2));
+}

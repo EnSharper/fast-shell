@@ -365,3 +365,16 @@ fn huge_widths_stream_output() {
         assert!(head.iter().all(|&c| c == b' ' || c == b':' || c == b'1'));
     }
 }
+
+/// 書き込みは成功し、`close` で初めて失敗が分かった場合も、GNU と同じく失敗として報告する。
+#[test]
+fn close_errors_are_reported() {
+    let dir = fsh_testutil::workdir!("close_errors");
+    std::fs::write(dir.join("in"), "a b\n").unwrap();
+    let args = &["-G", "in", "out"];
+    let Some(out) = fsh_testutil::run_with_close_failure(BIN, args, &dir, "out", None) else {
+        return;
+    };
+    assert_eq!(out.stderr, "ptx: write error: Input/output error\n");
+    assert_eq!(out.code, Some(1));
+}
