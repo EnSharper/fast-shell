@@ -293,10 +293,18 @@ pub fn is_remote(file: &File) -> (bool, Option<io::Error>) {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
+
+        // 32bit の glibc では LFS の版を使う (ブロック数・i ノード数が 32bit に収まらない
+        // ファイルシステムで EOVERFLOW にならないように。GNU と同じ)
+        #[cfg(not(target_env = "gnu"))]
+        use libc::{fstatfs, statfs as statfs_t};
+        #[cfg(target_env = "gnu")]
+        use libc::{fstatfs64 as fstatfs, statfs64 as statfs_t};
+
         // SAFETY: ゼロ初期化した構造体へのポインタを渡す。
-        let mut buf: libc::statfs = unsafe { std::mem::zeroed() };
+        let mut buf: statfs_t = unsafe { std::mem::zeroed() };
         // SAFETY: 有効な記述子と書き込み可能な構造体を渡す。
-        if unsafe { libc::fstatfs(file.as_raw_fd(), &mut buf) } != 0 {
+        if unsafe { fstatfs(file.as_raw_fd(), &mut buf) } != 0 {
             let err = io::Error::last_os_error();
             let report = (err.raw_os_error() != Some(libc::ENOSYS)).then_some(err);
             return (true, report);

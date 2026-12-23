@@ -326,6 +326,35 @@ mod tty {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// 2 GiB 以上の nohup.out にも追記する (32bit の glibc の LFS でない `open` は `EOVERFLOW` に
+    /// なり、`$HOME/nohup.out` に書いてしまう)。
+    #[test]
+    fn large_nohup_out() {
+        use std::os::unix::fs::FileExt;
+
+        const SIZE: u64 = 3 << 30;
+        let dir = temp_dir("large");
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let file = File::create_new(dir.join("nohup.out")).unwrap();
+        file.set_len(SIZE).unwrap();
+        let r = run(&dir, "echo out", true, Some(&home));
+        assert_eq!(
+            r.tty,
+            "nohup: ignoring input and appending output to 'nohup.out'\n"
+        );
+        assert_eq!(r.code, 0);
+        assert!(!home.join("nohup.out").exists());
+        assert_eq!(file.metadata().unwrap().len(), SIZE + 4);
+        let mut tail = [0; 4];
+        File::open(dir.join("nohup.out"))
+            .unwrap()
+            .read_exact_at(&mut tail, SIZE)
+            .unwrap();
+        assert_eq!(&tail, b"out\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn exec_failure_goes_to_original_stderr() {
         let dir = temp_dir("fail");
