@@ -14,10 +14,10 @@
 //! 状態・バッファ・パディングはここで持ち、圧縮関数 (ブロックの処理) は CPU に合わせて次から選ぶ
 //! (選ぶのは状態を作るとき。実行時に CPU の機能を判定する)。
 //!
-//! - x86_64 の SHA-512・SHA-384: AVX2・BMI1・BMI2 があれば自前の版 (`sha2/x86_64_avx2.rs`)。
-//!   RustCrypto の `sha2` (0.10) の AVX2 版は BMI2 を有効にしておらず (ローテートが `rorx` にならない)、
-//!   ラウンドも展開していないため、圧縮関数の速さが GNU が使う OpenSSL のアセンブリ実装の 0.82 倍にとどまる。
-//!   自前の版はこれを 0.91 倍にする (同じ実行の中で交互に計測した値。`crates/cksum/README.md` を参照)。
+//! - x86_64 の SHA-512・SHA-384: AVX2・BMI1・BMI2 があれば自前の版 (`sha2/x86_64.rs`)。ラウンドを `asm!` で書き、
+//!   メッセージのスケジュールは AVX-512VL があればそれを、無ければ AVX2 を使う。圧縮関数の速さは、GNU が使う
+//!   OpenSSL のアセンブリ実装の 1.03〜1.06 倍 (AVX-512VL) と 1.01〜1.03 倍 (AVX2)。RustCrypto の `sha2` (0.10) の
+//!   AVX2 版は 0.80〜0.85 倍にとどまる (同じ実行の中で交互に計測した値。`crates/cksum/README.md` を参照)。
 //! - aarch64: SHA-256・SHA-224 は SHA2 拡張、SHA-512・SHA-384 は SHA3 拡張 (FEAT_SHA512) の命令を使う版
 //!   (`sha2/aarch64.rs`)。`sha2` 0.10 は `asm` feature が無いと aarch64 でソフトウェア実装になり、
 //!   `asm` feature は C コンパイラでアセンブリをビルドする (他のターゲットからの `cargo check` が通らない) ため、
@@ -28,7 +28,7 @@
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
 #[cfg(target_arch = "x86_64")]
-mod x86_64_avx2;
+mod x86_64;
 
 use ::sha2::digest::generic_array::GenericArray;
 use ::sha2::digest::typenum::{U128, U64};
@@ -241,7 +241,14 @@ fn select512() -> Compress512 {
         && std::arch::is_x86_feature_detected!("bmi1")
         && std::arch::is_x86_feature_detected!("bmi2")
     {
-        return x86_64_avx2::compress512;
+        // 判定の結果は初回にまとめて調べて保存されるので、機能を増やしても `cpuid` は増えない。
+        // AVX-512 の判定は、OS が ZMM などのレジスタを保存するか (XCR0) も含む。
+        if std::arch::is_x86_feature_detected!("avx512f")
+            && std::arch::is_x86_feature_detected!("avx512vl")
+        {
+            return x86_64::compress512::<true>;
+        }
+        return x86_64::compress512::<false>;
     }
     #[cfg(target_arch = "aarch64")]
     if std::arch::is_aarch64_feature_detected!("sha3") {
@@ -529,7 +536,12 @@ mod tests {
             && std::arch::is_x86_feature_detected!("bmi1")
             && std::arch::is_x86_feature_detected!("bmi2")
         {
-            v.push(("x86_64-avx2", x86_64_avx2::compress512));
+            v.push(("x86_64-avx2", x86_64::compress512::<false>));
+            if std::arch::is_x86_feature_detected!("avx512f")
+                && std::arch::is_x86_feature_detected!("avx512vl")
+            {
+                v.push(("x86_64-avx512vl", x86_64::compress512::<true>));
+            }
         }
         #[cfg(target_arch = "aarch64")]
         if std::arch::is_aarch64_feature_detected!("sha3") {
@@ -710,7 +722,7 @@ mod tests {
     }
 
     /// 圧縮関数に一度に渡すブロック数 (1〜9) を変えても、1 ブロックずつ渡した場合と同じ状態になる
-    /// (x86_64 の AVX2 版は 2 ブロックずつ処理し、奇数個の端を別に処理する)。
+    /// (x86_64 の自前の版は 2 ブロックずつ処理し、奇数個の端では 2 つ目を省く)。
     #[test]
     fn block_counts() {
         let data: Vec<u8> = (0..9 * 128u32).map(|i| (i * 131 + 17) as u8).collect();
@@ -736,6 +748,37 @@ mod tests {
                 // SAFETY: `backends256` は CPU の機能を判定した上で圧縮関数を返す。
                 unsafe { c(&mut got, as_blocks::<64>(&data[..n * 64])) };
                 assert_eq!(got, want, "{name} blocks {n}");
+            }
+        }
+    }
+
+    /// 乱数の状態とブロックで、使える圧縮関数の結果が `sha2` への委譲と一致する (AVX2 版と AVX-512VL 版は
+    /// 桁上がりや論理演算の誤りが固定の入力では表れないことがあるため、多くの値で確かめる)。
+    #[test]
+    fn random_blocks() {
+        // SplitMix64 (値の質は問わないので、依存を増やさず固定の種で作る)
+        let mut seed = 0x5348_4135_3132_u64;
+        let mut next = || {
+            seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let z = (seed ^ (seed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        for round in 0..2000 {
+            let state: [u64; 8] = core::array::from_fn(|_| next());
+            // 先頭を 0〜7 バイトずらし、境界に合わない入力も確かめる
+            let data: Vec<u8> = (0..(5 * 16 + 1))
+                .flat_map(|_| next().to_le_bytes())
+                .collect();
+            let offset = round % 8;
+            let blocks = as_blocks::<128>(&data[offset..offset + (round % 5 + 1) * 128]);
+            let mut want = state;
+            portable512(&mut want, blocks);
+            for (name, c) in backends512() {
+                let mut got = state;
+                // SAFETY: `backends512` は CPU の機能を判定した上で圧縮関数を返す。
+                unsafe { c(&mut got, blocks) };
+                assert_eq!(got, want, "{name} round {round}");
             }
         }
     }
