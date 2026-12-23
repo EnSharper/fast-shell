@@ -99,6 +99,144 @@ pub fn run_isolated(bin: &str, args: &[&str], stdout: Option<fs::File>) -> Outco
     Outcome::from_output(&out)
 }
 
+/// `LD_PRELOAD` で読み込み、環境変数 `FSH_CLOSE_FAIL` のファイル (書き込み用に開いたもの) の最初の
+/// `close` を失敗させるライブラリ。
+///
+/// NFS などと同じく、記述子は閉じ、エラー (`EIO`) は最初の 1 回だけ返す (複製した記述子を黙って
+/// 閉じると、後で元の記述子を閉じて確かめてもエラーが分からない)。`FSH_CLOSE_FAIL` の末尾が `*` なら
+/// 前方一致で比べる。
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86", target_arch = "x86_64")
+))]
+const CLOSE_FAILURE_SHIM: &str = r#"
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* errno.h と sys/syscall.h は、32 ビットではカーネルのヘッダー (asm/) が無い環境があるので使わない */
+extern int *__errno_location(void);
+#define EIO 5
+
+int close(int fd) {
+  static int done;
+  char link[64], path[4096];
+  const char *want = getenv("FSH_CLOSE_FAIL");
+  int hit = 0;
+  if (want && !done && (fcntl(fd, F_GETFL) & O_ACCMODE) != O_RDONLY) {
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, path, sizeof path - 1);
+    if (n > 0) {
+      size_t len = strlen(want);
+      path[n] = 0;
+      hit = len && want[len - 1] == '*' ? !strncmp(path, want, len - 1) : !strcmp(path, want);
+    }
+  }
+  int (*real)(int) = (int (*)(int))dlsym(RTLD_NEXT, "close");
+  int r = real(fd);
+  if (hit) {
+    done = 1;
+    *__errno_location() = EIO;
+    return -1;
+  }
+  return r;
+}
+"#;
+
+/// `bin args` を `dir` で実行し、`dir` の `file` を初めて閉じるときに `close` を `EIO` で失敗させる
+/// (`write` は成功し、NFS のように `close` で初めて失敗が分かる場合の再現)。
+///
+/// 標準出力は、`stdout` があれば `dir` に作るその名前のファイル、無ければパイプ。他は
+/// [`close_failure_command`] と同じ (`None` ならテストを飛ばす)。
+#[must_use]
+pub fn run_with_close_failure(
+    bin: &str,
+    args: &[&str],
+    dir: &std::path::Path,
+    file: &str,
+    stdout: Option<&str>,
+) -> Option<Outcome> {
+    let mut cmd = close_failure_command(bin, args, dir, file)?;
+    if let Some(name) = stdout {
+        cmd.stdout(fs::File::create(dir.join(name)).unwrap());
+    }
+    Some(Outcome::from_output(&cmd.output().unwrap()))
+}
+
+/// [`run_with_close_failure`] のコマンドを、起動せずに返す。
+///
+/// 標準入力は `/dev/null`、`LC_ALL=C`。`file` の末尾が `*` なら前方一致。`LD_PRELOAD` を使うので、`bin` は
+/// テストと同じアーキテクチャの実行ファイルにする (i686 のテストで 64 ビットの `sh` を起動すると、
+/// 動的リンカーが標準エラーに警告を出す)。
+///
+/// x86 の glibc の Linux 以外と、C コンパイラ (`cc`) を使えない環境では `None` を返す。後者は標準エラーに
+/// 知らせる。CI (環境変数 `CI` がある) では、黙って飛ばされ続けないように panic する。
+#[must_use]
+pub fn close_failure_command(
+    bin: &str,
+    args: &[&str],
+    dir: &std::path::Path,
+    file: &str,
+) -> Option<Command> {
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86", target_arch = "x86_64")
+    ))]
+    {
+        // `dir` の中身を調べるテストの邪魔にならないよう、隣に作る
+        let shim_dir = fresh_dir(dir.with_extension("close-shim"));
+        let (src, lib) = (shim_dir.join("shim.c"), shim_dir.join("shim.so"));
+        fs::write(&src, CLOSE_FAILURE_SHIM).unwrap();
+        let word = if cfg!(target_arch = "x86") {
+            "-m32"
+        } else {
+            "-m64"
+        };
+        let built = Command::new("cc")
+            .args([word, "-shared", "-fPIC", "-o"])
+            .args([&lib, &src])
+            .output();
+        let failure = match built {
+            Ok(out) if out.status.success() => None,
+            Ok(out) => Some(String::from_utf8_lossy(&out.stderr).into_owned()),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(why) = failure {
+            let msg = format!("close の失敗を注入するライブラリを `cc {word}` で作れない: {why}");
+            assert!(std::env::var_os("CI").is_none(), "{msg}");
+            #[expect(clippy::disallowed_macros, reason = "テストを飛ばしたことを知らせる")]
+            {
+                eprintln!("{msg}\nテストを飛ばす");
+            }
+            return None;
+        }
+        let mut cmd = Command::new(bin);
+        cmd.args(args)
+            .current_dir(dir)
+            .env("LC_ALL", "C")
+            .env_remove("POSIXLY_CORRECT")
+            .env("LD_PRELOAD", &lib)
+            .env("FSH_CLOSE_FAIL", fs::canonicalize(dir).unwrap().join(file))
+            .stdin(Stdio::null());
+        Some(cmd)
+    }
+    #[cfg(not(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86", target_arch = "x86_64")
+    )))]
+    {
+        let _ = (bin, args, dir, file);
+        None
+    }
+}
+
 /// `bin args` がヘルプを表示して成功することを確かめ、その出力を返す。
 ///
 /// 終了コードが 0・標準エラーが空・標準出力が `usage` で始まることを確かめる

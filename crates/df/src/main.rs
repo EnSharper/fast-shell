@@ -81,6 +81,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     // 他のコマンドと同じく SIGPIPE を無視し、読み手が終了したら EPIPE で静かに終了する
     fsh_common::signal::ignore_sigpipe();
     std::ffi::c_int::from(run())

@@ -11,12 +11,12 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
 use std::io::{self, Read, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use fsh_common::out::Out;
 use fsh_common::quote::{shell_quote_os, Style};
+use fsh_common::OutFile;
 
 use crate::compare::Comparator;
 use crate::debug;
@@ -116,7 +116,7 @@ pub struct Output {
     /// 書き始めたら作る (`-o` のファイルを切り詰めてから)。
     out: Option<Out>,
     /// 書き始める前の出力先。
-    file: Option<File>,
+    file: Option<OutFile>,
     /// `-o` のファイル名 (`None` は標準出力)。
     name: Option<OsString>,
 }
@@ -125,13 +125,13 @@ impl Output {
     /// 書き始める前の出力先のファイルの識別子 (`-m` の入力が出力先と同じかの判定に使う。
     /// GNU の `avoid_trashing_input` が標準出力か `-o` のファイルを `fstat` するのと同じ)。
     pub fn file_id(&self) -> Option<crate::sys::FileId> {
-        self.file.as_ref().and_then(crate::sys::file_id)
+        self.file.as_ref().and_then(|f| crate::sys::file_id(f))
     }
 
-    pub fn new(file: File, name: Option<OsString>) -> Output {
+    pub fn new(file: impl Into<OutFile>, name: Option<OsString>) -> Output {
         Output {
             out: None,
-            file: Some(file),
+            file: Some(file.into()),
             name,
         }
     }
@@ -141,6 +141,7 @@ impl Output {
         if self.out.is_none() {
             let file = self.file.take().expect("書き始める前の出力先がある");
             if self.name.is_some() {
+                fsh_common::closeout::ignore_stdout();
                 if let Err(e) = file.set_len(0) {
                     let regular = file.metadata().map_or(true, |m| m.is_file());
                     if regular {
@@ -165,11 +166,11 @@ impl Output {
         self.stdout_error(die("write failed", self.name.as_deref(), e, utf8))
     }
 
-    /// 標準出力への書き込みに失敗した場合は、GNU の `close_stdout` が終了時に出す
-    /// `sort: write error` の行も加える。
+    /// GNU の `close_stdout` が終了時に出す `sort: write error` の行も加える (GNU は `-o` の
+    /// ファイルも標準出力に付け替えて書くので、どちらの出力先でも同じ)。
     fn stdout_error(&self, f: Failure) -> Failure {
         match f {
-            Failure::Fatal(mut msg) if self.name.is_none() => {
+            Failure::Fatal(mut msg) => {
                 msg.extend_from_slice(b"\nsort: write error");
                 Failure::Fatal(msg)
             }
@@ -186,7 +187,19 @@ impl Output {
             } else {
                 self.stdout_error(die("fflush failed", self.name.as_deref(), &e, utf8))
             }
-        })
+        })?;
+        // 閉じるときの失敗は、GNU では終了時の close_stdout が報告する (標準出力は、本実装でも
+        // 終了時に closeout のフックが閉じて確かめる)
+        if self.name.is_none() {
+            return Ok(());
+        }
+        match self.out.take().map(Out::close) {
+            Some(Err(e)) => Err(Failure::fatal(format!(
+                "write error: {}",
+                fsh_common::io_error_message(&e)
+            ))),
+            _ => Ok(()),
+        }
     }
 }
 

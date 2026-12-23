@@ -24,6 +24,7 @@ use std::io::{self, BufWriter, Write};
 
 use args::{ArgError, Command, Env, Options};
 use fsh_common::quote::{shell_quote_os, Style};
+use fsh_common::OutFile;
 use fsh_common::{io_error_message, is_broken_pipe, locale, posixver, OUT_BUF_SIZE};
 
 const PROG: &str = "uniq";
@@ -69,6 +70,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
     fsh_common::signal::ignore_sigpipe();
     start()
@@ -157,7 +159,7 @@ fn run(opts: &Options, utf8: bool) -> i32 {
     let output = if is_dash(&opts.output) {
         fsh_common::stdout_file()
     } else {
-        File::create(&opts.output)
+        File::create(&opts.output).map(OutFile::from)
     };
     let output = match output {
         Ok(f) => f,
@@ -173,6 +175,9 @@ fn run(opts: &Options, utf8: bool) -> i32 {
             return 1;
         }
     };
+    if !is_dash(&opts.output) {
+        fsh_common::closeout::ignore_stdout();
+    }
     // 通常ファイル以外 (パイプ・端末) からの入力は、読み込みを待つ前に出力を書き出す
     let interactive = !matches!(fsh_common::regular_file_metadata(&input), Ok(Some(_)));
     let mut out = BufWriter::with_capacity(OUT_BUF_SIZE, output);
@@ -190,10 +195,13 @@ fn run(opts: &Options, utf8: bool) -> i32 {
         grouping: opts.grouping,
     };
     match uniq::uniq(&cfg, &mut input, &mut out, interactive) {
-        Ok(()) => match out.flush() {
-            Ok(()) => 0,
-            Err(e) => write_failure(&e),
-        },
+        Ok(()) => {
+            let written = out.into_inner().map_err(|e| e.into_error());
+            match written.and_then(OutFile::close) {
+                Ok(()) => 0,
+                Err(e) => write_failure(&e),
+            }
+        }
         Err(uniq::Error::Write(e)) => write_failure(&e),
         Err(uniq::Error::Read(e)) => {
             // GNU の error() は表示の前に標準出力を書き出す

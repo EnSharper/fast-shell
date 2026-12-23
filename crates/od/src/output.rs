@@ -2,10 +2,10 @@
 //!
 //! 行はバッファ (`Vec<u8>`) に直接組み立て、一定量を超えたら書き出す。
 
-use std::fs::File;
 use std::io::{self, Write};
 
 use fsh_common::is_broken_pipe;
+use fsh_common::OutFile;
 
 /// これを超えたら書き出す。
 const FLUSH_AT: usize = fsh_common::OUT_BUF_SIZE;
@@ -21,12 +21,12 @@ pub enum Fatal {
 
 /// 標準出力。
 pub struct Output {
-    file: File,
+    file: OutFile,
     pub buf: Vec<u8>,
 }
 
 impl Output {
-    pub fn new(file: File) -> Self {
+    pub fn new(file: OutFile) -> Self {
         Output {
             file,
             buf: Vec::with_capacity(FLUSH_AT + 4096),

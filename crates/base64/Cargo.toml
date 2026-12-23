@@ -20,7 +20,7 @@ workspace = true
 
 [dependencies]
 basenc = { path = "../basenc" }
+fsh-common = { path = "../fsh-common" }
 
 [dev-dependencies]
-fsh-common = { path = "../fsh-common" }
 fsh-testutil = { path = "../fsh-testutil" }

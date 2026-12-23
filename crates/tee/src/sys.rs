@@ -117,25 +117,6 @@ pub fn wait_writable(_output: &File) -> bool {
     false
 }
 
-/// ファイルを閉じ、エラーを返す (`File` の drop は close のエラーを無視するため)。
-#[cfg(unix)]
-pub fn close(file: File) -> io::Result<()> {
-    use std::os::fd::IntoRawFd;
-    let fd = file.into_raw_fd();
-    // SAFETY: `fd` は `file` から所有権ごと取り出したもので、ここで一度だけ閉じる。
-    if unsafe { libc::close(fd) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-#[cfg(not(unix))]
-pub fn close(file: File) -> io::Result<()> {
-    drop(file);
-    Ok(())
-}
-
 /// 標準入力を `File` として取得する。
 ///
 /// Unix では GNU と同じく記述子 0 をそのまま使う (複製しないので、記述子が尽きていても
@@ -157,28 +138,5 @@ pub unsafe fn stdin_file() -> io::Result<File> {
     #[cfg(not(unix))]
     {
         fsh_common::stdin_file()
-    }
-}
-
-/// 標準出力を `File` として取得する。
-///
-/// Unix では GNU と同じく記述子 1 をそのまま使う ([`stdin_file`] と同じ理由)。
-///
-/// # Safety
-///
-/// プロセスで 1 回だけ呼ぶこと (2 回目は同じ記述子を二重に所有し、二重に閉じることになる)。
-/// また、返した `File` が生きている間は `std::io::stdout` を使わないこと。
-pub unsafe fn stdout_file() -> io::Result<File> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::FromRawFd;
-        // SAFETY: 記述子 1 は起動時から開いている (閉じていれば fsh_common::stdfds が起動時に
-        // 逆向きの /dev/null で埋める。開けなければ std が abort する)。呼び出し側が
-        // 1 回だけ呼ぶことを保証するので、記述子 1 の所有者はこの `File` だけになる。
-        Ok(unsafe { File::from_raw_fd(1) })
-    }
-    #[cfg(not(unix))]
-    {
-        fsh_common::stdout_file()
     }
 }

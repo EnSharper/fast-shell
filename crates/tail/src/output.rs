@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 
 use fsh_common::quote::{shell_quote_os, Style};
+use fsh_common::OutFile;
 use fsh_common::{io_error_message, is_broken_pipe, IN_BUF_SIZE, OUT_BUF_SIZE};
 
 use crate::{sys, PROG};
@@ -49,7 +50,7 @@ pub enum Limit {
 
 /// 標準出力。
 pub struct Out {
-    w: BufWriter<File>,
+    w: BufWriter<OutFile>,
     /// 次のヘッダが最初のものか (2 つ目以降は前に空行を入れる)。
     first_header: bool,
     /// read/write でコピーするときのバッファ (必要になるまで確保しない)。
@@ -59,7 +60,7 @@ pub struct Out {
 }
 
 impl Out {
-    pub fn new(file: File, utf8: bool) -> Self {
+    pub fn new(file: OutFile, utf8: bool) -> Self {
         Out {
             w: BufWriter::with_capacity(OUT_BUF_SIZE, file),
             first_header: true,

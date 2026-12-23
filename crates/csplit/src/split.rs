@@ -518,7 +518,11 @@ impl Splitter {
         let Some((file, name)) = self.sink.output.take() else {
             return Ok(());
         };
-        drop(file);
+        if let Err(e) = fsh_common::close_file(file) {
+            let msg = name_error(&name, &e, self.utf8);
+            self.stdout.report_error(msg);
+            return Err(Exit::Fatal);
+        }
         if self.bytes_written == 0 && self.elide_empty {
             let remove = || std::fs::remove_file(osstr::from_bytes(&name));
             let r = match self.tracker.as_mut() {

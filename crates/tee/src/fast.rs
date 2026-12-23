@@ -38,7 +38,7 @@ pub fn copy(
     pipe_check: bool,
     buf: &mut Vec<u8>,
 ) -> Result<Fast, Exit> {
-    // 標準出力の複製とすべてのファイルの open に失敗した場合は出力先が無い
+    // 標準出力の取得 (Windows だけで失敗しうる) とすべてのファイルの open に失敗した場合は出力先が無い
     let Some(first) = tee.outputs.first() else {
         return Ok(Fast::Fallback);
     };

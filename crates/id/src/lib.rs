@@ -12,12 +12,12 @@ mod args;
 mod sys;
 
 use std::ffi::OsString;
-use std::fs::File;
 use std::io::{self, Write};
 
 use args::{Command, IdOptions, ParseError};
 use fsh_common::quote::locale_quote_bytes;
 use fsh_common::xstrtol::{xstrtoumax, Status};
+use fsh_common::OutFile;
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
 
 /// 変えない・無い ID (C の `(uid_t) -1`)。
@@ -78,7 +78,7 @@ fast-shell: <https://github.com/EnSharper/fast-shell>
 /// 書き込みに失敗したら覚えておき ([`Stdout::failed`])、終了時に `write error` を表示する。
 struct Stdout {
     prog: &'static str,
-    file: io::Result<File>,
+    file: io::Result<OutFile>,
     buf: Vec<u8>,
     /// 書き出しに失敗したか (GNU の `ferror`)。EPIPE は含めない。
     failed: bool,

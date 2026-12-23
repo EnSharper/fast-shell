@@ -1,5 +1,6 @@
 //! 出力先 (ファイル・フィルタのパイプ・標準出力) と、stdio を模したバッファ。
 
+use fsh_common::OutFile;
 use std::fs::File;
 use std::io::{self, Write};
 
@@ -28,7 +29,7 @@ impl Fatal {
 
 /// 書き込み先。
 pub enum Target {
-    File(File),
+    File(OutFile),
     Pipe(ChildStdin),
     /// 起動に失敗したフィルタ (書き込むと EPIPE になる)。
     Dead,
@@ -47,6 +48,14 @@ impl Target {
                     Err(sys::epipe())
                 }
             }
+        }
+    }
+
+    /// 出力先を閉じ、ファイルなら `close` のエラーを返す (パイプの `close` は失敗しない)。
+    pub fn close(self) -> io::Result<()> {
+        match self {
+            Target::File(f) => f.close(),
+            Target::Pipe(_) | Target::Dead => Ok(()),
         }
     }
 
@@ -77,6 +86,12 @@ impl Stream {
             cap: cap.max(1),
             line_buffered,
         }
+    }
+
+    /// `fclose` 相当 (書き出しに失敗しても閉じ、最初のエラーを返す)。
+    pub fn close(mut self) -> io::Result<()> {
+        let flushed = self.flush();
+        flushed.and(self.target.close())
     }
 
     /// `fwrite` 相当 (glibc の `_IO_new_file_xsputn` と同じ区切りで書く)。

@@ -24,6 +24,7 @@ use std::io::{self, BufWriter, Write};
 
 use args::{Env, Outcome};
 use fsh_common::quote::{shell_quote_os, Style};
+use fsh_common::OutFile;
 use fsh_common::{io_error_message, locale, OUT_BUF_SIZE};
 
 const PROG: &str = "nl";
@@ -80,6 +81,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
     fsh_common::signal::ignore_sigpipe();
     start()
@@ -189,7 +191,7 @@ fn run(opts: &args::Options, utf8: bool) -> i32 {
 fn nl_file(
     name: &OsStr,
     numberer: &mut nl::Numberer<'_>,
-    out: &mut BufWriter<File>,
+    out: &mut BufWriter<OutFile>,
     utf8: bool,
 ) -> Result<bool, i32> {
     let opened = if name == "-" {
@@ -234,6 +236,6 @@ fn nl_file(
 
 /// GNU の `error()` はメッセージの前に標準出力を書き出す。書き込みのエラーは、GNU と
 /// 同じく後の書き込み (終了時の書き出し) で報告する。
-fn flush_before_error(out: &mut BufWriter<File>) {
+fn flush_before_error(out: &mut BufWriter<OutFile>) {
     let _ = out.flush();
 }
