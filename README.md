@@ -109,6 +109,8 @@ NFS やクォータのあるファイルシステムでは、`write` が成功�
   `fsh_common::stdout_file` は Unix では fd 1 を複製せずに使い、drop では閉じない (`OutFile`)。
   エラーは最初の `close` で 1 度だけ返ることがあり、複製を黙って閉じると失われるため。
 - 書き込んだファイル: drop せずに `fsh_common::close_file` (`OutFile`・`Out` は `close`) で閉じてエラーを報告する。
+- 標準エラーは閉じないので、`close` で初めて分かる標準エラーの失敗は終了コードに反映しない (GNU は反映する。
+  `write` の失敗は GNU と同じく反映する)。
 - テストでは `fsh_testutil::run_with_close_failure` で `close` の失敗を注入できる (x86 の glibc の Linux だけ)。
 - Windows では、ハンドルを閉じるときのエラーを報告しない。
 

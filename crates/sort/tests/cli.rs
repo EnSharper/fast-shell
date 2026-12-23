@@ -1108,20 +1108,34 @@ fn close_errors_are_reported() {
 #[cfg(unix)]
 #[test]
 fn temp_close_errors_are_reported() {
+    use std::os::unix::process::CommandExt;
+
     let dir = fsh_testutil::workdir!("temp_close_errors");
     std::fs::create_dir(dir.join("tmp")).unwrap();
     let input: Vec<u8> = (0..30000)
         .flat_map(|i| format!("{i}\n").into_bytes())
         .collect();
     std::fs::write(dir.join("in"), input).unwrap();
-    for limit in ["1024", "10"] {
-        // ulimit を下げてから起動するため、sh を通す (sh はこのファイルを開かないので影響しない)
-        let script = format!("ulimit -n {limit} && exec {BIN} -S 10K -T tmp in");
-        let Some(out) =
-            fsh_testutil::run_with_close_failure("sh", &["-c", &script], &dir, "tmp/sort*", None)
+    for limit in [1024, 10] {
+        let args = ["-S", "10K", "-T", "tmp", "in"];
+        let Some(mut cmd) = fsh_testutil::close_failure_command(BIN, &args, &dir, "tmp/sort*")
         else {
             return;
         };
+        // SAFETY: setrlimit は async-signal-safe で、子プロセスの中で呼ぶだけ。
+        unsafe {
+            cmd.pre_exec(move || {
+                let lim = libc::rlimit {
+                    rlim_cur: limit,
+                    rlim_max: limit,
+                };
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &lim) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let out = fsh_testutil::Outcome::from_output(&cmd.output().unwrap());
         let name = out
             .stderr
             .strip_prefix("sort: close failed: tmp/sort")

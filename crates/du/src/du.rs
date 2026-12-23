@@ -132,8 +132,7 @@ impl Du {
         let out = match file {
             Ok(f) => StickyOut::new(PROG, f),
             Err(_) => {
-                // 標準出力の記述子を複製できない (記述子が足りない等。閉じた標準出力は
-                // fsh_common::stdfds が埋めるのでここには来ず、書き込みで失敗する)
+                // 標準出力のハンドルを複製できない (Windows だけ。Unix では失敗しない)
                 fsh_common::report_close_stdout_write_error(PROG);
                 fsh_common::closeout::exit(1);
             }

@@ -183,7 +183,7 @@ pub(crate) struct StdoutSink {
 }
 
 impl StdoutSink {
-    /// 標準出力は `verbose` のときだけ使う。複製できなくても (EMFILE 等) 処理は続け、終了時に
+    /// 標準出力は `verbose` のときだけ使う。取得できなくても (Windows だけ) 処理は続け、終了時に
     /// 書き込みエラーとして報告する。
     pub(crate) fn new(prog: &'static str, verbose: bool) -> StdoutSink {
         let (out, write_error, line_buffered) = match verbose.then(fsh_common::stdout_file) {
@@ -215,7 +215,7 @@ impl StdoutSink {
             (Ok(()), None) => true,
             (Err(e), _) => write_failure(self.prog, &e) == 0,
             (Ok(()), Some(e)) if is_broken_pipe(&e) => true,
-            // 標準出力を複製できなかった (fast-shell だけで起きる。原因を付ける)
+            // 標準出力を取得できなかった (Windows でハンドルを複製できないときだけ。原因を付ける)
             (Ok(()), Some(e)) if self.out.is_none() => write_failure(self.prog, &e) == 0,
             (Ok(()), Some(_)) => {
                 fsh_common::report_close_stdout_write_error(self.prog);
