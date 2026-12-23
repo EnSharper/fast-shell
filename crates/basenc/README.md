@@ -133,13 +133,13 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、Intel Xeon 2.
 
 | コマンド | GNU | 変更前 | 変更後 |
 |---|---|---|---|
-| `base64 big.bin` | 505 ms | 383〜391 ms | 346 ms |
-| `base64 -w 0 big.bin` | 439 ms | 359〜364 ms | 313 ms |
-| `base64 -w 77 big.bin` | 528 ms | 424〜447 ms | 357 ms |
-| `base32 big.bin` | 597 ms | 543〜558 ms | 417 ms |
-| `base32 -w 0 big.bin` | 497 ms | 486 ms | 349 ms |
-| `basenc --base64url mid.bin` | 324 ms | 101〜105 ms | 90 ms |
-| `basenc --base32hex mid.bin` | 303 ms | 153 ms | 109 ms |
+| `base64 big.bin` | 518 ms | 374〜414 ms | 356 ms |
+| `base64 -w 0 big.bin` | 386 ms | 325〜347 ms | 281 ms |
+| `base64 -w 77 big.bin` | 459 ms | 400〜427 ms | 338 ms |
+| `base32 big.bin` | 546 ms | 537〜552 ms | 394 ms |
+| `base32 -w 0 big.bin` | 506 ms | 435〜436 ms | 329 ms |
+| `basenc --base64url mid.bin` | 243 ms | 96〜101 ms | 84 ms |
+| `basenc --base32hex mid.bin` | 217 ms | 142〜145 ms | 105 ms |
 
 小さい入力での差は Rust の実行ファイルの起動処理によるもので、他のコマンドと同じ。
 
