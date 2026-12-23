@@ -148,10 +148,10 @@ mod tests {
 
     #[test]
     fn grows_after_two_large_transfers() {
-        let (r, w) = pipe(0, None);
-        if capacity(&w) != DEFAULT_PIPE_SIZE {
-            return; // 利用者ごとの上限に達しているか、ページの大きさが違う環境
+        if !fsh_testutil::pipes_can_grow(GROWN_PIPE_SIZE) {
+            return;
         }
+        let (r, w) = pipe(0, None);
         let mut g = PipeGrow::default();
         for _ in 0..9 {
             g.before_write(&w, DEFAULT_PIPE_SIZE);
@@ -176,6 +176,10 @@ mod tests {
 
     #[test]
     fn other_pipes_are_left_alone() {
+        // 広げられない環境では、変えないことを確かめられない (1 MiB のパイプも作る)
+        if !fsh_testutil::pipes_can_grow(1 << 20) {
+            return;
+        }
         for (flags, size) in [
             (0, Some(4096)),
             (0, Some(128 * 1024)),

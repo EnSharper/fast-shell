@@ -324,31 +324,57 @@ pub fn assert_write_error_status(bin: &str, args: &[&str], prog: &str, code: i32
     );
 }
 
+/// 新しいパイプ 2 本が既定の容量 (64 KiB) で、どちらも `size` バイトまで広げられるか試す。
+///
+/// 容量を調べるテストは、偽なら飛ばす。次の環境では広げられない。
+///
+/// - 利用者ごとの上限 (`/proc/sys/fs/pipe-user-pages-soft`・`pipe-user-pages-hard`) までの残りが少ない
+/// - `/proc/sys/fs/pipe-max-size` が小さい
+/// - ページの大きさが違う
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn pipes_can_grow(size: usize) -> bool {
+    let pipes = [new_pipe(), new_pipe()];
+    pipes.iter().all(|(r, _)| pipe_capacity(r) == 64 << 10)
+        && pipes.iter().all(|(r, _)| {
+            use std::os::fd::AsRawFd;
+            // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
+            let n = unsafe { libc::fcntl(r.as_raw_fd(), libc::F_SETPIPE_SZ, size as libc::c_int) };
+            usize::try_from(n) == Ok(size)
+        })
+}
+
+/// パイプを作り、(読み取り側, 書き込み側) を返す。
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn new_pipe() -> (fs::File, fs::File) {
+    use std::os::fd::FromRawFd;
+    let mut fds = [0; 2];
+    // SAFETY: `fds` は 2 要素の配列。成功したら 2 つの記述子の所有権を得る。
+    unsafe {
+        assert_eq!(libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC), 0);
+        (fs::File::from_raw_fd(fds[0]), fs::File::from_raw_fd(fds[1]))
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn pipe_capacity(f: &fs::File) -> usize {
+    use std::os::fd::AsRawFd;
+    // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
+    let n = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETPIPE_SZ) };
+    usize::try_from(n).unwrap()
+}
+
 /// `cmd` を、既定の容量のパイプ 2 本 (標準入力と標準出力) でつないで動かす。
 ///
 /// `input` を標準入力に流し、終わった後の (入力のパイプの容量, 出力のパイプの容量, 出力) を返す。
-/// 作ったパイプの容量が 64 KiB でない環境 (ページの大きさが違う・利用者ごとの上限に達している) では、
-/// 調べずに `None` を返す。
+/// 作ったパイプが 64 KiB でないか、256 KiB まで広げられない環境 ([`pipes_can_grow`]) では、調べずに
+/// `None` を返す。
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn pipe_capacities(mut cmd: Command, input: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     use std::io::{Read, Write};
-    use std::os::fd::{AsRawFd, FromRawFd};
 
-    let pipe = || {
-        let mut fds = [0; 2];
-        // SAFETY: `fds` は 2 要素の配列。成功したら 2 つの記述子の所有権を得る。
-        unsafe {
-            assert_eq!(libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC), 0);
-            (fs::File::from_raw_fd(fds[0]), fs::File::from_raw_fd(fds[1]))
-        }
-    };
-    let capacity = |f: &fs::File| {
-        // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
-        let n = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETPIPE_SZ) };
-        usize::try_from(n).unwrap()
-    };
-    let ((in_r, mut in_w), (mut out_r, out_w)) = (pipe(), pipe());
-    if (capacity(&in_r), capacity(&out_r)) != (64 << 10, 64 << 10) {
+    let ((in_r, mut in_w), (mut out_r, out_w)) = (new_pipe(), new_pipe());
+    let default = [&in_r, &out_r].map(pipe_capacity) == [64 << 10; 2];
+    if !default || !pipes_can_grow(256 << 10) {
         return None;
     }
     let mut child = cmd
@@ -364,7 +390,7 @@ pub fn pipe_capacities(mut cmd: Command, input: &[u8]) -> Option<(usize, usize, 
         out_r.read_to_end(&mut output).unwrap();
     });
     assert!(child.wait().unwrap().success());
-    Some((capacity(&in_r), capacity(&out_r), output))
+    Some((pipe_capacity(&in_r), pipe_capacity(&out_r), output))
 }
 
 #[cfg(test)]

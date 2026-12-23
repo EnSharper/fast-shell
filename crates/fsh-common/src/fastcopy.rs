@@ -346,6 +346,9 @@ mod tests {
     fn only_default_pipes_are_grown() {
         use std::os::fd::AsRawFd;
         const DEFAULT: usize = pipegrow::DEFAULT_PIPE_SIZE;
+        if !fsh_testutil::pipes_can_grow(1 << 20) {
+            return;
+        }
         let input = temp_file("grow-in", b"x");
         let output = temp_file("grow-out", b"");
         // (F_SETPIPE_SZ、F_SETFL、転送の上限、転送後の容量)
@@ -360,9 +363,6 @@ mod tests {
             (0, libc::O_DIRECT, u64::MAX, DEFAULT),
         ] {
             let (rd, wr) = pipe();
-            if capacity(&rd) != DEFAULT {
-                return; // 利用者ごとの上限に達しているか、ページの大きさが違う環境
-            }
             // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
             unsafe {
                 if size != 0 {

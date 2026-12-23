@@ -693,16 +693,15 @@ fn output_pipe_capacity() {
 
     const DEFAULT: i32 = 64 * 1024;
     const GROWN: i32 = 128 * 1024;
+    if !fsh_testutil::pipes_can_grow(256 << 10) {
+        return;
+    }
     let dir = workdir!("pipe-capacity");
     let zero = "if=/dev/zero";
 
     let (before, after, len) = run(&dir, &[zero, "bs=64k", "count=16"], 0, 0);
     assert_eq!(len, 1 << 20);
-    if before != DEFAULT {
-        // ページが 4 KiB でない・ユーザーごとの上限に達している環境
-        assert_eq!(after, before);
-        return;
-    }
+    assert_eq!(before, DEFAULT);
     assert_eq!(after, GROWN);
     // 128 KiB を書いた後の書き込みで広げる
     assert_eq!(run(&dir, &[zero, "bs=64k", "count=2"], 0, 0).1, DEFAULT);

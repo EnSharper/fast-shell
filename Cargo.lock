@@ -354,6 +354,7 @@ dependencies = [
 name = "fsh-common"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "fsh-testutil",
  "libc",
  "md-5",
  "memchr",
