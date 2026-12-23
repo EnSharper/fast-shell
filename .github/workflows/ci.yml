@@ -139,9 +139,19 @@ jobs:
         run: bash .github/scripts/check-linux-binaries.sh target/${{ matrix.target }}/debug
       # 配布する libstdbuf は release でだけ no_std になるので、そのビルド (リンク) も確かめる
       - run: cargo build --release --locked -p libstdbuf --target ${{ matrix.target }}
+      - name: Report AVX-512VL availability (SHA-512)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          if grep -qw avx512vl /proc/cpuinfo; then
+            echo "AVX-512VL is available"
+          else
+            echo "::notice::このランナーの CPU に AVX-512VL が無いため、SHA-512 の AVX-512VL 版 (fsh_common::sha2) はテストしていない"
+          fi
       # Tier 2 (ARM: 動作保証なし) はビルド失敗のみ CI を落とし、テスト失敗は許容する
       # sha2_simd: fsh_common::sha2 の自前の圧縮関数 (x86_64 の AVX2・aarch64 の SHA 命令) が
-      # ランナーの CPU で使えるはずのターゲット。使えなければ sha2 のテストを失敗させる
+      # ランナーの CPU で使えるはずのターゲット。使えなければ sha2 のテストを失敗させる。
+      # x86_64 の AVX-512VL の版は必須にしない (ランナーの CPU は一定でない)。無ければテストは省かれ、上の
+      # ステップが通知を出す
       - run: cargo test --workspace --target ${{ matrix.target }}
         continue-on-error: ${{ matrix.tier == 2 }}
         env:
