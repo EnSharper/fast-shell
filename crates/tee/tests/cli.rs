@@ -395,3 +395,24 @@ fn stdout_close_errors_are_reported() {
     assert_eq!(out.stderr, "tee: write error: Input/output error\n");
     assert_eq!(out.code, Some(1));
 }
+
+/// `splice` で大きくコピーするとき、既定の容量のパイプを広げる (`fsh_common::pipegrow`)。
+#[cfg(target_os = "linux")]
+#[test]
+fn splice_grows_the_pipes() {
+    let dir = workdir!("pipe-capacity");
+    let input = b"0123456789abcdef".repeat(100_000);
+    // 出力先が標準出力だけ (splice)・ファイルが 1 つ (tee と splice)・2 つ (tee と read/write)
+    for args in [&[][..], &["f"], &["f", "g"]] {
+        let mut cmd = Command::new(BIN);
+        cmd.args(args).current_dir(&dir);
+        let Some((stdin, stdout, out)) = fsh_testutil::pipe_capacities(cmd, &input) else {
+            return;
+        };
+        assert_eq!((stdin, stdout), (256 << 10, 256 << 10), "{args:?}");
+        assert!(out == input, "{args:?}");
+        for f in args {
+            assert!(read(dir.join(f)) == input, "{args:?} {f}");
+        }
+    }
+}

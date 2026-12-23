@@ -460,3 +460,21 @@ fn write_error_messages() {
         "head: error writing 'standard output': No space left on device\n"
     );
 }
+
+/// `splice` で大きくコピーするとき、既定の容量のパイプを広げる (`fsh_common::pipegrow`)。
+#[cfg(target_os = "linux")]
+#[test]
+fn splice_grows_the_pipes() {
+    let dir = workdir!("pipe-capacity");
+    let input = b"0123456789abcdef".repeat(100_000);
+    std::fs::write(dir.join("f"), &input).unwrap();
+    for (n, expected) in [("1000000", 256 << 10), ("65536", 64 << 10)] {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["-c", n, "f"]).current_dir(&dir);
+        let Some((_, stdout, out)) = fsh_testutil::pipe_capacities(cmd, b"") else {
+            return;
+        };
+        assert_eq!(stdout, expected, "{n}");
+        assert!(out == input[..n.parse().unwrap()], "{n}");
+    }
+}

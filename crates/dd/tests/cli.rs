@@ -771,3 +771,24 @@ fn stdout_close_errors_are_reported() {
     );
     assert_eq!(out.code, Some(1));
 }
+
+/// `splice` で大きくコピーするとき、既定の容量のパイプを広げる (`fsh_common::pipegrow`)。
+#[cfg(target_os = "linux")]
+#[test]
+fn splice_grows_the_pipes() {
+    let dir = workdir!("splice-capacity");
+    let input = b"0123456789abcdef".repeat(100_000);
+    std::fs::write(dir.join("f"), &input).unwrap();
+    // 通常ファイルからのカーネル内コピーでは 256 KiB、通常の読み書きでは 128 KiB
+    for (args, expected) in [
+        (&["if=f", "bs=1M"][..], 256 << 10),
+        (&["if=f"], 256 << 10),
+        (&["if=f", "bs=1M", "conv=lcase"], 128 << 10),
+    ] {
+        let Some((_, stdout, out)) = fsh_testutil::pipe_capacities(command(&dir, args), b"") else {
+            return;
+        };
+        assert_eq!(stdout, expected, "{args:?}");
+        assert!(out == input, "{args:?}");
+    }
+}

@@ -145,10 +145,9 @@ NFS やクォータのあるファイルシステムでは、`write` が成功�
   入力のパイプを、256 KiB に広げる (`fsh_common::pipegrow`)。出力は `fsh_common::OutFile` で書くすべての
   コマンド、入力は計測で効果のあった `cut`・`expand`・`fold`・`nl`・`tr`・`uniq` と、`expand` と同じ処理で
   読む `unexpand` (効果は誤差の範囲)。
-  `dd` は出力だけを 128 KiB に ([理由](crates/dd/README.md#高速化の方法))、`cat`・`tee`・`tail` などの
-  `splice` によるコピーは 1 MiB に広げる。
-- **変えないもの**: 既定と違う容量のパイプ (`splice` の場合は 1 MiB 以上のもの) は変えない。256 KiB に
-  広げる処理は `O_NONBLOCK`・`O_DIRECT` のパイプも変えない。広げられない場合は無視する。入力が小さければ
+  `dd` は出力だけを 128 KiB に ([理由](crates/dd/README.md#高速化の方法))、`cat`・`tee`・`head` などの
+  `splice` によるコピーは最初から 256 KiB に、`tail` は入力を 1 MiB に広げる。
+- **変えないもの**: 既定と違う容量のパイプと、`O_NONBLOCK`・`O_DIRECT` のパイプは変えない (`tail` の入力を除く)。広げられない場合は無視する。入力が小さければ
   システムコールは増えない。
 - **利用者ごとの上限**: 1 人の利用者 (`root` を除く) のパイプの容量の合計が
   `/proc/sys/fs/pipe-user-pages-soft` (既定は 64 MiB) を超えると、その利用者が新しく作るパイプは 8 KiB になり、

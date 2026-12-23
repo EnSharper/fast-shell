@@ -281,3 +281,16 @@ fn stdout_close_errors_are_reported() {
     assert_eq!(out.stderr, "cat: write error: Input/output error\n");
     assert_eq!(out.code, Some(1));
 }
+
+/// `splice` で大きくコピーするとき、既定の容量のパイプを広げる (`fsh_common::pipegrow`)。
+#[cfg(target_os = "linux")]
+#[test]
+fn splice_grows_the_pipes() {
+    let input = b"0123456789abcdef".repeat(100_000);
+    let Some((stdin, stdout, out)) = fsh_testutil::pipe_capacities(Command::new(BIN), &input)
+    else {
+        return;
+    };
+    assert_eq!((stdin, stdout), (256 << 10, 256 << 10));
+    assert!(out == input);
+}
