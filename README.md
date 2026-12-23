@@ -117,7 +117,8 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 
 - 名前のある一時ファイルは `tempname::with_random_name` と `tempname::create_new` で作る (mktemp・sort)。
   gnulib の `try_tempname_len` と同じく OS の乱数から名前を作り、既にあれば別の名前で 62³ 回まで試す。
-  モードは 0600 (他の利用者は開けない)。
+  モードは 0600 (他の利用者は開けない)。Windows ではモードを設定せず、作成先のディレクトリの ACL を継承する。
+- OS の乱数を取れないときは、時刻などを混ぜた値で続ける (詳細は [mktemp の README](crates/mktemp/README.md))。
 
 ## 実装済みのコマンド
 

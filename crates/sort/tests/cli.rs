@@ -795,7 +795,7 @@ fn named_temp_files_are_private_and_removed_on_signals() {
     for (sig, num) in [("TERM", 15), ("HUP", 1), ("INT", 2), ("QUIT", 3)] {
         // テストの起動元が無視していることがあるので、対象のシグナルを既定に戻せない場合は飛ばす
         let ignored = Command::new("sh")
-            .args(["-c", "kill -\"$0\" $$; exit 7", sig])
+            .args(["-c", "ulimit -c 0; kill -\"$0\" $$; exit 7", sig])
             .status()
             .unwrap();
         if ignored.code() == Some(7) {
@@ -819,7 +819,8 @@ fn named_temp_files_are_private_and_removed_on_signals() {
     // 無視されていれば終了せず、並べ替えを終える
     let (child, stdin) = start(&dir, "trap '' HUP;");
     kill(&child, "HUP");
-    std::thread::sleep(Duration::from_millis(100));
+    // ハンドラーが動いていれば消えている
+    assert!(std::fs::read_dir(&tmp).unwrap().count() >= 3);
     drop(stdin);
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0));

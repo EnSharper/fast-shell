@@ -157,7 +157,7 @@ impl TempFactory {
                     file,
                     name,
                     dir: i,
-                    spill: named.then(|| Spill::register(path)),
+                    spill: named.then(|| Spill::register(path, self.utf8)),
                 })
             })
         })
