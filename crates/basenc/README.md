@@ -128,6 +128,19 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、Intel Xeon 2.
 | `basenc --z85 mid.bin` | 516.5 ms | 124.3 ms | 4.2 倍 |
 | `basenc --z85 -d mid.z85` | 219.4 ms | 102.8 ms | 2.1 倍 |
 
+符号化に AVX2 を使い、出力の領域を使い回す変更の前後 (同じ種類の VM、各版を交互に 7 回実行した中央値。出力は
+パイプ。変更前の範囲は、同じ実行ファイルを 2 組測ったそれぞれの中央値。時間の多くはパイプへの書き込み)。
+
+| コマンド | GNU | 変更前 | 変更後 |
+|---|---|---|---|
+| `base64 big.bin` | 505 ms | 383〜391 ms | 346 ms |
+| `base64 -w 0 big.bin` | 439 ms | 359〜364 ms | 313 ms |
+| `base64 -w 77 big.bin` | 528 ms | 424〜447 ms | 357 ms |
+| `base32 big.bin` | 597 ms | 543〜558 ms | 417 ms |
+| `base32 -w 0 big.bin` | 497 ms | 486 ms | 349 ms |
+| `basenc --base64url mid.bin` | 324 ms | 101〜105 ms | 90 ms |
+| `basenc --base32hex mid.bin` | 303 ms | 153 ms | 109 ms |
+
 小さい入力での差は Rust の実行ファイルの起動処理によるもので、他のコマンドと同じ。
 
 ## GNU との差異
