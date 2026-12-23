@@ -59,6 +59,7 @@ pub mod stdfds;
 pub mod strftime;
 pub mod sum;
 pub mod tabstops;
+pub mod tempname;
 pub mod width;
 #[cfg(windows)]
 pub mod winhost;

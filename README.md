@@ -109,8 +109,15 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
   同じ規則) を使う。`sigaction`・`sigprocmask` は `is_ignored`・`set_disposition`・`SigMask` で扱い、
   シグナルを受けたら後始末をして終了する処理 (GNU の csplit の `interrupt_handler`) は `catch`・
   `SigMask::block_while`・`reraise_default` で組み立てる。
+  名前を残した一時ファイルがある sort も使う (`crates/sort/src/cleanup.rs`)。
 - 環境 (`environ`) を `=` の無い要素も含めてそのまま読むには `fsh_common::environ::for_each_entry`・
   `lookup` を使う (env・printenv)。
+
+### 一時ファイル (`fsh_common::tempname`)
+
+- 名前のある一時ファイルは `tempname::with_random_name` と `tempname::create_new` で作る (mktemp・sort)。
+  gnulib の `try_tempname_len` と同じく OS の乱数から名前を作り、既にあれば別の名前で 62³ 回まで試す。
+  モードは 0600 (他の利用者は開けない)。
 
 ## 実装済みのコマンド
 
