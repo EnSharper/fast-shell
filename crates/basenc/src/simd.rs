@@ -443,6 +443,7 @@ mod imp {
     /// CPU の機能ごとの版を直接呼んで確かめる (公開の関数は使える最も速い版だけを使うため)。
     #[cfg(test)]
     mod tests {
+        use super::super::tests::supported;
         use super::*;
 
         fn data() -> Vec<u8> {
@@ -472,6 +473,8 @@ mod imp {
         #[test]
         fn base64_versions_match_naive() {
             let data = data();
+            let ssse3 = supported("SSSE3", has_ssse3());
+            let avx2 = supported("AVX2", has_avx2());
             for url in [false, true] {
                 let alphabet = base64_alphabet(url);
                 for len in (0..200).chain([1999, 2000]) {
@@ -483,13 +486,13 @@ mod imp {
                             let expected = naive(&input[..used], &alphabet, 6);
                             assert_eq!(out[..used / 3 * 4], expected, "{url} {len} {out_len}");
                         };
-                        if has_ssse3() {
+                        if ssse3 {
                             // SAFETY: SSSE3 が使えることを確かめている。
                             let used = unsafe { encode_base64_ssse3(input, &mut out, url) };
                             verify(12, used, &out);
                         }
                         out.fill(0);
-                        if has_avx2() {
+                        if avx2 {
                             // SAFETY: AVX2 が使えることを確かめている。
                             let used = unsafe { encode_base64_avx2(input, &mut out, url) };
                             verify(24, used, &out);
@@ -502,6 +505,8 @@ mod imp {
         #[test]
         fn base64_line_versions_match_naive() {
             let data = data();
+            let ssse3 = supported("SSSE3", has_ssse3());
+            let avx2 = supported("AVX2", has_avx2());
             for url in [false, true] {
                 let alphabet = base64_alphabet(url);
                 for width in (4..=200).step_by(4) {
@@ -514,14 +519,14 @@ mod imp {
                             expected.push(b'\n');
                         }
                         let mut results = Vec::new();
-                        if has_ssse3() {
+                        if ssse3 {
                             let mut out = vec![0; len * 2];
                             // SAFETY: SSSE3 が使えることを確かめている。
                             let r =
                                 unsafe { encode_base64_lines_ssse3(input, &mut out, layout, url) };
                             results.push((r, out));
                         }
-                        if has_avx2() {
+                        if avx2 {
                             let mut out = vec![0; len * 2];
                             // SAFETY: AVX2 が使えることを確かめている。
                             let r =
@@ -540,7 +545,7 @@ mod imp {
 
         #[test]
         fn base32_avx2_matches_naive() {
-            if !has_avx2() {
+            if !supported("AVX2", has_avx2()) {
                 return;
             }
             let data = data();
@@ -569,7 +574,7 @@ mod imp {
             let input = vec![0xff; BASE32_THRESHOLD];
             let mut out = vec![0; BASE32_THRESHOLD * 2];
             let used = encode_base32(&input, &mut out, false);
-            assert_eq!(used > 0, has_avx2());
+            assert_eq!(used > 0, supported("AVX2", has_avx2()));
             assert!(out[..used / 5 * 8].iter().all(|&c| c == b'7'));
             let short = &input[..BASE32_THRESHOLD - 1];
             assert_eq!(encode_base32(short, &mut out, false), 0);
@@ -613,6 +618,26 @@ pub fn encode_base64_lines(
 mod tests {
     use super::*;
 
+    /// `name` の機能が使えるか (`ok`) を返す。使えなければテストを省くことを表示する。
+    ///
+    /// 環境変数 `FSH_REQUIRE_AVX2` が `1` なら、省かずに失敗させる (CI の x86_64 のジョブで設定する。
+    /// AVX2 の使える CPU では SSSE3 も使える)。
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[expect(
+        clippy::disallowed_macros,
+        reason = "テストを省いたことの表示なので、書き込みの失敗は問題にならない"
+    )]
+    pub(super) fn supported(name: &str, ok: bool) -> bool {
+        if !ok {
+            assert!(
+                std::env::var_os("FSH_REQUIRE_AVX2").is_none_or(|x| x != "1"),
+                "FSH_REQUIRE_AVX2=1 だが、{name} が使えない"
+            );
+            eprintln!("{name} が使えないため、{name} 版のテストを省く");
+        }
+        ok
+    }
+
     /// 1 ブロック・1 行に満たない入力では SIMD の経路を使わない (CPU の機能を判定しない)。
     #[test]
     fn short_input_does_nothing() {
@@ -637,7 +662,7 @@ mod tests {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[test]
     fn exact_boundary_uses_simd() {
-        if !std::arch::is_x86_feature_detected!("ssse3") {
+        if !supported("SSSE3", std::arch::is_x86_feature_detected!("ssse3")) {
             return;
         }
         let input = [0u8; 64];
