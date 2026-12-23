@@ -16,10 +16,30 @@
 //!
 //! - 塊がページキャッシュに載っていない。`mmap` の先読みは `read` より遅いため。`mincore` と、塊の両端の
 //!   1 バイトを `preadv2` の `RWF_NOWAIT` で読むことで確かめる。
-//! - ファイルシステムが `RWF_NOWAIT` に対応していない (`EOPNOTSUPP`)。`/proc`・`/sys` のほか、tmpfs と
-//!   overlayfs (Docker のコンテナの中の普通のファイル) も当たる。
+//! - ファイルシステムが `RWF_NOWAIT` に対応していない (`EOPNOTSUPP`)。`/proc`・`/sys` のほか、tmpfs も
+//!   当たる。overlayfs も対応していないが、次の節のとおり別に扱う。
 //! - 写像か、その全体の読み込み (`MADV_POPULATE_READ`。Linux 5.14 以降) に失敗した。
 //! - SIGBUS がブロックされている (最初に写像しようとしたスレッドのマスクを 1 度だけ調べる)。
+//!
+//! # overlayfs
+//!
+//! overlayfs (Docker のコンテナの中の普通のファイル) では、下の層のファイルを読み取り用に開いた後で他の
+//! プロセスが書き換えると、上の層への複製 (copy-up) が起きる。その後、開いてあった記述子の `read` は
+//! 新しい内容を返すが、`mmap` は複製の前のファイルを写像して古い内容を返す (カーネルの文書の overlayfs の
+//! "Non-standard behavior")。大きさが同じ書き換えなら切り詰めの検査にも掛からない。渡された記述子が
+//! いつ開かれたかも、どちらの層のファイルかも分からない。
+//!
+//! そこで overlayfs では、塊ごとに `/proc/self/fd` から同じファイルを開き直し、その記述子を写像する。
+//! 開く前に終わった書き込みは、開いた後の写像から必ず見えるので、塊の内容は「開き直した時点より後に
+//! `read` で読んだもの」になる。開き直した後に copy-up が起きれば、その塊には開き直した時点の内容が残るが、
+//! これはその時点で塊の全体を `read` した場合と同じ結果で、次の塊からは新しい内容になる。この議論は、
+//! どのファイルシステムにも要る「書き込みが終わった後に開けば新しい内容が見える」ことだけに基づき、
+//! copy-up の検出にも、カーネルの版ごとの実装にも頼らない。
+//!
+//! 開き直せなければ (`/proc` が無い、別のユーザーから渡されて権限が無いなど) `read` で読む。
+//!
+//! ページキャッシュに載っているかは `mincore` だけで調べる。`mincore` は、所有者でも書き込みもできない
+//! ファイルでは常に「ある」と答えるので、その場合も `read` で読む (`mincore_is_truthful`)。
 //!
 //! # ファイル位置の共有
 //!
@@ -128,6 +148,12 @@ where
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 単体テストで、どのファイルも overlayfs にあるものとして (塊ごとに開き直して) 写像する。
+    static AS_OVERLAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// 写像に対応していないターゲット用 (`SUPPORTED` が偽なので呼ばれない)。
 #[cfg(not(all(
     target_os = "linux",
@@ -159,11 +185,11 @@ mod mapped {
     any(target_arch = "x86", target_arch = "x86_64")
 ))]
 mod mapped {
-    use std::fs::File;
+    use std::fs::{File, Metadata};
     use std::io::{self, Seek, SeekFrom};
     use std::ops::Range;
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::FileExt;
+    use std::os::unix::fs::{FileExt, MetadataExt};
     use std::ptr;
     use std::sync::atomic::{compiler_fence, AtomicBool, AtomicUsize, Ordering};
     use std::sync::OnceLock;
@@ -206,6 +232,7 @@ mod mapped {
             return (0, Ok(()));
         };
         let size = meta.len();
+        let mut file: &File = file;
         let Ok(mut pos) = file.stream_position() else {
             return (0, Ok(()));
         };
@@ -213,6 +240,9 @@ mod mapped {
             return (0, Ok(()));
         }
         let Some(region) = Region::acquire() else {
+            return (0, Ok(()));
+        };
+        let Some(source) = Source::new(file, &meta, &region) else {
             return (0, Ok(()));
         };
         let mut bytes = 0u64;
@@ -225,7 +255,7 @@ mod mapped {
                 break;
             };
             let start = end - len;
-            if process_mapped(file, &region, start..end, buf, carry, state, f).is_some() {
+            if process_mapped(&source, &region, start..end, buf, carry, state, f).is_some() {
                 bytes += len;
                 pos = end;
                 continue;
@@ -243,10 +273,79 @@ mod mapped {
         (bytes, Ok(()))
     }
 
+    /// 写像するファイルと、その写像のしかた。
+    struct Source<'a> {
+        file: &'a File,
+        /// overlayfs のファイルなら、その装置番号と inode 番号。塊ごとに開き直して写像する。
+        overlay: Option<(u64, u64)>,
+    }
+
+    impl<'a> Source<'a> {
+        /// 写像してよいファイルでなければ `None`。
+        fn new(file: &'a File, meta: &Metadata, region: &Region) -> Option<Source<'a>> {
+            // `RWF_NOWAIT` が使えるかでは見分けない (overlayfs が対応しても、古い内容の写像を使わないように)
+            let overlay = is_overlay(file)?;
+            #[cfg(test)]
+            let overlay = overlay || super::AS_OVERLAY.get();
+            // 単体テストでは、写像の経路を必ず通す (process_mapped の `cached` と同じ)
+            if overlay && !cfg!(test) && !region.mincore_is_truthful(file, meta.len()) {
+                return None;
+            }
+            Some(Source {
+                file,
+                overlay: overlay.then(|| (meta.dev(), meta.ino())),
+            })
+        }
+
+        /// `offset` (ページの倍数) から `len` バイト (1 以上) を写像する。
+        ///
+        /// overlayfs では、写像が今の内容になるように開き直したものを写像する (モジュールの説明を参照)。
+        /// 開いた記述子は写像した後は要らないので、すぐに閉じる。
+        fn map<'r>(&self, region: &'r Region, offset: u64, len: usize) -> Option<Mapping<'r>> {
+            match self.overlay {
+                None => region.map(self.file, offset, len),
+                Some(id) => region.map(&reopen(self.file, id)?, offset, len),
+            }
+        }
+
+        /// `range` を写した `map` がページキャッシュに載っているか (両端だけを調べる)。
+        fn is_cached(&self, map: &Mapping<'_>, range: &Range<u64>) -> bool {
+            // `mincore` を先に調べる (`can_read_now` は、穴のように待たずに読めるページを載せてしまう)
+            map.is_resident(map.len - 1)
+                && match self.overlay {
+                    None => {
+                        can_read_now(self.file, range.start)
+                            && can_read_now(self.file, range.end - 1)
+                    }
+                    Some(_) => map.is_resident(0),
+                }
+        }
+    }
+
+    /// `file` が overlayfs にあるか。分からなければ `None`。
+    fn is_overlay(file: &File) -> Option<bool> {
+        // SAFETY: 整数だけの構造体なので、全ビット 0 は正しい値。
+        let mut st: libc::statfs64 = unsafe { std::mem::zeroed() };
+        // SAFETY: fd は `file` が所有し、`st` は書き込める有効な構造体。
+        let r = unsafe { libc::fstatfs64(file.as_raw_fd(), &mut st) };
+        (r == 0).then_some(st.f_type == libc::OVERLAYFS_SUPER_MAGIC)
+    }
+
+    /// `file` と同じファイルを、読み込み用に新しく開く。同じもの (`id` は装置番号と inode 番号) を開けた
+    /// と確かめられなければ `None`。
+    ///
+    /// 名前ではなく記述子からたどるので、削除や改名の後でも同じファイルになる。確かめるのは、`/proc` に
+    /// 別のものが置かれていた場合のため。
+    pub(super) fn reopen(file: &File, id: (u64, u64)) -> Option<File> {
+        let new = File::open(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
+        let meta = new.metadata().ok()?;
+        (meta.is_file() && (meta.dev(), meta.ino()) == id).then_some(new)
+    }
+
     /// 確保した `range` を写像して `f` に渡す。渡せなければ `None` を返し、`state`・`buf`・`carry` を
     /// 元のままにする。
     fn process_mapped<S, F>(
-        file: &File,
+        source: &Source<'_>,
         region: &Region,
         range: Range<u64>,
         buf: &mut [u8],
@@ -260,11 +359,8 @@ mod mapped {
     {
         let map_start = range.start - range.start % region.page as u64;
         // CHUNK と 1 ページの和以下なので usize に収まる
-        let map = region.map(file, map_start, (range.end - map_start) as usize)?;
-        // `mincore` を先に調べる (is_cached は、穴のように待たずに読めるページを載せてしまう)
-        let cached = map.last_page_resident()
-            && is_cached(file, range.start)
-            && is_cached(file, range.end - 1);
+        let map = source.map(region, map_start, (range.end - map_start) as usize)?;
+        let cached = source.is_cached(&map, &range);
         // 単体テストでは、ファイルシステムやキャッシュの状態によらず写像の経路を通す
         if !(cached || cfg!(test)) || !map.populate() {
             return None;
@@ -287,7 +383,7 @@ mod mapped {
         feed(data, buf, carry, state, f);
         // `data` を読み終えてから印を確かめる (コンパイラに順序を入れ替えさせない)
         compiler_fence(Ordering::SeqCst);
-        let shrunk = file.metadata().map_or(true, |m| m.len() < range.end);
+        let shrunk = source.file.metadata().map_or(true, |m| m.len() < range.end);
         if shrunk || map.faulted() {
             *state = saved_state;
             *carry = saved_carry.len();
@@ -383,8 +479,8 @@ mod mapped {
 
     /// `offset` のバイトがページキャッシュにあり、待たずに読めるか。
     ///
-    /// [`Mapping::last_page_resident`] だけでは分からないファイルのために調べる。
-    fn is_cached(file: &File, offset: u64) -> bool {
+    /// [`Mapping::is_resident`] だけでは分からないファイルのために調べる。
+    fn can_read_now(file: &File, offset: u64) -> bool {
         let Ok(offset) = libc::off64_t::try_from(offset) else {
             return false;
         };
@@ -412,14 +508,14 @@ mod mapped {
     static OLD: OnceLock<libc::sigaction> = OnceLock::new();
 
     /// SIGBUS から守られた写像を作る権利。同時に 1 つだけ存在する。
-    struct Region {
+    pub(super) struct Region {
         page: usize,
     }
 
     impl Region {
         /// 必要ならハンドラを登録する (プロセスで 1 回だけ)。他のスレッドが使っているか、SIGBUS を
         /// 扱えなければ `None`。
-        fn acquire() -> Option<Region> {
+        pub(super) fn acquire() -> Option<Region> {
             if BUSY.swap(true, Ordering::Acquire) {
                 return None;
             }
@@ -460,6 +556,19 @@ mod mapped {
         }
     }
 
+    impl Region {
+        /// `file` (長さは `size`) の写像について、`mincore` が本当のことを答えるか。
+        ///
+        /// ファイルの終わりより後ろはページキャッシュに載りえないので、それを「ある」と答えるかどうかで
+        /// 見分ける。権限の条件をここで再現せずに済み、常に「ある」と答える環境も除ける。間違えても
+        /// 遅くなるだけで、結果は変わらない。
+        pub(super) fn mincore_is_truthful(&self, file: &File, size: u64) -> bool {
+            size.checked_next_multiple_of(self.page as u64)
+                .and_then(|end| self.map(file, end, self.page))
+                .is_some_and(|map| !map.is_resident(0))
+        }
+    }
+
     impl Drop for Region {
         fn drop(&mut self) {
             BUSY.store(false, Ordering::Release);
@@ -474,20 +583,18 @@ mod mapped {
     }
 
     impl Mapping<'_> {
-        /// 最後のページがページキャッシュにあるか (読み込みは起こさない)。
+        /// `at` バイト目 (写像の長さより小さいこと) を含むページがページキャッシュにあるか (読み込みは
+        /// 起こさない)。
         ///
-        /// 所有者でなく書き込みもできないファイルでは、カーネルは常に「ある」と答える。
-        fn last_page_resident(&self) -> bool {
-            let last = (self.len - 1) & !(self.region.page - 1);
+        /// 所有者でなく書き込みもできないファイルでは、カーネルは常に「ある」と答える
+        /// ([`Region::mincore_is_truthful`])。
+        fn is_resident(&self, at: usize) -> bool {
+            assert!(at < self.len, "写像の外のページ");
+            let page = at & !(self.region.page - 1);
             let mut resident = 0u8;
-            // SAFETY: `last` は写像の中のページの先頭で、結果は 1 ページにつき 1 バイトだけ書かれる。
-            let r = unsafe {
-                libc::mincore(
-                    self.addr.add(last).cast_mut().cast(),
-                    self.len - last,
-                    &mut resident,
-                )
-            };
+            // SAFETY: `page` は写像の中のページの先頭で、1 ページ分の結果の 1 バイトだけが書かれる。
+            let r =
+                unsafe { libc::mincore(self.addr.add(page).cast_mut().cast(), 1, &mut resident) };
             r == 0 && resident & 1 != 0
         }
 
@@ -678,6 +785,16 @@ mod tests {
         LOCK.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// `test` を、普通のファイルとしてと、overlayfs のファイルと同じ (塊ごとに開き直す) 経路とで行う。
+    fn both_sources(test: impl Fn()) {
+        let _serial = serial();
+        for overlay in [false, true] {
+            AS_OVERLAY.set(overlay);
+            test();
+        }
+        AS_OVERLAY.set(false);
+    }
+
     struct Temp(PathBuf);
 
     impl Temp {
@@ -744,34 +861,35 @@ mod tests {
 
     #[test]
     fn same_as_read() {
-        let _serial = serial();
-        let data = pattern(3 * MIB + 12_345);
-        for len in [
-            0,
-            1,
-            BUF - 1,
-            BUF,
-            BUF + 1,
-            MIB + BUF - 1,
-            MIB + BUF,
-            2 * MIB,
-            3 * MIB,
-            data.len(),
-        ] {
-            let temp = Temp::new("same", &data[..len]);
-            for start in [0, 5, 4096, 4097, 70_000] {
-                for leave in [0, 3] {
-                    let mut file = temp.open();
-                    file.seek(SeekFrom::Start(start as u64)).unwrap();
-                    let (out, mapped) = collect(&mut file, Mapping::Allowed, leave, |_| {});
-                    let expected = data[..len].get(start..).unwrap_or_default();
-                    assert!(out == expected, "len={len} start={start} leave={leave}");
-                    let remaining = len.saturating_sub(start + BUF);
-                    let should_map = maps() && remaining as u64 >= mapped::MIN_MAPPED;
-                    assert_eq!(mapped > 0, should_map, "len={len} start={start}");
+        both_sources(|| {
+            let data = pattern(3 * MIB + 12_345);
+            for len in [
+                0,
+                1,
+                BUF - 1,
+                BUF,
+                BUF + 1,
+                MIB + BUF - 1,
+                MIB + BUF,
+                2 * MIB,
+                3 * MIB,
+                data.len(),
+            ] {
+                let temp = Temp::new("same", &data[..len]);
+                for start in [0, 5, 4096, 4097, 70_000] {
+                    for leave in [0, 3] {
+                        let mut file = temp.open();
+                        file.seek(SeekFrom::Start(start as u64)).unwrap();
+                        let (out, mapped) = collect(&mut file, Mapping::Allowed, leave, |_| {});
+                        let expected = data[..len].get(start..).unwrap_or_default();
+                        assert!(out == expected, "len={len} start={start} leave={leave}");
+                        let remaining = len.saturating_sub(start + BUF);
+                        let should_map = maps() && remaining as u64 >= mapped::MIN_MAPPED;
+                        assert_eq!(mapped > 0, should_map, "len={len} start={start}");
+                    }
                 }
             }
-        }
+        });
     }
 
     #[test]
@@ -786,94 +904,97 @@ mod tests {
     /// 写像された塊を読む直前に切り詰めても、`read` と同じく短くなったファイルの結果になる。
     #[test]
     fn truncated_while_mapped() {
-        let _serial = serial();
-        let data = pattern(4 * MIB);
-        // 塊の先頭、ページの途中、塊の最後のページの途中 (SIGBUS にならない)、前の塊の中
-        for keep in [
-            BUF + MIB,
-            BUF + MIB + 100_001,
-            BUF + 2 * MIB - 10,
-            BUF + 5000,
-            0,
-        ] {
-            let temp = Temp::new("trunc", &data);
-            let (out, mapped) = collect(&mut temp.open(), Mapping::Allowed, 0, |n| {
-                if n == 1 {
-                    temp.set_len(keep);
+        both_sources(|| {
+            let data = pattern(4 * MIB);
+            // 塊の先頭、ページの途中、塊の最後のページの途中 (SIGBUS にならない)、前の塊の中
+            for keep in [
+                BUF + MIB,
+                BUF + MIB + 100_001,
+                BUF + 2 * MIB - 10,
+                BUF + 5000,
+                0,
+            ] {
+                let temp = Temp::new("trunc", &data);
+                let (out, mapped) = collect(&mut temp.open(), Mapping::Allowed, 0, |n| {
+                    if n == 1 {
+                        temp.set_len(keep);
+                    }
+                });
+                if maps() {
+                    assert!(mapped >= 2);
+                    // 切り詰める前に処理を終えた分 (最初の読み込みと 1 つ目の塊) は残る
+                    let expected = &data[..keep.max(BUF + MIB)];
+                    assert_eq!(out.len(), expected.len(), "keep={keep}");
+                    assert!(out == expected, "keep={keep}");
                 }
-            });
-            if maps() {
-                assert!(mapped >= 2);
-                // 切り詰める前に処理を終えた分 (最初の読み込みと 1 つ目の塊) は残る
-                let expected = &data[..keep.max(BUF + MIB)];
-                assert_eq!(out.len(), expected.len(), "keep={keep}");
-                assert!(out == expected, "keep={keep}");
             }
-        }
+        });
     }
 
     /// 1 度切り詰められた後も、次のファイルでは写像を使える。
     #[test]
     fn maps_again_after_truncation() {
-        let _serial = serial();
-        let data = pattern(2 * MIB);
-        for _ in 0..3 {
-            let temp = Temp::new("again", &data);
-            let (out, _) = collect(&mut temp.open(), Mapping::Allowed, 0, |_| {
-                temp.set_len(BUF + 1);
-            });
-            if maps() {
-                assert!(out == data[..BUF + 1]);
+        both_sources(|| {
+            let data = pattern(2 * MIB);
+            for _ in 0..3 {
+                let temp = Temp::new("again", &data);
+                let (out, _) = collect(&mut temp.open(), Mapping::Allowed, 0, |_| {
+                    temp.set_len(BUF + 1);
+                });
+                if maps() {
+                    assert!(out == data[..BUF + 1]);
+                }
+                let temp = Temp::new("again", &data);
+                let (out, mapped) = collect(&mut temp.open(), Mapping::Allowed, 0, |_| {});
+                assert!(out == data);
+                assert_eq!(mapped > 0, maps());
             }
-            let temp = Temp::new("again", &data);
-            let (out, mapped) = collect(&mut temp.open(), Mapping::Allowed, 0, |_| {});
-            assert!(out == data);
-            assert_eq!(mapped > 0, maps());
-        }
+        });
     }
 
     /// 位置を共有する複製が写像の途中で読んでも、同じ部分を重ねて渡さず、取りこぼしもしない。
     #[test]
     fn shared_position_is_not_read_twice() {
-        let _serial = serial();
-        let data = pattern(5 * MIB + 77);
-        let temp = Temp::new("shared", &data);
-        for (leave, other) in [(0, 10), (3, 4096), (3, 70_001), (0, 2 * MIB), (3, 5 * MIB)] {
-            let mut file = temp.open();
-            let mut shared = file.try_clone().unwrap();
-            let mut buf = vec![0; BUF];
-            let mut state = Vec::new();
-            let mut others = vec![0; other];
-            let mut taken = 0..0;
-            let (bytes, result) = for_each_chunk(
-                &mut file,
-                &mut buf,
-                Mapping::Allowed,
-                &mut state,
-                |out, d, eof| {
-                    if d.len() > BUF && taken.is_empty() {
-                        let n = crate::safeio::full_read(&mut shared, &mut others).0;
-                        let end = shared.stream_position().unwrap() as usize;
-                        taken = end - n..end;
-                    }
-                    let used = if eof {
-                        d.len()
-                    } else {
-                        d.len() - leave.min(d.len())
-                    };
-                    out.extend_from_slice(&d[..used]);
-                    used
-                },
-            );
-            result.unwrap();
-            assert_eq!(bytes, state.len() as u64);
-            assert_eq!(file.stream_position().unwrap(), data.len() as u64);
-            assert_eq!(!taken.is_empty(), maps());
-            assert!(others[..taken.len()] == data[taken.clone()]);
-            // 自分が受け取ったのは、他方が読んだ範囲を除いた全体
-            let expected = [&data[..taken.start], &data[taken.end..]].concat();
-            assert!(state == expected, "leave={leave} other={other}");
-        }
+        both_sources(|| {
+            let data = pattern(5 * MIB + 77);
+            let temp = Temp::new("shared", &data);
+            for (leave, other) in [(0, 10), (3, 4096), (3, 70_001), (0, 2 * MIB), (3, 5 * MIB)] {
+                let mut file = temp.open();
+                let mut shared = file.try_clone().unwrap();
+                let mut buf = vec![0; BUF];
+                let mut state = Vec::new();
+                let mut others = vec![0; other];
+                let mut taken = 0..0;
+                let (bytes, result) = for_each_chunk(
+                    &mut file,
+                    &mut buf,
+                    Mapping::Allowed,
+                    &mut state,
+                    |out, d, eof| {
+                        if d.len() > BUF && taken.is_empty() {
+                            let n = crate::safeio::full_read(&mut shared, &mut others).0;
+                            let end = shared.stream_position().unwrap() as usize;
+                            taken = end - n..end;
+                        }
+                        let used = if eof {
+                            d.len()
+                        } else {
+                            d.len() - leave.min(d.len())
+                        };
+                        out.extend_from_slice(&d[..used]);
+                        used
+                    },
+                );
+                result.unwrap();
+                assert_eq!(bytes, state.len() as u64);
+                assert_eq!(file.stream_position().unwrap(), data.len() as u64);
+                assert_eq!(!taken.is_empty(), maps());
+                assert!(others[..taken.len()] == data[taken.clone()]);
+                // 自分が受け取ったのは、他方が読んだ範囲を除いた全体
+                let expected = [&data[..taken.start], &data[taken.end..]].concat();
+                assert!(state == expected, "leave={leave} other={other}");
+            }
+        });
     }
 
     /// 確保した範囲で起きた I/O エラーは、続きの `read` が成功する場合でも必ず返す。
@@ -884,55 +1005,57 @@ mod tests {
     ))]
     #[test]
     fn error_in_claimed_range_is_reported() {
-        let _serial = serial();
-        let data = pattern(4 * MIB);
-        let temp = Temp::new("eio", &data);
-        for (broken, leave) in [(BUF, 3), (BUF + 100_000, 0), (2 * MIB + 5, 3)] {
-            let mut file = temp.open();
-            let mut buf = vec![0; BUF];
-            let mut state = (Vec::new(), 0);
-            mapped::BROKEN.set(Some(broken as u64));
-            let (bytes, result) = for_each_chunk(
-                &mut file,
-                &mut buf,
-                Mapping::Allowed,
-                &mut state,
-                |(out, eofs), d, eof| {
-                    *eofs += u32::from(eof);
-                    let used = if eof {
-                        d.len()
-                    } else {
-                        d.len().saturating_sub(leave)
-                    };
-                    out.extend_from_slice(&d[..used]);
-                    used
-                },
-            );
-            mapped::BROKEN.set(None);
-            assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
-            // エラーの手前までは、繰り越した分も含めて渡し終え、位置もそこで止まる
-            assert_eq!(bytes, broken as u64);
-            assert!(state.0 == data[..broken], "broken={broken}");
-            assert_eq!(state.1, 1);
-            assert_eq!(file.stream_position().unwrap(), broken as u64);
-        }
+        both_sources(|| {
+            let data = pattern(4 * MIB);
+            let temp = Temp::new("eio", &data);
+            for (broken, leave) in [(BUF, 3), (BUF + 100_000, 0), (2 * MIB + 5, 3)] {
+                let mut file = temp.open();
+                let mut buf = vec![0; BUF];
+                let mut state = (Vec::new(), 0);
+                mapped::BROKEN.set(Some(broken as u64));
+                let (bytes, result) = for_each_chunk(
+                    &mut file,
+                    &mut buf,
+                    Mapping::Allowed,
+                    &mut state,
+                    |(out, eofs), d, eof| {
+                        *eofs += u32::from(eof);
+                        let used = if eof {
+                            d.len()
+                        } else {
+                            d.len().saturating_sub(leave)
+                        };
+                        out.extend_from_slice(&d[..used]);
+                        used
+                    },
+                );
+                mapped::BROKEN.set(None);
+                assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
+                // エラーの手前までは、繰り越した分も含めて渡し終え、位置もそこで止まる
+                assert_eq!(bytes, broken as u64);
+                assert!(state.0 == data[..broken], "broken={broken}");
+                assert_eq!(state.1, 1);
+                assert_eq!(file.stream_position().unwrap(), broken as u64);
+            }
+        });
     }
 
     #[test]
     fn appended_while_mapped() {
-        let _serial = serial();
-        let data = pattern(3 * MIB);
-        let temp = Temp::new("append", &data);
-        let extra = pattern(BUF + 7);
-        let (out, mapped) = collect(&mut temp.open(), Mapping::Allowed, 0, |n| {
-            if n == 0 {
-                let mut f = File::options().append(true).open(&temp.0).unwrap();
-                f.write_all(&extra).unwrap();
+        both_sources(|| {
+            let data = pattern(3 * MIB);
+            let temp = Temp::new("append", &data);
+            let extra = pattern(BUF + 7);
+            let (out, mapped) = collect(&mut temp.open(), Mapping::Allowed, 0, |n| {
+                if n == 0 {
+                    let mut f = File::options().append(true).open(&temp.0).unwrap();
+                    f.write_all(&extra).unwrap();
+                }
+            });
+            if mapped > 0 {
+                assert!(out == [data, extra].concat());
             }
         });
-        if mapped > 0 {
-            assert!(out == [data, extra].concat());
-        }
     }
 
     #[cfg(unix)]
@@ -955,5 +1078,235 @@ mod tests {
         );
         assert_eq!((bytes, calls), (0, 1));
         assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EBADF));
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86", target_arch = "x86_64")
+    ))]
+    mod overlay {
+        use super::*;
+        use std::ffi::CString;
+        use std::fs;
+        use std::os::unix::fs::MetadataExt;
+        use std::path::Path;
+
+        fn id(file: &File) -> (u64, u64) {
+            let meta = file.metadata().unwrap();
+            (meta.dev(), meta.ino())
+        }
+
+        #[test]
+        fn reopen_follows_the_descriptor() {
+            let temp = Temp::new("reopen", b"old");
+            let other = Temp::new("reopen-other", b"new");
+            let file = temp.open();
+            let first = id(&file);
+            // 同じ名前の別のファイルに置き換わっても、開いてあるファイルを開き直す
+            fs::rename(&other.0, &temp.0).unwrap();
+            let again = mapped::reopen(&file, first).unwrap();
+            assert_eq!(id(&again), first);
+            assert_eq!(io::read_to_string(again).unwrap(), "old");
+            // 期待したファイルでなければ使わない
+            assert!(mapped::reopen(&file, id(&temp.open())).is_none());
+        }
+
+        #[test]
+        fn mincore_is_trusted_on_own_file() {
+            if !maps() {
+                return;
+            }
+            let _serial = serial();
+            for len in [4096, 5000] {
+                let temp = Temp::new("mincore", &pattern(len));
+                let region = mapped::Region::acquire().unwrap();
+                assert!(region.mincore_is_truthful(&temp.open(), len as u64));
+                // 載っているページを「無い」とは答えないので、これは常に偽になる
+                assert!(!region.mincore_is_truthful(&temp.open(), 0));
+            }
+        }
+
+        /// 下の層を `prepare` で用意し、今のスレッドだけの名前空間に overlayfs をマウントして `test` を
+        /// 呼ぶ (引数はそれぞれのディレクトリ)。マウントはスレッドが終わると消える。
+        ///
+        /// root でないなどでマウントできない環境では、省いたことを表示して戻る (成功した扱いになるので、
+        /// 表示を見るには `--nocapture` が要る)。
+        #[expect(
+            clippy::disallowed_macros,
+            reason = "テストの出力なので、書き込みの失敗を記録しなくてよい"
+        )]
+        fn with_overlay(name: &str, prepare: impl FnOnce(&Path), test: impl FnOnce(&Path) + Send) {
+            let dir =
+                std::env::temp_dir().join(format!("fsh-overlay-{}-{name}", std::process::id()));
+            let sub = |n: &str| dir.join(n);
+            for n in ["lower", "upper", "work", "mnt"] {
+                fs::create_dir_all(sub(n)).unwrap();
+            }
+            prepare(&sub("lower"));
+            let options = format!(
+                "lowerdir={},upperdir={},workdir={}",
+                sub("lower").display(),
+                sub("upper").display(),
+                sub("work").display()
+            );
+            let result = std::thread::scope(|s| {
+                s.spawn(|| mount(&sub("mnt"), &options).map(|()| test(&sub("mnt"))))
+                    .join()
+            });
+            let _ = fs::remove_dir_all(&dir);
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => eprintln!("省略: overlayfs をマウントできない ({name}): {e}"),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+
+        fn mount(target: &Path, options: &str) -> io::Result<()> {
+            let check = |r| {
+                if r == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::last_os_error())
+                }
+            };
+            let target = CString::new(target.to_str().unwrap()).unwrap();
+            let options = CString::new(options).unwrap();
+            // SAFETY: 渡すのは呼び出しの間有効な C 文字列か NULL だけ。名前空間を分けるのは今のスレッド
+            // だけで、`/` を MS_PRIVATE にしてからマウントするので、外には影響しない。
+            unsafe {
+                check(libc::unshare(libc::CLONE_NEWNS))?;
+                check(libc::mount(
+                    std::ptr::null(),
+                    c"/".as_ptr(),
+                    std::ptr::null(),
+                    libc::MS_REC | libc::MS_PRIVATE,
+                    std::ptr::null(),
+                ))?;
+                check(libc::mount(
+                    c"overlay".as_ptr(),
+                    target.as_ptr(),
+                    c"overlay".as_ptr(),
+                    0,
+                    options.as_ptr().cast(),
+                ))
+            }
+        }
+
+        /// 開いてあるファイルを他が書き換える操作。
+        #[derive(Clone, Copy, Debug)]
+        enum Change {
+            /// 同じ大きさのまま全体を書き換える。
+            Overwrite,
+            /// 全体を書き換えて伸ばす。
+            Grow,
+            /// 全体を書き換えて切り詰める。
+            Shrink,
+            /// 全体を書き換えてから削除する。
+            Unlink,
+            /// 全体を書き換えてから改名する。
+            Rename,
+            /// 別のファイルを同じ名前に改名して置き換える (開いてあるファイルは変わらない)。
+            Replace,
+        }
+
+        const LEN: usize = 3 * MIB + 99;
+
+        /// `change` を行い、開いてあるファイルの新しい内容を返す。
+        fn apply(change: Change, path: &Path, old: &[u8], new: &[u8]) -> Vec<u8> {
+            let write = |data: &[u8]| {
+                let mut f = File::options().write(true).open(path).unwrap();
+                f.write_all(data).unwrap();
+                f
+            };
+            match change {
+                Change::Overwrite => drop(write(new)),
+                Change::Grow => {
+                    let grown = [new, new].concat();
+                    write(&grown);
+                    return grown;
+                }
+                Change::Shrink => {
+                    write(new).set_len((2 * MIB + 5) as u64).unwrap();
+                    return new[..2 * MIB + 5].to_vec();
+                }
+                Change::Unlink => {
+                    write(new);
+                    fs::remove_file(path).unwrap();
+                }
+                Change::Rename => {
+                    write(new);
+                    fs::rename(path, path.with_extension("renamed")).unwrap();
+                }
+                Change::Replace => {
+                    let other = path.with_extension("other");
+                    fs::write(&other, new).unwrap();
+                    fs::rename(&other, path).unwrap();
+                    return old.to_vec();
+                }
+            }
+            new.to_vec()
+        }
+
+        /// 下の層・上の層のファイルを、開いた後・塊を処理している途中のどこで書き換えても、`read` で
+        /// 起こりうる結果になる。
+        #[test]
+        fn changes_after_open_are_seen() {
+            let _serial = serial();
+            let old = pattern(LEN);
+            let new: Vec<u8> = old.iter().map(|b| !b).collect();
+            use Change::{Grow, Overwrite, Rename, Replace, Shrink, Unlink};
+            let mut cases = Vec::new();
+            for layer in ["lower", "upper"] {
+                for change in [Overwrite, Grow, Shrink, Unlink, Rename, Replace] {
+                    // `None` は読み始める前、`Some(i)` は i 番目の写像した塊を処理する直前
+                    for when in [None, Some(0), Some(1)] {
+                        cases.push((layer, change, when, format!("{layer}-{}", cases.len())));
+                    }
+                }
+            }
+            let write_layer = |layer: &str, dir: &Path| {
+                for (_, _, _, name) in cases.iter().filter(|c| c.0 == layer) {
+                    fs::write(dir.join(name), &old).unwrap();
+                }
+            };
+            with_overlay(
+                "changes",
+                |lower| write_layer("lower", lower),
+                |mnt| {
+                    write_layer("upper", mnt);
+                    for (layer, change, when, name) in &cases {
+                        let context = format!("{layer} {change:?} {when:?}");
+                        let path = mnt.join(name);
+                        let mut file = File::open(&path).unwrap();
+                        let mut now = when.is_none().then(|| apply(*change, &path, &old, &new));
+                        let (out, mapped) = collect(&mut file, Mapping::Allowed, 0, |i| {
+                            if *when == Some(i) {
+                                now = Some(apply(*change, &path, &old, &new));
+                            }
+                        });
+                        if !maps() {
+                            continue;
+                        }
+                        assert!(mapped > when.unwrap_or(0), "{context}");
+                        let now = now.unwrap();
+                        // 書き換えた時に処理していた塊には、前後のどちらの内容があってもよい
+                        let (seen, doing) = match when {
+                            None => (0, 0),
+                            Some(i) => (BUF + i * MIB, BUF + (i + 1) * MIB),
+                        };
+                        assert_eq!(out.len(), now.len(), "{context}");
+                        assert!(out[..seen] == old[..seen], "{context}: 処理済みの塊");
+                        let doing = doing.min(out.len());
+                        let during = &out[seen..doing];
+                        assert!(
+                            during == &old[seen..doing] || during == &now[seen..doing],
+                            "{context}: 処理中の塊"
+                        );
+                        assert!(out[doing..] == now[doing..], "{context}: 後の塊が古い");
+                    }
+                },
+            );
+        }
     }
 }
