@@ -344,7 +344,6 @@ fn memory_exhausted() {
         .open(dir.join("big"))
         .unwrap();
     f.set_len(100 << 20).unwrap();
-    std::fs::write(dir.join("small"), "a\n").unwrap();
     // アドレス空間を 64 MiB までに制限する
     let out = Command::new("sh")
         .args(["-c", "ulimit -v 65536; exec \"$0\" \"$@\"", BIN])

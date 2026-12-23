@@ -138,12 +138,21 @@ pub fn close_stdout_at_exit(prog: &'static str) {
 /// `Vec::try_reserve` を使い、これはその漏れを補う。ここで終了すると、各コマンドのバッファにある
 /// 出力は書き出されない。
 ///
+/// 対象は、std が `capacity overflow` という文言で panic する `Vec`・`VecDeque`・`String` の拡張と、
+/// `repeat` (文字列の payload が `String` になる)。`HashMap` のあふれは別の文言
+/// (`Hash table capacity overflow`) なので対象にしない (要素が 1 バイトでも 2^29 個ほど要る)。
+///
 /// アロケーターが失敗した場合 (`handle_alloc_error`) は panic にならず、安定版の Rust では変えられない。
 #[cfg(target_pointer_width = "32")]
 fn report_capacity_overflow(prog: &'static str) {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if info.payload().downcast_ref::<&str>() == Some(&"capacity overflow") {
+        let payload = info.payload();
+        let message = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+        if message == Some("capacity overflow") {
             crate::report_error(prog, "memory exhausted");
             exit(exit_failure());
         }

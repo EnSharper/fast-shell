@@ -22,8 +22,14 @@
 #    問題が無いと分かっている参照は ALLOWED に理由と共に書く。
 #
 #    `stat64`・`lstat64`・`fstat64`・`clock_gettime` (大きさは 64 ビットだが、時刻が 32 ビットの版) は、std が
-#    `statx`・`__clock_gettime64` を使えないときの代わりとして全コマンドで参照するので、ここでは調べられない。
+#    `statx`・`__clock_gettime64` を使えないときの代わりとして参照するので、ここでは調べられない。
 #    fast-shell のコードでは `fsh_common::time64` の `stat`・`lstat`・`fstat`・`clock_gettime` を使うこと。
+#    次のものも、std が参照するか、参照だけでは問題かどうかが分からないので調べない。
+#    - `clock_nanosleep`: std の `thread::sleep` が使う (今からの時間なので 2038 年の問題は無い)。
+#      日時を指定して待つときは使わないこと。
+#    - `fcntl`: std が全コマンドで使う (`F_GETFD`・`F_DUPFD_CLOEXEC` など)。ロックの範囲
+#      (`struct flock`) は大きさが 32 ビットの版になるので、渡さないこと。
+#    - `ioctl`・`prctl`: 引数の型が要求の種類で決まる。
 #
 # 実行ファイルを読めない (readelf が失敗する) 場合も失敗にする (検査をすり抜けないように)。
 set -euo pipefail
@@ -43,7 +49,10 @@ NARROW="open openat creat stat lstat fstat fstatat __xstat __lxstat __fxstat __f
 NARROW+=" fstatat64 utimensat futimens utime utimes futimes lutimes futimesat
     time localtime localtime_r gmtime gmtime_r mktime timegm timelocal ctime ctime_r difftime
     clock_getres clock_settime gettimeofday settimeofday timer_settime timer_gettime
-    timerfd_settime timerfd_gettime setitimer getitimer getrusage wait3 wait4"
+    timerfd_settime timerfd_gettime setitimer getitimer getrusage wait3 wait4
+    nanosleep select pselect ppoll pthread_cond_timedwait pthread_mutex_timedlock
+    pthread_rwlock_timedrdlock pthread_rwlock_timedwrlock sem_timedwait sigtimedwait recvmmsg
+    mq_timedreceive mq_timedsend adjtime"
 # 問題が無いと分かっている参照 (<コマンド>:<関数>。`*` はすべてのコマンド)
 ALLOWED=(
     # RLIMIT_NOFILE・RLIMIT_AS などの上限の目安を得るだけ。32 ビットに収まらない値は RLIM_INFINITY に

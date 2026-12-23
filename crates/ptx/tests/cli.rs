@@ -379,20 +379,17 @@ fn close_errors_are_reported() {
     assert_eq!(out.code, Some(1));
 }
 
-/// 1 行 (`head` の行の後の、改行の無い 100 MiB) を溜めるメモリが足りなければ、それまでの出力を書き出して
-/// `memory exhausted` で終わる (GNU の `xalloc_die`)。
+/// 入力の全体を読むメモリが足りなければ、GNU の `read_file` の `ENOMEM` と同じく、ファイル名の付いた
+/// `Cannot allocate memory` のエラーになる。
 #[cfg(target_os = "linux")]
 #[test]
-fn memory_exhausted() {
+fn input_too_large_for_memory() {
     let dir = std::env::temp_dir().join(format!("fsh-ptx-memory-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("big"), "head\n").unwrap();
-    let f = std::fs::File::options()
-        .write(true)
-        .open(dir.join("big"))
+    std::fs::File::create(dir.join("big"))
+        .unwrap()
+        .set_len(100 << 20)
         .unwrap();
-    f.set_len(100 << 20).unwrap();
-    std::fs::write(dir.join("small"), "a\n").unwrap();
     // アドレス空間を 64 MiB までに制限する
     let out = Command::new("sh")
         .args(["-c", "ulimit -v 65536; exec \"$0\" \"$@\"", BIN])
