@@ -12,10 +12,12 @@
 
 use unicode_width::UnicodeWidthChar;
 
+use crate::mbchar::{decode, decode_complete, Decoded};
+
 /// `s` の表示幅。
 ///
 /// UTF-8 ロケールでは文字ごとの幅 (`wcwidth`) を足す。不正なバイトは 1 桁、末尾の
-/// 途中で切れた文字は 1 桁、制御文字は 0 桁。それ以外のロケールでは、表示可能な ASCII と
+/// 途中で切れた文字は 1 桁、制御文字は 0 桁 (文字の区切りは [`crate::mbchar`])。それ以外のロケールでは、表示可能な ASCII と
 /// 0x80 以上のバイトを 1 桁、制御文字を 0 桁と数える (C ロケールの `isprint`・`iscntrl`)。
 ///
 /// `s` は NUL を含まない前提 (gnulib は C 文字列として扱い、NUL より後を見ない)。
@@ -37,11 +39,12 @@ pub fn mbswidth(s: &[u8], utf8: bool) -> i32 {
             continue;
         }
         match decode(rest) {
-            Decoded::Char(ch, len) => {
-                let w = if ch.is_control() {
-                    0
-                } else {
-                    ch.width().unwrap_or(1) as i32
+            Decoded::Char(cp, len) => {
+                let w = match char::from_u32(cp) {
+                    Some(ch) if ch.is_control() => 0,
+                    Some(ch) => ch.width().unwrap_or(1) as i32,
+                    // U+10FFFF を超える文字は表示できないが、制御文字でもない
+                    None => 1,
                 };
                 width = width.saturating_add(w);
                 rest = &rest[len..];
@@ -57,30 +60,6 @@ pub fn mbswidth(s: &[u8], utf8: bool) -> i32 {
         }
     }
     width
-}
-
-enum Decoded {
-    Char(char, usize),
-    Invalid,
-    Incomplete,
-}
-
-/// 先頭の UTF-8 の 1 文字を読む (`mbrtoc32` と同じ区別)。
-fn decode(s: &[u8]) -> Decoded {
-    let len = match s[0] {
-        0x00..=0x7f => 1,
-        0xc2..=0xdf => 2,
-        0xe0..=0xef => 3,
-        0xf0..=0xf4 => 4,
-        _ => return Decoded::Invalid,
-    };
-    let avail = s.len().min(len);
-    match std::str::from_utf8(&s[..avail]) {
-        Ok(t) if avail == len => Decoded::Char(t.chars().next().unwrap_or('\0'), len),
-        Ok(_) => Decoded::Incomplete,
-        Err(e) if e.error_len().is_none() => Decoded::Incomplete,
-        Err(_) => Decoded::Invalid,
-    }
 }
 
 /// 桁揃えの向き (`mbs_align_t`)。
@@ -132,28 +111,15 @@ pub fn ambsalign(
 ) -> Option<usize> {
     let mut converted = Vec::new();
     let wide = if utf8 && flags & UNIBYTE_ONLY == 0 {
-        match std::str::from_utf8(cell) {
-            Ok(s) => Some(s),
-            Err(_) if flags & UNIBYTE_FALLBACK != 0 => None,
-            Err(_) => return None,
+        match to_printable(cell) {
+            None if flags & UNIBYTE_FALLBACK == 0 => return None,
+            wide => wide,
         }
     } else {
         None
     };
     let (text, n_cols): (&[u8], usize) = match wide {
-        Some(s) => {
-            let mut conversion = false;
-            let chars: Vec<char> = s
-                .chars()
-                .map(|c| {
-                    if is_printable(c) {
-                        c
-                    } else {
-                        conversion = true;
-                        '\u{fffd}'
-                    }
-                })
-                .collect();
+        Some((chars, conversion)) => {
             let n_cols: usize = chars.iter().map(|&c| char_width(c)).sum();
             if conversion || n_cols > width {
                 // `wc_truncate`
@@ -190,6 +156,27 @@ pub fn ambsalign(
     Some(n_cols)
 }
 
+/// `s` を文字の並びにし (`mbstowcs`)、表示できない文字を U+FFFD に置き換える
+/// (`wc_ensure_printable`)。置き換えたかも返す。UTF-8 として不正なら `None`。
+fn to_printable(s: &[u8]) -> Option<(Vec<char>, bool)> {
+    let mut chars = Vec::with_capacity(s.len());
+    let mut conversion = false;
+    let mut rest = s;
+    while !rest.is_empty() {
+        let (cp, len) = decode_complete(rest)?;
+        // U+10FFFF を超える文字 (`char` にできない) も表示できない
+        match char::from_u32(cp).filter(|&c| is_printable(c)) {
+            Some(c) => chars.push(c),
+            None => {
+                chars.push('\u{fffd}');
+                conversion = true;
+            }
+        }
+        rest = &rest[len..];
+    }
+    Some((chars, conversion))
+}
+
 /// `iswprint` の近似 (制御文字以外を表示可能とみなす)。
 fn is_printable(c: char) -> bool {
     !c.is_control()
@@ -213,6 +200,11 @@ mod tests {
         assert_eq!(mbswidth(b"a\xffb", true), 3);
         assert_eq!(mbswidth(b"a\xe6\x97", true), 2);
         assert_eq!(mbswidth("e\u{301}".as_bytes(), true), 1);
+        // U+10FFFF を超える 1 文字は 1 桁、サロゲートは 1 バイト 1 桁
+        assert_eq!(mbswidth(b"a\xf4\x90\x80\x80b", true), 3);
+        assert_eq!(mbswidth(b"\xfd\xbf\xbf\xbf\xbf\xbf", true), 1);
+        assert_eq!(mbswidth(b"\xed\xa0\x80", true), 3);
+        assert_eq!(mbswidth(b"a\xe0\x80", true), 2);
     }
 
     fn aligned(cell: &[u8], width: usize, a: Align, flags: u32, utf8: bool) -> Vec<u8> {
@@ -272,6 +264,11 @@ mod tests {
         assert_eq!(
             aligned("a\u{85}b".as_bytes(), 2, Align::Left, 0, true),
             "a\u{fffd}".as_bytes()
+        );
+        // U+10FFFF を超える文字も同じ (不正ではないので揃える)
+        assert_eq!(
+            aligned(b"a\xf4\x90\x80\x80b", 5, Align::Right, 0, true),
+            "  a\u{fffd}b".as_bytes()
         );
     }
 

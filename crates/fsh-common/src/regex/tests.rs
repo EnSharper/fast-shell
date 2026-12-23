@@ -945,3 +945,58 @@ fn forward_dfa_falls_back_to_pike() {
         dfa.resets()
     );
 }
+
+/// U+10FFFF を超える並び (U+7FFFFFFF まで) は、glibc と同じく 1 文字として扱う
+/// (glibc 2.39 の C.UTF-8 の `re_match` で確かめた結果)。
+#[test]
+fn beyond_unicode() {
+    let end = |pat: &[u8], hay: &[u8]| {
+        let re = Regex::new(pat, Syntax::POSIX_BASIC_LENIENT, true).unwrap();
+        re.match_at(hay, 0).unwrap()
+    };
+    let chars: [&[u8]; 6] = [
+        b"\xf4\x90\x80\x80",
+        b"\xf7\xbf\xbf\xbf",
+        b"\xf8\x88\x80\x80\x80",
+        b"\xfb\xbf\xbf\xbf\xbf",
+        b"\xfc\x84\x80\x80\x80\x80",
+        b"\xfd\xbf\xbf\xbf\xbf\xbf",
+    ];
+    for c in chars {
+        let n = Some(c.len());
+        for pat in [&b"."[..], b"[^a]", b"[^[:alpha:]]", b"\\W", b"\\S"] {
+            assert_eq!(end(pat, c), n, "{pat:?} {c:x?}");
+        }
+        for class in ["alpha", "print", "graph", "punct", "cntrl", "space"] {
+            let pat = format!("[[:{class}:]]");
+            assert_eq!(end(pat.as_bytes(), c), None, "{pat} {c:x?}");
+        }
+        // パターンの中でも 1 文字 (角括弧式の要素と、繰り返しの対象)
+        assert_eq!(end(&[b"[", c, b"]"].concat(), c), n);
+        assert_eq!(end(&[c, b"*"].concat(), &c.repeat(3)), Some(3 * c.len()));
+        // 文字の途中からは一致しない (`\w` 等を含むパターンは文字単位で照合する)
+        let re = Regex::new(b"[^a]b", Syntax::POSIX_BASIC_LENIENT, true).unwrap();
+        let hay = [c, b"b"].concat();
+        assert_eq!(re.match_at(&hay, 1).unwrap(), None);
+        assert_eq!(
+            re.search_forward(&hay, 0, hay.len()).unwrap(),
+            Some((0, hay.len()))
+        );
+        // 直前・直後の文字による単語の境界
+        let hay = [c, b"x", c].concat();
+        let re = Regex::new(b"\\bx\\b", Syntax::POSIX_BASIC_LENIENT, true).unwrap();
+        assert_eq!(
+            re.search_forward(&hay, 0, hay.len()).unwrap(),
+            Some((c.len(), c.len() + 1))
+        );
+    }
+    // サロゲートと冗長な表現は不正なバイト
+    for bad in [
+        &b"\xed\xa0\x80"[..],
+        b"\xf0\x8f\xbf\xbf",
+        b"\xf8\x87\xbf\xbf\xbf",
+    ] {
+        assert_eq!(end(b"[^a]", bad), None, "{bad:x?}");
+        assert_eq!(end(b"\\W", bad), None, "{bad:x?}");
+    }
+}

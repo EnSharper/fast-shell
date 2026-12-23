@@ -127,6 +127,19 @@ fn multiple_names() {
     assert_eq!(code, 1);
 }
 
+/// 2 GiB 以上のファイル (32bit の glibc の LFS でない `lstat` は `EOVERFLOW` になる)。
+#[cfg(target_os = "linux")]
+#[test]
+fn large_file() {
+    let name = std::env::temp_dir().join(format!("fsh-pathchk-large-{}", std::process::id()));
+    let file = std::fs::File::create(&name).unwrap();
+    file.set_len(3 << 30).unwrap();
+    drop(file);
+    let r = run(&[name.to_str().unwrap()]);
+    std::fs::remove_file(&name).unwrap();
+    assert_eq!(r, (String::new(), String::new(), 0));
+}
+
 #[test]
 fn usage_errors() {
     assert_eq!(

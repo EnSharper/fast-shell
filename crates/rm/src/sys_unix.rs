@@ -99,7 +99,7 @@ fn directory_status(dir_fd: libc::c_int, name: &CStr) -> DirStatus {
             };
         }
         // SAFETY: readdir が返した項目は次の readdir・closedir まで有効で、d_name は NUL で終わる。
-        let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) }.to_bytes();
+        let name = unsafe { CStr::from_ptr((&raw const (*ent).d_name).cast()) }.to_bytes();
         if name != b"." && name != b".." {
             break DirStatus::NonEmpty;
         }

@@ -9,6 +9,7 @@ use fsh_common::quote::{shell_quote, Style};
 use crate::args::{Field, HeaderMode, Options};
 use crate::sys::{self, FsUsage, Stat};
 use fsh_common::human::{self, AUTOSCALE, B, BASE_1024, GROUP_DIGITS, SI, SUPPRESS_POINT_ZERO};
+use fsh_common::mbchar::decode_complete;
 use fsh_common::mountlist::{MountEntry, DEV_BOGUS, DEV_UNKNOWN};
 use fsh_common::width::{self, Align};
 
@@ -187,11 +188,9 @@ impl<'a> Df<'a> {
         let mut rest: &[u8] = cell;
         while !rest.is_empty() {
             let (ok, n) = if self.utf8 {
-                match decode_char(rest) {
-                    Some((ch, n)) => (
-                        !(ch.is_control() || ch == '\u{2028}' || ch == '\u{2029}'),
-                        n,
-                    ),
+                match decode_complete(rest) {
+                    // iswcntrl (Unicode の制御文字と行・段落の区切り)
+                    Some((ch, n)) => (!matches!(ch, 0..=0x1f | 0x7f..=0x9f | 0x2028 | 0x2029), n),
                     None => (false, 1),
                 }
             } else {
@@ -748,19 +747,6 @@ impl<'a> Df<'a> {
             out.push(b'\n');
         }
     }
-}
-
-/// UTF-8 の先頭の 1 文字 (不正・途中で切れていれば `None`)。
-fn decode_char(s: &[u8]) -> Option<(char, usize)> {
-    let len = match s[0] {
-        0x00..=0x7f => 1,
-        0xc2..=0xdf => 2,
-        0xe0..=0xef => 3,
-        0xf0..=0xf4 => 4,
-        _ => return None,
-    };
-    let t = std::str::from_utf8(s.get(..len)?).ok()?;
-    t.chars().next().map(|c| (c, len))
 }
 
 /// `-t` で選んだ型か (`selected_fstype`)。
