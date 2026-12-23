@@ -1,8 +1,8 @@
 //! 並べ替え・マージ・検査の本体。
 //!
 //! - 入力をメモリの上限 (`-S`、指定が無ければ物理メモリから決める) まで読み、行の配列を
-//!   並べ替える。各行には最初のキーの比較の順序を保つ 64 ビットの値 (`pfx`) を先に求めて
-//!   おき、それが等しいときだけキーを比べ直す。
+//!   並べ替える。行の内容の代わりに、記録に読み込んだ比較用の値 (`rec`) で並べ替え、値が
+//!   等しい行だけ続きの値を読み込み直す (`refine`)。
 //! - 行が多ければ、配列を `--parallel` 個に分けてスレッドで並べ替え、並列にマージする。
 //! - 上限に収まらなければ、並べ替えた塊を一時ファイルに書き、最後に `--batch-size` 個ずつ
 //!   マージする (GNU の `merge` と同じ手順)。
@@ -21,66 +21,8 @@ use fsh_common::quote::{shell_quote_os, Style};
 use crate::compare::Comparator;
 use crate::debug;
 use crate::input::{self, die, Failure, Input, LineReader};
-use crate::key::key_bounds;
+use crate::rec::{Rec, DROPPED, PREFETCH};
 use crate::tempfile::{AbnormalExit, Temp, TempFactory, TempWriter};
-
-/// 並べ替える行。
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Rec {
-    /// 最初のキーの比較の順序を保つ値。
-    pub pfx: u64,
-    /// 行の開始位置。
-    pub start: usize,
-    /// 行の長さ (区切りを含まない)。最上位のビットは `EXACT`。
-    len: usize,
-    /// `EXACT` なら `pfx` に入りきらなかったキーの残り (`Prefix::rest`) と、余ったビットに
-    /// 行全体の比較の順序を保つ値 (`Comparator::line_prefix`) の上位 (`-s`・`-u` では 0)。
-    /// そうでなければ最初のキーの範囲 (`pack_bounds`)。
-    aux: u64,
-}
-
-/// `Rec::len` の印: `pfx` と `aux` が等しい `EXACT` の行同士は、キーも等しい
-/// (行を読まずに分かる)。`aux` が異なれば、その順序がキー・行全体の順の比較と一致する。
-/// 行の長さは `isize::MAX` 以下なので最上位のビットは空いている。
-const EXACT: usize = 1 << (usize::BITS - 1);
-
-/// キーの範囲を記録できない (比較のたびに求める) ことを表す `Rec::aux` の値。
-const NO_BOUNDS: u64 = u64::MAX;
-
-/// 最初のキーの範囲 (行の先頭からの位置) を `Rec::aux` に詰める。
-fn pack_bounds(b: usize, l: usize) -> u64 {
-    match (u32::try_from(b), u32::try_from(l)) {
-        (Ok(b), Ok(l)) => u64::from(b) << 32 | u64::from(l),
-        _ => NO_BOUNDS,
-    }
-}
-
-impl Rec {
-    /// まだ `pfx` を求めていない行。
-    fn new(start: usize, len: usize) -> Rec {
-        Rec {
-            pfx: 0,
-            start,
-            len,
-            aux: 0,
-        }
-    }
-
-    #[inline]
-    fn line_len(&self) -> usize {
-        self.len & !EXACT
-    }
-
-    /// 記録した最初のキーの範囲 (`EXACT` の行と、記録できなかった行では `None`)。
-    #[inline]
-    fn bounds(&self) -> Option<(usize, usize)> {
-        if self.len & EXACT != 0 || self.aux == NO_BOUNDS {
-            None
-        } else {
-            Some(((self.aux >> 32) as usize, self.aux as u32 as usize))
-        }
-    }
-}
 
 /// 行の記録の大きさ。
 const REC_SIZE: usize = std::mem::size_of::<Rec>();
@@ -91,8 +33,13 @@ const MIN_BUDGET: usize = 64 << 10;
 /// 並列に処理する最小の行数 (GNU の `SUBTHREAD_LINES_HEURISTIC`)。
 const SUBTHREAD_LINES: usize = 128 * 1024;
 
-/// 書き出すときに 1 つのスレッドが一度に集める行数。
+/// 書き出すときに 1 つのスレッドが一度に集める行数の上限。
 const GATHER_LINES: usize = 32 * 1024;
+
+/// 書き出すときに 1 つのスレッドが一度に集める量の目安。並列に集めるときは、スレッドを作る
+/// 回数を抑えるために大きくする。1 つのスレッドでは、写した内容がキャッシュに残る大きさにする。
+const GATHER_BYTES_PARALLEL: usize = 4 << 20;
+const GATHER_BYTES_SINGLE: usize = 256 << 10;
 
 /// 並べ替えの設定。
 pub struct Settings<'a> {
@@ -236,64 +183,8 @@ impl Sink for TempSink {
 }
 
 impl Settings<'_> {
-    #[inline]
-    fn line<'d>(&self, data: &'d [u8], r: &Rec) -> &'d [u8] {
-        &data[r.start..r.start + r.line_len()]
-    }
-
-    /// 行を比べる (`pfx` が等しいときに呼ぶ)。
-    #[inline]
-    fn full_cmp(&self, la: &[u8], ra: &Rec, lb: &[u8], rb: &Rec) -> Ordering {
-        let cmp = self.cmp;
-        if cmp.keys.is_empty() {
-            return cmp.compare_lines(la, lb);
-        }
-        if ra.len & rb.len & EXACT != 0 {
-            let o = ra.aux.cmp(&rb.aux);
-            if o != Ordering::Equal || cmp.stable || cmp.unique {
-                return o;
-            }
-            // キーは等しい。残るのは最後の手段の行全体の比較だけ
-            return cmp.compare_lines(la, lb);
-        }
-        cmp.compare(la, lb, (ra.bounds(), rb.bounds()))
-    }
-
-    #[inline]
-    fn rec_cmp(&self, data: &[u8], a: &Rec, b: &Rec) -> Ordering {
-        match a.pfx.cmp(&b.pfx) {
-            Ordering::Equal => self.full_cmp(self.line(data, a), a, self.line(data, b), b),
-            o => o,
-        }
-    }
-
-    /// 行 `line` の記録の `pfx`・`aux` と `EXACT` の印を求める。
-    fn prepare_one(&self, line: &[u8], r: &mut Rec) {
-        let cmp = self.cmp;
-        r.len = line.len();
-        match cmp.keys.first() {
-            None => {
-                r.pfx = cmp.line_prefix(line);
-                r.aux = NO_BOUNDS;
-            }
-            Some(key) => {
-                let (b, l) = key_bounds(line, key, cmp.tab);
-                let p = cmp.prefix(line, (b, l));
-                r.pfx = p.code;
-                if p.exact && cmp.keys.len() == 1 {
-                    r.len |= EXACT;
-                    r.aux = p.rest;
-                    if !cmp.stable && !cmp.unique {
-                        r.aux |= cmp.line_prefix(line) >> p.rest_bits;
-                    }
-                } else {
-                    r.aux = pack_bounds(b, l);
-                }
-            }
-        }
-    }
-
-    fn threads_for(&self, n: usize) -> usize {
+    /// `n` 行を処理するスレッドの数。
+    pub fn threads_for(&self, n: usize) -> usize {
         if n < SUBTHREAD_LINES {
             1
         } else {
@@ -301,66 +192,49 @@ impl Settings<'_> {
         }
     }
 
-    /// 全行の `pfx` を求める。
-    fn prepare(&self, data: &[u8], recs: &mut [Rec]) {
-        let threads = self.threads_for(recs.len());
-        if threads <= 1 {
-            for r in recs.iter_mut() {
-                let line = self.line(data, r);
-                self.prepare_one(line, r);
-            }
-            return;
-        }
-        let per = recs.len().div_ceil(threads);
-        parallel_scope(|s| {
-            for part in recs.chunks_mut(per) {
-                s.spawn(move || {
-                    for r in part.iter_mut() {
-                        let line = self.line(data, r);
-                        self.prepare_one(line, r);
-                    }
-                });
-            }
-        });
-    }
-
-    /// 行を並べ替える。
-    fn sort_recs(&self, data: &[u8], recs: &mut Vec<Rec>) {
-        // 安定な並べ替え (-s・-u) は、等しい行を入力の順 (塊の中の位置) で比べる全順序にして
-        // 不安定な並べ替えで行う。作業領域を確保しない (スレッドの中でメモリを確保しない)
-        if self.cmp.stable || self.cmp.unique {
-            self.sort_recs_by(recs, |a: &Rec, b: &Rec| {
-                self.rec_cmp(data, a, b).then(a.start.cmp(&b.start))
-            });
-        } else {
-            self.sort_recs_by(recs, |a: &Rec, b: &Rec| self.rec_cmp(data, a, b));
-        }
-    }
-
     /// 比較関数 `f` (全順序) で並べ替える。
-    fn sort_recs_by<F>(&self, recs: &mut Vec<Rec>, f: F)
+    ///
+    /// 行が多ければ、`--parallel` 個に分けてスレッドで並べ替え、並列にマージする。`tmp` は
+    /// マージの複写先 (足りなければ広げる)。
+    pub fn par_sort_by<F>(&self, recs: &mut [Rec], tmp: &mut Vec<Rec>, f: F)
     where
         F: Fn(&Rec, &Rec) -> Ordering + Sync + Send + Copy,
     {
         let n = recs.len();
         let threads = self.threads_for(n);
-        // マージの複写先。確保できなければ 1 つのスレッドで並べ替える
-        let mut tmp: Vec<Rec> = Vec::new();
-        if threads <= 1 || tmp.try_reserve_exact(n).is_err() {
+        // 並べ替え済みなら、マージ (と複写先の確保) を省く。そうでなければすぐに分かることが多い
+        if threads > 1 && recs.is_sorted_by(|a, b| f(a, b) != Ordering::Greater) {
+            return;
+        }
+        let extra = n.saturating_sub(tmp.len());
+        // 複写先を確保できなければ 1 つのスレッドで並べ替える
+        if threads <= 1 || tmp.try_reserve_exact(extra).is_err() {
             recs.sort_unstable_by(f);
             return;
         }
-        crate::sys::advise_huge_pages(&tmp);
-        tmp.resize(n, Rec::default());
+        if extra > 0 {
+            crate::sys::advise_huge_pages(tmp);
+            tmp.resize(n, Rec::default());
+        }
+        let tmp = &mut tmp[..n];
         let per = n.div_ceil(threads);
-        parallel_scope(|s| {
-            for part in recs.chunks_mut(per) {
-                s.spawn(move || part.sort_unstable_by(f));
-            }
-        });
         let mut runs: Vec<(usize, usize)> =
             (0..n).step_by(per).map(|s| (s, (s + per).min(n))).collect();
-        let mut src_is_recs = true;
+        // マージのたびに recs と tmp が入れ替わる。結果が recs に入るように始める
+        let passes = runs.len().next_power_of_two().trailing_zeros();
+        let mut src_is_recs = passes % 2 == 0;
+        parallel_scope(|s| {
+            for (part, copy) in recs.chunks_mut(per).zip(tmp.chunks_mut(per)) {
+                s.spawn(move || {
+                    if src_is_recs {
+                        part.sort_unstable_by(f);
+                    } else {
+                        copy.copy_from_slice(part);
+                        copy.sort_unstable_by(f);
+                    }
+                });
+            }
+        });
         while runs.len() > 1 {
             let (src, dst): (&[Rec], &mut [Rec]) = if src_is_recs {
                 (&recs[..], &mut tmp[..])
@@ -396,9 +270,7 @@ impl Settings<'_> {
             runs = next_runs;
             src_is_recs = !src_is_recs;
         }
-        if !src_is_recs {
-            std::mem::swap(recs, &mut tmp);
-        }
+        debug_assert!(src_is_recs, "結果は recs にある");
     }
 }
 
@@ -416,13 +288,14 @@ struct Job<'scope> {
 
 /// スレッドを作れないときに呼び出し元のスレッドで仕事を実行するスコープ
 /// (GNU も `pthread_create` に失敗すると逐次に処理する)。
-struct Par<'scope, 'env> {
+pub struct Par<'scope, 'env> {
     scope: &'scope std::thread::Scope<'scope, 'env>,
     jobs: RefCell<Vec<Job<'scope>>>,
 }
 
 impl<'scope> Par<'scope, '_> {
-    fn spawn<F: FnOnce() + Send + 'scope>(&self, f: F) {
+    /// `f` を別のスレッドで実行する。
+    pub fn spawn<F: FnOnce() + Send + 'scope>(&self, f: F) {
         // 作るのに失敗すると渡したクロージャは返ってこないので、共有の置き場から取り出す
         let task: Arc<Mutex<Option<Task<'scope>>>> = Arc::new(Mutex::new(Some(Box::new(f))));
         let shared = Arc::clone(&task);
@@ -449,7 +322,7 @@ fn take_task<'scope>(task: &Mutex<Option<Task<'scope>>>) -> Option<Task<'scope>>
 }
 
 /// `std::thread::scope` と同じだが、スレッドを作れない・始められない場合は呼び出し元で処理する。
-fn parallel_scope<'env, R>(f: impl for<'scope> FnOnce(&Par<'scope, 'env>) -> R) -> R {
+pub fn parallel_scope<'env, R>(f: impl for<'scope> FnOnce(&Par<'scope, 'env>) -> R) -> R {
     std::thread::scope(|scope| {
         let par = Par {
             scope,
@@ -876,10 +749,7 @@ impl Source {
         match self.reader.next_line() {
             Ok(Some(r)) => {
                 self.cur = r;
-                let line = &self.reader.buf()[r.0..r.1];
-                let mut rec = Rec::default();
-                set.prepare_one(line, &mut rec);
-                self.rec = rec;
+                self.rec = set.cmp.first_rec(&self.reader.buf()[r.0..r.1]);
                 Ok(true)
             }
             Ok(None) => Ok(false),
@@ -901,10 +771,7 @@ fn read_failure(e: &io::Error, name: &OsStr, utf8: bool) -> Failure {
 
 impl Settings<'_> {
     fn src_cmp(&self, a: &Source, b: &Source) -> Ordering {
-        match a.rec.pfx.cmp(&b.rec.pfx) {
-            Ordering::Equal => self.full_cmp(a.line(), &a.rec, b.line(), &b.rec),
-            o => o,
-        }
+        self.cmp.cmp_recs(a.line(), &a.rec, b.line(), &b.rec)
     }
 
     /// 先頭から最大 `max` 個の入力を開いて最初の行を読む (GNU の `open_input_files`)。
@@ -997,8 +864,7 @@ impl Settings<'_> {
                 if unique {
                     let dup = match &saved {
                         Some((text, rec)) => {
-                            rec.pfx == src.rec.pfx
-                                && self.full_cmp(text, rec, line, &src.rec) == Ordering::Equal
+                            self.cmp.cmp_recs(text, rec, line, &src.rec) == Ordering::Equal
                         }
                         None => false,
                     };
@@ -1129,7 +995,6 @@ impl Settings<'_> {
             if self.threads_oom && recs.len() > 1 {
                 return Err(Failure::fatal("memory exhausted"));
             }
-            self.prepare(&data, &mut recs);
             self.sort_recs(&data, &mut recs);
             if last && temps.is_empty() {
                 return self.write_recs(&data, &recs, output);
@@ -1166,19 +1031,14 @@ impl Settings<'_> {
         self.merge(inputs, output)
     }
 
-    /// 並べ替えた行を書く (`-u` なら同じキーの 2 行目以降を除く)。
+    /// 並べ替えた行を書く (`-u` で除いた行は書かない)。
     ///
     /// 行の内容は並べ替えた順に散らばっているので、複数のスレッドで書き出す内容を
     /// バッファに集めてから順に書く。
     fn write_recs(&self, data: &[u8], recs: &[Rec], sink: &mut dyn Sink) -> Result<(), Failure> {
-        // -u: 直前の行と等しい行を除く (並んでいるので、同じキーの最初の行と比べるのと同じ)
-        let keep =
-            |i: usize| i == 0 || self.rec_cmp(data, &recs[i - 1], &recs[i]) != Ordering::Equal;
         if self.debug {
-            for (i, r) in recs.iter().enumerate() {
-                if !self.cmp.unique || keep(i) {
-                    sink.line(self.line(data, r), self)?;
-                }
+            for r in recs.iter().filter(|r| r.start != DROPPED) {
+                sink.line(r.line(data), self)?;
             }
             return Ok(());
         }
@@ -1187,8 +1047,11 @@ impl Settings<'_> {
         let gather = |lo: usize, hi: usize, buf: &mut Vec<u8>| -> usize {
             buf.clear();
             for (i, r) in (lo..hi).zip(&recs[lo..hi]) {
-                if !self.cmp.unique || keep(i) {
-                    let line = self.line(data, r);
+                if let Some(next) = recs.get(i + PREFETCH) {
+                    next.prefetch(data);
+                }
+                if r.start != DROPPED {
+                    let line = r.line(data);
                     if buf.try_reserve(line.len() + 1).is_err() {
                         return i;
                     }
@@ -1201,9 +1064,16 @@ impl Settings<'_> {
         let threads = self.threads_for(recs.len());
         let mut bufs: Vec<(Vec<u8>, usize, usize)> = vec![(Vec::new(), 0, 0); threads];
         let avg_line = data.len() / recs.len().max(1);
+        let bytes = if threads > 1 {
+            GATHER_BYTES_PARALLEL
+        } else {
+            GATHER_BYTES_SINGLE
+        };
+        // 行が長ければ、バッファが大きくなりすぎないように行数を減らす
+        let batch = GATHER_LINES.min(bytes / (avg_line + 1) + 1);
         let mut lo = 0;
         while lo < recs.len() {
-            let hi = (lo + threads * GATHER_LINES).min(recs.len());
+            let hi = (lo + threads * batch).min(recs.len());
             let per = (hi - lo).div_ceil(threads);
             // バッファは (平均の行の長さから見積もって) このスレッドで確保しておく。
             // 足りなければ広げ、広げられなければ残りを 1 行ずつ書く
@@ -1228,10 +1098,8 @@ impl Settings<'_> {
             }
             for (buf, stop, end) in &bufs {
                 sink.block(buf, self)?;
-                for (i, r) in (*stop..*end).zip(&recs[*stop..*end]) {
-                    if !self.cmp.unique || keep(i) {
-                        sink.line(self.line(data, r), self)?;
-                    }
+                for r in recs[*stop..*end].iter().filter(|r| r.start != DROPPED) {
+                    sink.line(r.line(data), self)?;
                 }
             }
             lo = hi;
@@ -1243,25 +1111,36 @@ impl Settings<'_> {
     pub fn check(&self, name: &OsStr, diagnose: bool) -> Result<bool, Failure> {
         let inp = input::open(name, self.utf8)?;
         let mut reader = LineReader::new(Box::new(inp), self.eol, 1 << 20);
-        let mut prev: Vec<u8> = Vec::new();
-        let mut prev_rec = Rec::default();
-        let mut have_prev = false;
+        let mut prev_rec: Option<Rec> = None;
+        // 直前の行の、reader のバッファの中の範囲。読み足すとバッファの内容が動くので、
+        // その前に行を saved に写して None にする
+        let mut prev_at: Option<(usize, usize)> = None;
+        let mut saved: Vec<u8> = Vec::new();
         let mut lineno: u64 = 0;
         loop {
-            let r = match reader.next_line() {
-                Ok(Some(r)) => r,
-                Ok(None) => return Ok(true),
-                Err(e) => return Err(read_failure(&e, name, self.utf8)),
+            let r = match reader.next_buffered() {
+                Some(r) => r,
+                None => {
+                    if let Some((start, end)) = prev_at.take() {
+                        saved.clear();
+                        saved.extend_from_slice(&reader.buf()[start..end]);
+                    }
+                    match reader.next_line() {
+                        Ok(Some(r)) => r,
+                        Ok(None) => return Ok(true),
+                        Err(e) => return Err(read_failure(&e, name, self.utf8)),
+                    }
+                }
             };
             lineno += 1;
             let line = &reader.buf()[r.0..r.1];
-            let mut rec = Rec::default();
-            self.prepare_one(line, &mut rec);
-            if have_prev {
-                let o = match prev_rec.pfx.cmp(&rec.pfx) {
-                    Ordering::Equal => self.full_cmp(&prev, &prev_rec, line, &rec),
-                    o => o,
+            let rec = self.cmp.first_rec(line);
+            if let Some(prev_rec) = &prev_rec {
+                let prev_line = match prev_at {
+                    Some((start, end)) => &reader.buf()[start..end],
+                    None => &saved[..],
                 };
+                let o = self.cmp.cmp_recs(prev_line, prev_rec, line, &rec);
                 let disorder = if self.cmp.unique {
                     o != Ordering::Less
                 } else {
@@ -1280,10 +1159,8 @@ impl Settings<'_> {
                     return Ok(false);
                 }
             }
-            prev.clear();
-            prev.extend_from_slice(line);
-            prev_rec = rec;
-            have_prev = true;
+            prev_at = Some(r);
+            prev_rec = Some(rec);
         }
     }
 }

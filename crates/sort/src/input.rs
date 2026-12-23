@@ -134,6 +134,16 @@ impl LineReader {
         }
     }
 
+    /// 次の行が区切りまでバッファにあれば、読み足さずにその範囲を返す。前に返した範囲も
+    /// 有効なまま。
+    #[inline]
+    pub fn next_buffered(&mut self) -> Option<(usize, usize)> {
+        let start = self.pos;
+        let len = memchr::memchr(self.eol, &self.buf[start..self.filled])?;
+        self.pos = start + len + 1;
+        Some((start, start + len))
+    }
+
     /// 次の行の範囲 (行末の区切りを含まない) を返す。範囲は次の呼び出しまで有効。
     pub fn next_line(&mut self) -> io::Result<Option<(usize, usize)>> {
         let mut searched = self.pos;
