@@ -125,7 +125,7 @@ fn start() -> i32 {
             };
             let mut out = Out::new(PROG, file);
             let r = out.write(text.as_bytes()).map_err(Fatal::Write);
-            return exit_code(finish_output(&mut out, r));
+            return exit_code(finish_output(out, r));
         }
         Err(ParseError::Usage(e)) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
@@ -348,15 +348,15 @@ impl Job<'_> {
             (Input::Lines(lines), Some(Perm::Big(v))) => write_lines(&mut out, lines, &v),
             _ => Ok(()),
         };
-        finish_output(&mut out, r)
+        finish_output(out, r)
     }
 }
 
 /// 出力を書き出す。乱数源のエラーなどは、溜めた出力を書き出してから表示する
 /// (GNU の `error()` が `stdout` を `fflush` するのと同じ)。
-fn finish_output(out: &mut Out, r: Result<(), Fatal>) -> Result<(), Fatal> {
+fn finish_output(mut out: Out, r: Result<(), Fatal>) -> Result<(), Fatal> {
     match r {
-        Ok(()) => out.flush().map_err(Fatal::Write),
+        Ok(()) => out.close().map_err(Fatal::Write),
         Err(Fatal::Msg(msg)) => {
             out.report_error(msg);
             Err(Fatal::Reported)

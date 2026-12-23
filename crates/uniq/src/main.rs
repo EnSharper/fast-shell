@@ -190,10 +190,13 @@ fn run(opts: &Options, utf8: bool) -> i32 {
         grouping: opts.grouping,
     };
     match uniq::uniq(&cfg, &mut input, &mut out, interactive) {
-        Ok(()) => match out.flush() {
-            Ok(()) => 0,
-            Err(e) => write_failure(&e),
-        },
+        Ok(()) => {
+            let written = out.into_inner().map_err(|e| e.into_error());
+            match written.and_then(fsh_common::close_file) {
+                Ok(()) => 0,
+                Err(e) => write_failure(&e),
+            }
+        }
         Err(uniq::Error::Write(e)) => write_failure(&e),
         Err(uniq::Error::Read(e)) => {
             // GNU の error() は表示の前に標準出力を書き出す

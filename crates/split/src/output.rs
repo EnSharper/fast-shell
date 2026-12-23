@@ -50,6 +50,14 @@ impl Target {
         }
     }
 
+    /// 出力先を閉じ、ファイルなら `close` のエラーを返す (パイプの `close` は失敗しない)。
+    pub fn close(self) -> io::Result<()> {
+        match self {
+            Target::File(f) => fsh_common::close_file(f),
+            Target::Pipe(_) | Target::Dead => Ok(()),
+        }
+    }
+
     pub fn as_file(&self) -> Option<&File> {
         match self {
             Target::File(f) => Some(f),
@@ -77,6 +85,12 @@ impl Stream {
             cap: cap.max(1),
             line_buffered,
         }
+    }
+
+    /// `fclose` 相当 (書き出しに失敗しても閉じ、最初のエラーを返す)。
+    pub fn close(mut self) -> io::Result<()> {
+        let flushed = self.flush();
+        flushed.and(self.target.close())
     }
 
     /// `fwrite` 相当 (glibc の `_IO_new_file_xsputn` と同じ区切りで書く)。

@@ -355,8 +355,10 @@ impl<'a> Splitter<'a> {
     /// 現在の出力を閉じる (GNU の `closeout (nullptr, output_desc, filter_pid, outfile)`)。
     pub fn close_current(&mut self) -> Result<(), Fatal> {
         if let Some(out) = self.cur.take() {
-            drop(out.target);
             let name = self.names.current().to_vec();
+            if let Err(e) = out.target.close() {
+                return Err(self.name_error(&name, &e));
+            }
             self.wait_child(out.child, &name)?;
         }
         Ok(())
@@ -969,8 +971,8 @@ impl<'a> Splitter<'a> {
                     }
                 }
                 let state = std::mem::replace(&mut files[i_reopen].state, RrState::Append);
-                if let RrState::Open(mut stream) = state {
-                    if let Err(e) = stream.flush() {
+                if let RrState::Open(stream) = state {
+                    if let Err(e) = stream.close() {
                         return Err(self.name_error(&files[i_reopen].name, &e));
                     }
                 }
@@ -994,8 +996,8 @@ impl<'a> Splitter<'a> {
 
     /// GNU の `closeout (fp, fd, pid, name)` (`-n r/N` のファイル)。
     fn rr_closeout(&self, file: &mut RrFile) -> Result<(), Fatal> {
-        if let RrState::Open(mut stream) = std::mem::replace(&mut file.state, RrState::Append) {
-            if let Err(e) = stream.flush() {
+        if let RrState::Open(stream) = std::mem::replace(&mut file.state, RrState::Append) {
+            if let Err(e) = stream.close() {
                 if !self.ignorable(&e) {
                     return Err(self.name_error(&file.name, &e));
                 }
@@ -1148,8 +1150,8 @@ impl<'a> Splitter<'a> {
 
                 if file_limit {
                     let state = std::mem::replace(&mut files[i_file].state, RrState::Append);
-                    if let RrState::Open(mut stream) = state {
-                        if let Err(e) = stream.flush() {
+                    if let RrState::Open(stream) = state {
+                        if let Err(e) = stream.close() {
                             return Err(self.name_error(&files[i_file].name, &e));
                         }
                     }

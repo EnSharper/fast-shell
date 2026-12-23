@@ -295,7 +295,7 @@ fn run(opts: &Options, utf8: bool) -> bool {
     let mut ok = tee.ok;
     for out in tee.outputs.drain(..) {
         if let (Some(file), Some(name)) = (out.file, out.name) {
-            if let Err(e) = sys::close(file) {
+            if let Err(e) = fsh_common::close_file(file) {
                 fsh_common::report_error(
                     PROG,
                     format!(

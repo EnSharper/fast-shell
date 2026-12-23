@@ -122,12 +122,6 @@ pub fn sync(file: &File) -> Result<(), (&'static str, io::Error)> {
     file.sync_all().map_err(|e| ("fsync", e))
 }
 
-/// ハンドルを閉じる (閉じるときのエラーは報告しない)。
-pub fn close(file: File) -> io::Result<()> {
-    drop(file);
-    Ok(())
-}
-
 /// ディレクトリの同期には対応しない。
 pub fn open_dir(_dir: &OsStr) -> Option<File> {
     None

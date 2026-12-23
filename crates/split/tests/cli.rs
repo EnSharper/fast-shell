@@ -457,3 +457,54 @@ fn verbose_broken_pipe_stops() {
     let n = files(&dir).len();
     assert!(n < 10_000, "{n} files");
 }
+
+/// 書き込みは成功し、`close` で初めて失敗が分かった場合も、GNU と同じく失敗として報告する。
+#[test]
+fn close_errors_are_reported() {
+    let dir = fsh_testutil::workdir!("close_errors");
+    let input: Vec<u8> = (0..30000)
+        .flat_map(|i| format!("{i}\n").into_bytes())
+        .collect();
+    std::fs::write(dir.join("in"), input).unwrap();
+    for (args, file, stderr, code) in [
+        (
+            &["-l", "20000", "in"][..],
+            "xaa",
+            "split: xaa: Input/output error\n",
+            1,
+        ),
+        (
+            &["-l", "20000", "in"][..],
+            "xab",
+            "split: xab: Input/output error\n",
+            1,
+        ),
+        (
+            &["-n", "2", "in"][..],
+            "xaa",
+            "split: xaa: Input/output error\n",
+            1,
+        ),
+        (
+            &["-n", "l/2", "in"][..],
+            "xab",
+            "split: xab: Input/output error\n",
+            1,
+        ),
+        (
+            &["-n", "r/2", "in"][..],
+            "xab",
+            "split: xab: Input/output error\n",
+            1,
+        ),
+    ] {
+        let Some(out) = fsh_testutil::run_with_close_failure(BIN, args, &dir, file, None) else {
+            return;
+        };
+        assert_eq!(
+            (out.stderr.as_str(), out.code),
+            (stderr, Some(code)),
+            "{args:?}"
+        );
+    }
+}

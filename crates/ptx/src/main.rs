@@ -330,7 +330,7 @@ fn run(opts: Options, utf8: bool) -> i32 {
     let mut out = Out::new(PROG, file);
     let result = ptx.output(&mut out);
     match result {
-        Ok(()) => finish_simple(out.flush()),
+        Ok(()) => finish_simple(out.close()),
         Err(OutputError::Io(e)) => write_failure(&e),
         Err(OutputError::Matcher) => {
             if let Err(e) = out.flush() {

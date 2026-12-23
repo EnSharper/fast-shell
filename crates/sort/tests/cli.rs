@@ -1067,3 +1067,66 @@ fn stderr_write_failure_read_only() {
     std::fs::remove_file(&path).unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+/// 書き込みは成功し、`close` で初めて失敗が分かった場合も、GNU と同じく失敗として報告する。
+#[test]
+fn close_errors_are_reported() {
+    let dir = fsh_testutil::workdir!("close_errors");
+    let input: Vec<u8> = (0..30000)
+        .flat_map(|i| format!("{i}\n").into_bytes())
+        .collect();
+    std::fs::write(dir.join("in"), input).unwrap();
+    std::fs::create_dir(dir.join("tmp")).unwrap();
+    for (args, file, stderr, code) in [
+        (
+            &["in", "-o", "out"][..],
+            "out",
+            "sort: write error: Input/output error\n",
+            2,
+        ),
+        (
+            &["-m", "in", "-o", "in"][..],
+            "in",
+            "sort: write error: Input/output error\n",
+            2,
+        ),
+    ] {
+        let Some(out) = fsh_testutil::run_with_close_failure(BIN, args, &dir, file, None) else {
+            return;
+        };
+        assert_eq!(
+            (out.stderr.as_str(), out.code),
+            (stderr, Some(code)),
+            "{args:?}"
+        );
+    }
+}
+
+/// 一時ファイルの `close` で分かった失敗も報告する (開いたまま使うファイルと、名前を残して閉じる
+/// ファイル)。
+#[cfg(unix)]
+#[test]
+fn temp_close_errors_are_reported() {
+    let dir = fsh_testutil::workdir!("temp_close_errors");
+    std::fs::create_dir(dir.join("tmp")).unwrap();
+    let input: Vec<u8> = (0..30000)
+        .flat_map(|i| format!("{i}\n").into_bytes())
+        .collect();
+    std::fs::write(dir.join("in"), input).unwrap();
+    for limit in ["1024", "10"] {
+        // ulimit を下げてから起動するため、sh を通す (sh はこのファイルを開かないので影響しない)
+        let script = format!("ulimit -n {limit} && exec {BIN} -S 10K -T tmp in");
+        let Some(out) =
+            fsh_testutil::run_with_close_failure("sh", &["-c", &script], &dir, "tmp/sort*", None)
+        else {
+            return;
+        };
+        let name = out
+            .stderr
+            .strip_prefix("sort: close failed: tmp/sort")
+            .and_then(|r| r.strip_suffix(": Input/output error\n"));
+        assert!(name.is_some_and(|n| n.len() == 6), "{}", out.stderr);
+        assert_eq!(out.code, Some(2));
+        assert_eq!(std::fs::read_dir(dir.join("tmp")).unwrap().count(), 0);
+    }
+}

@@ -209,6 +209,12 @@ impl Out {
         r
     }
 
+    /// 溜めている出力を書き出して出力先を閉じ、`close` のエラーも返す ([`crate::close_file`])。
+    pub fn close(mut self) -> io::Result<()> {
+        self.flush()?;
+        crate::close_file(self.file)
+    }
+
     /// 溜めている出力を書き出してから、エラーメッセージを `prog: msg` の形で表示する
     /// ([`crate::report_error`])。書き出しのエラーは次の書き込み (か終了時の [`Out::flush`])
     /// で返す。

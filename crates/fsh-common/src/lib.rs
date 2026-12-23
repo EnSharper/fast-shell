@@ -271,6 +271,54 @@ pub fn write_stdout(data: &[u8]) -> io::Result<()> {
     stdout_file()?.write_all(data)
 }
 
+/// ファイルを閉じ、`close` のエラーを返す (`File` の drop は `close` のエラーを捨てるため)。
+///
+/// NFS やクォータのあるファイルシステムでは、`write` が成功しても、`close` で初めて書き込みの失敗
+/// (`EIO`・`ENOSPC`・`EDQUOT`) が返ることがある。書き込んだファイルは、drop せずにこれで閉じて
+/// エラーを報告する (GNU の `fclose`・`close` の確認に当たる)。
+///
+/// Windows ではハンドルを閉じるときのエラーを報告しない (常に `Ok`)。
+///
+/// # Errors
+///
+/// `close` が失敗した場合。
+pub fn close_file(file: File) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::IntoRawFd;
+        // SAFETY: `into_raw_fd` で所有権を受け取った記述子を一度だけ閉じる。
+        if unsafe { libc::close(file.into_raw_fd()) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        drop(file);
+        Ok(())
+    }
+}
+
+/// ファイルを開いたまま、`close` で返るはずの書き込みのエラーを確かめる。
+///
+/// 記述子を複製して、複製のほうを閉じる (`close` は記述子ごとに書き出しの確認を行うので、元の記述子を
+/// 閉じるのと同じエラーが返る)。記述子が足りずに複製できなければ `fdatasync` で確かめる。
+/// Windows では何もしない。
+///
+/// # Errors
+///
+/// 書き込みの失敗が分かった場合。
+pub fn check_written(file: &File) -> io::Result<()> {
+    if cfg!(windows) {
+        return Ok(());
+    }
+    match file.try_clone() {
+        Ok(dup) => close_file(dup),
+        Err(_) => file.sync_data(),
+    }
+}
+
 /// 入力のファイル `name` (`-` は標準入力) を開く。
 ///
 /// 開けたら `Ok(Some(file))`。Windows ではディレクトリを開くとアクセス拒否になる
@@ -416,6 +464,23 @@ mod tests {
         // EPIPE は何も表示せず (標準エラーに書かず) に偽
         let e = io::Error::from(io::ErrorKind::BrokenPipe);
         assert!(!report_write_failure("prog", &e));
+    }
+
+    /// 閉じた記述子の `close` のエラー (`EBADF`) を捨てずに返す。
+    #[cfg(unix)]
+    #[test]
+    fn close_file_reports_errors() {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let f = File::open("/dev/null").unwrap();
+        check_written(&f).unwrap();
+        close_file(f).unwrap();
+        // 他のテストが開く記述子と重ならない、開いていない番号
+        let f = File::open("/dev/null").unwrap();
+        let fd = f.as_raw_fd() + 100_000;
+        // SAFETY: 開いていない番号なので、閉じても他の記述子に影響しない (EBADF になるだけ)。
+        let bad = unsafe { File::from_raw_fd(fd) };
+        let e = close_file(bad).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::EBADF));
     }
 
     #[test]

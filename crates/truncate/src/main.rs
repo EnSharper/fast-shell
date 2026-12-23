@@ -169,7 +169,7 @@ fn truncate_all(opts: &Options, utf8: bool) -> i32 {
             fsh_common::report_error(PROG, msg);
             errors = true;
         }
-        if let Err(e) = sys::close(file) {
+        if let Err(e) = fsh_common::close_file(file) {
             fsh_common::report_error(
                 PROG,
                 format!(

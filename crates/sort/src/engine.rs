@@ -165,11 +165,11 @@ impl Output {
         self.stdout_error(die("write failed", self.name.as_deref(), e, utf8))
     }
 
-    /// 標準出力への書き込みに失敗した場合は、GNU の `close_stdout` が終了時に出す
-    /// `sort: write error` の行も加える。
+    /// GNU の `close_stdout` が終了時に出す `sort: write error` の行も加える (GNU は `-o` の
+    /// ファイルも標準出力に付け替えて書くので、どちらの出力先でも同じ)。
     fn stdout_error(&self, f: Failure) -> Failure {
         match f {
-            Failure::Fatal(mut msg) if self.name.is_none() => {
+            Failure::Fatal(mut msg) => {
                 msg.extend_from_slice(b"\nsort: write error");
                 Failure::Fatal(msg)
             }
@@ -186,7 +186,15 @@ impl Output {
             } else {
                 self.stdout_error(die("fflush failed", self.name.as_deref(), &e, utf8))
             }
-        })
+        })?;
+        // 閉じるときの失敗は、GNU では終了時の close_stdout が報告する
+        match self.out.take().map(Out::close) {
+            Some(Err(e)) => Err(Failure::fatal(format!(
+                "write error: {}",
+                fsh_common::io_error_message(&e)
+            ))),
+            _ => Ok(()),
+        }
     }
 }
 

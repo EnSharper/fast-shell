@@ -320,7 +320,7 @@ impl Shredder<'_> {
             }
         };
         let mut ok = self.wipe_fd(&file, qname)?;
-        if let Err(e) = sys::close(file) {
+        if let Err(e) = fsh_common::close_file(file) {
             report_errno(qname, "failed to close", &e);
             ok = false;
         }
@@ -855,7 +855,7 @@ fn wipe_name(name: &OsStr, qname: &str, opts: &Options) -> bool {
     }
     sync_dir(&mut ok);
     if let Some(d) = dir_file {
-        if let Err(e) = sys::close(d) {
+        if let Err(e) = fsh_common::close_file(d) {
             report_errno(&qdir, "failed to close", &e);
             ok = false;
         }

@@ -117,25 +117,6 @@ pub fn wait_writable(_output: &File) -> bool {
     false
 }
 
-/// ファイルを閉じ、エラーを返す (`File` の drop は close のエラーを無視するため)。
-#[cfg(unix)]
-pub fn close(file: File) -> io::Result<()> {
-    use std::os::fd::IntoRawFd;
-    let fd = file.into_raw_fd();
-    // SAFETY: `fd` は `file` から所有権ごと取り出したもので、ここで一度だけ閉じる。
-    if unsafe { libc::close(fd) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-#[cfg(not(unix))]
-pub fn close(file: File) -> io::Result<()> {
-    drop(file);
-    Ok(())
-}
-
 /// 標準入力を `File` として取得する。
 ///
 /// Unix では GNU と同じく記述子 0 をそのまま使う (複製しないので、記述子が尽きていても

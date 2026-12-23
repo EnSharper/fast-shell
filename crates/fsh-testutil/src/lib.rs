@@ -99,6 +99,115 @@ pub fn run_isolated(bin: &str, args: &[&str], stdout: Option<fs::File>) -> Outco
     Outcome::from_output(&out)
 }
 
+/// `LD_PRELOAD` で読み込み、環境変数 `FSH_CLOSE_FAIL` のファイル (書き込み用に開いたもの) の最初の
+/// `close` を失敗させるライブラリ。
+///
+/// NFS などと同じく、記述子は閉じ、エラー (`EIO`) は最初の 1 回だけ返す (複製した記述子を黙って
+/// 閉じると、後で元の記述子を閉じて確かめてもエラーが分からない)。`FSH_CLOSE_FAIL` の末尾が `*` なら
+/// 前方一致で比べる。
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86", target_arch = "x86_64")
+))]
+const CLOSE_FAILURE_SHIM: &str = r#"
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+int close(int fd) {
+  static int done;
+  char link[64], path[4096];
+  const char *want = getenv("FSH_CLOSE_FAIL");
+  int hit = 0;
+  if (want && !done && (fcntl(fd, F_GETFL) & O_ACCMODE) != O_RDONLY) {
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, path, sizeof path - 1);
+    if (n > 0) {
+      size_t len = strlen(want);
+      path[n] = 0;
+      hit = len && want[len - 1] == '*' ? !strncmp(path, want, len - 1) : !strcmp(path, want);
+    }
+  }
+  int r = syscall(SYS_close, fd);
+  if (hit) {
+    done = 1;
+    errno = EIO;
+    return -1;
+  }
+  return r;
+}
+"#;
+
+/// `bin args` を `dir` で実行し、`dir` の `file` を初めて閉じるときに `close` を `EIO` で失敗させる
+/// (`write` は成功し、NFS のように `close` で初めて失敗が分かる場合の再現)。
+///
+/// 標準出力は、`stdout` があれば `dir` に作るその名前のファイル、無ければパイプ。標準入力は
+/// `/dev/null`、`LC_ALL=C`。`file` の末尾が `*` なら前方一致。
+///
+/// C コンパイラ (`cc`) が無い環境と、x86 の glibc の Linux 以外では実行せずに `None` を返す
+/// (テストを飛ばす)。
+#[must_use]
+pub fn run_with_close_failure(
+    bin: &str,
+    args: &[&str],
+    dir: &std::path::Path,
+    file: &str,
+    stdout: Option<&str>,
+) -> Option<Outcome> {
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86", target_arch = "x86_64")
+    ))]
+    {
+        // `dir` の中身を調べるテストの邪魔にならないよう、隣に作る
+        let shim_dir = fresh_dir(dir.with_extension("close-shim"));
+        let (src, lib) = (shim_dir.join("shim.c"), shim_dir.join("shim.so"));
+        fs::write(&src, CLOSE_FAILURE_SHIM).unwrap();
+        let word = if cfg!(target_arch = "x86") {
+            "-m32"
+        } else {
+            "-m64"
+        };
+        let built = Command::new("cc")
+            .args([word, "-shared", "-fPIC", "-o"])
+            .args([&lib, &src])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !built {
+            return None;
+        }
+        let mut cmd = Command::new(bin);
+        cmd.args(args)
+            .current_dir(dir)
+            .env("LC_ALL", "C")
+            .env_remove("POSIXLY_CORRECT")
+            .env("LD_PRELOAD", &lib)
+            .env("FSH_CLOSE_FAIL", fs::canonicalize(dir).unwrap().join(file))
+            .stdin(Stdio::null());
+        if let Some(name) = stdout {
+            cmd.stdout(fs::File::create(dir.join(name)).unwrap());
+        }
+        Some(Outcome::from_output(&cmd.output().unwrap()))
+    }
+    #[cfg(not(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86", target_arch = "x86_64")
+    )))]
+    {
+        let _ = (bin, args, dir, file, stdout);
+        None
+    }
+}
+
 /// `bin args` がヘルプを表示して成功することを確かめ、その出力を返す。
 ///
 /// 終了コードが 0・標準エラーが空・標準出力が `usage` で始まることを確かめる
