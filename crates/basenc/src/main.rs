@@ -21,5 +21,6 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit("basenc");
     basenc::main(basenc::Program::Basenc)
 }

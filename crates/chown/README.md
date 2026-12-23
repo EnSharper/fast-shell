@@ -134,9 +134,8 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
   引用符 (`‘…’`) と非 ASCII のファイル名の表示を選ぶ (GNU は `setlocale` に失敗して C になる)。
 - **SIGPIPE**: `-c`・`-v` の出力先のパイプが閉じられた場合、シグナルで終了せず静かに処理を続ける
   (終了コードは所有者の変更の結果だけで決まる。GNU は SIGPIPE で途中で止まる)。
-- **標準出力を複製できない場合**: `-c`・`-v` で標準出力の記述子の複製 (`dup`) が `EMFILE` などで
-  失敗した場合 (fast-shell だけで起きる)、表示を捨てて処理を続け、最後に `write error: 理由` で
-  終了コード 1。
+- **標準出力のハンドルを複製できない場合** (Windows だけ。Unix では GNU と同じく fd 1 をそのまま使う):
+  `-c`・`-v` の出力を捨てて処理を続け、最後に `write error: 理由` で終了コード 1。
 - **`-L` の深い木 (Unix)**: `PATH_MAX` を超える名前のファイルも記述子からの相対名で処理する。GNU の fts は
   `-L` (`FTS_LOGICAL`) では `FTS_NOCHDIR` になり名前全体で `stat` するため、`cannot access '...': File name too long`
   (終了コード 1) になってその項目とその下を変えない (chgrp も同じ)。

@@ -13,6 +13,9 @@
 //! SIGPIPE は扱わない (起動時に無視に設定しており、EPIPE は他のコマンドと同じ経路で処理する)。
 //! Unix 以外では何もしない (Windows の一時ファイルは閉じたときに OS が削除する)。
 
+use fsh_common::io_error_message;
+use fsh_common::quote::{shell_quote_os, Style};
+
 #[cfg(unix)]
 mod imp {
     use std::ffi::{c_int, CString};
@@ -65,11 +68,13 @@ mod imp {
     pub struct Spill {
         path: PathBuf,
         node: Option<&'static Node>,
+        utf8: bool,
     }
 
     impl Spill {
         /// 作ったファイル `path` を記録する ([`critical`] の中で、作った直後に呼ぶ)。
-        pub fn register(path: PathBuf) -> Spill {
+        /// `utf8` は警告の引用符の種類。
+        pub fn register(path: PathBuf, utf8: bool) -> Spill {
             INSTALL.call_once(|| {
                 // SAFETY: `handler` は atomic の読み出しと unlink・signal・raise
                 // (async-signal-safe) だけを行う。`handler` が読む記録は、初期化し終えてから公開し、
@@ -87,7 +92,7 @@ mod imp {
                 HEAD.store(std::ptr::from_ref(node).cast_mut(), Ordering::Release);
                 node
             });
-            Spill { path, node }
+            Spill { path, node, utf8 }
         }
 
         pub fn path(&self) -> &Path {
@@ -97,12 +102,17 @@ mod imp {
 
     impl Drop for Spill {
         fn drop(&mut self) {
-            critical(|| {
-                let _ = std::fs::remove_file(&self.path);
+            let removed = critical(|| {
+                let removed = std::fs::remove_file(&self.path);
                 if let Some(node) = self.node {
                     node.active.store(false, Ordering::Release);
                 }
+                removed
             });
+            // シグナルを止めたまま標準エラーに書かない (書き込みが止まっても終了できるように)
+            if let Err(e) = removed {
+                super::warn_not_removed(&self.path, &e, self.utf8);
+            }
         }
     }
 }
@@ -117,23 +127,37 @@ mod imp {
     }
 
     /// 名前を残した一時ファイル (なくなったら削除する)。
-    pub struct Spill(PathBuf);
+    pub struct Spill {
+        path: PathBuf,
+        utf8: bool,
+    }
 
     impl Spill {
-        pub fn register(path: PathBuf) -> Spill {
-            Spill(path)
+        pub fn register(path: PathBuf, utf8: bool) -> Spill {
+            Spill { path, utf8 }
         }
 
         pub fn path(&self) -> &Path {
-            &self.0
+            &self.path
         }
     }
 
     impl Drop for Spill {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
+            if let Err(e) = std::fs::remove_file(&self.path) {
+                super::warn_not_removed(&self.path, &e, self.utf8);
+            }
         }
     }
 }
 
 pub use imp::{critical, Spill};
+
+/// 一時ファイルを削除できなかったことを警告する (GNU の `zaptemp`)。
+fn warn_not_removed(path: &std::path::Path, e: &std::io::Error, utf8: bool) {
+    let name = shell_quote_os(path.as_os_str(), Style::IfNeeded, utf8);
+    fsh_common::report_error(
+        "sort",
+        format!("warning: cannot remove: {name}: {}", io_error_message(e)),
+    );
+}

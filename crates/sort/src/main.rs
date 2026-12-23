@@ -128,6 +128,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
     fsh_common::signal::ignore_sigpipe();
     start()
@@ -344,23 +345,6 @@ fn readable(name: &OsStr) -> io::Result<()> {
     }
 }
 
-/// 標準出力を `File` として取得する。Unix では記述子を複製しない (記述子の上限が低いときに
-/// 一時ファイルや入力に使える記述子を減らさないため。GNU も複製しない)。
-fn stdout_without_dup() -> io::Result<File> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::FromRawFd;
-        // SAFETY: 記述子 1 は起動時から開いている (閉じていれば fsh_common::stdfds が起動時に
-        // 逆向きの /dev/null で埋める。開けなければ std が abort する)。この File は出力が
-        // 終わるまで使い、閉じるのは処理の最後で、その後に標準出力へ書くことは無い。
-        Ok(unsafe { File::from_raw_fd(1) })
-    }
-    #[cfg(not(unix))]
-    {
-        fsh_common::stdout_file()
-    }
-}
-
 /// 出力ファイルを (切り詰めずに) 開く (GNU の `check_output`)。
 fn check_output(outfile: Option<&OsStr>, utf8: bool) -> Result<Output, Failure> {
     match outfile {
@@ -374,7 +358,7 @@ fn check_output(outfile: Option<&OsStr>, utf8: bool) -> Result<Output, Failure> 
             Err(e) => Err(die("open failed", Some(name), &e, utf8)),
         },
         None => {
-            let f = stdout_without_dup().map_err(|e| die("open failed", None, &e, utf8))?;
+            let f = fsh_common::stdout_file().map_err(|e| die("open failed", None, &e, utf8))?;
             Ok(Output::new(f, None))
         }
     }

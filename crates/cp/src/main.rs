@@ -19,5 +19,6 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 /// C の `main`。標準の起動処理を経ずに呼ばれる。
 #[no_mangle]
 pub extern "C" fn main(_argc: std::ffi::c_int, _argv: *const std::ffi::c_char) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit("cp");
     cp::run()
 }

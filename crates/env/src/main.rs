@@ -70,6 +70,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     fsh_common::closeout::set_exit_failure(EXIT_CANCELED);
     // GNU の close_stdout と同じく、標準エラーへの書き込みに失敗していたら EXIT_CANCELED
     // (`env no-such-cmd 2>&-` は 127 ではなく 125)

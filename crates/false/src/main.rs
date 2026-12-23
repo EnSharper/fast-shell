@@ -70,6 +70,8 @@ fn run(arg: &OsStr) -> i32 {
     };
     // 書き込むときだけ設定する (引数を無視する通常の場合にシステムコールを増やさない)
     fsh_common::signal::ignore_sigpipe();
+    // GNU も --help・--version のときだけ close_stdout を登録する
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     // GNU の close_stdout と同じく、書き込みに失敗したら EXIT_FAILURE (1) で終了する
     if fsh_common::write_info(PROG, text.as_bytes()) {
         EXIT_STATUS

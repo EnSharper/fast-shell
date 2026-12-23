@@ -19,7 +19,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::mem::MaybeUninit;
 
-use crate::OUT_BUF_SIZE;
+use crate::{OutFile, OUT_BUF_SIZE};
 
 /// GNU (glibc) の stdout のバッファの大きさ (`st_blksize`。glibc の `_IO_file_doallocate`)。
 ///
@@ -59,7 +59,7 @@ fn as_uninit(data: &[u8]) -> &[MaybeUninit<u8>] {
 pub struct Out {
     /// エラーメッセージに付けるプログラム名。
     prog: &'static str,
-    file: File,
+    file: OutFile,
     /// 出力のバッファ。`OUT_BUF_SIZE` の後ろに、余分にコピーする分の余白を持つ。
     ///
     /// 確保時に初期化しない。不変条件: `buf[..len]` は初期化済み (`len` を進める前に、
@@ -87,10 +87,10 @@ impl std::fmt::Debug for Out {
 impl Out {
     /// `file` (通常は [`crate::stdout_file`]) に書き出す `Out` を作る。`prog` は
     /// [`Out::report_error`] でエラーメッセージに付けるプログラム名。
-    pub fn new(prog: &'static str, file: File) -> Self {
+    pub fn new(prog: &'static str, file: impl Into<OutFile>) -> Self {
         Out {
             prog,
-            file,
+            file: file.into(),
             buf: Box::new_uninit_slice(OUT_BUF_SIZE + SMALL),
             len: 0,
             deferred: None,
@@ -209,6 +209,12 @@ impl Out {
         r
     }
 
+    /// 溜めている出力を書き出して出力先を閉じ、`close` のエラーも返す ([`crate::close_file`])。
+    pub fn close(mut self) -> io::Result<()> {
+        self.flush()?;
+        self.file.close()
+    }
+
     /// 溜めている出力を書き出してから、エラーメッセージを `prog: msg` の形で表示する
     /// ([`crate::report_error`])。書き出しのエラーは次の書き込み (か終了時の [`Out::flush`])
     /// で返す。
@@ -239,7 +245,7 @@ pub struct StickyOut {
 impl StickyOut {
     /// `file` (通常は [`crate::stdout_file`]) に書き出す `StickyOut` を作る。`prog` は
     /// [`StickyOut::report_error`] でエラーメッセージに付けるプログラム名。
-    pub fn new(prog: &'static str, file: File) -> Self {
+    pub fn new(prog: &'static str, file: impl Into<OutFile>) -> Self {
         StickyOut {
             out: Out::new(prog, file),
             error: None,
@@ -331,16 +337,16 @@ impl StickyOut {
 /// 表示する (GNU の `close_stdout` と同じく、原因は起動時に標準出力が閉じていた場合だけ付ける)。
 #[derive(Debug)]
 pub struct LineOut {
-    file: File,
+    file: OutFile,
     /// 書き込みに失敗したか (EPIPE 以外)。
     failed: bool,
 }
 
 impl LineOut {
     /// `file` (通常は [`crate::stdout_file`]) に書き出す `LineOut` を作る。
-    pub fn new(file: File) -> Self {
+    pub fn new(file: impl Into<OutFile>) -> Self {
         LineOut {
-            file,
+            file: file.into(),
             failed: false,
         }
     }

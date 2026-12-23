@@ -3,12 +3,12 @@
 //! GNU printf は stdio に書き、書き込みの失敗は終了時の `close_stdout` でまとめて報告する
 //! (途中で失敗しても処理を続ける)。同じく、失敗を記録して以降の出力を捨て、最後に報告する。
 
-use std::fs::File;
+use fsh_common::OutFile;
 use std::io::{self, Write};
 
 /// `fsh_common::OUT_BUF_SIZE` ごとに書き出すバッファ。
 pub struct Output {
-    file: Option<File>,
+    file: Option<OutFile>,
     pub buf: Vec<u8>,
     /// 最初の書き込みエラー。
     error: Option<io::Error>,

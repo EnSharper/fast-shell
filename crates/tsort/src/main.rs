@@ -25,6 +25,7 @@ use std::io::{self, Read};
 use args::Command;
 use fsh_common::out::Out;
 use fsh_common::quote::{shell_quote, Style};
+use fsh_common::OutFile;
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
 use graph::{Graph, ParseError, Sink};
 
@@ -49,6 +50,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
     fsh_common::signal::ignore_sigpipe();
     run()
@@ -164,7 +166,7 @@ struct Output {
 }
 
 impl Output {
-    fn new(file: File) -> Self {
+    fn new(file: OutFile) -> Self {
         Output {
             out: Out::new(PROG, file),
             error: None,

@@ -20,6 +20,7 @@ workspace = true
 
 [dependencies]
 ls = { path = "../ls" }
+fsh-common = { path = "../fsh-common" }
 
 [dev-dependencies]
 fsh-testutil = { path = "../fsh-testutil" }

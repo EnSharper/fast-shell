@@ -36,7 +36,7 @@ pub fn generate(name: &[u8], x_len: usize, suffix_len: usize, kind: Kind) -> io:
 fn try_create(path: &Path, kind: Kind) -> io::Result<()> {
     match kind {
         // gnulib の `try_file`: モード 0600 で作って閉じる
-        Kind::File => close(tempname::create_new(path, false)?),
+        Kind::File => fsh_common::close_file(tempname::create_new(path, false)?),
         Kind::Dir => create_dir(path).map_err(|e| tempname::normalize_exists(path, e)),
         Kind::NoCreate => check_absent(path),
     }
@@ -76,26 +76,6 @@ fn is_not_found(e: &io::Error) -> bool {
     {
         e.kind() == io::ErrorKind::NotFound
     }
-}
-
-/// ファイルを閉じ、`close` のエラーを返す。
-#[cfg(unix)]
-fn close(file: std::fs::File) -> io::Result<()> {
-    use std::os::fd::IntoRawFd;
-    let fd = file.into_raw_fd();
-    // SAFETY: `into_raw_fd` で所有権を受け取った記述子を一度だけ閉じる。
-    if unsafe { libc::close(fd) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// Windows ではハンドルを閉じるときのエラーを報告しない。
-#[cfg(not(unix))]
-fn close(file: std::fs::File) -> io::Result<()> {
-    drop(file);
-    Ok(())
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! 標準出力へのバッファ付きの書き込み。
 
-use std::fs::File;
+use fsh_common::OutFile;
 use std::io::{self, Write};
 
 /// `fsh_common::OUT_BUF_SIZE` ごとに書き出すバッファ。
@@ -8,7 +8,7 @@ use std::io::{self, Write};
 /// 数値の生成側が `buf` に直接追加し、[`Output::maybe_flush`] で一定量ごとに書き出す
 /// (`BufWriter` の `write` の呼び出しを数値ごとに挟まないため)。
 pub struct Output {
-    file: File,
+    file: OutFile,
     pub buf: Vec<u8>,
 }
 
@@ -16,7 +16,7 @@ impl Output {
     /// 書き出す量の目安。
     pub const FLUSH_AT: usize = fsh_common::OUT_BUF_SIZE;
 
-    pub fn new(file: File) -> Self {
+    pub fn new(file: OutFile) -> Self {
         Output {
             file,
             buf: Vec::with_capacity(Self::FLUSH_AT + 4096),

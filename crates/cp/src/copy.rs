@@ -2377,7 +2377,7 @@ impl Copier {
             rv
         };
         return_val &= r;
-        if let Err(e) = sys::close(dest) {
+        if let Err(e) = fsh_common::close_file(dest) {
             self.fail_q("failed to close ", dst_name, "", Some(&e));
             return_val = false;
         }
@@ -2385,7 +2385,7 @@ impl Copier {
     }
 
     fn close_src(&mut self, source: File, src_name: &[u8], ok: bool) -> bool {
-        match sys::close(source) {
+        match fsh_common::close_file(source) {
             Ok(()) => ok,
             Err(e) => {
                 self.fail_q("failed to close ", src_name, "", Some(&e));

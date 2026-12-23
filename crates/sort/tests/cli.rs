@@ -795,7 +795,7 @@ fn named_temp_files_are_private_and_removed_on_signals() {
     for (sig, num) in [("TERM", 15), ("HUP", 1), ("INT", 2), ("QUIT", 3)] {
         // テストの起動元が無視していることがあるので、対象のシグナルを既定に戻せない場合は飛ばす
         let ignored = Command::new("sh")
-            .args(["-c", "kill -\"$0\" $$; exit 7", sig])
+            .args(["-c", "ulimit -c 0; kill -\"$0\" $$; exit 7", sig])
             .status()
             .unwrap();
         if ignored.code() == Some(7) {
@@ -819,7 +819,8 @@ fn named_temp_files_are_private_and_removed_on_signals() {
     // 無視されていれば終了せず、並べ替えを終える
     let (child, stdin) = start(&dir, "trap '' HUP;");
     kill(&child, "HUP");
-    std::thread::sleep(Duration::from_millis(100));
+    // ハンドラーが動いていれば消えている
+    assert!(std::fs::read_dir(&tmp).unwrap().count() >= 3);
     drop(stdin);
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0));
@@ -1213,4 +1214,94 @@ fn check_across_buffers() {
         check(&["-c"], &bad, 1, b"", &msg);
         check(&["-C"], &bad, 1, b"", b"");
     }
+}
+
+/// 書き込みは成功し、`close` で初めて失敗が分かった場合も、GNU と同じく失敗として報告する。
+#[test]
+fn close_errors_are_reported() {
+    let dir = fsh_testutil::workdir!("close_errors");
+    let input: Vec<u8> = (0..30000)
+        .flat_map(|i| format!("{i}\n").into_bytes())
+        .collect();
+    std::fs::write(dir.join("in"), input).unwrap();
+    std::fs::create_dir(dir.join("tmp")).unwrap();
+    for (args, file, stderr, code) in [
+        (
+            &["in", "-o", "out"][..],
+            "out",
+            "sort: write error: Input/output error\n",
+            2,
+        ),
+        (
+            &["-m", "in", "-o", "in"][..],
+            "in",
+            "sort: write error: Input/output error\n",
+            2,
+        ),
+    ] {
+        let Some(out) = fsh_testutil::run_with_close_failure(BIN, args, &dir, file, None) else {
+            return;
+        };
+        assert_eq!(
+            (out.stderr.as_str(), out.code),
+            (stderr, Some(code)),
+            "{args:?}"
+        );
+    }
+}
+
+/// 一時ファイルの `close` で分かった失敗も報告する (開いたまま使うファイルと、名前を残して閉じる
+/// ファイル)。
+#[cfg(unix)]
+#[test]
+fn temp_close_errors_are_reported() {
+    use std::os::unix::process::CommandExt;
+
+    let dir = fsh_testutil::workdir!("temp_close_errors");
+    std::fs::create_dir(dir.join("tmp")).unwrap();
+    let input: Vec<u8> = (0..30000)
+        .flat_map(|i| format!("{i}\n").into_bytes())
+        .collect();
+    std::fs::write(dir.join("in"), input).unwrap();
+    for limit in [1024, 10] {
+        let args = ["-S", "10K", "-T", "tmp", "in"];
+        let Some(mut cmd) = fsh_testutil::close_failure_command(BIN, &args, &dir, "tmp/sort*")
+        else {
+            return;
+        };
+        // SAFETY: setrlimit は async-signal-safe で、子プロセスの中で呼ぶだけ。
+        unsafe {
+            cmd.pre_exec(move || {
+                let lim = libc::rlimit {
+                    rlim_cur: limit,
+                    rlim_max: limit,
+                };
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &lim) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let out = fsh_testutil::Outcome::from_output(&cmd.output().unwrap());
+        let name = out
+            .stderr
+            .strip_prefix("sort: close failed: tmp/sort")
+            .and_then(|r| r.strip_suffix(": Input/output error\n"));
+        assert!(name.is_some_and(|n| n.len() == 6), "{}", out.stderr);
+        assert_eq!(out.code, Some(2));
+        assert_eq!(std::fs::read_dir(dir.join("tmp")).unwrap().count(), 0);
+    }
+}
+
+/// 書き込みは成功し、終了時の標準出力の `close` で初めて失敗が分かった場合も、GNU と同じく失敗として報告する。
+#[test]
+fn stdout_close_errors_are_reported() {
+    let dir = fsh_testutil::workdir!("stdout_close_errors");
+    std::fs::write(dir.join("in"), "a\n").unwrap();
+    let args = &["in"];
+    let Some(out) = fsh_testutil::run_with_close_failure(BIN, args, &dir, "so", Some("so")) else {
+        return;
+    };
+    assert_eq!(out.stderr, "sort: write error: Input/output error\n");
+    assert_eq!(out.code, Some(2));
 }

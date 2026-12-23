@@ -381,3 +381,22 @@ fn windows_commands() {
         )
     );
 }
+
+/// 書き込みは成功し、終了時の標準出力の `close` で初めて失敗が分かった場合も、GNU と同じく失敗として報告する。
+#[test]
+fn stdout_close_errors_are_reported() {
+    let dir = fsh_testutil::workdir!("stdout_close_errors");
+    std::fs::write(dir.join("in"), "a\n").unwrap();
+    let args = &["no-such-command-xyz"];
+    let Some(out) = fsh_testutil::run_with_close_failure(BIN, args, &dir, "so", Some("so")) else {
+        return;
+    };
+    // 終了コードは env 自体のエラーの 125 (127 ではない)
+    assert!(
+        out.stderr
+            .ends_with("env: write error: Input/output error\n"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(out.code, Some(125));
+}

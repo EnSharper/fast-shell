@@ -22,6 +22,7 @@ use std::fs::File;
 use std::io::{self, Write};
 
 use fsh_common::out::stdio_block_size;
+use fsh_common::OutFile;
 use fsh_common::{is_broken_pipe, OUT_BUF_SIZE};
 
 /// 処理を打ち切るエラー。
@@ -37,7 +38,7 @@ pub enum Fatal {
 
 /// 標準出力。
 pub struct Output {
-    file: File,
+    file: OutFile,
     /// まだ書き出していないデータ (ヘッダ)。
     pending: Vec<u8>,
     /// 実際の書き込みで起きたエラー。設定後の出力は捨てる (GNU と同じ時点で報告する)。
@@ -51,7 +52,7 @@ pub struct Output {
 }
 
 impl Output {
-    pub fn new(file: File) -> Self {
+    pub fn new(file: OutFile) -> Self {
         let gnu_block = stdio_block_size(&file);
         Output {
             file,
