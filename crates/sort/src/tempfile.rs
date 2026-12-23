@@ -1,31 +1,34 @@
 //! 一時ファイル (外部マージ用) と `--compress-program` による圧縮。
 //!
-//! 一時ファイルは作った直後に削除する (Windows では閉じたときに削除されるように開く)。
-//! 開いたままの記述子から読み書きするので、終了のしかた (シグナル等) によらず
-//! ファイルが残らない。GNU は名前を記録しておき、終了時やシグナルの受信時に削除する。
+//! 一時ファイルは、他の利用者が読めないモード 0600 と乱数の名前で作り
+//! ([`fsh_common::tempname`]。GNU の `mkostemp` と同じ)、直後に削除する (Windows では閉じたときに
+//! 削除されるように開く)。開いたままの記述子から読み書きする。作成から削除までは終了させる
+//! シグナルを止めるので、シグナルを受けてもファイルが残らない。GNU は名前を記録しておき、終了時や
+//! シグナルの受信時に削除する。
 //!
 //! ただし、開いたままの一時ファイルが記述子の上限から決めた数に達したら、それ以降の
 //! 一時ファイルは名前を残して書き終えたら閉じ、読むときに名前で開き直す (GNU と同じ)。
-//! これらは使い終わったときに削除する (シグナルで終了すると残る)。
+//! これらは使い終わったときか、終了させるシグナルを受けたときに削除する ([`crate::cleanup`])。
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use fsh_common::io_error_message;
 use fsh_common::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use fsh_common::quote::{shell_quote_os, Style};
+use fsh_common::tempname;
 
-use crate::input::Failure;
+use crate::cleanup::{critical, Spill};
+use crate::input::{die, Failure};
 
 /// 一時ファイルを作るディレクトリ (`-T`。複数なら順番に使う) と圧縮プログラム。
 pub struct TempFactory {
     dirs: Vec<OsString>,
     next: AtomicUsize,
-    counter: AtomicU64,
     compress: Option<OsString>,
     utf8: bool,
     /// 開いたままにしておく一時ファイルの数の上限と、いま開いている数。
@@ -69,15 +72,6 @@ impl Drop for OpenSlot {
     }
 }
 
-/// 名前を残した一時ファイル (なくなったら削除する)。
-struct Spill(PathBuf);
-
-impl Drop for Spill {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 /// 作っただけで書き込みを始めていない一時ファイル。
 pub struct Reserved {
     file: File,
@@ -116,6 +110,19 @@ fn write_buf_size() -> usize {
     size
 }
 
+/// 一時ファイルの名前 (`DIR/sortXXXXXX`)。Unix では GNU と同じく `DIR` の後に必ず `/` を付ける
+/// (空の `DIR` はルートディレクトリになる)。
+fn temp_path(dir: &OsStr, random: &str) -> PathBuf {
+    if cfg!(unix) {
+        let mut path = dir.to_owned();
+        path.push("/sort");
+        path.push(random);
+        path.into()
+    } else {
+        Path::new(dir).join(format!("sort{random}"))
+    }
+}
+
 impl TempFactory {
     /// `max_open` は開いたままにしておく一時ファイルの数の上限。
     pub fn new(
@@ -127,7 +134,6 @@ impl TempFactory {
         TempFactory {
             dirs,
             next: AtomicUsize::new(0),
-            counter: AtomicU64::new(0),
             compress,
             utf8,
             max_open,
@@ -135,54 +141,33 @@ impl TempFactory {
         }
     }
 
-    /// 一時ファイルを作る。`keep` なら名前を残す (書き終えたら閉じる)。
-    fn create_file(&self, keep: bool) -> Result<(File, OsString, usize), Failure> {
+    /// 一時ファイルを作る (GNU の `create_temp_file`)。`keep` なら名前を残す (書き終えたら閉じる)。
+    fn create_file(&self, keep: bool) -> Result<Reserved, Failure> {
         let i = self.next.fetch_add(1, Ordering::Relaxed) % self.dirs.len();
         let dir = &self.dirs[i];
-        let mut attempt = 0u32;
-        loop {
-            let n = self.counter.fetch_add(1, Ordering::Relaxed);
-            let seed = u64::from(std::process::id())
-                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                .wrapping_add(n.wrapping_mul(0xbf58_476d_1ce4_e5b9))
-                .wrapping_add(u64::from(attempt).wrapping_mul(0x94d0_49bb_1331_11eb));
-            let mut name = String::from("sort");
-            let mut v = seed ^ (seed >> 29);
-            for _ in 0..6 {
-                const CHARS: &[u8] =
-                    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-                name.push(char::from(CHARS[(v % 62) as usize]));
-                v /= 62;
-            }
-            let path = PathBuf::from(dir).join(name);
-            let mut opts = OpenOptions::new();
-            opts.read(true).write(true).create_new(true);
-            #[cfg(windows)]
-            if !keep {
-                use std::os::windows::fs::OpenOptionsExt;
-                // FILE_FLAG_DELETE_ON_CLOSE
-                opts.custom_flags(0x0400_0000);
-            }
-            match opts.open(&path) {
-                Ok(f) => {
-                    #[cfg(not(windows))]
-                    if !keep {
-                        let _ = std::fs::remove_file(&path);
-                    }
-                    return Ok((f, path.into_os_string(), i));
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < 100 => {
-                    attempt += 1;
-                }
-                Err(e) => {
-                    return Err(Failure::fatal(format!(
-                        "cannot create temporary file in {}: {}",
-                        shell_quote_os(dir, Style::Always, self.utf8),
-                        io_error_message(&e)
-                    )))
-                }
-            }
-        }
+        // 作成と、削除または記録の間にシグナルで終了してファイルが残らないようにする
+        critical(|| {
+            tempname::with_random_name(6, |x| {
+                let path = temp_path(dir, x);
+                let file = tempname::create_new(&path, !keep)?;
+                // 削除できなければ、名前を残したものとして扱う (使い終わったときにもう一度試す)
+                let named = keep || (cfg!(not(windows)) && std::fs::remove_file(&path).is_err());
+                let name = path.clone().into_os_string();
+                Ok(Reserved {
+                    file,
+                    name,
+                    dir: i,
+                    spill: named.then(|| Spill::register(path)),
+                })
+            })
+        })
+        .map_err(|e| {
+            Failure::fatal(format!(
+                "cannot create temporary file in {}: {}",
+                shell_quote_os(dir, Style::Always, self.utf8),
+                io_error_message(&e)
+            ))
+        })
     }
 
     /// 一時ファイルを作って書き込みを始める。
@@ -194,14 +179,7 @@ impl TempFactory {
     /// 書き込みを始めずに一時ファイルだけを作る (記述子を確保しておく)。
     pub fn reserve(&self) -> Result<Reserved, Failure> {
         let keep = self.open.load(Ordering::Relaxed) >= self.max_open;
-        let (file, name, dir) = self.create_file(keep)?;
-        let spill = keep.then(|| Spill(PathBuf::from(&name)));
-        Ok(Reserved {
-            file,
-            name,
-            dir,
-            spill,
-        })
+        self.create_file(keep)
     }
 
     /// 作っておいた一時ファイルに書き込みを始める。
@@ -263,10 +241,6 @@ impl TempFactory {
         }
     }
 
-    fn io_failure(&self, e: &io::Error) -> Failure {
-        Failure::fatal(io_error_message(e))
-    }
-
     /// 圧縮プログラムを起動する。記述子が足りなければ `Ok(None)` (GNU の `pipe_fork` の失敗と
     /// 同じく、呼び出し元は圧縮せずに続けるか、開けなかったものとして扱う)。
     fn spawn(&self, cmd: &mut Command) -> Result<Option<Child>, Failure> {
@@ -283,6 +257,16 @@ impl TempFactory {
                 Err(self.abnormal())
             }
         }
+    }
+
+    /// 圧縮プログラムの終了を待てなかった (GNU の `reap`)。
+    fn wait_failure(&self, e: &io::Error) -> Failure {
+        let prog = self.compress.as_deref().unwrap_or_default();
+        Failure::fatal(format!(
+            "waiting for {} [-d]: {}",
+            shell_quote_os(prog, Style::Always, self.utf8),
+            io_error_message(e)
+        ))
     }
 
     fn abnormal(&self) -> Failure {
@@ -304,7 +288,7 @@ impl TempFactory {
         } = temp;
         let mut f = file.expect("閉じた一時ファイルは reopen で開く");
         f.seek(SeekFrom::Start(0))
-            .map_err(|e| self.io_failure(&e))?;
+            .map_err(|e| die("read failed", Some(&name), &e, self.utf8))?;
         // 読み終えて閉じるまで、開いている一時ファイルとして数える
         let inner = self.reader(f, compressed)?.ok_or_else(|| {
             crate::input::die(
@@ -319,12 +303,8 @@ impl TempFactory {
 
     /// 閉じた一時ファイルを名前で開き直す (エラーは呼び出し元で表示する)。
     pub fn reopen(&self, temp: &Temp) -> io::Result<File> {
-        let path = &temp
-            .spill
-            .as_ref()
-            .expect("閉じた一時ファイルには名前がある")
-            .0;
-        File::open(path)
+        let spill = temp.spill.as_ref();
+        File::open(spill.expect("閉じた一時ファイルには名前がある").path())
     }
 
     /// 一時ファイルの内容を読む (圧縮してあれば展開する)。記述子が足りずに展開する
@@ -454,7 +434,9 @@ impl TempWriter {
         let TempWriter { name, sink, spill } = self;
         match sink {
             Sink::Plain(w) => {
-                let file = w.into_inner().map_err(|e| factory.io_failure(e.error()))?;
+                let file = w
+                    .into_inner()
+                    .map_err(|e| die("write failed", Some(&name), e.error(), factory.utf8))?;
                 Ok(factory.finished(file, name, false, spill))
             }
             Sink::Compress {
@@ -463,7 +445,7 @@ impl TempWriter {
                 mut child,
             } => {
                 let flushed = stdin.into_inner().map(drop);
-                let status = child.wait().map_err(|e| factory.io_failure(&e))?;
+                let status = child.wait().map_err(|e| factory.wait_failure(&e))?;
                 if flushed.is_err() || !status.success() {
                     return Err(factory.abnormal());
                 }

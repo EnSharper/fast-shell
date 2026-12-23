@@ -746,6 +746,116 @@ fn external_merge_with_few_descriptors() {
     }
 }
 
+/// 名前を残した一時ファイル (記述子の上限が低いときに作る) は持ち主だけが読め、シグナルで
+/// 終了しても残らない。無視されているシグナルは無視のまま。
+#[cfg(unix)]
+#[test]
+fn named_temp_files_are_private_and_removed_on_signals() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+
+    /// 標準入力を開いたまま、名前を残した一時ファイルができるまで待つ。
+    fn start(dir: &Path, setup: &str) -> (std::process::Child, std::process::ChildStdin) {
+        let script =
+            format!("umask 000; {setup} ulimit -n 16 && exec \"$0\" -S 10K --parallel=1 -T tmp");
+        let mut child = Command::new("sh")
+            .args(["-c", &script, BIN])
+            .current_dir(dir)
+            .env("LC_ALL", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let input: Vec<u8> = (0..60000u32)
+            .flat_map(|i| format!("{:08}\n", i.wrapping_mul(7919) % 100_003).into_bytes())
+            .collect();
+        stdin.write_all(&input).unwrap();
+        let limit = Instant::now() + Duration::from_secs(60);
+        while std::fs::read_dir(dir.join("tmp")).unwrap().count() < 3 {
+            assert!(Instant::now() < limit, "名前を残した一時ファイルができない");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        (child, stdin)
+    }
+    let kill = |child: &std::process::Child, sig: &str| {
+        let st = Command::new("sh")
+            .args(["-c", "kill -\"$0\" \"$1\"", sig, &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(st.success());
+    };
+
+    let dir = workdir!("named_temps");
+    let tmp = dir.join("tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    for (sig, num) in [("TERM", 15), ("HUP", 1), ("INT", 2), ("QUIT", 3)] {
+        // テストの起動元が無視していることがあるので、対象のシグナルを既定に戻せない場合は飛ばす
+        let ignored = Command::new("sh")
+            .args(["-c", "kill -\"$0\" $$; exit 7", sig])
+            .status()
+            .unwrap();
+        if ignored.code() == Some(7) {
+            continue;
+        }
+        let (child, stdin) = start(&dir, "ulimit -c 0;");
+        for e in std::fs::read_dir(&tmp).unwrap() {
+            let e = e.unwrap();
+            let name = e.file_name().into_string().unwrap();
+            assert!(name.len() == 10 && name.starts_with("sort"), "{name}");
+            let mode = e.metadata().unwrap().permissions().mode() & 0o7777;
+            assert_eq!(mode, 0o600, "{name}");
+        }
+        kill(&child, sig);
+        let out = child.wait_with_output().unwrap();
+        drop(stdin);
+        assert_eq!(out.status.signal(), Some(num), "{sig}");
+        assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "{sig}");
+    }
+
+    // 無視されていれば終了せず、並べ替えを終える
+    let (child, stdin) = start(&dir, "trap '' HUP;");
+    kill(&child, "HUP");
+    std::thread::sleep(Duration::from_millis(100));
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(out.stdout.len(), 60000 * 9);
+    assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
+}
+
+/// 一時ファイルに書けなければ、GNU と同じくその名前を付けて報告する。
+#[cfg(unix)]
+#[test]
+fn temp_write_failure_names_the_file() {
+    let dir = workdir!("temp_write_failure");
+    std::fs::create_dir(dir.join("tmp")).unwrap();
+    let input: Vec<u8> = (0..60000u32)
+        .flat_map(|i| format!("{i}\n").into_bytes())
+        .collect();
+    std::fs::write(dir.join("in"), input).unwrap();
+    for size in ["10K", "200K"] {
+        let script =
+            format!("trap '' XFSZ; ulimit -f 1 && exec \"$0\" -S {size} -T tmp in >/dev/null");
+        let out = Command::new("sh")
+            .args(["-c", &script, BIN])
+            .current_dir(&dir)
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        let name = err
+            .strip_prefix("sort: write failed: tmp/sort")
+            .and_then(|r| r.strip_suffix(": File too large\n"));
+        assert!(name.is_some_and(|n| n.len() == 6), "-S {size}: {err}");
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(std::fs::read_dir(dir.join("tmp")).unwrap().count(), 0);
+    }
+}
+
 /// -m は、すべての入力を一度に開ければ一時ファイルを作らない (一時ディレクトリが
 /// 無くてもよい。GNU と同じ)。
 #[test]
