@@ -409,3 +409,44 @@ fn stdout_close_errors_are_reported() {
     assert_eq!(out.stderr, "ls: write error: Input/output error\n");
     assert_eq!(out.code, Some(2));
 }
+
+/// 更新時刻が 2038 年より後の項目 (32bit の glibc の `time_t` が 32 ビットの版の `stat` は `EOVERFLOW` に
+/// なる)。
+#[cfg(unix)]
+#[test]
+fn mtime_after_2038() {
+    let dir = temp_dir("y2038");
+    std::fs::write(dir.join("f"), "").unwrap();
+    let far = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_300_000_000);
+    std::fs::File::open(dir.join("f"))
+        .unwrap()
+        .set_modified(far)
+        .unwrap();
+    let (out, err, code) = run(&dir, &["-l", "--time-style=+%s %Y", "f"]);
+    assert_eq!((err.as_str(), code), ("", 0));
+    assert!(out.ends_with(" 0 2300000000 2042 f\n"), "{out}");
+}
+
+/// `-q` は、行・段落の区切り (U+2028・U+2029)・非文字も `?` にする (glibc の `wcwidth` が -1)。
+#[cfg(target_os = "linux")]
+#[test]
+fn hide_unprintable_characters() {
+    let d = temp_dir("hide-unprintable");
+    let d = d.join("names");
+    std::fs::create_dir(&d).unwrap();
+    for n in [
+        "a\u{2028}",
+        "b\u{ffff}",
+        "c\u{fdd0}",
+        "d\u{85}",
+        "e\u{3042}",
+    ] {
+        std::fs::write(d.join(n), "").unwrap();
+    }
+    let mut c = command(&d, &["-1q"]);
+    c.env("LC_ALL", "C.UTF-8");
+    assert_eq!(
+        result(c.output().unwrap()),
+        ok("a?\nb?\nc?\nd?\ne\u{3042}\n")
+    );
+}

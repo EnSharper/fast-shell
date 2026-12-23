@@ -219,6 +219,9 @@ fn utmp_files() {
     unknown("empty", &[], "0 users", msg);
     // 起動時刻が未来なら、メッセージは出さずに ???? にする
     unknown("future", &[boot(now + 3600)], "0 users", "");
+    // 32 ビットの glibc の GNU と同じく、符号ビットの立つ時刻は 2038 年より後 (2040-01-01)
+    #[cfg(all(target_env = "gnu", target_pointer_width = "32"))]
+    unknown("2040", &[boot(2_208_988_800_u32 as i32)], "0 users", "");
 
     // 存在しないファイルは open の errno を添える
     let missing = std::env::temp_dir().join(format!("fsh-uptime-missing-{}", std::process::id()));

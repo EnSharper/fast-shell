@@ -84,10 +84,8 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
   - ハンドルを閉じるときのエラーは報告しない。
 - **macOS**: Unix と同じく `open`・`futimens`・`utimensat` を使う (macOS 10.13 以降)。`open` が末尾の `/` に返すエラーなど、
   OS ごとの errno は OS に従う (GNU も同じ)。
-- **32 ビットの Linux (i686)**: `time_t` が 32 ビットなので、2038 年以降・1901 年より前の時刻は `-d`・`-t` で
-  `invalid date format`、`-r` のファイルの時刻なら `failed to get attributes of ...: Value too large for defined data type`
-  で何もせずに終了する
-  (GNU も 32 ビットの `time_t` でビルドした場合は同じ範囲に制限される)。
+- **32 ビットの Linux (i686)**: GNU (`_TIME_BITS=64`) と同じく 64 ビットの `time_t` の版の関数を使い、2038 年より後の時刻も
+  扱う (`fsh_common::time64`)。カーネル (5.1 より前) かファイルシステムが対応しない時刻は設定できない。
 - **閉じた標準入出力**: 起動時に閉じていた fd 0〜2 は `fsh_common::stdfds` が `/dev/null` で埋めるが、ファイルを処理する
   直前に `stdfds::reclose` で閉じ直し、GNU と同じ fd の状態にする。そのため `touch /dev/stdin <&-` は GNU と同じく
   `No such file or directory` で失敗し (`/dev/null` の時刻を変えない)、閉じた標準出力での `-` は `Bad file descriptor`

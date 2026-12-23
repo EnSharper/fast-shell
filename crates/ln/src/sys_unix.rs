@@ -5,14 +5,7 @@ use std::ffi::{c_int, CStr};
 use std::io;
 
 use fsh_common::cpath::{c_path, with_c_path};
-
-// 32bit の glibc では、libc クレートの `fstatat` は LFS でない版に結び付き、大きなファイル
-// (2 GiB 以上) や 32bit に収まらない i ノード番号で `EOVERFLOW` になる。GNU と同じく 64bit 版を
-// 使う (64bit の glibc では同じ関数)
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-use libc::{fstatat as c_fstatat, stat as stat_t};
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-use libc::{fstatat64 as c_fstatat, stat64 as stat_t};
+use fsh_common::time64::{fstatat as c_fstatat, openat, stat_t};
 
 /// 作る先のディレクトリ (`AT_FDCWD` か、開いた記述子)。
 #[derive(Debug)]
@@ -49,7 +42,7 @@ const O_PATHSEARCH: c_int = libc::O_RDONLY;
 /// `openat (dirfd, path, flags)`。macOS で `O_SEARCH` を知らない (`EINVAL`) なら `O_RDONLY` で開き直す。
 fn open_dir_fd(dirfd: c_int, path: &CStr, flags: c_int) -> c_int {
     // SAFETY: path は NUL で終わる有効な文字列。
-    let fd = unsafe { libc::openat(dirfd, path.as_ptr(), flags) };
+    let fd = unsafe { openat(dirfd, path.as_ptr(), flags) };
     #[cfg(target_vendor = "apple")]
     if fd < 0
         && flags & libc::O_EXEC != 0
@@ -57,7 +50,7 @@ fn open_dir_fd(dirfd: c_int, path: &CStr, flags: c_int) -> c_int {
     {
         // SAFETY: 同上。
         return unsafe {
-            libc::openat(
+            openat(
                 dirfd,
                 path.as_ptr(),
                 flags & !libc::O_SEARCH | libc::O_RDONLY | libc::O_DIRECTORY,

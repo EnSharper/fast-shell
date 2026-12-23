@@ -160,12 +160,7 @@ enum Mb {
 
 fn decode(s: &[u8]) -> Mb {
     match mbchar::decode(s) {
-        Decoded::Char(c, len) => {
-            let printable = !(matches!(c, 0x80..=0x9f | 0x2028 | 0x2029 | 0xfdd0..=0xfdef)
-                || c & 0xfffe == 0xfffe
-                || c > 0x10_ffff);
-            Mb::Char(len, printable)
-        }
+        Decoded::Char(c, len) => Mb::Char(len, mbchar::is_print(c)),
         Decoded::Invalid => Mb::Invalid,
         Decoded::Incomplete => Mb::Incomplete,
     }

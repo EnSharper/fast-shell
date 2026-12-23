@@ -238,23 +238,30 @@ fn format_bad() {
     );
 }
 
-/// 32 ビットの time_t (i686) では、time_t に収まらない数や結果は解釈できない (GNU と同じ)。
-#[cfg(all(target_os = "linux", target_pointer_width = "32"))]
+/// 32 ビットの `time_t` に収まらない日時 (i686 でも 64 ビットの `time_t` で扱う)。
+#[cfg(unix)]
 #[test]
-fn time_t_overflow_on_32bit() {
+fn beyond_32bit_time_t() {
     check(
-        &["-d", "@3000000000"],
+        &["-d", "@3000000000", "+%F %T"],
         "UTC0",
+        b"2065-01-24 05:20:00\n",
         b"",
-        b"date: invalid date '@3000000000'\n",
-        1,
+        0,
     );
     check(
-        &["-d", "2038-01-19 03:14:07 UTC +10 seconds"],
+        &["-d", "2038-01-19 03:14:07 UTC +10 seconds", "+%s"],
         "UTC0",
+        b"2147483657\n",
         b"",
-        b"date: invalid date '2038-01-19 03:14:07 UTC +10 seconds'\n",
-        1,
+        0,
+    );
+    check(
+        &["-d", "1900-01-01", "+%s"],
+        "UTC0",
+        b"-2208988800\n",
+        b"",
+        0,
     );
 }
 

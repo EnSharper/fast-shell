@@ -104,7 +104,7 @@ true の README を参照) の差が残る。
   同じ結果にする。x86-64・i686 以外の GNU (aarch64 Linux の 128 ビット、macOS の `double`) とは、端数の
   扱いがまれに異なり得る。
 - **文字の幅**: UTF-8 ロケールの文字の幅と表示できるか (`wcwidth`・`iswprint`) は `unicode-width` と
-  Unicode の制御文字の区分で近似する (glibc の表とは、未割り当ての文字などで異なり得る)。
+  `fsh_common::mbchar::is_print` で近似する (glibc の表とは、未割り当ての文字などで異なり得る)。
 - **`errno` の名残**: マウントの一覧が空のときの `cannot read table of mounted file systems: ...` の理由は、
   引数を開けなかったときの誤りと `/proc/self/mountinfo` を開けなかったときの誤りだけを再現する
   (GNU はそれ以前の任意の関数が残した `errno` を表示する)。

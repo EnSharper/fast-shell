@@ -110,10 +110,7 @@ pub fn statx_or_fstatat(
     reason = "stat64 のフィールドの幅がターゲットによって異なる"
 )]
 fn statx_generic(dirfd: c_int, path: &CStr, flags: c_int) -> io::Result<libc::statx> {
-    #[cfg(not(target_env = "gnu"))]
-    use libc::{fstatat as fstatat64, stat as stat64};
-    #[cfg(target_env = "gnu")]
-    use libc::{fstatat64, stat64};
+    use crate::time64::{fstatat, stat_t};
 
     // glibc の supported_flags (AT_STATX_SYNC_AS_STAT は 0)
     const SUPPORTED: c_int = libc::AT_SYMLINK_NOFOLLOW
@@ -123,10 +120,10 @@ fn statx_generic(dirfd: c_int, path: &CStr, flags: c_int) -> io::Result<libc::st
     if flags & !SUPPORTED != 0 {
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
-    // SAFETY: stat64 は全フィールドが整数の構造体なので、0 で埋めた値は有効。
-    let mut st: stat64 = unsafe { std::mem::zeroed() };
-    // SAFETY: path は NUL で終わる有効な文字列、st は書き込める stat64。
-    if unsafe { fstatat64(dirfd, path.as_ptr(), &mut st, flags) } != 0 {
+    // SAFETY: stat_t は全フィールドが整数の構造体なので、0 で埋めた値は有効。
+    let mut st: stat_t = unsafe { std::mem::zeroed() };
+    // SAFETY: path は NUL で終わる有効な文字列、st は書き込める stat_t。
+    if unsafe { fstatat(dirfd, path.as_ptr(), &mut st, flags) } != 0 {
         return Err(io::Error::last_os_error());
     }
     let ts = |sec: i64, nsec: i64| {
