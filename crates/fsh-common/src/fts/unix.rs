@@ -414,6 +414,8 @@ fn read_batch(dir: NonNull<libc::DIR>) -> (Batch, Option<io::Error>) {
             break;
         }
         // SAFETY: readdir が返した項目は次の readdir・closedir まで有効で、d_name は NUL で終わる。
+        // 項目の長さ (`d_reclen`) は `d_name` の配列の宣言の長さ (256) より短いことがあるので、配列への
+        // 参照は作らず (範囲外を含む参照になる)、`&raw const` で先頭へのポインターだけを取る。
         let (name, ino, dtype) = unsafe {
             (
                 CStr::from_ptr((&raw const (*ent).d_name).cast()).to_bytes(),
