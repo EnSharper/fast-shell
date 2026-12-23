@@ -21,6 +21,8 @@
 //!
 //! 同じパターンを多くの名前に当てるときは [`Pattern`] を使う (文字単位のパターンを作り直さない)。
 
+use crate::mbchar::decode_complete;
+
 /// 名前の先頭の `.` には、パターンの `.` だけが一致する (glibc の `FNM_PERIOD`)。
 pub const FNM_PERIOD: u32 = 1 << 2;
 
@@ -43,12 +45,22 @@ pub fn fnmatch(pattern: &[u8], string: &[u8], flags: u32, utf8: bool, posix: boo
     if !utf8 || (string.is_ascii() && pattern.is_ascii()) {
         return false;
     }
-    let (Ok(p), Ok(s)) = (std::str::from_utf8(pattern), std::str::from_utf8(string)) else {
+    let (Some(p), Some(s)) = (to_wide(pattern), to_wide(string)) else {
         return false;
     };
-    let p: Vec<char> = p.chars().collect();
-    let s: Vec<char> = s.chars().collect();
     match_units(&p, &s, posix, quirk)
+}
+
+/// 文字 ([`crate::mbchar`]) の並びにする (`mbsrtowcs`)。UTF-8 として不正なら `None`。
+fn to_wide(s: &[u8]) -> Option<Vec<u32>> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut rest = s;
+    while !rest.is_empty() {
+        let (c, len) = decode_complete(rest)?;
+        out.push(c);
+        rest = &rest[len..];
+    }
+    Some(out)
 }
 
 /// [`FNM_PERIOD`] の先頭の `.` の扱い。名前が `.` で始まれば、パターンの先頭の `.` か `\.` と
@@ -89,7 +101,7 @@ fn period_bracket(p: &[u8], flags: u32) -> Option<(usize, usize)> {
 pub struct Pattern {
     bytes: Vec<u8>,
     /// 文字単位のパターン (UTF-8 のロケールで、パターンが正しい UTF-8 の場合だけ)。
-    chars: Option<Vec<char>>,
+    chars: Option<Vec<u32>>,
     /// パターンが ASCII だけか (文字単位でもバイト単位と同じ)。
     ascii: bool,
     flags: u32,
@@ -102,10 +114,7 @@ impl Pattern {
     pub fn new(pattern: &[u8], flags: u32, utf8: bool, posix: bool) -> Self {
         debug_assert_eq!(flags & !KNOWN_FLAGS, 0, "扱わないフラグ");
         let ascii = pattern.is_ascii();
-        let chars = utf8
-            .then(|| std::str::from_utf8(pattern).ok())
-            .flatten()
-            .map(|s| s.chars().collect());
+        let chars = utf8.then(|| to_wide(pattern)).flatten();
         Pattern {
             bytes: pattern.to_vec(),
             chars,
@@ -133,12 +142,11 @@ impl Pattern {
         if !self.utf8 || self.ascii && string.is_ascii() {
             return false;
         }
-        let (Some(chars), Ok(s)) = (&self.chars, std::str::from_utf8(s)) else {
+        let (Some(chars), Some(s)) = (&self.chars, to_wide(s)) else {
             return false;
         };
         // 取り除いた `.`・`\.` は ASCII なので、文字単位でも同じ数だけ取り除く
         let p = &chars[self.bytes.len() - p.len()..];
-        let s: Vec<char> = s.chars().collect();
         match_units(p, &s, self.posix, quirk)
     }
 }
@@ -168,19 +176,22 @@ impl Unit for u8 {
     }
 }
 
-impl Unit for char {
+/// 文字 (U+10FFFF を超えるものも含む)。
+impl Unit for u32 {
     fn from_ascii(c: u8) -> Self {
-        char::from(c)
+        u32::from(c)
     }
     fn code(self) -> u32 {
-        u32::from(self)
+        self
     }
     fn is_class(self, name: &[u8]) -> Option<bool> {
-        if self.is_ascii() {
+        if self < 0x80 {
             return ascii_class(self as u8, name);
         }
-        // glibc の C.UTF-8 の分類に近いもの
-        let c = self;
+        // glibc の C.UTF-8 の分類に近いもの。U+10FFFF を超える文字はどの種類にも当たらない
+        let Some(c) = char::from_u32(self) else {
+            return ascii_class(b'a', name).map(|_| false);
+        };
         Some(match name {
             b"alpha" => c.is_alphabetic(),
             b"alnum" => c.is_alphanumeric(),
@@ -674,6 +685,21 @@ mod tests {
         let p = Pattern::new("\\.?".as_bytes(), FNM_PERIOD, true, false);
         assert!(p.matches(".é".as_bytes()));
         assert!(!Pattern::new("?é".as_bytes(), FNM_PERIOD, true, false).matches(".é".as_bytes()));
+    }
+
+    /// U+10FFFF を超える文字も 1 文字 (glibc 2.39 で確かめた結果)。
+    #[test]
+    fn beyond_unicode() {
+        let c = b"\xf4\x90\x80\x80";
+        let f = |pat: &[u8]| fnmatch(pat, &[&b"a"[..], c, b"b"].concat(), 0, true, false);
+        assert!(f(b"a?b"));
+        assert!(f(b"a[!x]b"));
+        assert!(f(&[&b"a["[..], c, b"]b"].concat()));
+        assert!(f(b"a[![:print:]]b"));
+        assert!(!f(b"a[[:alpha:]]b"));
+        assert!(!f(b"a[[:nosuch:]]b"));
+        // サロゲートは不正なので、バイト単位の照合だけになる
+        assert!(!fnmatch(b"a?b", b"a\xed\xa0\x80b", 0, true, false));
     }
 
     #[test]

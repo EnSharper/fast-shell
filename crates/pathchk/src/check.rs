@@ -5,6 +5,7 @@
 use std::io;
 
 use fsh_common::io_error_message;
+use fsh_common::mbchar;
 use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
 
 use crate::sys::{pathconf, Limit};
@@ -161,36 +162,12 @@ fn is_portable(c: u8) -> bool {
 }
 
 /// 先頭の文字のバイト数 (`mbrlen`。不正・不完全な列なら 1)。`s` は空でない。
-///
-/// UTF-8 では glibc の UTF-8 の変換と同じく、U+10FFFF を超える 4〜6 バイトの列
-/// (U+7FFFFFFF まで) も 1 文字とする。オーバーロングとサロゲートは不正。
 fn char_len(s: &[u8], utf8: bool) -> usize {
-    if !utf8 {
-        return 1;
+    if utf8 {
+        mbchar::char_len(s)
+    } else {
+        1
     }
-    let (len, min_second) = match s[0] {
-        0xc2..=0xdf => (2, 0x80),
-        0xe0 => (3, 0xa0),
-        0xe1..=0xef => (3, 0x80),
-        0xf0 => (4, 0x90),
-        0xf1..=0xf7 => (4, 0x80),
-        0xf8 => (5, 0x88),
-        0xf9..=0xfb => (5, 0x80),
-        0xfc => (6, 0x84),
-        0xfd => (6, 0x80),
-        _ => return 1,
-    };
-    let Some(tail) = s.get(1..len) else {
-        return 1;
-    };
-    // サロゲート (U+D800..U+DFFF) は ED A0..BF
-    let max_second = if s[0] == 0xed { 0x9f } else { 0xbf };
-    if !(min_second..=max_second).contains(&tail[0])
-        || !tail[1..].iter().all(|&b| (0x80..=0xbf).contains(&b))
-    {
-        return 1;
-    }
-    len
 }
 
 /// 空でない各要素の (開始位置, バイト数)。

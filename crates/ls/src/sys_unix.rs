@@ -65,7 +65,7 @@ impl Dir {
         // SAFETY: ent は readdir が返した有効な項目で、次の readdir まで有効。d_name は NUL で終わる。
         let (name, d_type) = unsafe {
             (
-                CStr::from_ptr((*ent).d_name.as_ptr()).to_bytes(),
+                CStr::from_ptr((&raw const (*ent).d_name).cast()).to_bytes(),
                 (*ent).d_type,
             )
         };

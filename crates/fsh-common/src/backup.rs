@@ -500,7 +500,7 @@ mod unix {
                     break;
                 }
                 // SAFETY: readdir が返した項目の d_name は NUL で終わる。次の readdir まで有効。
-                let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+                let name = unsafe { CStr::from_ptr((&raw const (*ent).d_name).cast()) };
                 f(name.to_bytes());
             }
             true

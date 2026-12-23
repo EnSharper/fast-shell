@@ -195,9 +195,16 @@ mod sys {
 
     /// `path` を開く (`open (path, flags, mode)`)。
     fn open(path: &[u8], flags: c_int, mode: libc::mode_t) -> io::Result<c_int> {
+        // 32bit の glibc では LFS の版 (open64) を使う (2 GiB 以上の nohup.out が EOVERFLOW に
+        // ならず、コマンドが書く位置も 2 GiB で止まらないように。GNU と同じ)
+        #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+        use libc::open as c_open;
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        use libc::open64 as c_open;
+
         let path = c_path(path, libc::EINVAL)?;
         // SAFETY: NUL 終端の文字列を渡す。開いた fd は呼び出し側が管理する。
-        let fd = unsafe { libc::open(path.as_ptr(), flags, libc::c_uint::from(mode)) };
+        let fd = unsafe { c_open(path.as_ptr(), flags, libc::c_uint::from(mode)) };
         if fd < 0 {
             Err(io::Error::last_os_error())
         } else {

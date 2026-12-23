@@ -67,7 +67,7 @@ mod pike;
 mod tests;
 
 use backtrack::{Backtrack, Searcher};
-use charset::{decode, decode_before, is_ascii_word, is_char_boundary, is_word_char, ByteSet};
+use charset::{decode, decode_before, is_ascii_word, is_char_boundary, is_word_code, ByteSet};
 use compile::{Inst, Prefilter, Program};
 use dfa::Dfa;
 use parse::Look;
@@ -622,7 +622,9 @@ impl Regex {
     ///   複製した位置の条件を正しく判定しないことがある (`\(\`b\)\{0,2\}` が `bbbb` の先頭で
     ///   一致しない、`\(.\b\B\)\{0,2\}[^a]` が長さ 2 で一致する等)。
     /// - 後方参照を含む場合。glibc は空になりうるグループを `\{0,n\}` 等で繰り返したものへの
-    ///   後方参照で一致を見落とし (`\(\)\{0,2\}\1` が `A` に一致しない等)、繰り返したグループへの
+    ///   後方参照で一致を見落とし (`\(\)\{0,2\}\1` が `A` に一致しない等)、繰り返しを重ねたものの後の
+    ///   グループを後方参照すると、一致してもグループの範囲を未設定のままにすることがあり
+    ///   (`a**\(a\)\1b` を `aab` に照合したときのグループ 1)、繰り返したグループへの
     ///   後方参照でグループの値が異なることがある (`\(a*\)*\1` を `aaaa` に照合すると glibc は
     ///   グループ 1 を 0〜2、本実装は 2〜3 とする)。
     /// - 空になりうるグループに繰り返しを重ねたもの (`\([é]?\)+*\B` 等) のごく一部。
@@ -876,7 +878,7 @@ impl Regex {
             Inst::Set(i) => self.sets[*i as usize].contains(b).then_some(1),
             Inst::Any => match self.mode {
                 Mode::Utf8Chars => match decode(hay, pos) {
-                    Some((c, n)) if !c.is_ascii() || self.dot.contains(c as u8) => Some(n),
+                    Some((c, n)) if c >= 0x80 || self.dot.contains(c as u8) => Some(n),
                     _ => None,
                 },
                 _ => charset::utf8_period(hay, pos, &self.dot),
@@ -910,7 +912,7 @@ impl Regex {
         match self.mode {
             // 不正なバイトは glibc と同じくその値の文字 (Latin-1) とみなす
             Mode::Utf8Chars => {
-                is_word_char(decode(hay, pos).map_or(char::from(hay[pos]), |(c, _)| c))
+                is_word_code(decode(hay, pos).map_or(u32::from(hay[pos]), |(c, _)| c))
             }
             _ => is_ascii_word(hay[pos]),
         }
@@ -922,7 +924,7 @@ impl Regex {
         }
         match self.mode {
             Mode::Utf8Chars => {
-                is_word_char(decode_before(hay, pos).unwrap_or(char::from(hay[pos - 1])))
+                is_word_code(decode_before(hay, pos).unwrap_or(u32::from(hay[pos - 1])))
             }
             _ => is_ascii_word(hay[pos - 1]),
         }

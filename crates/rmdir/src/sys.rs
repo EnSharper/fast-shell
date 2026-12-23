@@ -89,7 +89,8 @@ pub fn is_non_empty_dir(dir: &OsStr) -> bool {
         }
         // SAFETY: `readdir` が返した項目は次の `readdir`・`closedir` まで有効で、
         // `d_name` は NUL で終わる。
-        let name = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) }.to_bytes();
+        let name =
+            unsafe { std::ffi::CStr::from_ptr((&raw const (*ent).d_name).cast()) }.to_bytes();
         if name != b"." && name != b".." {
             non_empty = true;
             break;

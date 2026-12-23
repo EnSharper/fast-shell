@@ -371,6 +371,32 @@ fn common_prefix_names() {
     );
 }
 
+/// `-q` は、表示できない 1 文字を 1 つの `?` にする。glibc と同じく、U+10FFFF を超える並びも
+/// 1 文字、サロゲートは 1 バイトずつ不正、末尾で途切れた並びは全体で 1 つとする。
+#[cfg(target_os = "linux")]
+#[test]
+fn question_marks_beyond_unicode() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = temp_dir("beyond");
+    let sub = dir.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let names: [&[u8]; 5] = [
+        b"1\xf4\x90\x80\x80.",
+        b"2\xfd\xbf\xbf\xbf\xbf\xbf.",
+        b"3\xed\xa0\x80.",
+        b"4\xe0\x80",
+        b"5\xf4\x90\x80",
+    ];
+    for name in names {
+        std::fs::write(sub.join(OsStr::from_bytes(name)), "").unwrap();
+    }
+    let mut c = command(&sub, &["-q"]);
+    c.env("LC_ALL", "C.UTF-8");
+    assert_eq!(result(c.output().unwrap()), ok("1?.\n2?.\n3???.\n4?\n5?\n"));
+}
+
 /// 書き込みは成功し、終了時の標準出力の `close` で初めて失敗が分かった場合も、GNU と同じく失敗として報告する。
 #[test]
 fn stdout_close_errors_are_reported() {
