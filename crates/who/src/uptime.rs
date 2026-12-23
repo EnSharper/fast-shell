@@ -189,7 +189,9 @@ fn uptime(file: Option<&OsStr>, locale_errno: i32) -> i32 {
         Some(f) => (f, 0),
     };
     let mut buf = Vec::new();
-    let (entries, read_errno) = utmp::read_utmp_errno(name, &mut buf, options);
+    let Ok((entries, read_errno)) = utmp::read_utmp_errno(name, &mut buf, options) else {
+        return crate::no_memory(PROG);
+    };
     let users = entries.iter().filter(|u| u.is_user_process()).count();
     // GNU と同じく、最後の起動時刻の記録を使う
     #[cfg_attr(not(windows), expect(unused_mut, reason = "Windows でだけ補う"))]

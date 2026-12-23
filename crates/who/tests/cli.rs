@@ -231,3 +231,32 @@ amy      nosuch/pts3  Dec 15 07:13
         std::fs::remove_file(f).unwrap();
     }
 }
+
+/// 大きなファイルの記録をすべてメモリに読まない (GNU と同じく、残す記録だけを保持する)。
+#[cfg(target_os = "linux")]
+#[test]
+fn large_file() {
+    let path = std::env::temp_dir().join(format!("fsh-who-large-{}", std::process::id()));
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(200 << 20)
+        .unwrap();
+    // アドレス空間を 64 MiB までに制限する
+    let run = |arg: &str| {
+        Command::new("sh")
+            .args(["-c", "ulimit -v 65536; exec \"$0\" \"$@\"", BIN, arg])
+            .arg(&path)
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap()
+    };
+    let q = run("-q");
+    // 記録をすべて残す指定では足りなくなる (GNU の xalloc_die)
+    let a = run("-a");
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(result(q), ok("\n# users=0\n"));
+    assert_eq!(
+        result(a),
+        (String::new(), "who: memory exhausted\n".to_owned(), 1)
+    );
+}

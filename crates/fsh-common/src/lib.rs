@@ -362,6 +362,12 @@ pub fn is_a_directory() -> io::Error {
     io::Error::new(io::ErrorKind::IsADirectory, "Is a directory")
 }
 
+/// ファイルの内容を溜めるメモリを確保できないエラー (`ENOMEM` と同じ `Cannot allocate memory` の
+/// メッセージ)。
+pub fn out_of_memory() -> io::Error {
+    io::Error::new(io::ErrorKind::OutOfMemory, "Cannot allocate memory")
+}
+
 /// 開いているファイルのメタデータを取得し、通常ファイルなら `Some` を返す。
 ///
 /// 通常ファイル以外 (パイプ・端末・ディレクトリ等) なら `Ok(None)`。

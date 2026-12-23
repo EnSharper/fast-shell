@@ -107,7 +107,8 @@ mod sys {
 }
 
 /// 終了時に標準出力を閉じて、エラーを `prog: write error: <エラー>` と表示するよう登録する
-/// (GNU の `atexit (close_stdout)`)。`main` の最初に呼ぶ。
+/// (GNU の `atexit (close_stdout)`)。`main` の最初に呼ぶ。32 ビットのターゲットでは、大きすぎる確保の
+/// panic を `memory exhausted` にする処理も設定する。
 ///
 /// - 失敗したら、本来の終了コードに関係なく [`exit_failure`] で終了する。
 /// - 標準出力が既に閉じていれば (`EBADF`) 何もしない。GNU と同じく、閉じた標準出力で起動しても、
@@ -116,6 +117,8 @@ mod sys {
 ///
 /// Windows では、ハンドルを閉じるときに書き込みの失敗が返らないので、何もしない。
 pub fn close_stdout_at_exit(prog: &'static str) {
+    #[cfg(target_pointer_width = "32")]
+    report_capacity_overflow(prog);
     #[cfg(unix)]
     {
         // 2 回目以降の呼び出しは無視する
@@ -124,6 +127,28 @@ pub fn close_stdout_at_exit(prog: &'static str) {
     }
     #[cfg(not(unix))]
     let _ = prog;
+}
+
+/// 大きすぎる確保の panic (`capacity overflow`) を、GNU の `xalloc_die` と同じ
+/// `PROG: memory exhausted` と [`exit_failure`] での終了にする (32 ビットのターゲットだけ)。
+///
+/// 32 ビットでは、1 GiB を超える行などをためる `Vec` が 2 GiB (`isize::MAX`) を超えようとすると、
+/// ライブラリの中で panic する。GNU も同じ大きさの確保に失敗して `memory exhausted` で終わる。
+/// 確保の失敗を自分で扱う (それまでの出力を書き出してからエラーにする) コマンドでは
+/// `Vec::try_reserve` を使い、これはその漏れを補う。ここで終了すると、各コマンドのバッファにある
+/// 出力は書き出されない。
+///
+/// アロケーターが失敗した場合 (`handle_alloc_error`) は panic にならず、安定版の Rust では変えられない。
+#[cfg(target_pointer_width = "32")]
+fn report_capacity_overflow(prog: &'static str) {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if info.payload().downcast_ref::<&str>() == Some(&"capacity overflow") {
+            crate::report_error(prog, "memory exhausted");
+            exit(exit_failure());
+        }
+        default(info);
+    }));
 }
 
 /// 終了時に標準出力を確認しないようにする。出力ファイルを指定されたコマンドが、そのファイルを開いた

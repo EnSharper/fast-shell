@@ -11,6 +11,7 @@
 //! 無ければ、起動時刻を推定した記録を末尾に足す。
 
 use std::borrow::Cow;
+use std::collections::TryReserveError;
 use std::ffi::OsStr;
 
 /// 既定の utmp のファイル (gnulib の `UTMP_FILE`)。
@@ -125,12 +126,24 @@ fn have_boot_time(entries: &[Utmp<'_>]) -> bool {
     entries.iter().any(|u| u.ut_type == BOOT_TIME)
 }
 
+/// [`read_utmp_errno`] の結果 (記録と `errno`)。
+type ReadResult<'a> = Result<(Vec<Utmp<'a>>, Option<i32>), TryReserveError>;
+
 /// utmp のファイル `file` を読む (gnulib の `read_utmp`)。
 ///
-/// Linux では記録の文字列が `buf` (ファイルの中身を読み込む) を指す。読めないファイルは
+/// Linux では記録の文字列が `buf` (残す記録の文字列を詰める) を指す。読めないファイルは
 /// 0 件 (エラーにしない。glibc の `getutxent` と同じ)。
-pub fn read_utmp<'a>(file: &OsStr, buf: &'a mut Vec<u8>, options: u32) -> Vec<Utmp<'a>> {
-    read_utmp_errno(file, buf, options).0
+///
+/// # Errors
+///
+/// 記録のためのメモリを確保できない場合 (GNU の `xalloc_die`。呼び出し側は [`crate::no_memory`] で
+/// 終了する)。
+pub fn read_utmp<'a>(
+    file: &OsStr,
+    buf: &'a mut Vec<u8>,
+    options: u32,
+) -> Result<Vec<Utmp<'a>>, TryReserveError> {
+    Ok(read_utmp_errno(file, buf, options)?.0)
 }
 
 /// [`read_utmp`] と同じく読み、読み込みで最後に起きたエラーの `errno` も返す。
@@ -139,59 +152,73 @@ pub fn read_utmp<'a>(file: &OsStr, buf: &'a mut Vec<u8>, options: u32) -> Vec<Ut
 /// 読めなければ `pread` の `errno`。最後まで読めれば変えない)。GNU の uptime はそれを表示に使う。
 /// エラーが無ければ `None`。
 #[cfg(target_os = "linux")]
-pub fn read_utmp_errno<'a>(
-    file: &OsStr,
-    buf: &'a mut Vec<u8>,
-    options: u32,
-) -> (Vec<Utmp<'a>>, Option<i32>) {
+pub fn read_utmp_errno<'a>(file: &OsStr, buf: &'a mut Vec<u8>, options: u32) -> ReadResult<'a> {
     use std::mem::{offset_of, size_of};
+    use std::os::unix::fs::FileExt;
 
     use libc::utmpx;
 
+    const SIZE: usize = size_of::<utmpx>();
+
     let file_is_utmp = file == UTMP_FILE;
     let (name, access_errno) = glibc_file_name(file);
-    let (data, read_errno) = read_file(&name);
-    *buf = data;
-    // 読み込みのエラーが無ければ、ファイル名を決めるときの `access` の `errno` が残る
-    let errno = read_errno.or(access_errno);
-    let size = size_of::<utmpx>();
-    let field = |rec: &'a [u8], off: usize, len: usize| -> Cow<'a, [u8]> {
-        Cow::Borrowed(fsh_common::bytes::until_nul(&rec[off..off + len]))
-    };
-    let mut entries = Vec::new();
+    // 残す記録だけを保持する (文字列は `buf` に詰める。大きなファイルでも GNU と同じくらいのメモリで済む)
+    let mut kept: Vec<Kept> = Vec::new();
     let mut runlevel_sec = 0;
-    let buf: &'a [u8] = buf;
-    for rec in buf.chunks_exact(size) {
-        // SAFETY: `rec` は `utmpx` の大きさのバイト列で、`utmpx` は整数 (と整数の配列) だけの
-        // 構造体なので、どのビットの並びも有効な値。境界がそろっていないため read_unaligned で読む。
-        let ut: utmpx = unsafe { std::ptr::read_unaligned(rec.as_ptr().cast()) };
-        #[allow(clippy::useless_conversion, reason = "tv_sec の型はターゲットで異なる")]
-        let sec = i64::from(ut.ut_tv.tv_sec);
-        let entry = Utmp {
-            user: field(rec, offset_of!(utmpx, ut_user), ut.ut_user.len()),
-            id: field(rec, offset_of!(utmpx, ut_id), ut.ut_id.len()),
-            line: field(rec, offset_of!(utmpx, ut_line), ut.ut_line.len()),
-            host: field(rec, offset_of!(utmpx, ut_host), ut.ut_host.len()),
-            sec,
-            pid: ut.ut_pid,
-            ut_type: ut.ut_type,
-            termination: i32::from(ut.ut_exit.e_termination),
-            exit: i32::from(ut.ut_exit.e_exit),
-        };
-        // 起動直後に時計が合っていない場合の補正に使う runlevel の記録の時刻
-        // (gnulib は名前を NUL まで含めて比べる)
-        let user_off = offset_of!(utmpx, ut_user);
-        let line_off = offset_of!(utmpx, ut_line);
-        if file_is_utmp
-            && rec[user_off..user_off + 9] == *b"runlevel\0"
-            && rec[line_off..line_off + 2] == *b"~\0"
-        {
-            runlevel_sec = sec;
-        }
-        if desirable(&entry, options) {
-            entries.push(entry);
+    let mut read_errno = None;
+    buf.clear();
+    match std::fs::File::open(&name) {
+        Err(e) => read_errno = e.raw_os_error(),
+        Ok(f) => {
+            // glibc と同じく pread で読む (パイプ等は読めない)
+            let mut chunk = vec![0u8; SIZE * 170];
+            let mut pos = 0u64;
+            let mut have = 0;
+            loop {
+                match f.read_at(&mut chunk[have..], pos) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        pos += n as u64;
+                        have += n;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        // それまでに読めた記録は使う
+                        read_errno = e.raw_os_error();
+                        break;
+                    }
+                }
+                for rec in chunk[..have].chunks_exact(SIZE) {
+                    let entry = parse_record(rec);
+                    // 起動直後に時計が合っていない場合の補正に使う runlevel の記録の時刻
+                    // (gnulib は名前を NUL まで含めて比べる)
+                    let user_off = offset_of!(utmpx, ut_user);
+                    let line_off = offset_of!(utmpx, ut_line);
+                    if file_is_utmp
+                        && rec[user_off..user_off + 9] == *b"runlevel\0"
+                        && rec[line_off..line_off + 2] == *b"~\0"
+                    {
+                        runlevel_sec = entry.sec;
+                    }
+                    if desirable(&entry, options) {
+                        kept.try_reserve(1)?;
+                        kept.push(Kept::new(&entry, buf)?);
+                    }
+                }
+                let used = have - have % SIZE;
+                chunk.copy_within(used..have, 0);
+                have -= used;
+            }
         }
     }
+    // 読み込みのエラーが無ければ、ファイル名を決めるときの `access` の `errno` が残る
+    let errno = read_errno.or(access_errno);
+    let mut entries = Vec::new();
+    // 起動時刻の記録を足す分も確保する
+    entries.try_reserve_exact(kept.len() + 1)?;
+    let mut rest: &'a [u8] = buf;
+    entries.extend(kept.iter().map(|k| k.entry(&mut rest)));
+    drop(kept);
 
     if options & USER_PROCESS_ONLY == 0 && file_is_utmp {
         // Raspbian の補正: 起動時刻が 1970 年の直後なら runlevel の記録の時刻にする
@@ -211,7 +238,86 @@ pub fn read_utmp_errno<'a>(
             entries.push(Utmp::boot(sec, b"~"));
         }
     }
-    (entries, errno)
+    Ok((entries, errno))
+}
+
+/// 1 つの記録 (`utmpx` の大きさのバイト列) を読む。
+#[cfg(target_os = "linux")]
+fn parse_record(rec: &[u8]) -> Utmp<'_> {
+    use std::mem::{offset_of, size_of};
+
+    use libc::utmpx;
+
+    assert!(rec.len() >= size_of::<utmpx>());
+    // SAFETY: `rec` は `utmpx` の大きさ以上のバイト列で、`utmpx` は整数 (と整数の配列) だけの
+    // 構造体なので、どのビットの並びも有効な値。境界がそろっていないため read_unaligned で読む。
+    let ut: utmpx = unsafe { std::ptr::read_unaligned(rec.as_ptr().cast()) };
+    let field =
+        |off: usize, len: usize| Cow::Borrowed(fsh_common::bytes::until_nul(&rec[off..off + len]));
+    Utmp {
+        user: field(offset_of!(utmpx, ut_user), ut.ut_user.len()),
+        id: field(offset_of!(utmpx, ut_id), ut.ut_id.len()),
+        line: field(offset_of!(utmpx, ut_line), ut.ut_line.len()),
+        host: field(offset_of!(utmpx, ut_host), ut.ut_host.len()),
+        #[allow(clippy::useless_conversion, reason = "tv_sec の型はターゲットで異なる")]
+        sec: i64::from(ut.ut_tv.tv_sec),
+        pid: ut.ut_pid,
+        ut_type: ut.ut_type,
+        termination: i32::from(ut.ut_exit.e_termination),
+        exit: i32::from(ut.ut_exit.e_exit),
+    }
+}
+
+/// 残す記録の、文字列以外の部分。文字列 (user・id・line・host) は別のバッファに順に詰める。
+#[cfg(target_os = "linux")]
+struct Kept {
+    sec: i64,
+    /// user・id・line・host の長さ (いずれも `utmpx` の配列の長さ (最大 256) 以下)。
+    lens: [u16; 4],
+    pid: i32,
+    ut_type: i16,
+    termination: i32,
+    exit: i32,
+}
+
+#[cfg(target_os = "linux")]
+impl Kept {
+    /// `entry` の文字列を `text` の末尾に詰める。
+    fn new(entry: &Utmp<'_>, text: &mut Vec<u8>) -> Result<Kept, TryReserveError> {
+        let fields = [&entry.user, &entry.id, &entry.line, &entry.host];
+        text.try_reserve(fields.iter().map(|f| f.len()).sum())?;
+        for f in fields {
+            text.extend_from_slice(f);
+        }
+        Ok(Kept {
+            sec: entry.sec,
+            lens: fields.map(|f| f.len() as u16),
+            pid: entry.pid,
+            ut_type: entry.ut_type,
+            termination: entry.termination,
+            exit: entry.exit,
+        })
+    }
+
+    /// `rest` の先頭にある文字列と合わせて元の記録にし、`rest` をその分進める。
+    fn entry<'a>(&self, rest: &mut &'a [u8]) -> Utmp<'a> {
+        let [user, id, line, host] = self.lens.map(|n| {
+            let (field, tail) = rest.split_at(usize::from(n));
+            *rest = tail;
+            Cow::Borrowed(field)
+        });
+        Utmp {
+            user,
+            id,
+            line,
+            host,
+            sec: self.sec,
+            pid: self.pid,
+            ut_type: self.ut_type,
+            termination: self.termination,
+            exit: self.exit,
+        }
+    }
 }
 
 // glibc の `struct utmpx` の大きさ (libc の設定で並びが変わったらビルドを止める)
@@ -246,45 +352,11 @@ fn glibc_file_name(file: &OsStr) -> (Cow<'_, OsStr>, Option<i32>) {
     (Cow::Borrowed(file), None)
 }
 
-/// ファイルの中身を先頭から読む (glibc と同じく `pread` で読むので、パイプ等は読めない)。
-///
-/// 開けない・途中で読めなくなった場合は、それまでに読めた分とエラーの `errno` を返す。
-#[cfg(target_os = "linux")]
-fn read_file(name: &OsStr) -> (Vec<u8>, Option<i32>) {
-    use std::os::unix::fs::FileExt;
-
-    let mut data = Vec::new();
-    let f = match std::fs::File::open(name) {
-        Ok(f) => f,
-        Err(e) => return (data, e.raw_os_error()),
-    };
-    let hint = f.metadata().map_or(0, |m| m.len());
-    data.reserve(usize::try_from(hint).unwrap_or(0).min(1 << 30) + 1);
-    let mut chunk = vec![0u8; 1 << 16];
-    let mut pos = 0u64;
-    loop {
-        match f.read_at(&mut chunk, pos) {
-            Ok(0) => break,
-            Ok(n) => {
-                data.extend_from_slice(&chunk[..n]);
-                pos += n as u64;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return (data, e.raw_os_error()),
-        }
-    }
-    (data, None)
-}
-
 /// utmp のファイル `file` を読む (gnulib の `read_utmp`。macOS は libc の `getutxent`)。
 ///
 /// `errno` は分からないので常に `None`。
 #[cfg(target_vendor = "apple")]
-pub fn read_utmp_errno<'a>(
-    file: &OsStr,
-    _buf: &'a mut Vec<u8>,
-    options: u32,
-) -> (Vec<Utmp<'a>>, Option<i32>) {
+pub fn read_utmp_errno<'a>(file: &OsStr, _buf: &'a mut Vec<u8>, options: u32) -> ReadResult<'a> {
     use std::os::unix::ffi::OsStrExt;
 
     let mut entries = Vec::new();
@@ -319,6 +391,7 @@ pub fn read_utmp_errno<'a>(
                 exit: 0,
             };
             if desirable(&entry, options) {
+                entries.try_reserve(1)?;
                 entries.push(entry);
             }
         }
@@ -329,17 +402,13 @@ pub fn read_utmp_errno<'a>(
             entries.push(Utmp::boot(sec, b""));
         }
     }
-    (entries, None)
+    Ok((entries, None))
 }
 
 /// utmp のファイル `file` を読む。utmp の無いプラットフォームでは常に 0 件。
 #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
-pub fn read_utmp_errno<'a>(
-    _file: &OsStr,
-    _buf: &'a mut Vec<u8>,
-    _options: u32,
-) -> (Vec<Utmp<'a>>, Option<i32>) {
-    (Vec::new(), None)
+pub fn read_utmp_errno<'a>(_file: &OsStr, _buf: &'a mut Vec<u8>, _options: u32) -> ReadResult<'a> {
+    Ok((Vec::new(), None))
 }
 
 #[cfg(test)]
@@ -393,7 +462,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("who-utmp-test-{}", std::process::id()));
         std::fs::write(&dir, &data).unwrap();
         let mut buf = Vec::new();
-        let entries = read_utmp(dir.as_os_str(), &mut buf, 0);
+        let entries = read_utmp(dir.as_os_str(), &mut buf, 0).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(&*entries[0].user, b"alice");
         assert_eq!(&*entries[0].line, &[b'L'; 32]);
@@ -402,11 +471,13 @@ mod tests {
         assert_eq!(entries[1].ut_type, 0);
         let mut buf = Vec::new();
         assert_eq!(
-            read_utmp(dir.as_os_str(), &mut buf, USER_PROCESS_ONLY).len(),
+            read_utmp(dir.as_os_str(), &mut buf, USER_PROCESS_ONLY)
+                .unwrap()
+                .len(),
             1
         );
         std::fs::remove_file(&dir).unwrap();
         let mut buf = Vec::new();
-        assert!(read_utmp(dir.as_os_str(), &mut buf, 0).is_empty());
+        assert!(read_utmp(dir.as_os_str(), &mut buf, 0).unwrap().is_empty());
     }
 }

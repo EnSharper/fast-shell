@@ -135,6 +135,8 @@ fn file_failure(name: &OsStr, e: &io::Error, utf8: bool) -> i32 {
 }
 
 /// ファイル (`None` は標準入力) の内容をすべて読む (gnulib の `read_file`・`fread_file`)。
+///
+/// メモリを確保できなければ、GNU (`ENOMEM`) と同じ `Cannot allocate memory` のエラーにする。
 fn read_input(name: Option<&OsStr>) -> io::Result<Vec<u8>> {
     let mut file = match name {
         None => fsh_common::stdin_file()?,
@@ -145,9 +147,14 @@ fn read_input(name: Option<&OsStr>) -> io::Result<Vec<u8>> {
     };
     let mut data = Vec::new();
     if let Ok(Some(meta)) = fsh_common::regular_file_metadata(&file) {
-        data.reserve(usize::try_from(meta.len()).unwrap_or(0).saturating_add(1));
+        let size = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+        data.try_reserve(size.saturating_add(1))
+            .map_err(|_| fsh_common::out_of_memory())?;
     }
-    file.read_to_end(&mut data)?;
+    file.read_to_end(&mut data).map_err(|e| match e.kind() {
+        io::ErrorKind::OutOfMemory => fsh_common::out_of_memory(),
+        _ => e,
+    })?;
     Ok(data)
 }
 
