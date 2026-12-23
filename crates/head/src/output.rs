@@ -268,12 +268,11 @@ impl Output {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     /// 書き出しの区切りが、GNU の stdio (glibc) と同じになる。
-    #[cfg(unix)]
     #[test]
     fn writes_at_the_same_points_as_stdio() {
         let path = std::env::temp_dir().join(format!("fsh-head-output-{}", std::process::id()));
