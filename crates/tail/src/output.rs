@@ -4,15 +4,16 @@
 //!
 //! GNU の stdio と同じ量 (`st_blksize`)・同じ区切りで溜める ([`Out::write`])。書き込みの失敗に気付く時点と
 //! 文面、書き込み先が入力と同じファイルのときに読めるデータ、途中でシグナルを受けて失われる量が
-//! GNU と同じになる。GNU と違うのは次の 2 つだけで、どちらも GNU より先に書き出す。
+//! GNU と同じになる。GNU と違うのは次の 3 つだけで、どれも GNU と同じかそれより先に書き出す。
 //!
+//! - 端末への出力。GNU は行ごとに書き出すが、本実装は出力するたびにすべて書き出す。
 //! - 長いデータのカーネル内コピーの前 ([`Out::dump`])。
 //! - 通常ファイル以外 (パイプ・端末など) を読む前 ([`Out::flush_before_wait`])。溜めたまま待たない。
 
 use std::ffi::OsStr;
 use std::fmt::Display;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::OutFile;
@@ -85,6 +86,8 @@ pub struct Out {
     started: bool,
     /// GNU の stdio のバッファの大きさ (`st_blksize`)。
     block: usize,
+    /// 出力先が端末か (溜めない)。
+    tty: bool,
     /// 書き出しに失敗したまま続けているか (GNU の `ferror (stdout)`)。
     write_failed: bool,
     /// 次のヘッダが最初のものか (2 つ目以降は前に空行を入れる)。
@@ -99,6 +102,7 @@ impl Out {
     pub fn new(file: OutFile, utf8: bool) -> Self {
         Out {
             block: usize::try_from(stdio_block_size(&file)).unwrap_or(usize::MAX),
+            tty: file.is_terminal(),
             file,
             pending: Vec::new(),
             started: false,
@@ -117,7 +121,7 @@ impl Out {
     /// `data` を出力する (GNU の `fwrite`)。
     ///
     /// 溜めている分と合わせてバッファに収まれば溜める。収まらなければ、バッファの大きさの倍数だけ
-    /// 書き出して、残りを溜める。
+    /// 書き出して、残りを溜める。出力先が端末なら溜めない。
     pub fn write(&mut self, data: &[u8]) -> Result<(), Fatal> {
         let total = self.pending.len() + data.len();
         // バッファをちょうど埋める量は、次の出力か終了まで書き出さない。ただし最初の出力では、
@@ -139,6 +143,9 @@ impl Out {
             later
         };
         self.pending.extend_from_slice(later);
+        if self.tty {
+            self.write_pending()?;
+        }
         Ok(())
     }
 
@@ -313,9 +320,16 @@ impl Out {
         } else {
             IN_BUF_SIZE
         };
+        // 続けて読む間に、データの到着を待つ可能性がある入力か
+        let waits = !short
+            && limit != Limit::OneBuffer
+            && !sys::fstat(input).is_ok_and(|st| st.is_regular());
         let mut buf = self.take_buf(cap);
         let mut header = header;
         while remaining > 0 {
+            if waits {
+                self.flush_before_wait()?;
+            }
             let want = remaining.min(cap as u64) as usize;
             let n = match safe_read(input, &mut buf[..want]) {
                 Ok(n) => n,

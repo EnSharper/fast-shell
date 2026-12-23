@@ -452,6 +452,133 @@ fn small_outputs_are_written_before_waiting_for_stdin() {
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
+#[cfg(unix)]
+mod terminal {
+    use super::*;
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::sync::mpsc;
+
+    /// 擬似端末の (主側, 従側)。
+    fn openpty() -> (File, OwnedFd) {
+        let (mut master, mut slave) = (0, 0);
+        // SAFETY: 出力先の 2 つの int を渡し、名前・端末設定・大きさは渡さない (NULL)。
+        let r = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(r, 0);
+        // SAFETY: openpty が開いた fd で、他の誰も所有していない。
+        unsafe { (File::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) }
+    }
+
+    /// `child` が待っている間に `from` へ出力された、`expected` と同じ長さのデータを確かめる。
+    /// 10 秒待っても出なければ `child` を終了させて失敗する。
+    fn expect_while_waiting(
+        child: &mut Child,
+        mut from: impl Read + Send + 'static,
+        expected: &str,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        let mut buf = vec![0; expected.len()];
+        std::thread::spawn(move || {
+            let ok = from.read_exact(&mut buf).is_ok();
+            // 結果を受け取るまで `from` を閉じない
+            let _ = tx.send((ok, buf, from));
+        });
+        let got = rx.recv_timeout(Duration::from_secs(10));
+        let running = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        child.wait().unwrap();
+        let (ok, buf, _from) = got.expect("出力が溜められたままになっている");
+        assert!(ok);
+        assert_eq!(String::from_utf8(buf).unwrap(), expected);
+        assert!(running);
+    }
+
+    /// 端末への出力は、書き手のいない FIFO を開いて待つ間も溜めない。
+    #[test]
+    fn terminal_output_is_not_held_while_opening_fifo() {
+        let dir = workdir!("tty-fifo");
+        fs::write(dir.join("a"), b"1\n2\n3").unwrap();
+        let fifo = std::ffi::CString::new(dir.join("ff").to_str().unwrap()).unwrap();
+        // SAFETY: NUL で終わる文字列を渡している。
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let (master, slave) = openpty();
+        let mut child = command(&dir, &["-n2", "a", "ff"])
+            .stdin(Stdio::null())
+            .stdout(slave)
+            .spawn()
+            .unwrap();
+        expect_while_waiting(&mut child, master, "==> a <==\r\n2\r\n3");
+    }
+
+    /// 入力の終わりまでコピーする間も、読んだ分をすぐに書き出す (パイプ・端末から、
+    /// パイプ・端末へ)。
+    #[test]
+    fn copied_data_is_not_held_while_waiting() {
+        let dir = workdir!("tty-copy");
+        for (tty_in, tty_out) in [(true, true), (false, true), (true, false), (false, false)] {
+            let mut cmd = command(&dir, &["-n+1", "-"]);
+            let in_pty = tty_in.then(openpty);
+            cmd.stdin(match &in_pty {
+                Some((_, slave)) => slave.try_clone().unwrap().into(),
+                None => Stdio::piped(),
+            });
+            let out_pty = tty_out.then(openpty);
+            cmd.stdout(match &out_pty {
+                Some((_, slave)) => slave.try_clone().unwrap().into(),
+                None => Stdio::piped(),
+            });
+            let mut child = cmd.spawn().unwrap();
+            let mut pipe = child.stdin.take();
+            match (&in_pty, &mut pipe) {
+                (Some((master, _)), _) => (&*master).write_all(b"one\n").unwrap(),
+                (None, pipe) => pipe.as_mut().unwrap().write_all(b"one\n").unwrap(),
+            }
+            match out_pty {
+                Some((master, _slave)) => expect_while_waiting(&mut child, master, "one\r\n"),
+                None => {
+                    let stdout = child.stdout.take().unwrap();
+                    expect_while_waiting(&mut child, stdout, "one\n");
+                }
+            }
+        }
+    }
+
+    /// カーネル内コピーを使えない、追記で開いたファイルへの出力も溜めない。
+    #[test]
+    fn copied_data_is_not_held_with_append() {
+        let dir = workdir!("append-copy");
+        let log = File::options()
+            .create(true)
+            .append(true)
+            .open(dir.join("log"))
+            .unwrap();
+        let mut child = command(&dir, &["-n+1", "-"])
+            .stdin(Stdio::piped())
+            .stdout(log)
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(b"one\n").unwrap();
+        let start = Instant::now();
+        while fs::read(dir.join("log")).unwrap() != b"one\n" {
+            if start.elapsed() > Duration::from_secs(10) {
+                let _ = child.kill();
+                panic!("出力が溜められたままになっている");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(stdin);
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+    }
+}
+
 /// 溜めた出力の書き出しで読み手の終了に気付いたら、エラーを表示せずに静かに終了する。
 #[cfg(unix)]
 #[test]

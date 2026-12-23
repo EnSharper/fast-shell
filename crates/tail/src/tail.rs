@@ -576,7 +576,10 @@ fn start_bytes(
     let mut buf = out.take_buf(IN_BUF_SIZE);
     while n > 0 {
         let got = match safe_read(file, &mut buf) {
-            Ok(0) => return Ok(Start::Eof),
+            Ok(0) => {
+                out.return_buf(buf);
+                return Ok(Start::Eof);
+            }
             Ok(got) => got,
             Err(e) => {
                 out.read_error(pretty, &e)?;
@@ -614,7 +617,10 @@ fn start_lines(
     let mut buf = out.take_buf(IN_BUF_SIZE);
     loop {
         let got = match safe_read(file, &mut buf) {
-            Ok(0) => return Ok(Start::Eof),
+            Ok(0) => {
+                out.return_buf(buf);
+                return Ok(Start::Eof);
+            }
             Ok(got) => got,
             Err(e) => {
                 out.read_error(pretty, &e)?;
