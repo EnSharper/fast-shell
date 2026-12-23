@@ -156,3 +156,16 @@ jobs:
         continue-on-error: ${{ matrix.tier == 2 }}
         env:
           FSH_REQUIRE_SHA2_SIMD: ${{ matrix.sha2_simd || '0' }}
+      # overlayfs のマウントには root が要るので、上のステップでは省かれる。ビルド済みのテストの実行ファイル
+      # だけを root で動かす (cargo を root で動かすと target の所有者が変わる)
+      - name: Test mapread on overlayfs (root)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        shell: bash
+        run: |
+          exe=$(cargo test -p fsh-common --lib --no-run --target ${{ matrix.target }} --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable')
+          test -x "$exe"
+          sudo FSH_REQUIRE_OVERLAY=1 "$exe" mapread::tests::overlay | tee "$RUNNER_TEMP/overlay.txt"
+          # 名前を変えて 1 つも選ばれなくなったら気づけるようにする
+          grep -q 'changes_after_open_are_seen ... ok' "$RUNNER_TEMP/overlay.txt"
+          grep -q 'posix_locks_survive_on_overlayfs ... ok' "$RUNNER_TEMP/overlay.txt"
