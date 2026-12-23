@@ -5,6 +5,7 @@
 
 use fsh_common::ctype::is_space;
 use fsh_common::f80::{self, F80};
+use fsh_common::mbchar::decode_complete;
 use fsh_common::xstrtol::strtoumax;
 
 /// 数値の解釈で出す警告。
@@ -38,41 +39,12 @@ fn char_constant(s: &[u8], utf8: bool) -> Option<(u32, &[u8])> {
     let mut value = u32::from(s[1]);
     let mut len = 1;
     if utf8 && s.len() > 2 {
-        if let Some((c, n)) = mbrtowc_utf8(&s[1..]) {
+        if let Some((c, n)) = decode_complete(&s[1..]) {
             value = c;
             len = n;
         }
     }
     Some((value, &s[1 + len..]))
-}
-
-/// glibc の UTF-8 の `mbrtowc` で先頭の 1 文字を読む (値と長さ)。不正・途中で終わるなら `None`。
-///
-/// glibc は 5・6 バイトの古い形式も含めて U+7FFFFFFF までを受け付け、最短でない符号化と
-/// サロゲート (U+D800〜U+DFFF) は拒否する。
-fn mbrtowc_utf8(s: &[u8]) -> Option<(u32, usize)> {
-    let lead = *s.first()?;
-    let (n, init, min) = match lead {
-        0x00..=0x7f => return Some((u32::from(lead), 1)),
-        0xc2..=0xdf => (2, u32::from(lead & 0x1f), 0x80),
-        0xe0..=0xef => (3, u32::from(lead & 0x0f), 0x800),
-        0xf0..=0xf7 => (4, u32::from(lead & 0x07), 0x1_0000),
-        0xf8..=0xfb => (5, u32::from(lead & 0x03), 0x20_0000),
-        0xfc..=0xfd => (6, u32::from(lead & 0x01), 0x400_0000),
-        _ => return None,
-    };
-    let mut value = init;
-    for i in 1..n {
-        let b = *s.get(i)?;
-        if b & 0xc0 != 0x80 {
-            return None;
-        }
-        value = (value << 6) | u32::from(b & 0x3f);
-    }
-    if value < min || (0xd800..=0xdfff).contains(&value) {
-        return None;
-    }
-    Some((value, n))
 }
 
 /// 文字定数の警告 (`POSIXLY_CORRECT` では出さない)。

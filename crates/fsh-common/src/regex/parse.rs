@@ -647,7 +647,7 @@ impl Parser<'_> {
         if self.utf8 && c >= 0x80 {
             if let Some((ch, n)) = decode(self.pat, self.pos) {
                 self.pos += n;
-                return Ok(Elem::Char(u32::from(ch)));
+                return Ok(Elem::Char(ch));
             }
         }
         self.pos += 1;

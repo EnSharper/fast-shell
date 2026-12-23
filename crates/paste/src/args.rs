@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
+use fsh_common::mbchar::decode_complete;
 use fsh_common::osstr;
 
 /// 区切りを出力しない位置を表す値 (GNU の `EMPTY_DELIM`)。`-d` の `\0` がこれになる。
@@ -170,12 +171,8 @@ pub fn c_maybe_quote(s: &[u8], utf8: bool) -> String {
             continue;
         }
         if utf8 {
-            let len = utf8_char_len(rest);
-            if len > 0 {
-                let ch = std::str::from_utf8(&rest[..len])
-                    .ok()
-                    .and_then(|t| t.chars().next());
-                let printable = ch.is_some_and(|ch| !ch.is_control());
+            if let Some((c, len)) = decode_complete(rest) {
+                let printable = char::from_u32(c).is_some_and(|c| !c.is_control());
                 units.push((&rest[..len], !printable));
                 rest = &rest[len..];
                 continue;
@@ -216,20 +213,6 @@ pub fn c_maybe_quote(s: &[u8], utf8: bool) -> String {
     }
     out.push('"');
     out
-}
-
-/// `s` の先頭が正しい UTF-8 の文字ならその長さ、そうでなければ 0。
-fn utf8_char_len(s: &[u8]) -> usize {
-    let len = match s[0] {
-        0xc2..=0xdf => 2,
-        0xe0..=0xef => 3,
-        0xf0..=0xf4 => 4,
-        _ => return 0,
-    };
-    match s.get(..len) {
-        Some(head) if std::str::from_utf8(head).is_ok() => len,
-        _ => 0,
-    }
 }
 
 #[cfg(test)]

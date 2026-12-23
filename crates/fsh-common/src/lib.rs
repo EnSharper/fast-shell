@@ -33,6 +33,7 @@ pub mod human;
 pub mod ids;
 pub mod locale;
 pub mod mapread;
+pub mod mbchar;
 pub mod md5;
 pub mod modechange;
 pub mod mountlist;

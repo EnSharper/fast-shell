@@ -16,6 +16,8 @@
 //!   `quotearg_n_options`) が空でないバッファを渡す場合の動作で、coreutils の ls・stat・エラー
 //!   メッセージはすべてこれに当たる (空のバッファで長さだけを数える `quotearg_alloc` は当たらない)。
 
+use crate::mbchar::{self, Decoded};
+
 /// 引用の方式 (gnulib の `enum quoting_style`)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuotingStyle {
@@ -157,22 +159,15 @@ enum Mb {
 }
 
 fn decode(s: &[u8]) -> Mb {
-    let len = match s[0] {
-        0xc2..=0xdf => 2,
-        0xe0..=0xef => 3,
-        0xf0..=0xf4 => 4,
-        _ => return Mb::Invalid,
-    };
-    let avail = &s[..len.min(s.len())];
-    match std::str::from_utf8(avail) {
-        Ok(t) => {
-            let c = t.chars().next().map_or(0, u32::from);
+    match mbchar::decode(s) {
+        Decoded::Char(c, len) => {
             let printable = !(matches!(c, 0x80..=0x9f | 0x2028 | 0x2029 | 0xfdd0..=0xfdef)
-                || c & 0xfffe == 0xfffe);
+                || c & 0xfffe == 0xfffe
+                || c > 0x10_ffff);
             Mb::Char(len, printable)
         }
-        Err(e) if e.error_len().is_none() => Mb::Incomplete,
-        Err(_) => Mb::Invalid,
+        Decoded::Invalid => Mb::Invalid,
+        Decoded::Incomplete => Mb::Incomplete,
     }
 }
 
