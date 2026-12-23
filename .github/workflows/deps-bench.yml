@@ -25,10 +25,10 @@ jobs:
           git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
           AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
-          git -c http.extraheader="AUTHORIZATION: basic ${AUTH}" fetch -q --depth=2 origin "$GITHUB_SHA"
+          git -c http.extraheader="AUTHORIZATION: basic ${AUTH}" fetch -q --depth=3 origin "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
           git log -2 --oneline
-          git worktree add -q --detach ../old FETCH_HEAD~1
+          git worktree add -q --detach ../old FETCH_HEAD~2
           git -C ../old log -1 --oneline
       - uses: dtolnay/rust-toolchain@stable
       - name: Machine

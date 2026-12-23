@@ -1,9 +1,10 @@
 //! アルゴリズムの一覧と、ストリームのダイジェスト計算。
 
-use digest::Digest;
+use digest::{Digest, Update, VariableOutput};
 use fsh_common::{md5, sha2, sum};
+// `sha1` は 0.11 系の `digest` のトレイトを実装する (`digest` は 0.10 系で、`blake2`・`sm3` に使う)
+use sha1::Digest as _;
 
-use crate::blake2b::Blake2b;
 use crate::crc;
 
 /// `-a` で選ぶアルゴリズム (GNU の `enum Algorithm` と同じ並び)。
@@ -88,7 +89,7 @@ pub enum Hasher {
     Sha256(sha2::Sha256),
     Sha384(sha2::Sha384),
     Sha512(sha2::Sha512),
-    Blake2b(Blake2b),
+    Blake2b(blake2::Blake2bVar),
     Sm3(sm3::Sm3),
 }
 
@@ -118,7 +119,10 @@ impl Hasher {
             Algo::Sha512 => Hasher::Sha512(sha2::Sha512::new()),
             Algo::Blake2b => {
                 let len = usize::try_from(digest_bits / 8).unwrap_or(64).clamp(1, 64);
-                Hasher::Blake2b(Blake2b::new(len))
+                // 長さは 1〜64 に収めているので失敗しない
+                Hasher::Blake2b(
+                    blake2::Blake2bVar::new(len).expect("BLAKE2b output length is in 1..=64"),
+                )
             }
             Algo::Sm3 => Hasher::Sm3(sm3::Sm3::new()),
         }
@@ -135,8 +139,8 @@ impl Hasher {
             Hasher::Sha256(h) => h.update(data),
             Hasher::Sha384(h) => h.update(data),
             Hasher::Sha512(h) => h.update(data),
-            Hasher::Blake2b(h) => h.update(data),
-            Hasher::Sm3(h) => h.update(data),
+            Hasher::Blake2b(h) => Update::update(h, data),
+            Hasher::Sm3(h) => Update::update(h, data),
         }
     }
 
@@ -152,7 +156,7 @@ impl Hasher {
             Hasher::Sha256(h) => Output::Digest(h.finalize().to_vec()),
             Hasher::Sha384(h) => Output::Digest(h.finalize().to_vec()),
             Hasher::Sha512(h) => Output::Digest(h.finalize().to_vec()),
-            Hasher::Blake2b(h) => Output::Digest(h.finalize()),
+            Hasher::Blake2b(h) => Output::Digest(h.finalize_boxed().into_vec()),
             Hasher::Sm3(h) => Output::Digest(h.finalize().to_vec()),
         }
     }
