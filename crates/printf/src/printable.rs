@@ -126,9 +126,8 @@ pub static PRINTABLE: &[(u32, u32)] = &[
     (0x31350, 0x323af), (0xe0001, 0xe0001), (0xe0020, 0xe007f), (0xe0100, 0xe01ef), (0xf0000, 0xffffd), (0x100000, 0x10fffd),
 ];
 
-/// 非 ASCII の文字 `c` が印字可能か。
-pub fn is_printable(c: char) -> bool {
-    let cp = u32::from(c);
+/// 非 ASCII の文字 `cp` が印字可能か。
+pub fn is_printable(cp: u32) -> bool {
     let i = PRINTABLE.partition_point(|&(_, hi)| hi < cp);
     PRINTABLE.get(i).is_some_and(|&(lo, _)| lo <= cp)
 }
