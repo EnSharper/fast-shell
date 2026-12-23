@@ -401,6 +401,29 @@ fn errors_stay_in_order_with_small_outputs() {
     );
 }
 
+/// sysfs のファイルは、実際のデータより大きい大きさ (4096) を報告する。
+#[cfg(target_os = "linux")]
+#[test]
+fn sysfs_file_shorter_than_reported() {
+    let path = "/sys/class/net/lo/mtu";
+    // sysfs が無い環境では飛ばす
+    let Ok(data) = fs::read(path) else { return };
+    assert_ne!(data, b"");
+    for args in [
+        &[path][..],
+        &["-n1", path],
+        &["-n+1", path],
+        &["-c100", path],
+        &["-c+1", path],
+    ] {
+        assert_eq!(stdout_of(args, b""), data, "{args:?}");
+    }
+    let mut two = format!("==> {path} <==\n").into_bytes();
+    two.extend(&data);
+    let two = [&two[..], b"\n", &two].concat();
+    assert_eq!(stdout_of(&["-n1", path, path], b""), two);
+}
+
 /// 存在しないファイルのエラー。
 #[cfg(unix)]
 const NOT_FOUND: &str = "No such file or directory\n";
