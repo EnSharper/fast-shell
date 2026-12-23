@@ -42,7 +42,7 @@ impl PipeGrow {
     /// `file` に `len` バイトを書く直前に呼ぶ。
     ///
     /// 既定の容量を超える書き込みだけを数える (途中で必ず読み手を待つもの。64 KiB 以下ずつ書く
-    /// `seq`・`cut`・`nl` では、出力のパイプだけを広げても安定した差が無かった)。
+    /// `cut`・`nl` では、出力のパイプだけを広げても安定した差が無かった)。
     #[inline]
     pub fn before_write(&mut self, file: &File, len: usize) {
         if len > DEFAULT_PIPE_SIZE {
