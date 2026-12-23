@@ -24,6 +24,7 @@ use std::io::{self, Write};
 
 use args::{Command, Options};
 use filter::Filter;
+use fsh_common::pipegrow::InputPipe;
 use fsh_common::quote::locale_quote_bytes;
 use fsh_common::safeio::safe_read;
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr, IN_BUF_SIZE};
@@ -236,7 +237,7 @@ fn report(e: &spec::Error) -> Result<bool, Fatal> {
 
 /// 標準入力を読み、処理して標準出力に書き出す。読み込むたびに書き出す。
 fn filter_stdin(mut filter: Filter) -> Result<bool, Fatal> {
-    let (mut input, mut out) = match (fsh_common::stdin_file(), fsh_common::stdout_file()) {
+    let (input, mut out) = match (fsh_common::stdin_file(), fsh_common::stdout_file()) {
         (Ok(i), Ok(o)) => (i, o),
         (Err(e), _) => {
             fsh_common::report_error(PROG, format!("read error: {}", io_error_message(&e)));
@@ -244,6 +245,7 @@ fn filter_stdin(mut filter: Filter) -> Result<bool, Fatal> {
         }
         (_, Err(e)) => return Err(Fatal::Write(e)),
     };
+    let mut input = InputPipe::new(&input);
     let mut buf = vec![0u8; IN_BUF_SIZE];
     loop {
         let n = match safe_read(&mut input, &mut buf) {

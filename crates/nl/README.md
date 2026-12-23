@@ -180,6 +180,8 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
   GNU と同じく実際に読み書きしたときに `Bad file descriptor` の
   エラーになり、終了コードも GNU と同じ。ただし標準入力を閉じた場合、GNU が
   終了時に標準入力を閉じたときの 2 行目のエラー (`nl: -: Bad file descriptor`) は表示しない。
+- **パイプの容量** (Linux): 大きな転送が続くと、入力のパイプの容量を 256 KiB に広げる (GNU は変更しない。
+  条件と影響は [ルートの README](../../README.md#パイプの容量の変更-linux) を参照)。
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
 - **ヘルプ・バージョン**: 文面は独自 (`nl (fast-shell) <version>`)。メッセージの翻訳には対応しない。
 - **Windows**: ディレクトリを開いたときのエラーは Unix と同じく `Is a directory` と表示する。

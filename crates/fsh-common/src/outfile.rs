@@ -5,12 +5,17 @@ use std::io::{self, Write};
 use std::mem::ManuallyDrop;
 use std::ops::{Deref, DerefMut};
 
+use crate::pipegrow::PipeGrow;
+
 /// 書き込み先のファイル。標準出力 ([`crate::stdout_file`]) か、コマンドが開いたファイル (`From<File>`)。
 ///
 /// Unix の標準出力は、GNU と同じく fd 1 をそのまま使う (複製しない)。drop しても閉じず、終了時に
 /// [`crate::closeout::close_stdout_at_exit`] で登録したフックが閉じて、エラーを確かめる。
 /// NFS などのファイルシステムは、書き込みの失敗を最初の `close` で 1 度だけ返すことがあるため、
 /// 複製した記述子を drop で閉じると、エラーが失われる。
+///
+/// 出力がパイプで、64 KiB を超える書き込みが続いたら、容量を広げる ([`crate::pipegrow`]。`write` で書いた
+/// 分だけを数える)。
 ///
 /// 開いたファイルと Windows の標準出力 (ハンドルの複製) は、`File` と同じく drop で閉じる。
 /// 書き込んだファイルは [`OutFile::close`] で閉じてエラーを確かめること。
@@ -19,6 +24,8 @@ pub struct OutFile {
     file: ManuallyDrop<File>,
     /// drop で閉じるか。
     owned: bool,
+    /// 大きな書き込みが続いたら、出力のパイプの容量を広げる。
+    grow: PipeGrow,
 }
 
 impl OutFile {
@@ -30,7 +37,11 @@ impl OutFile {
         // いて (閉じていれば `stdfds` が埋める)、閉じるのは `close`・`into_file` で明示的に閉じる
         // ときと、終了時のフックだけ。
         let file = ManuallyDrop::new(unsafe { File::from_raw_fd(1) });
-        Ok(OutFile { file, owned: false })
+        Ok(OutFile {
+            file,
+            owned: false,
+            grow: PipeGrow::default(),
+        })
     }
 
     /// 標準出力 (ハンドルの複製)。
@@ -83,6 +94,7 @@ impl From<File> for OutFile {
         OutFile {
             file: ManuallyDrop::new(file),
             owned: true,
+            grow: PipeGrow::default(),
         }
     }
 }
@@ -102,7 +114,9 @@ impl DerefMut for OutFile {
 }
 
 impl Write for OutFile {
+    #[inline]
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.grow.before_write(&self.file, buf.len());
         self.file.write(buf)
     }
 

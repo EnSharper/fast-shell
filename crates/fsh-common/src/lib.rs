@@ -41,6 +41,7 @@ pub mod osstr;
 pub mod out;
 pub mod outfile;
 pub mod perm;
+pub mod pipegrow;
 pub mod posixver;
 pub mod process;
 pub mod quote;

@@ -23,6 +23,7 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 
 use args::{ArgError, Command, Env, Options};
+use fsh_common::pipegrow::InputPipe;
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::OutFile;
 use fsh_common::{io_error_message, is_broken_pipe, locale, posixver, OUT_BUF_SIZE};
@@ -149,7 +150,7 @@ fn open_input(name: &OsStr, utf8: bool) -> Result<File, String> {
 
 /// コマンド本体 (GNU の `check_file`)。
 fn run(opts: &Options, utf8: bool) -> i32 {
-    let mut input = match open_input(&opts.input, utf8) {
+    let input = match open_input(&opts.input, utf8) {
         Ok(f) => f,
         Err(msg) => {
             fsh_common::report_error(PROG, msg);
@@ -194,7 +195,7 @@ fn run(opts: &Options, utf8: bool) -> i32 {
         delimit: opts.delimit,
         grouping: opts.grouping,
     };
-    match uniq::uniq(&cfg, &mut input, &mut out, interactive) {
+    match uniq::uniq(&cfg, &mut InputPipe::new(&input), &mut out, interactive) {
         Ok(()) => {
             let written = out.into_inner().map_err(|e| e.into_error());
             match written.and_then(OutFile::close) {
