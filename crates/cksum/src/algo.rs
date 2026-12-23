@@ -2,6 +2,8 @@
 
 use digest::{Digest, Update, VariableOutput};
 use fsh_common::{md5, sha2, sum};
+// `sha1` は 0.11 系の `digest` のトレイトを実装する (`digest` は 0.10 系で、`blake2`・`sm3` に使う)
+use sha1::Digest as _;
 
 use crate::crc;
 
@@ -132,7 +134,7 @@ impl Hasher {
             Hasher::Sysv(s) => *s = sum::sysv_update(*s, data),
             Hasher::Crc(imp, c) => *c = crc::update(*imp, *c, data),
             Hasher::Md5(h) => h.update(data),
-            Hasher::Sha1(h) => Update::update(h, data),
+            Hasher::Sha1(h) => h.update(data),
             Hasher::Sha224(h) => h.update(data),
             Hasher::Sha256(h) => h.update(data),
             Hasher::Sha384(h) => h.update(data),

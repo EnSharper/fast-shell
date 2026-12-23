@@ -27,7 +27,7 @@ SHA-1 (160 ビット) のダイジェストを計算・検証する。GNU coreut
 
 ## 実装
 
-RustCrypto の `sha1` を使う (SHA-NI を実行時に判定して使う)。入力の読み込み・出力・`--check` の解析は cksum と同じ (cksum の README の「実装」を参照)。
+RustCrypto の `sha1` (0.11 系) を使う (x86・x86_64 の SHA-NI と、aarch64 の Linux・macOS の SHA-1 命令を実行時に判定して使う)。入力の読み込み・出力・`--check` の解析は cksum と同じ (cksum の README の「実装」を参照)。
 実行ファイルの大きさは cksum とほぼ同じ (全アルゴリズムを含む。約 450 KB)。
 
 起動処理は cksum と同じく減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
@@ -41,6 +41,8 @@ hyperfine による GNU coreutils 9.4 (`/usr/bin/sha1sum`) との比較 (Linux x
 | コマンド | GNU | fast-shell | 比 |
 |---|---|---|---|
 | `sha1sum big` | 850 ms | 855 ms | 0.99 倍 |
+
+aarch64 での計測は cksum の README の「計測結果」を参照。
 
 比が 1 より大きいほど fast-shell が速い。計測は他の作業と並行した VM 上のため、数 % の差は誤差の範囲。
 

@@ -56,8 +56,12 @@ GNU の処理をそのまま移植しており、BSD 逆順形式の判定や、
     SHA-NI を判定して使い、OpenSSL と同じ速さになる。
   - 結果は NIST のテストベクトルと `sha2` との比較で、使える圧縮関数ごとに確かめている (aarch64 の版は
     `qemu-aarch64 -cpu max` で確認した)。
-- **sha1・blake2b・sm3**: RustCrypto のクレート (`sha1`・`blake2`・`sm3`、0.10 系 / sm3 は 0.4 系) を使う。
-  `sha1` は実行時に SHA-NI を判定して使う (`asm` 機能は使わない。aarch64 ではソフトウェア実装になる)。
+- **sha1・blake2b・sm3**: RustCrypto のクレート (`sha1` 0.11 系・`blake2` 0.10 系・`sm3` 0.4 系) を使う。
+  `sha1` は実行時に CPU の機能を判定して、x86・x86_64 の SHA-NI と aarch64 (Linux・macOS) の SHA-1 命令を使う。
+  - `sha1` だけを 0.11 系にしている。0.10 系は `asm` 機能が無いと aarch64 でソフトウェア実装になり、0.11 系にすると
+    aarch64 で 2.1〜2.2 倍速くなる (下の計測結果)。`blake2`・`sm3`・`sha2`・`md-5` は 0.11 系 (`sm3` は 0.5 系) に
+    しても速くならないので上げない。`blake2` 0.11 は `ctutils` にも依存し、MSRV (1.85) でビルドできる版は
+    RUSTSEC-2026-0385 の対象になる。このため `digest` などは新旧 2 つの版が入る (実行ファイルの増加は 200 バイト未満)。
   - 自前の実装と比べて、正しさ (広く使われている実装) と SHA-NI 対応の手間を優先した。
   - 実行ファイルの大きさは、これらのクレートを使わない `sum` (同じ構成で 331 KB) に対して
     `cksum` が 464 KB (+133 KB。SHA-2 の自前の版を含む)。起動時間の差は計測の誤差の範囲 (下表の `small`)。
@@ -123,6 +127,14 @@ hyperfine (`-N -w 3 -r 20`) による GNU coreutils 9.4 との比較 (Linux x86-
 | コマンド | GNU | 切り替え前 | `fsh_common::sha2` |
 |---|---|---|---|
 | `cksum -a sha512 rand-512m.bin` | 1.06 s ± 0.09 | 1.40 s ± 0.17 (0.76 倍) | 1.15 s ± 0.09 (0.92 倍) |
+
+`sha1` を 0.11 系に上げた前後 (GitHub Actions のランナーで hyperfine `-N -w 1 -r 3` を順序を変えて 6 回繰り返した中央値。
+256 MiB の乱数、ページキャッシュに載った状態。GNU は Linux が 9.4、macOS が Homebrew の 9.12)。x86-64 では差が無い。
+
+| コマンド | GNU | `sha1` 0.10 | `sha1` 0.11 | 0.10 との比 |
+|---|---|---|---|---|
+| `sha1sum` (Linux aarch64、Neoverse N2) | 188 ms | 392 ms | 185 ms | 2.11 倍 |
+| `sha1sum` (macOS、Apple M1 の VM。ばらつきが大きい) | 165 ms | 364 ms | 166 ms | 2.19 倍 |
 
 CRC と `sysv` を `mmap` で読む変更の前後 (同じ VM、`hyperfine -N` を順序を変えて繰り返した中央値。`text.txt` は 256 MiB)。
 上の表は変更前の計測。

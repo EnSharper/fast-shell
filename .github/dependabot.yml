@@ -5,7 +5,8 @@ updates:
     schedule:
       interval: weekly
     groups:
-      # RustCrypto のハッシュ (cksum。md-5 は fsh-common の照合テスト用の dev-dependency)。どれも digest に依存するので 1 つの PR にまとめる
+      # RustCrypto のハッシュ (cksum。md-5 は fsh-common の照合テスト用の dev-dependency)。どれも digest に依存するので 1 つの PR にまとめる。
+      # ただし sha1 だけ 0.11 系で、他は 0.10 系 (sm3 は 0.4 系) のままにしている (理由は crates/cksum/README.md を参照)
       rustcrypto:
         patterns:
           - digest
