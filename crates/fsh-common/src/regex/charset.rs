@@ -1,5 +1,7 @@
 //! バイト集合・文字クラス・UTF-8 の判定。
 
+use crate::mbchar::decode_complete;
+
 /// 256 ビットのバイト集合。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct ByteSet([u64; 4]);
@@ -100,7 +102,12 @@ impl Pred {
     }
 
     /// 非 ASCII の文字の分類 (glibc の C.UTF-8 の `iswalpha` 等を Unicode の性質で近似する)。
-    pub(super) fn matches_char(self, c: char) -> bool {
+    ///
+    /// U+10FFFF を超える文字はどの種類にも当たらない。
+    pub(super) fn matches_char(self, c: u32) -> bool {
+        let Some(c) = char::from_u32(c) else {
+            return false;
+        };
         match self {
             Pred::Word => is_word_char(c),
             Pred::Space => is_space_char(c),
@@ -163,8 +170,13 @@ fn is_alpha_char(c: char) -> bool {
 }
 
 /// glibc の `iswalnum (c) || c == '_'`。
-pub(super) fn is_word_char(c: char) -> bool {
+fn is_word_char(c: char) -> bool {
     c == '_' || c.is_ascii_alphanumeric() || (!c.is_ascii() && is_alpha_char(c))
+}
+
+/// [`is_word_char`] と同じ (U+10FFFF を超える文字は単語の構成文字ではない)。
+pub(super) fn is_word_code(c: u32) -> bool {
+    char::from_u32(c).is_some_and(is_word_char)
 }
 
 /// glibc の C.UTF-8 の `iswspace` (改行しない空白 U+00A0 等は含まない)。
@@ -204,12 +216,11 @@ pub(super) struct Class {
 }
 
 impl Class {
-    pub(super) fn matches(&self, c: char) -> bool {
-        if c.is_ascii() {
+    pub(super) fn matches(&self, c: u32) -> bool {
+        if c < 0x80 {
             return self.ascii.contains(c as u8);
         }
-        let cp = u32::from(c);
-        let hit = self.ranges.iter().any(|&(lo, hi)| lo <= cp && cp <= hi)
+        let hit = self.ranges.iter().any(|&(lo, hi)| lo <= c && c <= hi)
             || self.preds.iter().any(|&p| p.matches_char(c));
         hit != self.negate
     }
@@ -247,25 +258,15 @@ pub(super) fn utf8_period(hay: &[u8], pos: usize, dot: &ByteSet) -> Option<usize
         .then_some(len)
 }
 
-/// 位置 `pos` の文字を UTF-8 として解釈する。不正なバイトなら `None`。
+/// 位置 `pos` の文字 (値と長さ) を UTF-8 として解釈する。不正なバイトなら `None`。
 #[inline]
-pub(super) fn decode(hay: &[u8], pos: usize) -> Option<(char, usize)> {
-    let b = hay[pos];
-    let len = match b {
-        0x00..=0x7f => return Some((char::from(b), 1)),
-        0xc2..=0xdf => 2,
-        0xe0..=0xef => 3,
-        0xf0..=0xf4 => 4,
-        _ => return None,
-    };
-    let bytes = hay.get(pos..pos + len)?;
-    let s = std::str::from_utf8(bytes).ok()?;
-    s.chars().next().map(|c| (c, len))
+pub(super) fn decode(hay: &[u8], pos: usize) -> Option<(u32, usize)> {
+    decode_complete(&hay[pos..])
 }
 
 /// 位置 `pos` の直前で終わる文字。不正なバイトなら `None`。
-pub(super) fn decode_before(hay: &[u8], pos: usize) -> Option<char> {
-    for len in 1..=4.min(pos) {
+pub(super) fn decode_before(hay: &[u8], pos: usize) -> Option<u32> {
+    for len in 1..=6.min(pos) {
         let start = pos - len;
         if let Some((c, n)) = decode(hay, start) {
             if n == len {
@@ -288,7 +289,7 @@ pub(super) fn is_char_boundary(hay: &[u8], pos: usize) -> bool {
     if b & 0xc0 != 0x80 {
         return true;
     }
-    for back in 1..=3.min(pos) {
+    for back in 1..=5.min(pos) {
         let start = pos - back;
         if hay[start] & 0xc0 != 0x80 {
             return !decode(hay, start).is_some_and(|(_, n)| n > back);

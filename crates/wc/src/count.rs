@@ -22,6 +22,7 @@ use std::io::{self, Seek, SeekFrom};
 
 use fsh_common::bytes::{count_byte, count_if, prefetch_ahead};
 use fsh_common::mapread::{for_each_chunk, Mapping};
+use fsh_common::mbchar::{self, Decoded};
 use fsh_common::safeio::safe_read;
 use unicode_width::UnicodeWidthChar;
 
@@ -761,43 +762,14 @@ fn classify_wide(cp: u32, posixly_correct: bool) -> Wide {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Decoded {
-    /// コードポイントとバイト長。
-    Char(u32, usize),
-    /// 先頭バイトが不正 (1 バイト読み飛ばす)。
-    Invalid,
-    /// データ末尾で文字が切れている (続きが必要)。
-    Incomplete,
-}
-
-/// glibc の UTF-8 デコーダと同じ規則で 1 文字を取り出す (`data[0] >= 0x80`)。
-///
-/// glibc は 5・6 バイトの旧形式や U+10FFFF を超える値も 1 文字として受け付ける
-/// (ただし冗長な表現とサロゲートは不正)。文字数を GNU と一致させるために合わせている。
+/// 1 文字を取り出す ([`mbchar::decode`])。入力の終わり (`eof`) で途切れた並びは不正とする
+/// (そうでなければ、続きを読んでから渡し直す)。
+#[inline]
 fn decode_utf8(data: &[u8], eof: bool) -> Decoded {
-    let lead = data[0];
-    let (extra, min, init) = match lead {
-        0xc2..=0xdf => (1, 0x80, u32::from(lead & 0x1f)),
-        0xe0..=0xef => (2, 0x800, u32::from(lead & 0x0f)),
-        0xf0..=0xf7 => (3, 0x1_0000, u32::from(lead & 0x07)),
-        0xf8..=0xfb => (4, 0x20_0000, u32::from(lead & 0x03)),
-        0xfc..=0xfd => (5, 0x400_0000, u32::from(lead & 0x01)),
-        _ => return Decoded::Invalid,
-    };
-    let mut cp = init;
-    for k in 1..=extra {
-        match data.get(k) {
-            Some(&b) if b & 0xc0 == 0x80 => cp = (cp << 6) | u32::from(b & 0x3f),
-            Some(_) => return Decoded::Invalid,
-            None if eof => return Decoded::Invalid,
-            None => return Decoded::Incomplete,
-        }
+    match mbchar::decode(data) {
+        Decoded::Incomplete if eof => Decoded::Invalid,
+        d => d,
     }
-    if cp < min || (0xd800..=0xdfff).contains(&cp) {
-        return Decoded::Invalid;
-    }
-    Decoded::Char(cp, extra + 1)
 }
 
 #[cfg(test)]

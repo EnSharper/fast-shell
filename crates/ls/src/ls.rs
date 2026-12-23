@@ -16,6 +16,7 @@ use fsh_common::filemode::{
 };
 use fsh_common::filename;
 use fsh_common::human::human_readable_to;
+use fsh_common::mbchar::{self, Decoded};
 use fsh_common::OutFile;
 
 use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
@@ -1447,18 +1448,18 @@ impl Ls<'_> {
                         i += 1;
                         continue;
                     }
-                    match decode_utf8(&src[i..]) {
-                        Utf8::Invalid => {
+                    match mbchar::decode(&src[i..]) {
+                        Decoded::Invalid => {
                             buf.push(b'?');
                             displayed_width += 1;
                             i += 1;
                         }
-                        Utf8::Incomplete => {
+                        Decoded::Incomplete => {
                             buf.push(b'?');
                             displayed_width += 1;
                             i = src.len();
                         }
-                        Utf8::Char(ch, len) => {
+                        Decoded::Char(ch, len) => {
                             match char_width(ch) {
                                 Some(w) => {
                                     buf.extend_from_slice(&src[i..i + len]);
@@ -2389,34 +2390,9 @@ impl Ts {
     }
 }
 
-enum Utf8 {
-    Char(char, usize),
-    Invalid,
-    Incomplete,
-}
-
-fn decode_utf8(s: &[u8]) -> Utf8 {
-    let len = match s[0] {
-        0x00..=0x7f => 1,
-        0xc2..=0xdf => 2,
-        0xe0..=0xef => 3,
-        0xf0..=0xf4 => 4,
-        _ => return Utf8::Invalid,
-    };
-    let avail = s.len().min(len);
-    match std::str::from_utf8(&s[..avail]) {
-        Ok(t) if avail == len => Utf8::Char(t.chars().next().unwrap_or('\0'), len),
-        Ok(_) => Utf8::Incomplete,
-        Err(e) if e.error_len().is_none() => Utf8::Incomplete,
-        Err(_) => Utf8::Invalid,
-    }
-}
-
-/// `wcwidth` の近似 (制御文字は表示できない)。
-fn char_width(c: char) -> Option<usize> {
-    if c.is_control() {
-        return None;
-    }
+/// `wcwidth` の近似 (制御文字と U+10FFFF を超える文字は表示できない)。
+fn char_width(c: u32) -> Option<usize> {
+    let c = char::from_u32(c).filter(|c| !c.is_control())?;
     let w = mbswidth(c.encode_utf8(&mut [0; 4]).as_bytes(), true);
     Some(w.max(0) as usize)
 }
