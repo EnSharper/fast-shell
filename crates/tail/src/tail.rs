@@ -27,6 +27,9 @@ const BACKWARD_FIRST: u64 = 16 * 1024;
 const BACKWARD_MAX: u64 = 1024 * 1024;
 /// パイプ等を読むときのブロックの大きさ。
 const PIPE_CHUNK: usize = 64 * 1024;
+/// 通常ファイルをパイプと同じ方法で読むときのブロックの大きさ。この方法で読むのはブロック
+/// (`st_blksize`) 以下の小さいファイルなので、大きいブロックを確保してゼロで埋める手間を省く。
+const FILE_CHUNK: usize = 8 * 1024;
 
 /// 出力する範囲の指定。
 #[derive(Clone, Copy, Debug)]
@@ -69,6 +72,10 @@ pub fn tail(
             return Ok((false, 0));
         }
     };
+    if !st.is_regular() {
+        // 読み込みで待つ可能性がある
+        out.flush_before_wait()?;
+    }
     if p.count_lines {
         tail_lines(out, file, pretty, n_units, p, &st)
     } else {
@@ -105,6 +112,12 @@ fn try_seek(file: &mut File, pos: SeekFrom, st: &Stat) -> Option<u64> {
     file.seek(pos).ok()
 }
 
+/// 読み始めの位置から `read` バイト進んだ入力の、残りすべて。
+fn rest_of(st: &Stat, read: u64) -> Limit {
+    // 大きさが当てにならないファイル (procfs 等) でも、終わりまで読む
+    Limit::to_eof(st.is_regular().then(|| st.size.saturating_sub(read)))
+}
+
 fn tail_bytes(
     out: &mut Out,
     file: &mut File,
@@ -132,7 +145,7 @@ fn tail_bytes(
                 Start::Error => return Ok((false, read_pos)),
             }
         }
-        Limit::ToEof
+        rest_of(st, read_pos)
     } else if !p.presume_input_pipe && st.is_regular() && st.size > st.blksize {
         // 通常ファイル: 末尾から n バイトの位置へシークする (GNU と同じく、読み始めの位置より
         // 前には戻らない)。n が off_t に収まらない場合も同じ結果になる
@@ -190,7 +203,7 @@ fn tail_lines(
             Start::Eof => return Ok((true, read_pos)),
             Start::Error => return Ok((false, read_pos)),
         }
-        read_pos += out.dump(file, Limit::ToEof, pretty, None)?;
+        read_pos += out.dump(file, rest_of(st, read_pos), pretty, None)?;
         return Ok((true, read_pos));
     }
 
@@ -273,7 +286,7 @@ fn file_lines(
     let mut need = n;
     let mut pos = end_pos;
     let mut block = BACKWARD_FIRST;
-    let mut buf = Vec::new();
+    let mut whole = out.take_buf(block.min(end_pos - start_pos) as usize);
     let mut first = true;
     let out_start = loop {
         if pos == start_pos {
@@ -282,7 +295,10 @@ fn file_lines(
         }
         let len = block.min(pos - start_pos);
         let bpos = pos - len;
-        buf.resize(len as usize, 0);
+        if (whole.len() as u64) < len {
+            whole.resize(len as usize, 0);
+        }
+        let buf = &mut whole[..len as usize];
         let mut filled = 0;
         while filled < buf.len() {
             match sys::read_at(file, &mut buf[filled..], bpos + filled as u64) {
@@ -302,13 +318,14 @@ fn file_lines(
                 need -= 1;
             }
         }
-        let count = count_byte(&buf, delim);
+        let count = count_byte(buf, delim);
         if count > need {
-            let idx = nth_from_end(&buf, delim, need).expect("区切りの数を数えた");
+            let idx = nth_from_end(buf, delim, need).expect("区切りの数を数えた");
             if pos == end_pos {
                 // 出力する部分がすべて最初 (末尾) のブロックにある: そのまま書く。
                 // ファイル位置は GNU と同じく末尾のまま
                 out.write(&buf[idx + 1..])?;
+                out.return_buf(whole);
                 *read_pos = end_pos;
                 return Ok(true);
             }
@@ -318,6 +335,7 @@ fn file_lines(
         pos = bpos;
         block = (block * 2).min(BACKWARD_MAX);
     };
+    out.return_buf(whole);
     xlseek(out, file, SeekFrom::Start(out_start), pretty)?;
     *read_pos = out_start + out.dump(file, Limit::Bytes(end_pos - out_start), pretty, None)?;
     Ok(true)
@@ -332,9 +350,9 @@ struct Chunk {
 }
 
 impl Chunk {
-    fn new() -> Self {
+    fn new(size: usize) -> Self {
         Chunk {
-            data: vec![0u8; PIPE_CHUNK].into_boxed_slice(),
+            data: vec![0u8; size].into_boxed_slice(),
             len: 0,
             lines: 0,
         }
@@ -392,8 +410,14 @@ fn read_chunks(
         sys::grow_pipe(file);
     }
     let n = keep.n();
+    // 大きさが当てにならないファイル (procfs 等) なら大きい場合もあるが、ブロックの数が増えるだけ
+    let size = if st.is_regular() && st.size <= FILE_CHUNK as u64 {
+        FILE_CHUNK
+    } else {
+        PIPE_CHUNK
+    };
     let mut chunks = VecDeque::new();
-    chunks.push_back(Chunk::new());
+    chunks.push_back(Chunk::new(size));
     let mut spare: Option<Chunk> = None;
     let mut total = 0u64;
     loop {
@@ -409,7 +433,7 @@ fn read_chunks(
                 total -= w;
                 spare = chunks.pop_front();
             }
-            chunks.push_back(spare.take().map_or_else(Chunk::new, Chunk::reset));
+            chunks.push_back(spare.take().map_or_else(|| Chunk::new(size), Chunk::reset));
             continue;
         }
         let got = match safe_read(file, &mut last.data[last.len..]) {
@@ -528,7 +552,7 @@ fn start_bytes(
     if st.kind == Kind::Fifo {
         sys::grow_pipe(file);
     }
-    let mut buf = vec![0u8; IN_BUF_SIZE];
+    let mut buf = out.take_buf(IN_BUF_SIZE);
     while n > 0 {
         let got = match safe_read(file, &mut buf) {
             Ok(0) => return Ok(Start::Eof),
@@ -546,6 +570,7 @@ fn start_bytes(
             break;
         }
     }
+    out.return_buf(buf);
     Ok(Start::Ok)
 }
 
@@ -565,7 +590,7 @@ fn start_lines(
     if st.kind == Kind::Fifo {
         sys::grow_pipe(file);
     }
-    let mut buf = vec![0u8; IN_BUF_SIZE];
+    let mut buf = out.take_buf(IN_BUF_SIZE);
     loop {
         let got = match safe_read(file, &mut buf) {
             Ok(0) => return Ok(Start::Eof),
@@ -585,6 +610,7 @@ fn start_lines(
         }
         let idx = nth_from_start(block, delim, n - 1).expect("区切りの数を数えた");
         out.write(&block[idx + 1..])?;
+        out.return_buf(buf);
         return Ok(Start::Ok);
     }
 }

@@ -368,6 +368,171 @@ fn broken_pipe_exits_quietly() {
     }
 }
 
+/// 複数のファイルの短い出力をまとめて書き出しても、エラーとの順序が変わらない。
+#[cfg(unix)]
+#[test]
+fn errors_stay_in_order_with_small_outputs() {
+    let dir = workdir!("order");
+    let mut args = vec!["-n1".to_owned(), "-q".to_owned()];
+    let mut expected = Vec::new();
+    for i in 0..300 {
+        fs::write(dir.join(format!("f{i}")), format!("line {i}\n")).unwrap();
+        args.push(format!("f{i}"));
+        expected.extend(format!("line {i}\n").bytes());
+        if i % 100 == 50 {
+            args.push(format!("missing{i}"));
+            expected.extend(format!("tail: cannot open 'missing{i}' for reading: ").bytes());
+            expected.extend(NOT_FOUND.bytes());
+        }
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let log = File::create(dir.join("log")).unwrap();
+    let status = command(&dir, &args)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+    let got = fs::read(dir.join("log")).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&got),
+        String::from_utf8_lossy(&expected)
+    );
+}
+
+/// 存在しないファイルのエラー。
+#[cfg(unix)]
+const NOT_FOUND: &str = "No such file or directory\n";
+
+/// 標準入力のパイプを待つ前に、それまでの出力を書き出す。
+#[test]
+fn small_outputs_are_written_before_waiting_for_stdin() {
+    let dir = workdir!("wait");
+    fs::write(dir.join("a"), b"a\n").unwrap();
+    fs::write(dir.join("b"), b"b\n").unwrap();
+    let mut child = command(&dir, &["-n1", "a", "b", "-", "a"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let before = b"==> a <==\na\n\n==> b <==\nb\n\n==> standard input <==\n";
+    let mut got = vec![0; before.len()];
+    // 標準入力はまだ開いていて、何も書いていない
+    stdout.read_exact(&mut got).unwrap();
+    assert_eq!(got, before);
+    child.stdin.take().unwrap().write_all(b"in\n").unwrap();
+    got.clear();
+    stdout.read_to_end(&mut got).unwrap();
+    assert_eq!(got, b"in\n\n==> a <==\na\n");
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+/// 溜めた出力の書き出しで読み手の終了に気付いたら、エラーを表示せずに静かに終了する。
+#[cfg(unix)]
+#[test]
+fn broken_pipe_found_when_reporting_an_error() {
+    let dir = workdir!("epipe-held");
+    fs::write(dir.join("a"), b"a\n").unwrap();
+    for last in ["missing", "a"] {
+        let mut child = command(&dir, &["-q", "-n1", "-", "a", last])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // 標準入力の終わりを待っている間に、読み手を閉じる
+        drop(child.stdout.take());
+        drop(child.stdin.take());
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(stderr_of(&out), "", "{last}");
+        assert_eq!(out.status.code(), Some(0), "{last}");
+    }
+}
+
+/// 出力先が入力の 1 つでも、GNU と同じくそれまでの短い出力はまだ読めない。
+#[cfg(target_os = "linux")]
+#[test]
+fn output_is_one_of_the_inputs() {
+    let dir = workdir!("self");
+    fs::write(dir.join("a"), b"a\n").unwrap();
+    fs::write(dir.join("out"), b"").unwrap();
+    let out = fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join("out"))
+        .unwrap();
+    let status = command(&dir, &["-n1", "a", "out", "a"])
+        .stdout(out)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(
+        fs::read(dir.join("out")).unwrap(),
+        b"==> a <==\na\n\n==> out <==\n\n==> a <==\na\n"
+    );
+}
+
+/// 複数のファイルでも、書き込みの失敗を GNU と同じ時点・同じ文面で報告する。
+#[cfg(target_os = "linux")]
+#[test]
+fn write_errors_with_multiple_files() {
+    let dir = workdir!("full-multi");
+    fs::write(dir.join("a"), b"a\n").unwrap();
+    fs::write(dir.join("big"), vec![b'b'; 5000]).unwrap();
+    let missing = "tail: cannot open 'missing' for reading: No such file or directory\n";
+    for (args, expected) in [
+        // バッファに収まれば終了時に報告する
+        (
+            &["-c9", "a", "a"][..],
+            "tail: write error: No space left on device\n".to_owned(),
+        ),
+        // エラーの表示の前に書き出して失敗したら、終了時に原因を付けずに報告する
+        (
+            &["-c9", "a", "missing", "missing"][..],
+            format!("{missing}{missing}tail: write error\n"),
+        ),
+        // その後にも出力があれば、原因を付ける
+        (
+            &["-c9", "a", "missing", "a"][..],
+            format!("{missing}tail: write error: No space left on device\n"),
+        ),
+        // あふれたら、その場で終了する
+        (
+            &["-c4500", "a", "big", "missing"][..],
+            "tail: error writing 'standard output': No space left on device\n".to_owned(),
+        ),
+    ] {
+        let out = command(&dir, args)
+            .stdout(fsh_testutil::dev_full())
+            .output()
+            .unwrap();
+        assert_eq!(stderr_of(&out), expected, "{args:?}");
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+    }
+}
+
+/// 小さいファイルの `+NUM`・`-c` (まとめて書き出す)。
+#[test]
+fn many_small_files() {
+    let dir = workdir!("many");
+    let names: Vec<String> = (0..200).map(|i| format!("f{i}")).collect();
+    let (mut from_second, mut last_bytes) = (Vec::new(), Vec::new());
+    for (i, name) in names.iter().enumerate() {
+        let data = numbered(1..=(i as u32 * 7) % 900);
+        fs::write(dir.join(name), &data).unwrap();
+        from_second.extend(naive(&data, true, true, 2, b'\n'));
+        last_bytes.extend(naive(&data, false, false, 9, b'\n'));
+    }
+    for (opt, expected) in [("-n+2", from_second), ("-c9", last_bytes)] {
+        let mut args = vec!["-q", opt];
+        args.extend(names.iter().map(String::as_str));
+        let out = tail_in(&dir, &args, b"");
+        assert_eq!(out.status.code(), Some(0));
+        assert!(out.stdout == expected, "{opt}");
+    }
+}
+
 // ---- 追従 ----
 
 /// 上限付きで待つ時間。

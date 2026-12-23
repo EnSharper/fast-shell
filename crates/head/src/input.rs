@@ -1,5 +1,6 @@
 //! 入力ファイル。
 
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 
@@ -9,6 +10,8 @@ use fsh_common::safeio::{full_read, safe_read};
 pub struct Input {
     /// `None` は Windows で開けなかったディレクトリ (読むと `Is a directory` になる)。
     file: Option<File>,
+    /// 一度調べた [`Input::info`] の結果。
+    info: Cell<Option<Info>>,
 }
 
 /// [`Input::info`] の結果。
@@ -24,12 +27,18 @@ pub struct Info {
 
 impl Input {
     pub fn new(file: File) -> Self {
-        Input { file: Some(file) }
+        Input {
+            file: Some(file),
+            info: Cell::new(None),
+        }
     }
 
     /// 読むと `Is a directory` のエラーになる入力 (Windows でディレクトリを指定した場合)。
     pub fn directory() -> Self {
-        Input { file: None }
+        Input {
+            file: None,
+            info: Cell::new(None),
+        }
     }
 
     /// カーネル内コピーに使うファイル。
@@ -96,8 +105,29 @@ impl Input {
         }
     }
 
-    /// 種類とサイズ (GNU の `fstat`)。
+    /// 読み込みがデータの到着を待つ可能性がある入力 (パイプ・端末・ソケットなど) か。
+    ///
+    /// Linux では、これらの位置は変えられない (`ESPIPE`) ことで見分ける。多数のファイルを処理するときに
+    /// ファイルごとに呼ぶので、`fstat` より軽い方法を使う。
+    pub fn may_block(&mut self) -> bool {
+        if cfg!(target_os = "linux") {
+            self.seek(SeekFrom::Current(0)).is_err()
+        } else {
+            !self.info().is_ok_and(|i| i.regular)
+        }
+    }
+
+    /// 種類とサイズ (GNU の `fstat`)。最初の呼び出しで調べた結果を覚えておく。
     pub fn info(&self) -> io::Result<Info> {
+        if let Some(info) = self.info.get() {
+            return Ok(info);
+        }
+        let info = self.query_info()?;
+        self.info.set(Some(info));
+        Ok(info)
+    }
+
+    fn query_info(&self) -> io::Result<Info> {
         let Some(file) = self.file.as_ref() else {
             return Ok(Info {
                 regular: false,
