@@ -1188,6 +1188,30 @@ fn degenerate_groups() {
     }
 }
 
+/// `-n` の値がすべて等しく、正確でない大きな組 (行を比べて並列に並べ替える)。
+#[test]
+fn large_inexact_group() {
+    const N: usize = 70_000;
+    // 37 は N と互いに素なので、i * 37 % N は 0..N の並べ替えになる
+    let numbers = (0..N).map(|i| i * 37 % N / 2);
+    let line = |n: usize, i: usize| format!("1234567890123456789012{n:05} {i}\n");
+    let input: String = numbers
+        .clone()
+        .enumerate()
+        .map(|(i, n)| line(n, i))
+        .collect();
+    let mut order: Vec<(usize, usize)> = numbers.enumerate().map(|(i, n)| (n, i)).collect();
+    order.sort_unstable();
+    let stable: String = order.iter().map(|&(n, i)| line(n, i)).collect();
+    let unique: String = order.iter().step_by(2).map(|&(n, i)| line(n, i)).collect();
+    for parallel in ["--parallel=1", "--parallel=3", "--parallel=4"] {
+        for (arg, want) in [("-s", &stable), ("-u", &unique)] {
+            let args = [parallel, arg, "-k1,1n"];
+            check(&args, input.as_bytes(), 0, want.as_bytes(), b"");
+        }
+    }
+}
+
 /// `-c` は、読み足すときに直前の行を写す。バッファ (1 MiB) の境目をまたぐ行も比べられる。
 #[test]
 fn check_across_buffers() {

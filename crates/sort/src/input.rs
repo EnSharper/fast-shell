@@ -93,6 +93,17 @@ impl Input {
             .flatten()
             .map(|m| m.len())
     }
+
+    /// 最大 `limit` バイトを読み、`data` の後ろに加える。`limit` より少なければ入力の終わり。
+    ///
+    /// `Read for Input` を通すと、標準ライブラリが読み込む前に `data` の空きを 0 で埋める
+    /// (`Read::read_buf` の既定の実装) ので、ファイルから直接読む。
+    pub fn read_up_to(&mut self, limit: usize, data: &mut Vec<u8>) -> io::Result<usize> {
+        match &self.file {
+            Some(f) => f.take(limit as u64).read_to_end(data),
+            None => Err(fsh_common::is_a_directory()),
+        }
+    }
 }
 
 impl Read for Input {

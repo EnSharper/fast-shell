@@ -20,6 +20,9 @@ const SMALL: usize = 8;
 /// 再帰が深くなって計算量が増えるのを防ぐ)。
 const MAX_DEPTH: usize = 8;
 
+/// 行を比べて並列に並べ替えるときの、1 つのスレッドの最小の行数。
+const LINES_PER_THREAD: usize = 8 * 1024;
+
 /// 組の行に共通する部分を読み飛ばす最小の長さ (1 度の読み込みで値に入る程度)。
 const MIN_SKIP: usize = 16;
 
@@ -93,7 +96,21 @@ impl Settings<'_> {
         F: Fn(&Rec, &Rec) -> Ordering + Sync + Send + Copy,
     {
         match tmp {
-            Some(tmp) => self.par_sort_by(recs, tmp, f),
+            Some(tmp) => self.par_sort_by(recs, tmp, self.threads_for(recs.len()), f),
+            None => recs.sort_unstable_by(f),
+        }
+    }
+
+    /// 行を比べる関数 `f` で並べ替える ([`Self::sort_by`] より少ない行数から並列にする)。
+    fn sort_by_cmp<F>(&self, recs: &mut [Rec], tmp: Workspace<'_>, f: F)
+    where
+        F: Fn(&Rec, &Rec) -> Ordering + Sync + Send + Copy,
+    {
+        match tmp {
+            Some(tmp) => {
+                let threads = self.nthreads.min(recs.len() / LINES_PER_THREAD).max(1);
+                self.par_sort_by(recs, tmp, threads, f);
+            }
             None => recs.sort_unstable_by(f),
         }
     }
@@ -124,9 +141,12 @@ impl Settings<'_> {
             let w = word(&rest[at]);
             let lo = rest[..at].partition_point(|r| word(r) < w);
             let hi = at + rest[at..].partition_point(|r| word(r) == w);
+            // 行を比べて並べ替える組は時間がかかるので、小さめでも全スレッドで処理する
+            let is_large = self.threads_for(hi - lo) > 1
+                || (st.mask == 0 && hi - lo > per && !rest[lo..hi].iter().all(Rec::is_exact));
             let (head, tail) = rest.split_at_mut(hi);
             rest = tail;
-            if self.threads_for(hi - lo) > 1 {
+            if is_large {
                 let (small, group) = head.split_at_mut(lo);
                 parts.push(small);
                 large.push(group);
@@ -196,10 +216,10 @@ impl Settings<'_> {
     fn sort_by_lines(&self, data: &[u8], g: &mut [Rec], pos: Pos, tmp: Workspace<'_>) {
         let cmp = |a: &Rec, b: &Rec| self.cmp.cmp_rest(pos, a.line(data), a, b.line(data), b);
         if !(self.cmp.stable || self.cmp.unique) {
-            return self.sort_by(g, tmp, cmp);
+            return self.sort_by_cmp(g, tmp, cmp);
         }
         // 等しい行は入力の順 (塊の中の位置) にする
-        self.sort_by(g, tmp, |a, b| cmp(a, b).then(a.start.cmp(&b.start)));
+        self.sort_by_cmp(g, tmp, |a, b| cmp(a, b).then(a.start.cmp(&b.start)));
         if self.cmp.unique {
             let mut kept = g[0];
             for r in &mut g[1..] {

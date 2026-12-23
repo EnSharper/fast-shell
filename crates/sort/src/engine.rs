@@ -207,14 +207,13 @@ impl Settings<'_> {
 
     /// 比較関数 `f` (全順序) で並べ替える。
     ///
-    /// 行が多ければ、`--parallel` 個に分けてスレッドで並べ替え、並列にマージする。`tmp` は
-    /// マージの複写先 (足りなければ広げる)。
-    pub fn par_sort_by<F>(&self, recs: &mut [Rec], tmp: &mut Vec<Rec>, f: F)
+    /// `threads` 個に分けてスレッドで並べ替え、並列にマージする。`tmp` はマージの複写先
+    /// (足りなければ広げる)。
+    pub fn par_sort_by<F>(&self, recs: &mut [Rec], tmp: &mut Vec<Rec>, threads: usize, f: F)
     where
         F: Fn(&Rec, &Rec) -> Ordering + Sync + Send + Copy,
     {
         let n = recs.len();
-        let threads = self.threads_for(n);
         // 並べ替え済みなら、マージ (と複写先の確保) を省く。そうでなければすぐに分かることが多い
         if threads > 1 && recs.is_sorted_by(|a, b| f(a, b) != Ordering::Greater) {
             return;
@@ -713,8 +712,8 @@ impl ChunkReader<'_> {
                 block
             };
             let inp = self.current.as_mut().expect("開いている");
-            // 空きがあるので read_to_end は広げない (読み終えると Take が 0 を返す)
-            let res = Read::by_ref(inp).take(limit as u64).read_to_end(&mut data);
+            // 空きがあるので広げずに読む
+            let res = inp.read_up_to(limit, &mut data);
             match res {
                 Ok(n) if n < limit => {
                     // ファイルの終わり。最後の行に区切りが無ければ補う
