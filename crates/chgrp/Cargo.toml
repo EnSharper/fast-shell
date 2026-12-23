@@ -21,9 +21,9 @@ workspace = true
 [dependencies]
 # 処理はすべて chown のライブラリと共有する (GNU の chown-core.c に当たる)
 chown = { path = "../chown" }
+fsh-common = { path = "../fsh-common" }
 
 [dev-dependencies]
-fsh-common = { path = "../fsh-common" }
 fsh-testutil = { path = "../fsh-testutil" }
 
 [target.'cfg(unix)'.dev-dependencies]

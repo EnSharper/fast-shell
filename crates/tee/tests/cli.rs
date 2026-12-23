@@ -382,3 +382,16 @@ fn pipe_input_single_file() {
     assert_eq!(out.status.code(), Some(0));
     assert!(read(dir.join("h")) == data);
 }
+
+/// 書き込みは成功し、終了時の標準出力の `close` で初めて失敗が分かった場合も、GNU と同じく失敗として報告する。
+#[test]
+fn stdout_close_errors_are_reported() {
+    let dir = fsh_testutil::workdir!("stdout_close_errors");
+    std::fs::write(dir.join("in"), "a\n").unwrap();
+    let args = &["o"];
+    let Some(out) = fsh_testutil::run_with_close_failure(BIN, args, &dir, "so", Some("so")) else {
+        return;
+    };
+    assert_eq!(out.stderr, "tee: write error: Input/output error\n");
+    assert_eq!(out.code, Some(1));
+}

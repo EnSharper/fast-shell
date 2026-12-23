@@ -61,6 +61,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     run()
 }
 
@@ -126,7 +127,16 @@ fn mktemp(opts: &Options) -> i32 {
     // SIGPIPE は GNU と同じく既定の扱いのまま (読み手が終了していれば終了させられる)
     let mut line = osstr::to_bytes(&name).into_owned();
     line.push(b'\n');
-    let written = fsh_common::stdout_file().and_then(|mut f| f.write_all(&line));
+    let written = fsh_common::stdout_file().and_then(|mut f| {
+        f.write_all(&line)?;
+        // 作ったものを消せるように、ここで閉じてエラーを確かめる (GNU も同じ。-u では終了時に
+        // closeout のフックが確かめる)
+        if opts.dry_run {
+            Ok(())
+        } else {
+            f.close()
+        }
+    });
     let Err(e) = written else {
         return 0;
     };

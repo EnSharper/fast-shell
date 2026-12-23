@@ -581,11 +581,6 @@ pub(crate) fn open_write(dir: &Dir, name: &[u8], how: WriteOpen, mode: u32) -> i
     Ok(f)
 }
 
-pub(crate) fn close(f: File) -> io::Result<()> {
-    drop(f);
-    Ok(())
-}
-
 pub(crate) fn clone_file(_dst: &File, _src: &File) -> io::Result<()> {
     Err(from_errno(ENOTSUP))
 }

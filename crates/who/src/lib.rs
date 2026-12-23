@@ -13,10 +13,10 @@ pub mod utmp;
 mod who;
 
 use std::ffi::OsString;
-use std::fs::File;
 use std::io::{self, Write};
 
 use fsh_common::getopt::UsageError;
+use fsh_common::OutFile;
 use fsh_common::{io_error_message, is_broken_pipe, locale};
 
 pub use pinky::run_pinky;
@@ -39,7 +39,7 @@ const HELP_VERSION: &str = "      --help        display this help and exit
 /// `write error` を表示する。
 struct Stdout {
     prog: &'static str,
-    file: io::Result<File>,
+    file: io::Result<OutFile>,
     buf: Vec<u8>,
     error: Option<io::Error>,
 }

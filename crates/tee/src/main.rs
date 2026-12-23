@@ -26,6 +26,7 @@ use std::io::{self, Read, Write};
 
 use args::{Command, Options, OutputError};
 use fsh_common::quote::{shell_quote_os, Style};
+use fsh_common::OutFile;
 use fsh_common::{io_error_message, is_broken_pipe, locale, IN_BUF_SIZE};
 
 const PROG: &str = "tee";
@@ -62,6 +63,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
     fsh_common::signal::ignore_sigpipe();
     start()
@@ -99,7 +101,7 @@ fn start() -> i32 {
 /// 書き込み先の 1 つ。
 struct Output {
     /// 書き込みに失敗して外したら `None`。
-    file: Option<File>,
+    file: Option<OutFile>,
     /// エラーメッセージに使う名前 (`None` は標準出力)。
     name: Option<OsString>,
     /// パイプで、壊れたことを poll で検出できるか (`*-nopipe` のときだけ使う)。
@@ -249,9 +251,7 @@ fn run(opts: &Options, utf8: bool) -> bool {
     // 入力が常に読める (通常ファイル等) なら、壊れたパイプを poll で検出する必要は無い
     let pipe_check = mode.is_nopipe() && sys::input_pollable(&input);
 
-    // SAFETY: `run` はプロセスで 1 回だけ呼ばれ、標準出力の `File` を作るのはここだけ。
-    // `run` の中では `std::io::stdout` を使わない (`--help` 等は `run` を呼ばない経路)。
-    match unsafe { sys::stdout_file() } {
+    match fsh_common::stdout_file() {
         Ok(f) => {
             tee.outputs.push(Output {
                 pollable: pipe_check && sys::is_pipe(&f),
@@ -271,7 +271,7 @@ fn run(opts: &Options, utf8: bool) -> bool {
             Ok(f) => {
                 tee.outputs.push(Output {
                     pollable: pipe_check && sys::is_pipe(&f),
-                    file: Some(f),
+                    file: Some(f.into()),
                     name: Some(name.clone()),
                 });
                 tee.active += 1;
@@ -290,12 +290,12 @@ fn run(opts: &Options, utf8: bool) -> bool {
         return ok;
     }
 
-    // 標準出力以外を閉じる
+    // 標準出力以外を閉じる (標準出力は終了時に closeout のフックが閉じる)
     let utf8 = tee.utf8;
     let mut ok = tee.ok;
     for out in tee.outputs.drain(..) {
         if let (Some(file), Some(name)) = (out.file, out.name) {
-            if let Err(e) = sys::close(file) {
+            if let Err(e) = file.close() {
                 fsh_common::report_error(
                     PROG,
                     format!(

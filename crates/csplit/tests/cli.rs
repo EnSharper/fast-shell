@@ -436,3 +436,38 @@ fn write_error_forms() {
         assert_eq!(files(&dir).keys().collect::<Vec<_>>(), ["in"], "{name}");
     }
 }
+
+/// 書き込みは成功し、`close` で初めて失敗が分かった場合も、GNU と同じく失敗として報告する。
+#[test]
+fn close_errors_are_reported() {
+    let dir = fsh_testutil::workdir!("close_errors");
+    let input: Vec<u8> = (0..30000)
+        .flat_map(|i| format!("{i}\n").into_bytes())
+        .collect();
+    std::fs::write(dir.join("in"), input).unwrap();
+    for (args, file, stderr, code) in [
+        (
+            &["-s", "in", "100"][..],
+            "xx00",
+            "csplit: xx00: Input/output error\n",
+            1,
+        ),
+        (
+            &["-s", "in", "/50/"][..],
+            "xx01",
+            "csplit: xx01: Input/output error\n",
+            1,
+        ),
+    ] {
+        let Some(out) = fsh_testutil::run_with_close_failure(BIN, args, &dir, file, None) else {
+            return;
+        };
+        assert_eq!(
+            (out.stderr.as_str(), out.code),
+            (stderr, Some(code)),
+            "{args:?}"
+        );
+        // 作ったファイルは消す
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "{args:?}");
+    }
+}

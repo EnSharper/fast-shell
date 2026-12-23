@@ -26,7 +26,6 @@ mod sys;
 mod sys;
 
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io::{self, Write};
 
 use args::{Command, Options};
@@ -34,6 +33,7 @@ use fsh_common::ctype::hex_value;
 use fsh_common::filemode::{self, S_IFMT};
 use fsh_common::quote::{locale_quote_bytes, shell_quote, Style};
 use fsh_common::quotearg::{quotearg, QuotingStyle, QUOTING_STYLE_ARGS};
+use fsh_common::OutFile;
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
 use printf::{out_epoch_sec, out_int, out_string, out_uint, out_uint_o, out_uint_x, Sink};
 
@@ -208,6 +208,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     run()
 }
 
@@ -334,7 +335,7 @@ fn default_format(fs: bool, terse: bool, device: bool) -> Vec<u8> {
 
 /// 標準出力 (GNU の `stdout`)。最初の書き込みエラーを覚え、以降は書かない。
 struct Output {
-    file: File,
+    file: OutFile,
     buf: Vec<u8>,
     error: Option<io::Error>,
     /// 直前の書き出しがエラーメッセージの前の書き出しで、その後に出力が無いか。
@@ -661,7 +662,7 @@ struct App {
 }
 
 impl App {
-    fn new(file: File, opts: &Options, utf8: bool) -> App {
+    fn new(file: OutFile, opts: &Options, utf8: bool) -> App {
         App {
             out: Output {
                 file,
@@ -1245,9 +1246,9 @@ mod tests {
     #[test]
     fn output_fill_is_chunked() {
         let path = std::env::temp_dir().join(format!("fsh-stat-fill-{}", std::process::id()));
-        let file = File::create(&path).unwrap();
+        let file = std::fs::File::create(&path).unwrap();
         let mut out = Output {
-            file,
+            file: file.into(),
             buf: Vec::with_capacity(fsh_common::OUT_BUF_SIZE),
             error: None,
             clean: true,

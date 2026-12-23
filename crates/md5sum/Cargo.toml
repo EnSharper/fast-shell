@@ -21,8 +21,8 @@ workspace = true
 [dependencies]
 # 処理はすべて cksum のライブラリと共有する
 cksum = { path = "../cksum" }
+fsh-common = { path = "../fsh-common" }
 
 [dev-dependencies]
 # テストの期待値 (OS のエラーメッセージ) を組み立てる
-fsh-common = { path = "../fsh-common" }
 fsh-testutil = { path = "../fsh-testutil" }

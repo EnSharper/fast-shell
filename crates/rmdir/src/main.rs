@@ -52,6 +52,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     run()
 }
 
@@ -74,7 +75,7 @@ fn run() -> i32 {
         }
     };
     // 標準出力は -v のときだけ使う (GNU も -v が無ければ何も書かず、閉じた標準出力でも成功する)。
-    // 標準出力を複製できなくても (EMFILE 等) 削除は続け、終了時に書き込みエラーとして報告する
+    // 標準出力を取得できなくても (Windows だけ) 削除は続け、終了時に書き込みエラーとして報告する
     let (out, write_error) = match opts.verbose.then(fsh_common::stdout_file) {
         None => (None, None),
         Some(Ok(file)) => (Some(Out::new(PROG, file)), None),
@@ -240,7 +241,7 @@ impl Rmdir<'_> {
             (Ok(()), None) => true,
             (Err(e), _) => write_failure(&e) == 0,
             (Ok(()), Some(e)) if is_broken_pipe(&e) => true,
-            // 標準出力を複製できなかった (fast-shell だけで起きる。原因を付ける)
+            // 標準出力を取得できなかった (Windows でハンドルを複製できないときだけ。原因を付ける)
             (Ok(()), Some(e)) if self.out.is_none() => write_failure(&e) == 0,
             (Ok(()), Some(_)) => {
                 fsh_common::report_close_stdout_write_error(PROG);

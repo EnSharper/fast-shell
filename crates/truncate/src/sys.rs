@@ -53,23 +53,3 @@ pub fn blksize(meta: &Metadata) -> i64 {
 pub fn blksize(_meta: &Metadata) -> i64 {
     DEV_BSIZE
 }
-
-/// ファイルを閉じ、`close` のエラーを返す。
-#[cfg(unix)]
-pub fn close(file: File) -> io::Result<()> {
-    use std::os::fd::IntoRawFd;
-    let fd = file.into_raw_fd();
-    // SAFETY: `into_raw_fd` で所有権を受け取った記述子を一度だけ閉じる。
-    if unsafe { libc::close(fd) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// Windows ではハンドルを閉じるときのエラーを報告しない。
-#[cfg(not(unix))]
-pub fn close(file: File) -> io::Result<()> {
-    drop(file);
-    Ok(())
-}

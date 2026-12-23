@@ -587,14 +587,6 @@ fn open_at(dir: &Dir, name: &[u8], flags: c_int, mode: u32) -> io::Result<File> 
     }
 }
 
-/// 記述子を閉じ、`close` のエラーを返す。
-pub(crate) fn close(f: File) -> io::Result<()> {
-    use std::os::fd::IntoRawFd;
-    let fd = f.into_raw_fd();
-    // SAFETY: fd はこの関数が所有を引き継いだ開いた記述子で、ここで一度だけ閉じる。
-    check(unsafe { libc::close(fd) })
-}
-
 /// `FICLONE` (Linux) でコピー元の内容を共有する。対応していなければ `ENOTSUP`。
 pub(crate) fn clone_file(dst: &File, src: &File) -> io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
