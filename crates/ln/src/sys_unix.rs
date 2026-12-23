@@ -5,14 +5,7 @@ use std::ffi::{c_int, CStr};
 use std::io;
 
 use fsh_common::cpath::{c_path, with_c_path};
-
-// 32bit の glibc では、libc クレートの `fstatat` は LFS でない版に結び付き、大きなファイル
-// (2 GiB 以上) や 32bit に収まらない i ノード番号で `EOVERFLOW` になる。GNU と同じく 64bit 版を
-// 使う (64bit の glibc では同じ関数)
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-use libc::{fstatat as c_fstatat, stat as stat_t};
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-use libc::{fstatat64 as c_fstatat, stat64 as stat_t};
+use fsh_common::time64::{fstatat as c_fstatat, stat_t};
 
 /// 作る先のディレクトリ (`AT_FDCWD` か、開いた記述子)。
 #[derive(Debug)]

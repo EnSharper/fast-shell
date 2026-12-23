@@ -422,3 +422,20 @@ fn mount_point_unsearchable_dir() {
         )
     );
 }
+
+/// 更新時刻が 2038 年より後の項目 (32bit の glibc の `time_t` が 32 ビットの版の `stat` は `EOVERFLOW` に
+/// なる)。
+#[cfg(unix)]
+#[test]
+fn mtime_after_2038() {
+    let dir = temp_dir("y2038");
+    std::fs::write(dir.join("f"), "").unwrap();
+    let far = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_300_000_000);
+    std::fs::File::open(dir.join("f"))
+        .unwrap()
+        .set_modified(far)
+        .unwrap();
+    let (out, err, code) = run(&dir, &["-c", "%Y %y", "f"]);
+    assert_eq!((err.as_str(), code), ("", 0));
+    assert!(out.starts_with("2300000000 2042-11-"), "{out}");
+}

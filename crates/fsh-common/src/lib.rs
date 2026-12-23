@@ -62,6 +62,8 @@ pub mod strftime;
 pub mod sum;
 pub mod tabstops;
 pub mod tempname;
+#[cfg(unix)]
+pub mod time64;
 pub mod width;
 #[cfg(windows)]
 pub mod winhost;

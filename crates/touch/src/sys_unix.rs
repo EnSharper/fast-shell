@@ -9,6 +9,7 @@ use fsh_common::cpath::with_c_path;
 
 use crate::Time;
 use fsh_common::datetime::Timespec;
+use fsh_common::time64;
 
 /// GNU の `fd_reopen (STDIN_FILENO, ...)` で開いたファイル (fd 0)。
 pub struct Opened(());
@@ -64,32 +65,25 @@ pub fn close(_opened: Opened) -> io::Result<()> {
 /// `Time` を `struct timespec` にする。`time_t` に収まらなければ `EOVERFLOW`。
 #[allow(
     clippy::useless_conversion,
-    reason = "time_t・tv_nsec の幅がターゲットによって異なる"
+    reason = "UTIME_NOW の型がターゲットによって異なる"
 )]
-fn to_c(t: Time) -> io::Result<libc::timespec> {
-    // SAFETY: timespec は整数だけなので、0 で埋めた値は有効。
-    let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
-    match t {
-        Time::Now => ts.tv_nsec = libc::UTIME_NOW,
-        Time::Omit => ts.tv_nsec = libc::UTIME_OMIT,
-        Time::At(Timespec { sec, nsec }) => {
-            ts.tv_sec = sec
-                .try_into()
-                .map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
-            ts.tv_nsec = nsec.into();
-        }
-    }
-    Ok(ts)
+fn to_c(t: Time) -> io::Result<time64::timespec> {
+    let (sec, nsec) = match t {
+        Time::Now => (0, i64::from(libc::UTIME_NOW)),
+        Time::Omit => (0, i64::from(libc::UTIME_OMIT)),
+        Time::At(Timespec { sec, nsec }) => (sec, i64::from(nsec)),
+    };
+    time64::new_timespec(sec, nsec)
 }
 
-fn to_c_times(times: Option<[Time; 2]>) -> io::Result<Option<[libc::timespec; 2]>> {
+fn to_c_times(times: Option<[Time; 2]>) -> io::Result<Option<[time64::timespec; 2]>> {
     match times {
         None => Ok(None),
         Some([a, m]) => Ok(Some([to_c(a)?, to_c(m)?])),
     }
 }
 
-fn ptr(ts: &Option<[libc::timespec; 2]>) -> *const libc::timespec {
+fn ptr(ts: &Option<[time64::timespec; 2]>) -> *const time64::timespec {
     match ts {
         Some(t) => t.as_ptr(),
         None => std::ptr::null(),
@@ -100,7 +94,7 @@ fn ptr(ts: &Option<[libc::timespec; 2]>) -> *const libc::timespec {
 fn futimens(fd: libc::c_int, times: Option<[Time; 2]>) -> io::Result<()> {
     let ts = to_c_times(times)?;
     // SAFETY: ptr(&ts) は NULL か、2 要素の timespec を指す。
-    if unsafe { libc::futimens(fd, ptr(&ts)) } == 0 {
+    if unsafe { time64::futimens(fd, ptr(&ts)) } == 0 {
         Ok(())
     } else {
         Err(last_error())
@@ -132,7 +126,7 @@ pub fn set_times_path(
     };
     // SAFETY: path は NUL で終わる文字列、ptr(&ts) は NULL か 2 要素の timespec を指す。
     let r = with_c_path(name.as_bytes(), libc::ENOENT, |path| unsafe {
-        libc::utimensat(libc::AT_FDCWD, path.as_ptr(), ptr(&ts), flag)
+        time64::utimensat(libc::AT_FDCWD, path.as_ptr(), ptr(&ts), flag)
     })?;
     if r == 0 {
         Ok(())
@@ -167,11 +161,5 @@ pub fn reference_times(name: &OsStr, no_dereference: bool) -> io::Result<[Timesp
     } else {
         std::fs::metadata(name)?
     };
-    // 32 ビットの time_t に収まらない時刻は、GNU (stat の EOVERFLOW) と同じく参照の失敗とする
-    let times = [Timespec::atime(&meta)?, Timespec::mtime(&meta)?];
-    let range = fsh_common::datetime::TIME_T_MIN..=fsh_common::datetime::TIME_T_MAX;
-    if !times.iter().all(|t| range.contains(&t.sec)) {
-        return Err(io::Error::from_raw_os_error(libc::EOVERFLOW));
-    }
-    Ok(times)
+    Ok([Timespec::atime(&meta)?, Timespec::mtime(&meta)?])
 }

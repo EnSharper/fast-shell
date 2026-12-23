@@ -20,18 +20,17 @@ use libc::{c_int, pid_t};
 use fsh_common::filemode::{self, S_IRWXUGO, S_ISGID, S_ISUID, S_ISVTX, S_IWGRP, S_IWOTH};
 use fsh_common::filename::is_absolute;
 use fsh_common::modechange::CHMOD_MODE_BITS;
-use fsh_common::{osstr, perm};
+use fsh_common::{osstr, perm, time64};
 
 use crate::{Report, Settings};
 
-// 32bit の glibc では、libc クレートの `stat`・`fstat`・`open` は LFS でない版 (`stat@GLIBC_2.33`・
-// `open@GLIBC_2.0` など) に結び付き、inode 番号などが 32bit に収まらないファイルシステムで
-// `EOVERFLOW` になる。GNU と同じく 64bit 版 (`stat64`・`fstat64`・`open64`) を使う
-// (i686 版の `nm -D` で確かめている)
+// 32bit の glibc では、libc クレートの `open` は LFS でない版 (`open@GLIBC_2.0`) に結び付き、inode
+// 番号などが 32bit に収まらないファイルシステムで `EOVERFLOW` になる。GNU と同じく 64bit 版
+// (`open64`) を使う (`stat` は `fsh_common::time64`)
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-use libc::{fstat as fstat64, open as open64, stat as stat64, stat as Stat64};
+use libc::open as open64;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-use libc::{fstat64, open64, stat64, stat64 as Stat64};
+use libc::open64;
 
 /// `savewd_chdir` の選択肢: シンボリックリンクを辿らない (`O_NOFOLLOW` で開いて `fchdir`)。
 const CHDIR_NOFOLLOW: u32 = 1;
@@ -97,7 +96,7 @@ struct Stat {
 }
 
 impl Stat {
-    fn from(st: &Stat64) -> Stat {
+    fn from(st: &time64::stat_t) -> Stat {
         let mode = mode_u32(st.st_mode);
         Stat {
             is_dir: filemode::s_isdir(mode),
@@ -117,9 +116,9 @@ fn mode_u32(mode: libc::mode_t) -> u32 {
 
 fn stat(name: &[u8]) -> Result<Stat, i32> {
     let path = cpath(name)?;
-    let mut st = std::mem::MaybeUninit::<Stat64>::uninit();
+    let mut st = std::mem::MaybeUninit::<time64::stat_t>::uninit();
     // SAFETY: path は NUL で終わる有効な文字列で、st は stat 構造体の大きさの書き込み先。
-    if unsafe { stat64(path.as_ptr(), st.as_mut_ptr()) } == 0 {
+    if unsafe { time64::stat(path.as_ptr(), st.as_mut_ptr()) } == 0 {
         // SAFETY: stat が成功したので st は初期化済み。
         Ok(Stat::from(unsafe { &st.assume_init() }))
     } else {
@@ -128,9 +127,9 @@ fn stat(name: &[u8]) -> Result<Stat, i32> {
 }
 
 fn fstat(fd: c_int) -> Result<Stat, i32> {
-    let mut st = std::mem::MaybeUninit::<Stat64>::uninit();
+    let mut st = std::mem::MaybeUninit::<time64::stat_t>::uninit();
     // SAFETY: st は stat 構造体の大きさの書き込み先。fd が無効なら EBADF で失敗するだけ。
-    if unsafe { fstat64(fd, st.as_mut_ptr()) } == 0 {
+    if unsafe { time64::fstat(fd, st.as_mut_ptr()) } == 0 {
         // SAFETY: fstat が成功したので st は初期化済み。
         Ok(Stat::from(unsafe { &st.assume_init() }))
     } else {

@@ -68,10 +68,8 @@ date [-u|--utc|--universal] [MMDDhhmm[[CC]YY][.ss]]
 
 ## プラットフォームごとの扱い
 
-- **Linux (glibc)**: 上記のとおり。i686 は `time_t` が 32 ビットなので、GNU を 32 ビットの `time_t` で
-  ビルドした場合と同じく、日時の文字列の数や結果が `time_t` に収まらなければ `invalid date`
-  (`-d @3000000000`・`-d '2038-01-19 03:14:07 UTC +10 seconds'`)、`-r` 等の時刻を地方時に変換できなければ
-  `time '...' is out of range` になる (64 ビットの `time_t` の GNU とは異なる)。
+- **Linux (glibc)**: 上記のとおり。i686 でも GNU (`_TIME_BITS=64`) と同じく 64 ビットの `time_t` の版の関数
+  (`fsh_common::time64`) を使い、2038 年より後の日時も扱う。
 - **macOS**: libc の `localtime_r`・`mktime`・`timegm`・`tzset`・`strftime` を使う (GNU を macOS でビルド
   した場合と同じく、libc に任せる指定は macOS の strftime の結果になる)。時計の設定は `settimeofday`。
 - **Windows** (合理的な近似):
@@ -123,6 +121,6 @@ hyperfine (`-N`) による GNU coreutils 9.4 との比較 (Linux x86-64、4 コ�
 - **`--help`・`--version`**: 文面は fast-shell のもの。
 - **EPIPE**: GNU は SIGPIPE で終了するが、他のコマンドと同じく静かに終了コード 0 (またはそれまでの結果) で
   終了する。
-- **i686・Windows**: 上記「プラットフォームごとの扱い」のとおり。
+- **Windows**: 上記「プラットフォームごとの扱い」のとおり。
 - **不正なオプション**: `-` に続く非 ASCII のバイトは `\377` の形にエスケープして表示し、
   非 UTF-8 の長いオプション名は U+FFFD に置き換えて表示する (GNU は生のバイトを出力する)。

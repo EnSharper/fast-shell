@@ -10,18 +10,16 @@ use std::ptr::NonNull;
 
 use super::{trim_trailing_slashes, Action, DevIno, Follow, Info, Options, WalkError};
 use crate::filemode::{s_isdir, S_IFMT};
+use crate::time64::{fstat, fstatat, stat_t};
 
-// 32bit の glibc では、libc クレートの `fstatat`・`readdir`・`openat` は LFS でない版に結び付き、
-// i-node 番号が 32bit に収まらない項目で `EOVERFLOW` になる。GNU と同じく 64bit 版を使う
+// 32bit の glibc では、libc クレートの `readdir`・`openat` は LFS でない版に結び付き、i-node 番号が
+// 32bit に収まらない項目で `EOVERFLOW` になる。GNU と同じく 64bit 版を使う
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-use libc::{dirent, fstat, fstatat, openat, readdir, stat as stat_t};
+use libc::{dirent, openat, readdir};
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-use libc::{
-    dirent64 as dirent, fstat64 as fstat, fstatat64 as fstatat, openat64 as openat,
-    readdir64 as readdir, stat64 as stat_t,
-};
+use libc::{dirent64 as dirent, openat64 as openat, readdir64 as readdir};
 
-/// `stat` の結果の C の構造体 (32bit の glibc では `struct stat64`、それ以外では `struct stat`)。
+/// `stat` の結果の C の構造体 (大きさ・i-node 番号・時刻が 64 ビットの版)。
 pub type RawStat = stat_t;
 
 /// 同時に開いておくディレクトリの数の上限 (`RLIMIT_NOFILE` が小さければさらに減らす)。

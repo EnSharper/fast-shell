@@ -109,9 +109,9 @@ pub fn boot_time_from_files() -> Option<i64> {
 pub fn boot_time_from_uptime() -> Option<i64> {
     let get = |clock| {
         // SAFETY: timespec は整数だけの構造体で、0 埋めは有効な値。
-        let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+        let mut ts: fsh_common::time64::timespec = unsafe { std::mem::zeroed() };
         // SAFETY: ts は有効な書き込み先。
-        (unsafe { libc::clock_gettime(clock, &mut ts) } == 0).then_some(ts)
+        (unsafe { fsh_common::time64::clock_gettime(clock, &mut ts) } == 0).then_some(ts)
     };
     let up = get(libc::CLOCK_BOOTTIME)?;
     let now = get(libc::CLOCK_REALTIME)?;
