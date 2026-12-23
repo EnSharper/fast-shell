@@ -499,6 +499,9 @@ mod tests {
     /// このターゲットに自前の版がある (`has_simd`) のに CPU が対応しておらず、自前の版 (`sha2` への委譲以外) が
     /// 1 つも無ければ失敗させる (CPU が機能を持たないと
     /// 自前の版のテストが黙って省かれるため。CI では自前の版があるはずのターゲットで設定する)。
+    ///
+    /// x86_64 の AVX-512VL の版は必須にしない (CI のランナーの CPU は一定でない)。無い CPU では AVX2 の版だけで
+    /// 条件を満たし、AVX-512VL の版のテストは省かれる。CI はそのことを通知に出す。
     fn checked<F>(algo: &str, has_simd: bool, v: Vec<(&'static str, F)>) -> Vec<(&'static str, F)> {
         let names: Vec<&str> = v.iter().map(|(n, _)| *n).collect();
         if has_simd && std::env::var_os("FSH_REQUIRE_SHA2_SIMD").is_some_and(|x| x == "1") {
