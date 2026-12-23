@@ -18,6 +18,8 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 mod args;
 mod classify;
 mod count;
+#[cfg(target_arch = "x86_64")]
+mod utf8block;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};

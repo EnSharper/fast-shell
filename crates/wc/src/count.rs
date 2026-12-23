@@ -7,6 +7,7 @@
 //! | `-c` (と C ロケールの `-m`) のみ | 通常ファイルならサイズを `stat` から取得 (読み込まない) |
 //! | `-l` と `-c` | ベクトル化した改行カウント ([`fsh_common::bytes::count_byte`]) |
 //! | `-w` (C ロケール) | 64 バイトの塊ごとのビットマスクによる単語の開始のカウント ([`crate::classify`]) + 改行カウント |
+//! | `-w`・`-m` (UTF-8 ロケール) | 64 バイトの塊ごとの検証とビットマスク (AVX2。[`crate::utf8block`])。使えなければ、ASCII が続く部分は塊ごと、非 ASCII は 1 文字ずつ |
 //! | それ以外 | 1 文字ずつ処理する汎用の状態機械 (UTF-8 ロケールではデコードも行う) |
 //!
 //! 単語・表示幅の規則は GNU coreutils 9.x の `wc` に合わせている。
@@ -25,6 +26,8 @@ use fsh_common::safeio::safe_read;
 use unicode_width::UnicodeWidthChar;
 
 use crate::classify::{classify, count_word_starts, popcnt_available, word_starts, CHUNK};
+#[cfg(target_arch = "x86_64")]
+use crate::utf8block::{scan_block, Utf8Block};
 
 /// 1 つの入力のカウント結果。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -420,6 +423,7 @@ fn count_utf8(
         posixly_correct: cfg.posixly_correct,
         lines: 0,
         seen: 0,
+        used: 0,
     };
     // 文字数だけの場合は `str` として検証するので、内容が変わりうる写像は使わない (速さも変わらない)
     let mapping = if cfg.words {
@@ -429,12 +433,15 @@ fn count_utf8(
     };
     let (bytes, result) = for_each_chunk(file, buf, mapping, &mut w, |w, data, eof| {
         // 重い処理を先に行い、写像したデータをメモリーから読む待ち時間を計算と重ねる
-        let used = if cfg.words {
+        let used = if w.avx2_available(data.len()) {
+            w.scan_blocks(data, eof, cfg.words)
+        } else if cfg.words {
             let popcnt = popcnt_available(w.seen);
             w.scan(data, eof, popcnt)
         } else {
             w.scan_chars(data, eof)
         };
+        w.used += used as u64;
         w.seen += data.len() as u64;
         if cfg.lines {
             // 次の塊に繰り越す分 (途中で切れた文字) は改行を含まないので、二重には数えない
@@ -465,9 +472,134 @@ struct Utf8WordScanner {
     lines: u64,
     /// 渡されたバイト数 (popcnt 命令を使うかの判断用。繰り越した分は重複して数える)。
     seen: u64,
+    /// 処理したバイト数 (繰り越した分は含まない)。
+    used: u64,
 }
 
+/// AVX2 が使えるかを調べる、入力の塊の大きさ (バイト数)。
+///
+/// CPU の機能の判定は `cpuid` を何度も実行し、VM では 1 回 5〜10 µs かかるため、短い入力では調べない。
+#[cfg(target_arch = "x86_64")]
+const AVX2_THRESHOLD: usize = 64 << 10;
+
+/// まとめて処理できない塊があったときに、続けて 1 文字ずつ調べる長さの上限 (バイト数)。
+#[cfg(target_arch = "x86_64")]
+const MAX_FALLBACK: usize = 32 * CHUNK;
+
 impl Utf8WordScanner {
+    /// 次の `len` バイトを [`Self::scan_blocks`] で処理するかを返す。
+    ///
+    /// これまでに非 ASCII があった場合だけ使う (ASCII だけなら [`Self::scan`] で十分に速い)。
+    /// 非 ASCII の文字も不正なバイトも、文字数を処理したバイト数より少なくする。
+    fn avx2_available(&self, len: usize) -> bool {
+        #[cfg(target_arch = "x86_64")]
+        return len >= AVX2_THRESHOLD
+            && self.chars != self.used
+            && std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("popcnt");
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let _ = (len, self.used);
+            false
+        }
+    }
+
+    /// [`Self::scan`] と同じ結果を、AVX2 で 64 バイトずつまとめて求める ([`crate::utf8block`])。
+    /// `words` が偽なら文字数だけを数える。
+    ///
+    /// [`Self::avx2_available`] が真を返したときだけ呼べる。
+    #[cfg(target_arch = "x86_64")]
+    fn scan_blocks(&mut self, data: &[u8], eof: bool, words: bool) -> usize {
+        let mut done = 0;
+        let mut fallback = CHUNK;
+        loop {
+            // SAFETY: 呼び出し元が avx2_available で AVX2 と popcnt が使えることを確かめている。
+            let used = unsafe {
+                if words {
+                    self.scan_valid_blocks::<true>(&data[done..])
+                } else {
+                    self.scan_valid_blocks::<false>(&data[done..])
+                }
+            };
+            done += used;
+            if data.len() - done < CHUNK {
+                return done + self.scan(&data[done..], eof, true);
+            }
+            // 次の塊は正しい UTF-8 でないので、そこから先を 1 文字ずつ調べる。不正なバイトが多い
+            // 入力で、試して諦める時間が積み重ならないように、続けて諦めるたびに長さを倍にする。
+            // 途中で切った末尾の文字は処理されずに残り、続きと合わせて調べ直す
+            if used > 0 {
+                fallback = CHUNK;
+            }
+            let end = data.len().min(done + fallback);
+            done += self.scan(&data[done..end], false, true);
+            fallback = MAX_FALLBACK.min(fallback * 2);
+        }
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    fn scan_blocks(&mut self, _data: &[u8], _eof: bool, _words: bool) -> usize {
+        unreachable!("avx2_available が真を返さない")
+    }
+
+    /// `data` の先頭から、正しい UTF-8 の塊が続く間だけ処理し、処理したバイト数を返す。
+    /// 残りが [`CHUNK`] バイト以上なら、次の塊は正しい UTF-8 ではない。
+    ///
+    /// # Safety
+    ///
+    /// AVX2 と popcnt 命令が使える CPU でだけ呼べる。
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,popcnt")]
+    unsafe fn scan_valid_blocks<const WORDS: bool>(&mut self, data: &[u8]) -> usize {
+        let mut in_word = self.in_word;
+        let mut words = 0u64;
+        let mut chars = 0u64;
+        let mut done = 0;
+        while let Some(chunk) = data.get(done..done + CHUNK) {
+            prefetch_ahead(chunk);
+            let chunk: &[u8; CHUNK] = chunk.try_into().expect("長さは CHUNK");
+            // SAFETY: AVX2 が使えることは呼び出し側が保証する。
+            let Some(mut block) = (unsafe { scan_block::<WORDS>(chunk) }) else {
+                break;
+            };
+            chars += u64::from(block.starts.count_ones());
+            if WORDS {
+                self.classify_special(&mut block, chunk);
+                words += u64::from(word_starts(&block.masks, &mut in_word));
+            }
+            done += block.len;
+        }
+        self.in_word = in_word;
+        self.words += words;
+        self.chars += chars;
+        done
+    }
+
+    /// 空白か印字できない文字かもしれない文字 (`block.check`) を調べ、分類を直す。
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn classify_special(&self, block: &mut Utf8Block, chunk: &[u8; CHUNK]) {
+        let mut check = block.check;
+        while check != 0 {
+            let at = check.trailing_zeros();
+            check &= check - 1;
+            // `at` は 2 バイト目以降なので、その前で最も近い先頭のバイトがこの文字の先頭
+            let start = (block.starts & ((1 << at) - 1)).ilog2();
+            let Decoded::Char(cp, len) = decode_utf8(&chunk[start as usize..], true) else {
+                unreachable!("正しい UTF-8 と確かめた塊")
+            };
+            let bits = ((1u64 << len) - 1) << start;
+            match classify_wide(cp, self.posixly_correct) {
+                Wide::Print => {}
+                Wide::Space => {
+                    block.masks.word &= !bits;
+                    block.masks.sep |= bits;
+                }
+                Wide::NonPrintable => block.masks.word &= !bits,
+            }
+        }
+    }
+
     /// 文字数だけを数える ([`Self::scan`] と同じ規則)。処理したバイト数を返す。
     fn scan_chars(&mut self, data: &[u8], eof: bool) -> usize {
         match std::str::from_utf8(data) {
@@ -776,5 +908,178 @@ mod tests {
         assert_eq!(s.scan(&data[..2], false), 1);
         assert_eq!(s.scan(&data[1..], true), 3);
         assert_eq!((s.counts.chars, s.counts.words), (2, 1));
+    }
+
+    /// 塊ごとの処理と 1 文字ずつの処理を比べるテスト (AVX2 が使える環境だけ)。
+    #[cfg(target_arch = "x86_64")]
+    mod blocks {
+        use super::*;
+
+        fn scanner(posixly_correct: bool) -> Utf8WordScanner {
+            Utf8WordScanner {
+                words: 0,
+                chars: 0,
+                in_word: 0,
+                posixly_correct,
+                lines: 0,
+                seen: 0,
+                used: 0,
+            }
+        }
+
+        fn supported() -> bool {
+            std::arch::is_x86_feature_detected!("avx2")
+                && std::arch::is_x86_feature_detected!("popcnt")
+        }
+
+        /// `data` を `cuts` で区切って渡し、1 文字ずつ数えた結果と比べる。
+        fn check(data: &[u8], cuts: &[usize], posixly_correct: bool) {
+            let mut expected = scanner(posixly_correct);
+            assert_eq!(expected.scan_impl(data, true), data.len());
+            for words in [true, false] {
+                let mut s = scanner(posixly_correct);
+                let mut done = 0;
+                for &cut in cuts.iter().chain([&data.len()]) {
+                    done += s.scan_blocks(&data[done..cut], cut == data.len(), words);
+                }
+                assert_eq!(done, data.len());
+                assert_eq!(s.chars, expected.chars, "{cuts:?} {data:x?}");
+                if words {
+                    assert_eq!(
+                        (s.words, s.in_word),
+                        (expected.words, expected.in_word),
+                        "{cuts:?} {data:x?}"
+                    );
+                }
+            }
+        }
+
+        /// すべての文字の分類 (前後の単語とのつながりを含む)。
+        #[test]
+        fn every_character() {
+            if !supported() {
+                return;
+            }
+            for posixly_correct in [false, true] {
+                for first in (0..0x11_0000).step_by(0x400) {
+                    let mut data = String::new();
+                    for (i, c) in (first..first + 0x400)
+                        .filter_map(char::from_u32)
+                        .enumerate()
+                    {
+                        data.push(c);
+                        data.push_str(["", "a", " ", "a "][i % 4]);
+                    }
+                    check(data.as_bytes(), &[], posixly_correct);
+                }
+            }
+        }
+
+        /// すべての 2 バイトの組に、いろいろなバイトを続けた並び (正しいものも不正なものも)。
+        #[test]
+        fn every_pair() {
+            if !supported() {
+                return;
+            }
+            for a in 0x80..=0xff_u8 {
+                let mut data = Vec::new();
+                for b in 0..=0xff_u8 {
+                    for tail in [&b""[..], b"\x80", b"\xbf\xbf", b"\x80\x80\x80\x80"] {
+                        data.clear();
+                        data.extend_from_slice("日本 a".as_bytes());
+                        data.extend_from_slice(&[a, b]);
+                        data.extend_from_slice(tail);
+                        data.resize(2 * CHUNK, b'x');
+                        check(&data, &[], false);
+                    }
+                }
+            }
+        }
+
+        const PIECES: [&[u8]; 34] = [
+            b"a",
+            b" ",
+            b"\n",
+            b"\x01",
+            b"\x7f",
+            b"word",
+            "é".as_bytes(),
+            "日".as_bytes(),
+            "語。".as_bytes(),
+            "\u{3000}".as_bytes(),
+            "😀".as_bytes(),
+            "\u{10ffff}".as_bytes(),
+            "\u{1fffe}".as_bytes(),
+            "\u{a0}".as_bytes(),
+            "\u{85}".as_bytes(),
+            "\u{1680}".as_bytes(),
+            "\u{2007}".as_bytes(),
+            "\u{2028}".as_bytes(),
+            "\u{202f}".as_bytes(),
+            "\u{205f}".as_bytes(),
+            "\u{2060}".as_bytes(),
+            "’".as_bytes(),
+            "\u{fdd0}".as_bytes(),
+            "\u{ffff}".as_bytes(),
+            "\u{fffd}".as_bytes(),
+            // 途中で切れた文字・単独の継続バイト・冗長・サロゲート
+            b"\xe3\x81",
+            b"\xf0\x9f\x98",
+            b"\x80",
+            b"\xc0\xaf",
+            b"\xe0\x9f\xbf",
+            b"\xed\xa0\x80",
+            b"\xf0\x8f\xbf\xbf",
+            // glibc は受け付ける U+10FFFF を超える並び
+            b"\xf4\x90\x80\x80",
+            b"\xf8\x88\x80\x80\x80",
+        ];
+
+        /// 塊の境界のどの位置に文字や不正なバイトが来ても、読み込みがどこで切れても同じ結果になる。
+        #[test]
+        fn pieces_at_every_offset() {
+            if !supported() {
+                return;
+            }
+            for piece in PIECES {
+                for next in [&b"x"[..], "日".as_bytes(), b" ", b"\x80"] {
+                    for at in 0..=CHUNK {
+                        let mut data = vec![b'b'; at];
+                        data.extend_from_slice(piece);
+                        data.extend_from_slice(next);
+                        data.extend_from_slice("本".repeat(30).as_bytes());
+                        check(&data, &[], false);
+                        check(&data, &[at + 1, at + 1 + CHUNK], false);
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn random_pieces() {
+            if !supported() {
+                return;
+            }
+            let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+            let mut below = |n: usize| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % n as u64) as usize
+            };
+            for round in 0..1500 {
+                // 使う部品の種類を絞ると、同じ並びが続いたり正しい塊ばかりになったりする
+                let kinds = 1 + below(6);
+                let pool: Vec<&[u8]> = (0..kinds)
+                    .map(|_| PIECES[below(if round % 2 == 0 { 25 } else { PIECES.len() })])
+                    .collect();
+                let mut data = Vec::new();
+                for _ in 0..below(400) {
+                    data.extend_from_slice(pool[below(kinds)]);
+                }
+                let cut = below(data.len() + 1);
+                check(&data, &[cut], round % 3 == 0);
+            }
+        }
     }
 }
