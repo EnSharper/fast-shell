@@ -4,6 +4,8 @@
 //! `fsh_common::quotearg::quotearg(arg, QuotingStyle::ShellEscape, utf8)` と同じ処理なので、
 //! 将来はそちらに置き換える予定。
 
+use fsh_common::mbchar::decode_complete;
+
 /// 引用の途中で外側の引用符が必要になった (gnulib の `force_outer_quoting_style`)。
 struct ForceOuter;
 
@@ -14,18 +16,6 @@ struct Pass {
     pending: bool,
     encountered_single_quote: bool,
     all_compat: bool,
-}
-
-/// UTF-8 の文字 1 つ (不正・途中で終わるなら `None`)。
-fn decode_utf8(s: &[u8]) -> Option<(usize, char)> {
-    let len = match s[0] {
-        0xc2..=0xdf => 2,
-        0xe0..=0xef => 3,
-        0xf0..=0xf4 => 4,
-        _ => return None,
-    };
-    let c = std::str::from_utf8(s.get(..len)?).ok()?.chars().next()?;
-    Some((len, c))
 }
 
 impl Pass {
@@ -124,8 +114,8 @@ impl Pass {
                     let (m, printable) = if !utf8 || c < 0x80 {
                         (1, (0x20..0x7f).contains(&c))
                     } else {
-                        match decode_utf8(&arg[i..]) {
-                            Some((len, ch)) => (len, crate::printable::is_printable(ch)),
+                        match decode_complete(&arg[i..]) {
+                            Some((ch, len)) => (len, crate::printable::is_printable(ch)),
                             None => (1, false),
                         }
                     };

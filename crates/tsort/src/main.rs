@@ -115,20 +115,28 @@ fn run() -> i32 {
     }
 }
 
+/// GNU の `xalloc_die` のメッセージ。
+const MEMORY_EXHAUSTED: &str = "memory exhausted";
+
 /// `name` を読んでトポロジカルソートする。ループが無ければ `Ok(true)`。
 /// 出力の前に終了するエラーはメッセージを返す。
 fn tsort(name: &OsStr, out: &mut Output, utf8: bool) -> Result<bool, String> {
     let display = shell_quote(&osstr::to_bytes(name), Style::IfNeeded, utf8);
     let file =
         fsh_common::open_input(name).map_err(|e| format!("{display}: {}", io_error_message(&e)))?;
-    let data =
-        read_all(file).map_err(|e| format!("{display}: read error: {}", io_error_message(&e)))?;
+    let data = read_all(file).map_err(|e| {
+        if e.kind() == io::ErrorKind::OutOfMemory {
+            MEMORY_EXHAUSTED.to_owned()
+        } else {
+            format!("{display}: read error: {}", io_error_message(&e))
+        }
+    })?;
     let graph = match Graph::parse(&data) {
         Ok(g) => g,
         Err(ParseError::OddTokens) => {
             return Err(format!("{display}: input contains an odd number of tokens"))
         }
-        Err(ParseError::TooLarge) => return Err("memory exhausted".into()),
+        Err(ParseError::TooLarge) => return Err(MEMORY_EXHAUSTED.into()),
     };
     out.display = display;
     Ok(graph.sort(out))
@@ -144,7 +152,8 @@ fn read_all(file: Option<File>) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
     // 通常ファイルなら大きさ分を確保しておく (読み込み中の再確保を避ける)
     if let Ok(size) = usize::try_from(size) {
-        data.reserve_exact(size.saturating_add(1));
+        data.try_reserve_exact(size.saturating_add(1))
+            .map_err(|_| io::ErrorKind::OutOfMemory)?;
     }
     file.read_to_end(&mut data)?;
     Ok(data)

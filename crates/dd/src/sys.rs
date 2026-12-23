@@ -204,7 +204,7 @@ fn open_raw(path: &OsStr, flags: libc::c_int, mode: libc::c_uint) -> io::Result<
         .map_err(|_| io::Error::from_raw_os_error(libc::ENOENT))?;
     loop {
         // SAFETY: NUL 終端された有効なパスを渡す。
-        let fd = unsafe { libc::open(cpath.as_ptr(), flags, mode) };
+        let fd = unsafe { fsh_common::time64::open(cpath.as_ptr(), flags, mode) };
         if fd >= 0 {
             // SAFETY: open が返した新しい記述子の所有権を File に移す。
             return Ok(unsafe { File::from_raw_fd(fd) });

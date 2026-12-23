@@ -242,6 +242,7 @@ fn report<W: Write>(comm: &mut Comm<File, W>, opts: &Options, e: Error, utf8: bo
             comm,
             file_error(&opts.files[i], &io_error_message(&e), utf8),
         ),
+        Error::NoMemory => fail(comm, "memory exhausted"),
         Error::Disorder(i) => fail(comm, format_args!("file {} is not in sorted order", i + 1)),
     }
 }
