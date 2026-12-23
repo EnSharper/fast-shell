@@ -527,7 +527,7 @@ pub(crate) fn savedir(name: &[u8]) -> io::Result<Vec<Vec<u8>>> {
         let (ino, nm) = unsafe {
             (
                 (*dp).d_ino as u64,
-                CStr::from_ptr((*dp).d_name.as_ptr()).to_bytes(),
+                CStr::from_ptr((&raw const (*dp).d_name).cast()).to_bytes(),
             )
         };
         if nm.is_empty() || nm == b"." || nm == b".." {
