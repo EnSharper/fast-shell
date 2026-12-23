@@ -30,9 +30,6 @@ mod aarch64;
 #[cfg(target_arch = "x86_64")]
 mod x86_64_avx2;
 
-use ::sha2::digest::generic_array::GenericArray;
-use ::sha2::digest::typenum::{U128, U64};
-
 /// SHA-256 の各ラウンドの定数。
 #[cfg_attr(
     not(target_arch = "aarch64"),
@@ -202,27 +199,12 @@ type Compress512 = unsafe fn(&mut [u64; 8], &[[u8; 128]]);
 
 /// `sha2` クレートの SHA-256 の圧縮関数 (どの CPU でも使える。x86・x86_64 では SHA-NI を判定して使う)。
 fn portable256(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
-    // SAFETY: `GenericArray<u8, U64>` は `#[repr(transparent)]` で、中身は 64 個の u8 の並び
-    // (大きさ 64・境界 1) なので、`[u8; 64]` と同じ配置になる。要素数も同じ。
-    let blocks = unsafe {
-        core::slice::from_raw_parts(
-            blocks.as_ptr().cast::<GenericArray<u8, U64>>(),
-            blocks.len(),
-        )
-    };
-    ::sha2::compress256(state, blocks);
+    ::sha2::block_api::compress256(state, blocks);
 }
 
 /// `sha2` クレートの SHA-512 の圧縮関数 (どの CPU でも使える。x86・x86_64 では AVX2 を判定して使う)。
 fn portable512(state: &mut [u64; 8], blocks: &[[u8; 128]]) {
-    // SAFETY: `portable256` と同じ (`GenericArray<u8, U128>` は `[u8; 128]` と同じ配置)。
-    let blocks = unsafe {
-        core::slice::from_raw_parts(
-            blocks.as_ptr().cast::<GenericArray<u8, U128>>(),
-            blocks.len(),
-        )
-    };
-    ::sha2::compress512(state, blocks);
+    ::sha2::block_api::compress512(state, blocks);
 }
 
 /// この CPU で最も速い SHA-256 の圧縮関数を選ぶ。

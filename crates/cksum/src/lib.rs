@@ -5,6 +5,7 @@
 
 mod algo;
 mod args;
+mod blake2b;
 mod check;
 mod crc;
 mod mode;

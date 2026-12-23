@@ -15,7 +15,7 @@ workspace = true
 [dependencies]
 memchr = "2.7"
 # SHA-2 の圧縮関数 (自前の版が無い CPU 向け。src/sha2.rs を参照)
-sha2 = { version = "0.10", default-features = false, features = ["compress"] }
+sha2 = { version = "0.11", default-features = false }
 unicode-width = "0.2"
 
 [target.'cfg(unix)'.dependencies]
@@ -32,4 +32,4 @@ windows-sys = { version = "0.101", features = [
 
 [dev-dependencies]
 # 自前の MD5 (src/md5.rs) の結果を比べる
-md5_ref = { package = "md-5", version = "0.10" }
+md5_ref = { package = "md-5", version = "0.11", default-features = false }

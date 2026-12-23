@@ -1,0 +1,75 @@
+# 使い捨て: RustCrypto の更新前後を aarch64 で計測する (このブランチだけで動く)
+name: deps-bench
+on:
+  push:
+    branches: [feature/deps-rustcrypto-bench]
+permissions:
+  contents: read
+jobs:
+  bench:
+    name: bench (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04-arm]
+    env:
+      PKGS: -p sha1sum -p sha224sum -p sha256sum -p sha384sum -p sha512sum -p b2sum -p md5sum -p cksum
+    steps:
+      - name: Checkout (SHA-256)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic ${AUTH}" fetch -q --depth=2 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -2 --oneline
+          git worktree add -q --detach ../old FETCH_HEAD~1
+          git -C ../old log -1 --oneline
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Machine
+        shell: bash
+        run: |
+          uname -a; rustc -vV
+          if [ "$RUNNER_OS" = macOS ]; then
+            sysctl -n machdep.cpu.brand_string hw.ncpu; sysctl hw.optional.arm | grep -i sha
+            command -v hyperfine || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q hyperfine
+            command -v gsha1sum || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q coreutils
+            gsha1sum --version | head -1
+          else
+            lscpu; sudo apt-get install -y hyperfine >/dev/null; sha1sum --version | head -1
+          fi
+          hyperfine --version
+      - name: Build
+        shell: bash
+        run: |
+          mkdir -p bin
+          (cd ../old && cargo build --release --locked $PKGS)
+          cargo build --release --locked $PKGS
+          for c in sha1sum sha224sum sha256sum sha384sum sha512sum b2sum md5sum cksum; do
+            for v in old old2 new; do mkdir -p bin/$v; done
+            cp ../old/target/release/$c bin/old/; cp ../old/target/release/$c bin/old2/; cp target/release/$c bin/new/
+          done
+          ls -l bin/old bin/new
+      - name: Check digests
+        shell: bash
+        run: |
+          head -c 268435456 /dev/urandom > big.bin; head -c 1024 big.bin > small.bin; : > empty.bin
+          for n in 1 55 56 63 64 65 111 112 127 128 129 1000 65537 1048577; do head -c $n big.bin > s$n.bin; done
+          for a in sha1 sha224 sha256 sha384 sha512 blake2b md5 sm3; do
+            bin/old/cksum -a $a *.bin > o.txt; bin/new/cksum -a $a *.bin > n.txt; cmp o.txt n.txt && echo "$a same"
+          done
+          if [ "$RUNNER_OS" = macOS ]; then P=g; else P=; fi
+          for a in sha1 sha256 sha512 b2; do ${P}${a}sum *.bin > g.txt; bin/new/${a}sum *.bin > n.txt; cmp g.txt n.txt && echo "$a = GNU"; done
+      - name: Unit tests
+        shell: bash
+        env:
+          FSH_REQUIRE_SHA2_SIMD: '1'
+        run: cargo test --locked -p fsh-common --lib -- sha2 md5 --nocapture && cargo test --locked -p cksum
+      - name: Bench
+        shell: bash
+        run: python3 bench-arm.py 6
