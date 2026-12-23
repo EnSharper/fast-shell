@@ -755,3 +755,19 @@ fn statistics_while_reader_is_stopped_from_start() {
     assert_eq!(err.count(), 4);
     assert!(child.wait().unwrap().success());
 }
+
+/// 書き込みは成功し、終了時の標準出力の `close` で初めて失敗が分かった場合も、GNU と同じく失敗として報告する。
+#[test]
+fn stdout_close_errors_are_reported() {
+    let dir = fsh_testutil::workdir!("stdout_close_errors");
+    std::fs::write(dir.join("in"), "a\n").unwrap();
+    let args = &["if=in", "status=none"];
+    let Some(out) = fsh_testutil::run_with_close_failure(BIN, args, &dir, "so", Some("so")) else {
+        return;
+    };
+    assert_eq!(
+        out.stderr,
+        "dd: closing output file 'standard output': Input/output error\n"
+    );
+    assert_eq!(out.code, Some(1));
+}

@@ -38,6 +38,7 @@ pub mod modechange;
 pub mod mountlist;
 pub mod osstr;
 pub mod out;
+pub mod outfile;
 pub mod perm;
 pub mod posixver;
 pub mod process;
@@ -66,6 +67,8 @@ pub mod winhost;
 pub mod xstrtod;
 pub mod xstrtol;
 pub mod yesno;
+
+pub use outfile::OutFile;
 
 /// 標準出力用のバッファサイズ (64 KiB)。
 ///
@@ -136,7 +139,10 @@ pub fn report_try_help(prog: &str) {
 pub fn report_close_stdout_write_error(prog: &str) {
     match stdfds::closed_error(1) {
         Some(e) => report_write_error(prog, &e),
-        None => report_error(prog, "write error"),
+        None => {
+            closeout::stdout_failure_reported();
+            report_error(prog, "write error");
+        }
     }
 }
 
@@ -156,6 +162,7 @@ pub fn version_text(prog: &str) -> String {
 ///
 /// 書き込みに失敗したら記録し、終了コードに反映する ([`closeout`])。
 pub fn report_write_error(prog: &str, err: &io::Error) {
+    closeout::stdout_failure_reported();
     report_error(prog, format_args!("write error: {}", io_error_message(err)));
 }
 
@@ -237,36 +244,27 @@ pub fn stdin_file() -> io::Result<File> {
     }
 }
 
-/// 標準出力を `File` として取得する (ファイル記述子/ハンドルを複製する)。
+/// 標準出力を取得する (Unix では fd 1 をそのまま使い、Windows ではハンドルを複製する。[`OutFile`])。
 ///
 /// `std::io::Stdout` を経由せずに書くことで、行バッファリングや
 /// (Windows のコンソールでの) UTF-8 の検証を避け、任意のバイト列をそのまま書き込める。
-#[expect(
-    clippy::disallowed_methods,
-    reason = "標準出力の記述子を借りて複製するだけで、`std::io` 経由では読み書きしない"
-)]
-pub fn stdout_file() -> io::Result<File> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsFd;
-        Ok(File::from(io::stdout().as_fd().try_clone_to_owned()?))
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsHandle;
-        Ok(File::from(io::stdout().as_handle().try_clone_to_owned()?))
-    }
+///
+/// # Errors
+///
+/// Windows でハンドルを複製できない場合。Unix では失敗しない。
+pub fn stdout_file() -> io::Result<OutFile> {
+    OutFile::stdout()
 }
 
 /// `data` を標準出力に書く (`--help`・`--version` の出力など、1 回で書き終える出力用)。
 ///
 /// `std::io::Stdout` は書き込みの `EBADF` (Windows は `ERROR_INVALID_HANDLE`) を握りつぶして
-/// 成功扱いにするため、`cmd --help >&-` が黙って成功してしまう。[`stdout_file`] の複製に直接
+/// 成功扱いにするため、`cmd --help >&-` が黙って成功してしまう。[`stdout_file`] に直接
 /// 書き、GNU と同じく書き込みエラーを返す ([`stdfds`] を参照)。
 ///
 /// # Errors
 ///
-/// 標準出力の複製か書き込みに失敗した場合 (EPIPE を含む。扱いは呼び出し側で決める)。
+/// 標準出力の取得か書き込みに失敗した場合 (EPIPE を含む。扱いは呼び出し側で決める)。
 pub fn write_stdout(data: &[u8]) -> io::Result<()> {
     stdout_file()?.write_all(data)
 }

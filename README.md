@@ -98,6 +98,20 @@ fsh-common は std の初期化より前に走る初期化関数 (ELF の `.init
 - Windows では何もしない。標準ハンドルが無ければ、書き込み時に `ERROR_INVALID_HANDLE`
   (`The handle is invalid.`) で失敗する。
 
+### 書き込んだファイルを閉じるときのエラー (`fsh_common::closeout`・`close_file`)
+
+NFS やクォータのあるファイルシステムでは、`write` が成功しても `close` で初めて書き込みの失敗
+(`EIO`・`ENOSPC`・`EDQUOT`) が返ることがある。Rust の `File` は drop で閉じるときのエラーを捨てるので、次のようにする。
+
+- 標準出力: 各コマンドの `main` の最初で `fsh_common::closeout::close_stdout_at_exit(PROG)` を呼ぶ (GNU の
+  `atexit (close_stdout)`)。終了時に fd 1 を閉じ、失敗したら `PROG: write error: <エラー>` を表示して
+  `exit_failure` (1。sort・ls は 2 など) で終了する。呼び忘れは fsh-common のテストで検出する。
+  `fsh_common::stdout_file` は Unix では fd 1 を複製せずに使い、drop では閉じない (`OutFile`)。
+  エラーは最初の `close` で 1 度だけ返ることがあり、複製を黙って閉じると失われるため。
+- 書き込んだファイル: drop せずに `fsh_common::close_file` (`OutFile`・`Out` は `close`) で閉じてエラーを報告する。
+- テストでは `fsh_testutil::run_with_close_failure` で `close` の失敗を注入できる (x86 の glibc の Linux だけ)。
+- Windows では、ハンドルを閉じるときのエラーを報告しない。
+
 ### シグナルと環境 (`fsh_common::signal`・`fsh_common::environ`)
 
 - SIGPIPE: 各コマンドは SIGPIPE を無視に設定し、出力先の読み手が終了したら (EPIPE) シグナルで終了せずに

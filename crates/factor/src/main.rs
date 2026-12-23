@@ -29,6 +29,7 @@ use std::io::{self, IsTerminal, Write};
 use args::{Command, Config};
 use fsh_common::quote::locale_quote_bytes;
 use fsh_common::safeio::safe_read;
+use fsh_common::OutFile;
 use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
 
 const PROG: &str = "factor";
@@ -60,6 +61,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
     fsh_common::signal::ignore_sigpipe();
     start()
@@ -415,7 +417,7 @@ fn parse_number(digits: &[u8]) -> Number<'_> {
 /// 本実装は大きなバッファ `buf` に溜め、`buf[..pend]` を GNU が書き出し済みの部分、
 /// `buf[pend..]` を GNU の `lbuf` に残っている部分として扱う。
 struct Output {
-    file: File,
+    file: OutFile,
     buf: Vec<u8>,
     pend: usize,
     line_buffered: bool,
@@ -426,7 +428,7 @@ struct Output {
 }
 
 impl Output {
-    fn new(file: File, line_buffered: bool) -> Self {
+    fn new(file: OutFile, line_buffered: bool) -> Self {
         Output {
             file,
             buf: Vec::with_capacity(fsh_common::OUT_BUF_SIZE + 4096),

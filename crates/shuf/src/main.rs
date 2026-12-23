@@ -27,6 +27,7 @@ use std::io;
 use args::{Command, Options, ParseError};
 use fsh_common::out::Out;
 use fsh_common::quote::{shell_quote, Style};
+use fsh_common::OutFile;
 use fsh_common::{io_error_message, locale, osstr};
 use input::{Lines, ReadError};
 use perm::{prefetch, randperm, Idx, PermError};
@@ -94,6 +95,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
     fsh_common::signal::ignore_sigpipe();
     start()
@@ -318,12 +320,15 @@ impl Job<'_> {
         };
 
         let file = match &opts.output {
-            Some(name) => File::create(name).map_err(|e| {
+            Some(name) => File::create(name).map(OutFile::from).map_err(|e| {
                 Fatal::Msg(format!("{}: {}", quotef(name, utf8), io_error_message(&e)))
             })?,
             None => fsh_common::stdout_file()
                 .map_err(|e| Fatal::Msg(format!("standard output: {}", io_error_message(&e))))?,
         };
+        if opts.output.is_some() {
+            fsh_common::closeout::ignore_stdout();
+        }
         let mut out = Out::new(PROG, file);
 
         let r = match (&input, perm) {

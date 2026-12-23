@@ -51,6 +51,7 @@ pub unsafe extern "C" fn main(
     argc: std::ffi::c_int,
     argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     #[cfg(unix)]
     {
         let argc = usize::try_from(argc).unwrap_or(0);

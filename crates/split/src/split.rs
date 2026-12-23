@@ -1269,7 +1269,7 @@ fn temp_file() -> io::Result<File> {
 
 fn file_output(file: File) -> Output {
     Output {
-        target: Target::File(file),
+        target: Target::File(file.into()),
         child: ChildState::None,
     }
 }

@@ -194,6 +194,9 @@ fn start() -> i32 {
 
 /// `--help`・`--version` を表示する (GNU の `close_stdout` と同じく書き込みエラーを報告する)。
 fn write_help_or_version(data: &[u8]) -> i32 {
+    // 普段の処理では cleanup が標準出力を閉じて確かめるので、GNU (maybe_close_stdout) と同じく
+    // このときだけ登録する
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     if fsh_common::write_info(PROG, data) {
         0
     } else {
@@ -246,8 +249,9 @@ fn run(dd: &mut Dd, s: &Settings) -> i32 {
     match &s.output_file {
         None => {
             let name = b"standard output".to_vec();
+            // GNU と同じく、fd 1 をそのまま使って dd.rs の cleanup で閉じる
             let file = match fsh_common::stdout_file() {
-                Ok(f) => f,
+                Ok(f) => f.into_file(),
                 Err(e) => return die("setting flags for 'standard output'".into(), &e),
             };
             if let Err(e) = sys::set_fd_flags(&file, 1, s.output_flags, s.output_flags != 0) {

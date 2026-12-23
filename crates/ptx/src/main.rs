@@ -27,6 +27,7 @@ use fsh_common::getopt::{report_usage_error, UsageError};
 use fsh_common::out::Out;
 use fsh_common::quote::{locale_quote_bytes, shell_quote_os, Style};
 use fsh_common::regex::{Regex, Syntax};
+use fsh_common::OutFile;
 use fsh_common::{io_error_message, locale, osstr};
 use ptx::{Config, FindError, OutputError, Ptx, WordMatcher, WordTable};
 
@@ -74,6 +75,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
     fsh_common::signal::ignore_sigpipe();
     start()
@@ -181,7 +183,7 @@ fn stdin_or(name: &OsString) -> &OsStr {
 fn run(opts: Options, utf8: bool) -> i32 {
     // 入力ファイル。伝統モードでは 2 つ目のオペランドが出力ファイルになる
     let stdin_arg = [OsString::from("-")];
-    let mut output: Option<File> = None;
+    let mut output: Option<OutFile> = None;
     let inputs: &[OsString] = if opts.operands.is_empty() {
         &stdin_arg
     } else if opts.gnu_extensions {
@@ -189,7 +191,10 @@ fn run(opts: Options, utf8: bool) -> i32 {
     } else {
         if let Some(name) = opts.operands.get(1) {
             match File::create(name) {
-                Ok(f) => output = Some(f),
+                Ok(f) => {
+                    fsh_common::closeout::ignore_stdout();
+                    output = Some(f.into());
+                }
                 Err(e) => return file_failure(name, &e, utf8),
             }
         }

@@ -27,6 +27,7 @@ use args::{Command, Options};
 use fsh_common::fastcopy::{self, Outcome};
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::safeio::safe_read;
+use fsh_common::OutFile;
 use fsh_common::{io_error_message, is_broken_pipe, locale, IN_BUF_SIZE};
 
 const PROG: &str = "cat";
@@ -82,6 +83,7 @@ pub extern "C" fn main(
     _argc: std::ffi::c_int,
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
+    fsh_common::closeout::close_stdout_at_exit(PROG);
     // 標準の起動処理が行っていた SIGPIPE の無視を自分で行う (読み手が終了したら EPIPE で静かに終了する)
     fsh_common::signal::ignore_sigpipe();
     start()
@@ -125,7 +127,7 @@ fn write_stdout(data: &[u8]) -> Result<(), Fatal> {
 
 /// 出力先 (標準出力) の情報。
 struct Output {
-    file: File,
+    file: OutFile,
     /// 通常ファイルなら (デバイス, inode)。入力と同じファイルかの判定に使う。
     #[cfg(unix)]
     regular_id: Option<(u64, u64)>,

@@ -353,3 +353,23 @@ fn write_error_removes() {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     }
 }
+
+/// 書き込みは成功し、終了時の標準出力の `close` で初めて失敗が分かった場合も、GNU と同じく失敗として報告する。
+#[test]
+fn stdout_close_errors_are_reported() {
+    let dir = fsh_testutil::workdir!("stdout_close_errors");
+    std::fs::write(dir.join("in"), "a\n").unwrap();
+    let args = &["-p", ".", "tXXXXXX"];
+    let Some(out) = fsh_testutil::run_with_close_failure(BIN, args, &dir, "so", Some("so")) else {
+        return;
+    };
+    assert_eq!(out.stderr, "mktemp: write error: Input/output error\n");
+    assert_eq!(out.code, Some(1));
+    // 名前を伝えられなかったので、作ったファイルは消す
+    let mut left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["in", "so"]);
+}
