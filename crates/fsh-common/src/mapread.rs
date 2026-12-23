@@ -38,8 +38,16 @@
 //!
 //! 開き直せなければ (`/proc` が無い、別のユーザーから渡されて権限が無いなど) `read` で読む。
 //!
-//! ページキャッシュに載っているかは `mincore` だけで調べる。`mincore` は、所有者でも書き込みもできない
-//! ファイルでは常に「ある」と答えるので、その場合も `read` で読む (`mincore_is_truthful`)。
+//! POSIX のロック (`fcntl` の `F_SETLK`) は、プロセスが同じファイルの記述子をどれか 1 つでも閉じると
+//! すべて外れる。ロックを取ってから `exec wc -l <&3` のように起動された場合に、開き直した記述子を閉じて
+//! ロックを外さないよう、ファイルに何かのロックが掛かっていれば、開き直さずに `read` で読む
+//! (`has_no_locks`)。利用するコマンドは自分ではロックを取らないので、最初に 1 回だけ調べる。`flock` と
+//! OFD のロックは、開いたもの (open file description) ごとなので影響を受けない。
+//!
+//! ページキャッシュに載っているかは `mincore` だけで、塊の全体を調べる。両端だけでは、上の層が tmpfs の
+//! 穴あきのファイルで、`MADV_POPULATE_READ` が穴に実際のページを割り当ててしまう (`read` では割り当て
+//! ない)。`mincore` は、所有者でも書き込みもできないファイルでは常に「ある」と答えるので、その場合も
+//! `read` で読む (`mincore_is_truthful`)。
 //!
 //! # ファイル位置の共有
 //!
@@ -189,7 +197,7 @@ mod mapped {
     use std::io::{self, Seek, SeekFrom};
     use std::ops::Range;
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::{FileExt, MetadataExt};
+    use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
     use std::ptr;
     use std::sync::atomic::{compiler_fence, AtomicBool, AtomicUsize, Ordering};
     use std::sync::OnceLock;
@@ -287,6 +295,10 @@ mod mapped {
             let overlay = is_overlay(file)?;
             #[cfg(test)]
             let overlay = overlay || super::AS_OVERLAY.get();
+            // 開き直した記述子を閉じる前に調べる
+            if overlay && !has_no_locks(file) {
+                return None;
+            }
             // 単体テストでは、写像の経路を必ず通す (process_mapped の `cached` と同じ)
             if overlay && !cfg!(test) && !region.mincore_is_truthful(file, meta.len()) {
                 return None;
@@ -308,17 +320,19 @@ mod mapped {
             }
         }
 
-        /// `range` を写した `map` がページキャッシュに載っているか (両端だけを調べる)。
+        /// `range` を写した `map` がページキャッシュに載っているか。
+        ///
+        /// overlayfs では全体を、他では両端だけを調べる (モジュールの説明を参照)。
         fn is_cached(&self, map: &Mapping<'_>, range: &Range<u64>) -> bool {
-            // `mincore` を先に調べる (`can_read_now` は、穴のように待たずに読めるページを載せてしまう)
-            map.is_resident(map.len - 1)
-                && match self.overlay {
-                    None => {
-                        can_read_now(self.file, range.start)
-                            && can_read_now(self.file, range.end - 1)
-                    }
-                    Some(_) => map.is_resident(0),
+            match self.overlay {
+                // `mincore` を先に調べる (`can_read_now` は、穴のように待たずに読めるページを載せてしまう)
+                None => {
+                    map.is_resident_from(map.len - 1)
+                        && can_read_now(self.file, range.start)
+                        && can_read_now(self.file, range.end - 1)
                 }
+                Some(_) => map.is_resident_from(0),
+            }
         }
     }
 
@@ -331,13 +345,45 @@ mod mapped {
         (r == 0).then_some(st.f_type == libc::OVERLAYFS_SUPER_MAGIC)
     }
 
+    /// `file` にロック (POSIX・OFD) が掛かっていないか。分からなければ偽。
+    ///
+    /// 自分のプロセスの POSIX のロックは `F_GETLK` では分からない (競合しないため)。`F_OFD_GETLK` は、開いた
+    /// ものを持ち主として調べるので、自分のプロセスのものも競合として返る。他のプロセスのロックも返るが、
+    /// 区別せずに `read` で読む。
+    pub(super) fn has_no_locks(file: &File) -> bool {
+        // glibc の `fcntl` は、32 ビットでの F_OFD_GETLK の構造体の扱いが版によって違うため、直接呼ぶ
+        #[cfg(target_arch = "x86")]
+        const SYS_FCNTL: libc::c_long = libc::SYS_fcntl64;
+        #[cfg(target_arch = "x86_64")]
+        const SYS_FCNTL: libc::c_long = libc::SYS_fcntl;
+        // SAFETY: 整数だけの構造体なので、全ビット 0 は正しい値 (先頭から終わりまでの全体を表す)。
+        let mut lock: libc::flock64 = unsafe { std::mem::zeroed() };
+        lock.l_type = libc::F_WRLCK as libc::c_short;
+        lock.l_whence = libc::SEEK_SET as libc::c_short;
+        // SAFETY: fd は `file` が所有し、`lock` は書き込める有効な構造体。調べるだけで、ロックは変えない。
+        let r = unsafe {
+            libc::syscall(
+                SYS_FCNTL,
+                file.as_raw_fd(),
+                libc::F_OFD_GETLK,
+                ptr::from_mut(&mut lock),
+            )
+        };
+        r == 0 && lock.l_type == libc::F_UNLCK as libc::c_short
+    }
+
     /// `file` と同じファイルを、読み込み用に新しく開く。同じもの (`id` は装置番号と inode 番号) を開けた
     /// と確かめられなければ `None`。
     ///
     /// 名前ではなく記述子からたどるので、削除や改名の後でも同じファイルになる。確かめるのは、`/proc` に
     /// 別のものが置かれていた場合のため。
     pub(super) fn reopen(file: &File, id: (u64, u64)) -> Option<File> {
-        let new = File::open(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
+        let new = File::options()
+            .read(true)
+            // `/proc` に置かれた別のものが FIFO や端末でも、待ったり制御端末にしたりしない
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(format!("/proc/self/fd/{}", file.as_raw_fd()))
+            .ok()?;
         let meta = new.metadata().ok()?;
         (meta.is_file() && (meta.dev(), meta.ino()) == id).then_some(new)
     }
@@ -479,7 +525,7 @@ mod mapped {
 
     /// `offset` のバイトがページキャッシュにあり、待たずに読めるか。
     ///
-    /// [`Mapping::is_resident`] だけでは分からないファイルのために調べる。
+    /// [`Mapping::is_resident_from`] だけでは分からないファイルのために調べる。
     fn can_read_now(file: &File, offset: u64) -> bool {
         let Ok(offset) = libc::off64_t::try_from(offset) else {
             return false;
@@ -565,7 +611,7 @@ mod mapped {
         pub(super) fn mincore_is_truthful(&self, file: &File, size: u64) -> bool {
             size.checked_next_multiple_of(self.page as u64)
                 .and_then(|end| self.map(file, end, self.page))
-                .is_some_and(|map| !map.is_resident(0))
+                .is_some_and(|map| !map.is_resident_from(0))
         }
     }
 
@@ -583,19 +629,26 @@ mod mapped {
     }
 
     impl Mapping<'_> {
-        /// `at` バイト目 (写像の長さより小さいこと) を含むページがページキャッシュにあるか (読み込みは
-        /// 起こさない)。
+        /// `from` バイト目 (写像の長さより小さいこと) を含むページから最後までが、すべてページキャッシュに
+        /// あるか (読み込みは起こさない)。
         ///
         /// 所有者でなく書き込みもできないファイルでは、カーネルは常に「ある」と答える
         /// ([`Region::mincore_is_truthful`])。
-        fn is_resident(&self, at: usize) -> bool {
-            assert!(at < self.len, "写像の外のページ");
-            let page = at & !(self.region.page - 1);
-            let mut resident = 0u8;
-            // SAFETY: `page` は写像の中のページの先頭で、1 ページ分の結果の 1 バイトだけが書かれる。
-            let r =
-                unsafe { libc::mincore(self.addr.add(page).cast_mut().cast(), 1, &mut resident) };
-            r == 0 && resident & 1 != 0
+        fn is_resident_from(&self, from: usize) -> bool {
+            assert!(from < self.len, "写像の外のページ");
+            let from = from & !(self.region.page - 1);
+            let len = self.len - from;
+            let mut resident = vec![0u8; len.div_ceil(self.region.page)];
+            // SAFETY: `from` から `len` バイトは写像の中のページの先頭からで、結果は 1 ページにつき 1 バイト
+            // だけ書かれる。
+            let r = unsafe {
+                libc::mincore(
+                    self.addr.add(from).cast_mut().cast(),
+                    len,
+                    resident.as_mut_ptr(),
+                )
+            };
+            r == 0 && resident.iter().all(|r| r & 1 != 0)
         }
 
         /// 全体を先に読み込んで写像し、できたかを返す。
@@ -1089,6 +1142,7 @@ mod tests {
         use super::*;
         use std::ffi::CString;
         use std::fs;
+        use std::os::fd::{AsRawFd, FromRawFd};
         use std::os::unix::fs::MetadataExt;
         use std::path::Path;
 
@@ -1112,6 +1166,80 @@ mod tests {
             assert!(mapped::reopen(&file, id(&temp.open())).is_none());
         }
 
+        /// `file` の全体に、このプロセスの POSIX のロックを掛ける。
+        fn lock(file: &File, kind: libc::c_int) {
+            // SAFETY: 整数だけの構造体なので、全ビット 0 は正しい値。
+            let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+            lock.l_type = kind as libc::c_short;
+            // SAFETY: fd は `file` が所有し、`lock` は有効な構造体。
+            let r = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &lock) };
+            assert_eq!(r, 0, "{}", io::Error::last_os_error());
+        }
+
+        /// `path` を開いてロックを掛け、読んでいる間も、読み終えた後もロックが残ることを確かめる。
+        /// (`exec` で起動された場合と同じく、ロックの持ち主は読むプロセス自身になる)
+        fn assert_keeps_locks(path: &Path, expected: &[u8]) {
+            for kind in [libc::F_RDLCK, libc::F_WRLCK] {
+                let mut file = File::options()
+                    .read(true)
+                    .write(kind == libc::F_WRLCK)
+                    .open(path)
+                    .unwrap();
+                assert!(mapped::has_no_locks(&file));
+                lock(&file, kind);
+                assert!(!mapped::has_no_locks(&file));
+                let fd = file.as_raw_fd();
+                let mut buf = vec![0; BUF];
+                let mut out = Vec::new();
+                let (_, result) = for_each_chunk(
+                    &mut file,
+                    &mut buf,
+                    Mapping::Allowed,
+                    &mut out,
+                    |out, d, _| {
+                        assert!(is_locked(fd), "読んでいる途中でロックが外れた");
+                        out.extend_from_slice(d);
+                        d.len()
+                    },
+                );
+                result.unwrap();
+                assert!(is_locked(fd), "ロックが外れた");
+                assert!(out == expected);
+            }
+        }
+
+        /// `fd` のファイルにロックが掛かっているか。別に開くと、閉じたときに外れてしまうので `fd` で調べる。
+        fn is_locked(fd: std::os::fd::RawFd) -> bool {
+            // SAFETY: `fd` は呼び出し側が開いている。ManuallyDrop なので閉じない。
+            let file = std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
+            !mapped::has_no_locks(&file)
+        }
+
+        #[test]
+        fn posix_locks_survive() {
+            both_sources(|| {
+                let data = pattern(3 * MIB);
+                let temp = Temp::new("lock", &data);
+                assert_keeps_locks(&temp.0, &data);
+            });
+        }
+
+        #[test]
+        fn posix_locks_survive_on_overlayfs() {
+            let _serial = serial();
+            let data = pattern(3 * MIB);
+            with_overlay(
+                "locks",
+                |lower| fs::write(lower.join("lower"), &data).unwrap(),
+                |mnt| {
+                    fs::write(mnt.join("upper"), &data).unwrap();
+                    for name in ["lower", "upper"] {
+                        assert_keeps_locks(&mnt.join(name), &data);
+                    }
+                },
+            );
+        }
+
         #[test]
         fn mincore_is_trusted_on_own_file() {
             if !maps() {
@@ -1130,8 +1258,8 @@ mod tests {
         /// 下の層を `prepare` で用意し、今のスレッドだけの名前空間に overlayfs をマウントして `test` を
         /// 呼ぶ (引数はそれぞれのディレクトリ)。マウントはスレッドが終わると消える。
         ///
-        /// root でないなどでマウントできない環境では、省いたことを表示して戻る (成功した扱いになるので、
-        /// 表示を見るには `--nocapture` が要る)。
+        /// root でないなどでマウントできない環境では、省いたことを表示して戻る (成功した扱いになる)。
+        /// 環境変数 `FSH_REQUIRE_OVERLAY` が `1` なら失敗にする (CI の x86_64 Linux のジョブが root で動かす)。
         #[expect(
             clippy::disallowed_macros,
             reason = "テストの出力なので、書き込みの失敗を記録しなくてよい"
@@ -1155,8 +1283,15 @@ mod tests {
                     .join()
             });
             let _ = fs::remove_dir_all(&dir);
+            let required = std::env::var_os("FSH_REQUIRE_OVERLAY").is_some_and(|x| x == "1");
             match result {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => assert!(
+                    maps() || !required,
+                    "FSH_REQUIRE_OVERLAY=1 だが、この環境では写像を使えない"
+                ),
+                Ok(Err(e)) if required => {
+                    panic!("FSH_REQUIRE_OVERLAY=1 だが、overlayfs をマウントできない ({name}): {e}")
+                }
                 Ok(Err(e)) => eprintln!("省略: overlayfs をマウントできない ({name}): {e}"),
                 Err(panic) => std::panic::resume_unwind(panic),
             }
