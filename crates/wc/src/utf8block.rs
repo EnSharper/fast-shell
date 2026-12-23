@@ -267,7 +267,9 @@ pub(crate) unsafe fn scan_block<const WORDS: bool>(chunk: &[u8; CHUNK]) -> Optio
             return None;
         }
 
-        // 末尾で切れている文字を除く (正しい塊では、当てはまるのは多くても 1 つ)
+        // 末尾で切れている文字を除く (正しい塊では、当てはまるのは多くても 1 つ)。
+        // `chunk` が写像したファイルなら、`load` で読んだ後に内容が変わっていて、2 つ以上当てはまる
+        // こともある。その場合も `cut` は 6 以下なので、`len` は 58 以上で、シフトの量も 64 未満になる
         let cut = 3 * usize::from(chunk[61] >= 0xf0)
             + 2 * usize::from(chunk[62] >= 0xe0)
             + usize::from(chunk[63] >= 0xc0);

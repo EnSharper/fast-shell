@@ -89,9 +89,9 @@ jobs:
       matrix:
         include:
           # --- Tier 1: 動作保証 ---
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest, tier: 1, sha2_simd: '1' }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest, tier: 1, sha2_simd: '1', avx2: '1' }
           - { target: i686-unknown-linux-gnu, os: ubuntu-latest, tier: 1 }
-          - { target: x86_64-pc-windows-msvc, os: windows-latest, tier: 1 }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, tier: 1, avx2: '1' }
           - { target: i686-pc-windows-msvc, os: windows-latest, tier: 1 }
           - { target: aarch64-apple-darwin, os: macos-latest, tier: 1, sha2_simd: '1' }
           # --- Tier 2: ビルド・テストは行うが動作保証なし ---
@@ -152,10 +152,12 @@ jobs:
       # ランナーの CPU で使えるはずのターゲット。使えなければ sha2 のテストを失敗させる。
       # x86_64 の AVX-512VL の版は必須にしない (ランナーの CPU は一定でない)。無ければテストは省かれ、上の
       # ステップが通知を出す
+      # avx2: wc・basenc の AVX2 の処理が使えるはずのターゲット。使えなければ、そのテストを省かずに失敗させる
       - run: cargo test --workspace --target ${{ matrix.target }}
         continue-on-error: ${{ matrix.tier == 2 }}
         env:
           FSH_REQUIRE_SHA2_SIMD: ${{ matrix.sha2_simd || '0' }}
+          FSH_REQUIRE_AVX2: ${{ matrix.avx2 || '0' }}
       # overlayfs のマウントには root が要るので、上のステップでは省かれる。ビルド済みのテストの実行ファイル
       # だけを root で動かす (cargo を root で動かすと target の所有者が変わる)
       - name: Test mapread on overlayfs (root)
