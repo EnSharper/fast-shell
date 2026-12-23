@@ -19,7 +19,8 @@ use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::OutFile;
 use fsh_common::{io_error_message, is_broken_pipe, IN_BUF_SIZE};
 
-use crate::{sys, PROG};
+use crate::sys::{self, Kind};
+use crate::PROG;
 use fsh_common::fastcopy;
 use fsh_common::out::stdio_block_size;
 use fsh_common::safeio::safe_read;
@@ -298,6 +299,19 @@ impl Out {
         let short = limit == Limit::ToEofShort || remaining <= SMALL_COPY;
         // ヘッダが要る場合と 1 回だけ読む場合 (ブロッキングの追従)、短い場合はカーネル内コピーを使わない
         let mut in_kernel = header.is_none() && limit != Limit::OneBuffer && !short;
+        // 短くない場合だけ調べる
+        let kind = if short || limit == Limit::OneBuffer {
+            Kind::Regular
+        } else {
+            sys::fstat(input).map_or(Kind::Other, |st| st.kind)
+        };
+        // 端末・ソケットからパイプへの `splice` は、次のデータを待つ間も出力先のパイプをロックしている
+        // ので、コピー済みのデータを読み手が読めない
+        in_kernel &= match kind {
+            Kind::Socket => false,
+            Kind::CharDevice => !input.is_terminal(),
+            _ => true,
+        };
         if in_kernel {
             self.flush_before_wait()?;
             // 溜めた分を書けなければ、GNU と同じ時点でエラーになるよう read/write でコピーする
@@ -320,14 +334,11 @@ impl Out {
         } else {
             IN_BUF_SIZE
         };
-        // 続けて読む間に、データの到着を待つ可能性がある入力か
-        let waits = !short
-            && limit != Limit::OneBuffer
-            && !sys::fstat(input).is_ok_and(|st| st.is_regular());
         let mut buf = self.take_buf(cap);
         let mut header = header;
         while remaining > 0 {
-            if waits {
+            if kind != Kind::Regular {
+                // データの到着を待つ可能性がある
                 self.flush_before_wait()?;
             }
             let want = remaining.min(cap as u64) as usize;

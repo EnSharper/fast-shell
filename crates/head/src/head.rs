@@ -127,7 +127,7 @@ fn copy_n(input: &mut Input, out: &mut Output, n: u64) -> Result<(u64, Option<io
         || input
             .info()
             .is_ok_and(|i| i.regular && i.size <= SMALL_COPY);
-    if !small {
+    if !small && !input.info().is_ok_and(|i| i.interactive) {
         if let (Some(src), Some(dst)) = (input.file(), out.direct()?) {
             let (outcome, k) = fastcopy::copy_limited(src, dst, n);
             out.add_copied(k);
