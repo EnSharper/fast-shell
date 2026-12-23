@@ -527,3 +527,29 @@ fn write_errors() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// 更新時刻が 2038 年より後の項目 (32bit の glibc の `time_t` が 32 ビットの版の `stat` は `EOVERFLOW` に
+/// なる)。
+#[cfg(unix)]
+#[test]
+fn mtime_after_2038() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = temp_dir("y2038");
+    std::fs::create_dir(dir.join("d")).unwrap();
+    std::fs::write(dir.join("d/f"), "x").unwrap();
+    let far = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_300_000_000);
+    std::fs::File::open(dir.join("d/f"))
+        .unwrap()
+        .set_modified(far)
+        .unwrap();
+    std::fs::File::open(dir.join("d"))
+        .unwrap()
+        .set_modified(far)
+        .unwrap();
+    // 今の値のままにするだけなので、root でなくても成功する
+    let id = std::fs::metadata(dir.join("d/f"))
+        .unwrap()
+        .uid()
+        .to_string();
+    assert_eq!(result(run_in(&dir, &["-R", &id, "d"])), ok(""));
+}

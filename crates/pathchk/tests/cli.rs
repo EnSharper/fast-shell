@@ -168,3 +168,16 @@ fn help_and_version() {
     fsh_testutil::assert_help(BIN, &["--help"], "Usage: pathchk [OPTION]... NAME...\n");
     fsh_testutil::assert_version(BIN, &["--version", "a"], "pathchk");
 }
+
+/// 更新時刻が 2038 年より後の項目 (32bit の glibc の `time_t` が 32 ビットの版の `stat` は `EOVERFLOW` に
+/// なる)。
+#[cfg(unix)]
+#[test]
+fn mtime_after_2038() {
+    let p = std::env::temp_dir().join(format!("fsh-pathchk-y2038-{}", std::process::id()));
+    std::fs::write(&p, "x").unwrap();
+    let far = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_300_000_000);
+    std::fs::File::open(&p).unwrap().set_modified(far).unwrap();
+    ok(&[p.to_str().unwrap()]);
+    std::fs::remove_file(&p).unwrap();
+}

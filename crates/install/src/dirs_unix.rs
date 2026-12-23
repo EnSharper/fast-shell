@@ -15,16 +15,10 @@
 
 use std::ffi::{CStr, CString};
 
+use fsh_common::time64;
 use libc::c_int;
 
 use crate::{ancestor_components, dir_chmod_mode, need_chown, AncestorError};
-
-// 32bit の glibc では、libc クレートの `fstat`・`fstatat` は LFS でない版に結び付き、i ノード番号
-// などが 32bit に収まらないファイルシステムで `EOVERFLOW` になる。64bit 版を使う
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-use libc::{fstat as fstat64, fstatat as fstatat64, stat as Stat64};
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-use libc::{fstat64, fstatat64, stat64 as Stat64};
 
 /// ディレクトリを開くフラグ (gnulib の `savewd_chdir` と同じ。`O_CLOEXEC` を加える)。
 const OPEN_FLAGS: c_int =
@@ -87,7 +81,7 @@ struct Stat {
     clippy::unnecessary_cast,
     reason = "mode_t が u32 のプラットフォームでは変換が不要になる (expect はプラットフォームにより外れる)"
 )]
-fn to_stat(st: &Stat64) -> Stat {
+fn to_stat(st: &time64::stat_t) -> Stat {
     Stat {
         mode: st.st_mode as u32,
         uid: st.st_uid,
@@ -96,24 +90,24 @@ fn to_stat(st: &Stat64) -> Stat {
 }
 
 fn fstat(fd: c_int) -> Result<Stat, i32> {
-    let mut st = std::mem::MaybeUninit::<Stat64>::uninit();
+    let mut st = std::mem::MaybeUninit::<time64::stat_t>::uninit();
     // SAFETY: st は stat 構造体の大きさの書き込み先。fd が無効なら EBADF で失敗するだけ。
-    check(unsafe { fstat64(fd, st.as_mut_ptr()) })?;
+    check(unsafe { time64::fstat(fd, st.as_mut_ptr()) })?;
     // SAFETY: fstat が成功したので st は初期化済み。
     Ok(to_stat(unsafe { &st.assume_init() }))
 }
 
 fn fstatat(dir: &Parent, name: &CStr, flags: c_int) -> Result<Stat, i32> {
-    let mut st = std::mem::MaybeUninit::<Stat64>::uninit();
+    let mut st = std::mem::MaybeUninit::<time64::stat_t>::uninit();
     // SAFETY: name は NUL で終わる有効な文字列、st は stat 構造体の大きさの書き込み先。
-    check(unsafe { fstatat64(dir.0, name.as_ptr(), st.as_mut_ptr(), flags) })?;
+    check(unsafe { time64::fstatat(dir.0, name.as_ptr(), st.as_mut_ptr(), flags) })?;
     // SAFETY: fstatat が成功したので st は初期化済み。
     Ok(to_stat(unsafe { &st.assume_init() }))
 }
 
 fn openat(dir: &Parent, name: &CStr, flags: c_int) -> Result<Parent, i32> {
     // SAFETY: name は NUL で終わる有効な文字列。
-    let fd = unsafe { libc::openat(dir.0, name.as_ptr(), flags) };
+    let fd = unsafe { time64::openat(dir.0, name.as_ptr(), flags) };
     if fd < 0 {
         Err(errno())
     } else {

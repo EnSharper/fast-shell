@@ -352,3 +352,33 @@ fn large_transfers_grow_the_pipes() {
     let got = fsh_testutil::pipe_capacities(cmd(), small).map(|g| (g.0, g.1));
     assert_eq!(got.unwrap_or((64 << 10, 64 << 10)), (64 << 10, 64 << 10));
 }
+
+/// 1 行 (`head` の行の後の、改行の無い 100 MiB) を溜めるメモリが足りなければ、それまでの出力を書き出して
+/// `memory exhausted` で終わる (GNU の `xalloc_die`)。
+#[cfg(target_os = "linux")]
+#[test]
+fn memory_exhausted() {
+    let dir = std::env::temp_dir().join(format!("fsh-cut-memory-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("big"), "head\n").unwrap();
+    let f = std::fs::File::options()
+        .write(true)
+        .open(dir.join("big"))
+        .unwrap();
+    f.set_len(100 << 20).unwrap();
+    // アドレス空間を 64 MiB までに制限する
+    let out = Command::new("sh")
+        .args(["-c", "ulimit -v 65536; exec \"$0\" \"$@\"", BIN])
+        .args(["-f2", "big"])
+        .env("LC_ALL", "C")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "cut: memory exhausted\n"
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "head\n");
+    assert_eq!(out.status.code(), Some(1));
+}

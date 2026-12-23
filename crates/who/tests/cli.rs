@@ -111,6 +111,28 @@ mod linux {
         result(run_env(&args, envs))
     }
 
+    /// 32 ビットの glibc の GNU と同じく、2038 年より後の時刻 (符号ビットが立つ) を扱う。
+    #[cfg(all(target_env = "gnu", target_pointer_width = "32"))]
+    #[test]
+    fn times_after_2038() {
+        // 2040-01-01 00:00:00 UTC
+        let mut recs = sample();
+        for r in &mut recs {
+            r.sec = 2_208_988_800_u32 as i32;
+        }
+        let f = temp_file("after-2038", &utmp_bytes(&recs));
+        assert_eq!(
+            who(&f, &["-b"], &[]),
+            ok("         system boot  Jan  1 00:00\n")
+        );
+        let (out, err, code) = who(&f, &["-a"], &[]);
+        assert_eq!((err.as_str(), code), ("", 0));
+        for line in out.lines() {
+            assert!(line.contains(" Jan  1 00:00"), "{line}");
+        }
+        std::fs::remove_file(f).unwrap();
+    }
+
     #[test]
     fn formats() {
         let f = temp_file("formats", &utmp_bytes(&sample()));
@@ -230,4 +252,33 @@ amy      nosuch/pts3  Dec 15 07:13
         );
         std::fs::remove_file(f).unwrap();
     }
+}
+
+/// 大きなファイルの記録をすべてメモリに読まない (GNU と同じく、残す記録だけを保持する)。
+#[cfg(target_os = "linux")]
+#[test]
+fn large_file() {
+    let path = std::env::temp_dir().join(format!("fsh-who-large-{}", std::process::id()));
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(200 << 20)
+        .unwrap();
+    // アドレス空間を 64 MiB までに制限する
+    let run = |arg: &str| {
+        Command::new("sh")
+            .args(["-c", "ulimit -v 65536; exec \"$0\" \"$@\"", BIN, arg])
+            .arg(&path)
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap()
+    };
+    let q = run("-q");
+    // 記録をすべて残す指定では足りなくなる (GNU の xalloc_die)
+    let a = run("-a");
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(result(q), ok("\n# users=0\n"));
+    assert_eq!(
+        result(a),
+        (String::new(), "who: memory exhausted\n".to_owned(), 1)
+    );
 }

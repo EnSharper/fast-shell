@@ -27,7 +27,7 @@ impl SavedCwd {
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
         // SAFETY: パスは NUL で終わる有効な文字列で、残りは定数
-        let fd = unsafe { libc::open(c".".as_ptr(), flags) };
+        let fd = unsafe { crate::time64::open(c".".as_ptr(), flags) };
         if fd >= 0 {
             // SAFETY: fd は今開いた、ほかに所有者のいない記述子
             return Ok(SavedCwd::Fd(unsafe { OwnedFd::from_raw_fd(fd) }));

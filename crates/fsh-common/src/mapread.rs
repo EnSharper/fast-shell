@@ -792,7 +792,7 @@ mod mapped {
         unsafe {
             let errno = libc::__errno_location();
             let saved = *errno;
-            let p = libc::mmap(
+            let p = libc::mmap64(
                 from as *mut libc::c_void,
                 start + len - from,
                 libc::PROT_READ,

@@ -131,6 +131,10 @@ fn start() -> i32 {
             fsh_common::report_close_stdout_write_error(PROG);
             1
         }
+        Err(WriteFailure::NoMemory) => {
+            fsh_common::report_error(PROG, "memory exhausted");
+            1
+        }
     }
 }
 

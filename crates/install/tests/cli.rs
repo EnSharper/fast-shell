@@ -631,3 +631,18 @@ fn run_script(dir: &Path, args: &[&str]) -> (String, String, i32) {
     }
     r
 }
+
+/// 更新時刻が 2038 年より後の項目 (32bit の glibc の `time_t` が 32 ビットの版の `stat` は `EOVERFLOW` に
+/// なる)。
+#[cfg(unix)]
+#[test]
+fn mtime_after_2038() {
+    let dir = temp_dir("y2038");
+    fs::create_dir(dir.join("d")).unwrap();
+    let far = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_300_000_000);
+    std::fs::File::open(dir.join("d"))
+        .unwrap()
+        .set_modified(far)
+        .unwrap();
+    assert_eq!(run_in(&dir, &["-d", "-m", "700", "d"]), ok(""));
+}

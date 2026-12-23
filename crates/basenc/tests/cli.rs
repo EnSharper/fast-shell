@@ -113,6 +113,33 @@ fn wrap() {
     );
 }
 
+/// 何度かに分けて読む大きさの入力を、いろいろな幅と端数で符号化し、復号すると元に戻る。
+/// 折り返した結果は、折り返さない結果を 1 行ずつ区切ったものと同じになる。
+#[test]
+fn large_inputs() {
+    let data: Vec<u8> = (0..300_001u32)
+        .map(|i| (i.wrapping_mul(0x9e37_79b1) >> 21) as u8)
+        .collect();
+    for encoding in ["--base64", "--base64url", "--base32", "--base32hex"] {
+        for len in [245_760, 300_001] {
+            let input = &data[..len];
+            let whole = ok(&[encoding, "-w0"], input);
+            assert_eq!(ok(&[encoding, "-d"], &whole), input, "{encoding} {len}");
+            for width in ["1", "8", "76", "77", "1000", "99999999999999999999"] {
+                let lines: Vec<u8> = match width.parse::<usize>() {
+                    Ok(width) => whole
+                        .chunks(width)
+                        .flat_map(|line| line.iter().copied().chain(*b"\n"))
+                        .collect(),
+                    Err(_) => whole.clone(),
+                };
+                let out = ok(&[encoding, "-w", width], input);
+                assert!(out == lines, "{encoding} {len} {width}");
+            }
+        }
+    }
+}
+
 #[test]
 fn z85_length() {
     let (out, err) = fail(&["--z85"], b"abc");

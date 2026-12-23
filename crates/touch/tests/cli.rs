@@ -417,3 +417,21 @@ fn standard_output() {
         assert_eq!(out.status.success(), expected.is_empty());
     }
 }
+
+/// 更新時刻が 2038 年より後の項目 (32bit の glibc の `time_t` が 32 ビットの版の `stat` は `EOVERFLOW` に
+/// なる)。
+#[cfg(unix)]
+#[test]
+fn mtime_after_2038() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = workdir!("y2038");
+    std::fs::write(dir.join("a"), "").unwrap();
+    let mtime = |f: &str| std::fs::metadata(dir.join(f)).unwrap().mtime();
+    ok(&dir, &["-d", "@2300000000", "a"]);
+    assert_eq!(mtime("a"), 2_300_000_000);
+    ok(&dir, &["-r", "a", "b"]);
+    assert_eq!(mtime("b"), 2_300_000_000);
+    ok(&dir, &["-t", "204001020304.05", "a"]);
+    // 地方時なので 1 日までずれる
+    assert!((mtime("a") - 2_209_086_245).abs() <= 86_400);
+}

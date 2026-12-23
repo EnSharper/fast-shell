@@ -201,7 +201,7 @@ fn transfer(
                     len,
                     0,
                 ),
-                Method::Sendfile => libc::sendfile(fd_out, fd_in, std::ptr::null_mut(), len),
+                Method::Sendfile => libc::sendfile64(fd_out, fd_in, std::ptr::null_mut(), len),
             }
         };
         match n {

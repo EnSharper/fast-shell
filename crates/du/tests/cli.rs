@@ -359,3 +359,24 @@ fn help_and_version() {
     assert_eq!(out.status.code(), Some(0));
     fsh_testutil::assert_version(BIN, &["--version"], "du");
 }
+
+/// 更新時刻が 2038 年より後の項目 (32bit の glibc の `time_t` が 32 ビットの版の `stat` は `EOVERFLOW` に
+/// なる)。
+#[cfg(unix)]
+#[test]
+fn mtime_after_2038() {
+    let dir = workdir!("y2038");
+    write(&dir.join("f"), 10);
+    let far = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_300_000_000);
+    std::fs::File::open(dir.join("f"))
+        .unwrap()
+        .set_modified(far)
+        .unwrap();
+    let out = Command::new(BIN)
+        .args(["--apparent-size", "-b", "--time", "--time-style=+%s", "f"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(stderr_of(&out), "");
+    assert_eq!(stdout_of(&out), "10\t2300000000\tf\n");
+}

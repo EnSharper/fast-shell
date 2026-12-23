@@ -91,7 +91,10 @@ pub fn run_users() -> i32 {
                 Some(f) => (f.as_os_str(), 0),
             };
             let mut buf = Vec::new();
-            let entries = utmp::read_utmp(name, &mut buf, options | utmp::USER_PROCESS_ONLY);
+            let Ok(entries) = utmp::read_utmp(name, &mut buf, options | utmp::USER_PROCESS_ONLY)
+            else {
+                return crate::no_memory(PROG);
+            };
             let mut names: Vec<&[u8]> = entries
                 .iter()
                 .filter(|u| u.is_user_process())

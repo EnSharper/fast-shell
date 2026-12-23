@@ -277,7 +277,9 @@ fn run(o: &Options, source: &Source) -> i32 {
         options |= utmp::USER_PROCESS_ONLY;
     }
     let mut buf = Vec::new();
-    let entries = utmp::read_utmp(file, &mut buf, options);
+    let Ok(entries) = utmp::read_utmp(file, &mut buf, options) else {
+        return crate::no_memory(PROG);
+    };
     let mut who = Who {
         o,
         out: Stdout::new(PROG),
