@@ -78,17 +78,10 @@ impl Encoding {
     }
 }
 
-/// `input` を符号化して `out` の末尾に追加する。
+/// `input` を符号化して `dst` (長さは `encoded_len (input.len ())`) に書く。
 ///
 /// Z85 では `input` の長さが 4 の倍数でなければならない (呼び出し側で確認する)。
-pub fn encode(encoding: Encoding, input: &[u8], out: &mut Vec<u8>) {
-    let start = out.len();
-    out.resize(start + encoding.encoded_len(input.len()), 0);
-    encode_to(encoding, input, &mut out[start..]);
-}
-
-/// `input` を符号化して `dst` (長さは `encoded_len (input.len ())`) に書く。
-fn encode_to(encoding: Encoding, input: &[u8], dst: &mut [u8]) {
+pub fn encode(encoding: Encoding, input: &[u8], dst: &mut [u8]) {
     match encoding {
         Encoding::Base64 => base64(&B64_STD_PAIRS, B64_STD, input, dst),
         Encoding::Base64Url => base64(&B64_URL_PAIRS, B64_URL, input, dst),
@@ -157,6 +150,9 @@ fn base32(pairs: &[[u8; 2]; 1024], alphabet: &[u8; 32], input: &[u8], dst: &mut 
     let full = input.len() / 5 * 5;
     let (body, tail) = input.split_at(full);
     let (dst_body, dst_tail) = dst.split_at_mut(full / 5 * 8);
+    // SIMD で符号化できる部分 (20 バイトずつ) を先に処理する
+    let done = crate::simd::encode_base32(body, dst_body, alphabet[0] == b'0');
+    let (body, dst_body) = (&body[done..], &mut dst_body[done / 5 * 8..]);
     for (s, d) in body.chunks_exact(5).zip(dst_body.chunks_exact_mut(8)) {
         let v = u64::from(s[0]) << 32
             | u64::from(s[1]) << 24
@@ -200,10 +196,16 @@ fn z85(input: &[u8], dst: &mut [u8]) {
     }
 }
 
+/// SIMD でまとめて書くために、行の後ろに要る余裕 (バイト数)。
+const PAD: usize = 32;
+
 /// 出力の折り返し (GNU の `wrap_write`)。
 ///
 /// 改行は次のデータを書くときに入れる (桁がちょうど幅に達した時点では入れない)。
 /// 最後の行の改行は [`Wrapper::finish`] で付ける。
+///
+/// 出力先は呼び出し側が用意した領域で、同じ領域を繰り返し使える (`Vec` に追加する形にすると、
+/// 符号化の前に領域を 0 で埋める処理が毎回要る)。
 #[derive(Debug)]
 pub struct Wrapper {
     width: usize,
@@ -216,52 +218,75 @@ impl Wrapper {
         Wrapper { width, column: 0 }
     }
 
-    /// `data` を折り返しながら `out` に追加する。
-    pub fn wrap(&mut self, mut data: &[u8], out: &mut Vec<u8>) {
+    /// `n` 文字を折り返すときに要る、出力先の長さ。
+    pub fn buffer_len(&self, n: usize) -> usize {
+        // 改行は多くても n / width + 1 個
+        n + n.checked_div(self.width).map_or(0, |lines| lines + 1) + PAD
+    }
+
+    /// `data` を折り返しながら `out` の先頭から書き、書いたバイト数を返す。
+    ///
+    /// `out` の長さは [`Self::buffer_len`]`(data.len())` 以上。
+    pub fn wrap(&mut self, mut data: &[u8], out: &mut [u8]) -> usize {
         if self.width == 0 {
-            out.extend_from_slice(data);
-            return;
+            out[..data.len()].copy_from_slice(data);
+            return data.len();
         }
-        out.reserve(data.len() + data.len() / self.width + 1);
+        let mut o = 0;
         while !data.is_empty() {
             if self.column == self.width {
-                out.push(b'\n');
+                out[o] = b'\n';
+                o += 1;
                 self.column = 0;
             }
+            if self.column == 0 {
+                let (used, written) = wrap_lines(data, &mut out[o..], self.width);
+                if used > 0 {
+                    // 最後の行の改行は次のデータで書く
+                    data = &data[used..];
+                    o += written - 1;
+                    self.column = self.width;
+                    continue;
+                }
+            }
             let n = (self.width - self.column).min(data.len());
-            out.extend_from_slice(&data[..n]);
+            out[o..o + n].copy_from_slice(&data[..n]);
+            o += n;
             self.column += n;
             data = &data[n..];
         }
+        o
     }
 
-    /// `data` を符号化し、折り返しながら `out` に追加する。`tmp` は作業用。
+    /// `data` を符号化し、折り返しながら `out` の先頭から書く。書いたバイト数を返す。
+    ///
+    /// `n` を符号化した長さ ([`Encoding::encoded_len`]) として、`out` の長さは
+    /// [`Self::buffer_len`]`(n)` 以上、作業用の `tmp` の長さは `n` 以上。
     ///
     /// 幅が文字の組 (base64 なら 4 文字) の倍数なら、1 行分ずつ直接 `out` に符号化する
-    /// (符号化した後で改行を挿入するためのコピーを省く)。
+    /// (符号化した後で改行を挿入するためのコピーを省く)。ただし base32 を SIMD で符号化できる場合は、
+    /// 行に分けずに符号化してから折り返すほうが速い。
     pub fn encode(
         &mut self,
         encoding: Encoding,
         mut data: &[u8],
-        out: &mut Vec<u8>,
-        tmp: &mut Vec<u8>,
-    ) {
+        out: &mut [u8],
+        tmp: &mut [u8],
+    ) -> usize {
+        let total = encoding.encoded_len(data.len());
         if self.width == 0 {
-            encode(encoding, data, out);
-            return;
+            encode(encoding, data, &mut out[..total]);
+            return total;
         }
         let (chars, bytes) = encoding.group();
-        if self.width % chars != 0 || self.column % chars != 0 {
-            tmp.clear();
-            encode(encoding, data, tmp);
-            self.wrap(tmp, out);
-            return;
+        let whole = matches!(encoding, Encoding::Base32 | Encoding::Base32Hex)
+            && crate::simd::use_base32(data.len());
+        if whole || self.width % chars != 0 || self.column % chars != 0 {
+            let encoded = &mut tmp[..total];
+            encode(encoding, data, encoded);
+            return self.wrap(encoded, out);
         }
-        let total = encoding.encoded_len(data.len());
-        let start = out.len();
-        // 改行の数は多くても total / width + 1。SIMD で行の後ろに書く分の余裕も取る
-        out.resize(start + total + total / self.width + 1 + 32, 0);
-        let mut o = start;
+        let mut o = 0;
         let url = encoding == Encoding::Base64Url;
         while !data.is_empty() {
             if self.column == self.width {
@@ -282,31 +307,91 @@ impl Wrapper {
             }
             let take = ((self.width - self.column) / chars * bytes).min(data.len());
             let n = encoding.encoded_len(take);
-            encode_to(encoding, &data[..take], &mut out[o..o + n]);
+            encode(encoding, &data[..take], &mut out[o..o + n]);
             o += n;
             self.column += n;
             data = &data[take..];
         }
-        out.truncate(o);
+        o
     }
 
-    /// 最後の行を改行で終える (折り返す場合だけ)。
-    pub fn finish(&mut self, out: &mut Vec<u8>) {
+    /// 最後の行を終える改行を返す (折り返さない場合と、出力が無い場合は空)。
+    pub fn finish(&mut self) -> &'static [u8] {
         if self.width != 0 && self.column > 0 {
-            out.push(b'\n');
             self.column = 0;
+            b"\n"
+        } else {
+            b""
         }
     }
+}
+
+/// `data` の先頭から `width` バイトの行を、行ごとに改行を付けて `out` に書く。
+/// 読んだバイト数と書いたバイト数を返す。
+///
+/// 行の長さによらない [`PAD`] バイト単位のコピーで済ませ、余分に書いた分は改行と次の行で上書きする。
+/// 余分に読み書きする余裕の無い最後の数行は扱わない。幅が広ければ通常のコピーで十分に速いので、
+/// 何もしない。
+fn wrap_lines(data: &[u8], out: &mut [u8], width: usize) -> (usize, usize) {
+    const MAX_WIDTH: usize = 256;
+    if width > MAX_WIDTH {
+        return (0, 0);
+    }
+    let copied = width.next_multiple_of(PAD);
+    let (mut i, mut o) = (0, 0);
+    while let (Some(src), Some(dst)) = (data.get(i..i + copied), out.get_mut(o..o + copied + 1)) {
+        for (d, s) in dst.chunks_exact_mut(PAD).zip(src.chunks_exact(PAD)) {
+            d.copy_from_slice(s);
+        }
+        dst[width] = b'\n';
+        i += width;
+        o += width + 1;
+    }
+    (i, o)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn enc(e: Encoding, input: &[u8]) -> String {
-        let mut out = Vec::new();
+    fn encoded(e: Encoding, input: &[u8]) -> Vec<u8> {
+        let mut out = vec![0; e.encoded_len(input.len())];
         encode(e, input, &mut out);
-        String::from_utf8(out).unwrap()
+        out
+    }
+
+    fn enc(e: Encoding, input: &[u8]) -> String {
+        String::from_utf8(encoded(e, input)).unwrap()
+    }
+
+    /// `parts` を順に渡して折り返した結果 (最後の改行を含む)。
+    ///
+    /// 出力先は約束した最小の長さにし、前の内容 (0xaa) が結果に混ざらないことも確かめる。
+    fn encode_parts(e: Encoding, width: usize, parts: &[&[u8]]) -> Vec<u8> {
+        let mut w = Wrapper::new(width);
+        let mut result = Vec::new();
+        for part in parts {
+            let n = e.encoded_len(part.len());
+            let mut out = vec![0xaa; w.buffer_len(n)];
+            let mut tmp = vec![0xaa; n];
+            let written = w.encode(e, part, &mut out, &mut tmp);
+            result.extend_from_slice(&out[..written]);
+        }
+        result.extend_from_slice(w.finish());
+        result
+    }
+
+    /// 1 文字ずつ折り返す素朴な実装。
+    fn naive_wrap(data: &[u8], width: usize) -> Vec<u8> {
+        if width == 0 {
+            return data.to_vec();
+        }
+        let mut out = Vec::new();
+        for line in data.chunks(width) {
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        }
+        out
     }
 
     #[test]
@@ -409,8 +494,7 @@ mod tests {
             let len = next() % 300;
             let input = &data[start..start + len];
             for (e, alphabet) in [(Encoding::Base64, B64_STD), (Encoding::Base64Url, B64_URL)] {
-                let mut out = Vec::new();
-                encode(e, input, &mut out);
+                let out = encoded(e, input);
                 assert_eq!(out, naive_base64(alphabet, input), "{e:?} {start} {len}");
                 // SIMD を使わない表引きだけの場合
                 let mut scalar = vec![0u8; e.encoded_len(input.len())];
@@ -432,24 +516,21 @@ mod tests {
             Encoding::Base64,
             Encoding::Base64Url,
             Encoding::Base32,
+            Encoding::Base32Hex,
             Encoding::Base16,
+            Encoding::Base2Msbf,
             Encoding::Base2Lsbf,
             Encoding::Z85,
         ] {
-            for width in [0, 1, 4, 5, 8, 10, 16, 44, 48, 76, 80, 100] {
+            let whole = encoded(e, &input);
+            let widths = [
+                0, 1, 3, 4, 5, 8, 10, 16, 31, 32, 33, 44, 48, 64, 76, 80, 100, 255, 256, 257, 1360,
+            ];
+            for width in widths.into_iter().chain([usize::MAX - 3, usize::MAX]) {
+                let expected = naive_wrap(&whole, width);
                 for split in [0, 60, 120, 960, 1020] {
-                    let mut expected = Vec::new();
-                    let mut w = Wrapper::new(width);
-                    let mut encoded = Vec::new();
-                    encode(e, &input, &mut encoded);
-                    w.wrap(&encoded, &mut expected);
-                    w.finish(&mut expected);
-                    let mut out = Vec::new();
-                    let mut tmp = Vec::new();
-                    let mut w = Wrapper::new(width);
-                    w.encode(e, &input[..split], &mut out, &mut tmp);
-                    w.encode(e, &input[split..], &mut out, &mut tmp);
-                    w.finish(&mut out);
+                    let (a, b) = input.split_at(split);
+                    let out = encode_parts(e, width, &[a, b]);
                     assert_eq!(out, expected, "{e:?} {width} {split}");
                 }
             }
@@ -458,19 +539,47 @@ mod tests {
 
     #[test]
     fn wrapping() {
-        let mut out = Vec::new();
+        let mut out = [0xaa; 64];
         let mut w = Wrapper::new(3);
-        w.wrap(b"abcd", &mut out);
-        w.wrap(b"ef", &mut out);
-        assert_eq!(out, b"abc\ndef");
-        w.finish(&mut out);
-        assert_eq!(out, b"abc\ndef\n");
-        w.finish(&mut out);
-        assert_eq!(out, b"abc\ndef\n");
-        let mut out = Vec::new();
+        assert_eq!(w.wrap(b"abcd", &mut out), 5);
+        assert_eq!(&out[..5], b"abc\nd");
+        // 前回の内容の上に、途中の桁から続ける
+        assert_eq!(w.wrap(b"ef", &mut out), 2);
+        assert_eq!(&out[..2], b"ef");
+        // ちょうど幅に達した行の改行は、次のデータか終わりで書く
+        assert_eq!(w.wrap(b"g", &mut out), 2);
+        assert_eq!(&out[..2], b"\ng");
+        assert_eq!(w.finish(), b"\n");
+        assert_eq!(w.finish(), b"");
         let mut w = Wrapper::new(0);
-        w.wrap(b"abcd", &mut out);
-        w.finish(&mut out);
-        assert_eq!(out, b"abcd");
+        assert_eq!(w.wrap(b"abcd", &mut out), 4);
+        assert_eq!(&out[..4], b"abcd");
+        assert_eq!(w.finish(), b"");
+    }
+
+    /// 行ごとのコピーと、約束した最小の長さの出力先を、いろいろな幅と長さで確かめる。
+    #[test]
+    fn wrap_matches_naive() {
+        let data: Vec<u8> = (0..=255).cycle().take(700).collect();
+        for width in (0..=70).chain([95, 96, 97, 255, 256, 257, 699, 700, 701]) {
+            for len in [0, 1, 31, 32, 33, 64, 65, 300, 699, 700] {
+                for split in [0, 1, 17, 64, 65, 300] {
+                    let (a, b) = data[..len].split_at(split.min(len));
+                    let mut w = Wrapper::new(width);
+                    let mut result = Vec::new();
+                    for part in [a, b] {
+                        let mut out = vec![0xaa; w.buffer_len(part.len())];
+                        let n = w.wrap(part, &mut out);
+                        result.extend_from_slice(&out[..n]);
+                    }
+                    result.extend_from_slice(w.finish());
+                    assert_eq!(
+                        result,
+                        naive_wrap(&data[..len], width),
+                        "{width} {len} {split}"
+                    );
+                }
+            }
+        }
     }
 }
