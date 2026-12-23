@@ -248,7 +248,7 @@ fn run(opts: Options, utf8: bool, posixly_correct: bool) -> io::Result<bool> {
         Inputs::List(list) => number_width(list.as_slice()),
     };
 
-    // `io::stdout()` は書き込みの EBADF を握りつぶすため、複製した記述子に書く
+    // `io::stdout()` は書き込みの EBADF を握りつぶすため使わない
     let stdout = fsh_common::stdout_file()?;
     // 端末への出力 (GNU の行バッファリングに相当) と、一覧を逐次読む場合は
     // 1 行ごとに書き出す。後者は一覧を待つ間に結果が溜まったままにならないように。

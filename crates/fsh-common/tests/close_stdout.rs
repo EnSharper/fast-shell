@@ -23,7 +23,7 @@ fn every_command_registers_close_stdout() {
                 continue;
             };
             let Some((_, main)) = text.split_once("extern \"C\" fn main(") else {
-                continue;
+                panic!("{}: C の main が見つからない", file.display());
             };
             checked += 1;
             const CALL: &str = "fsh_common::closeout::close_stdout_at_exit(";

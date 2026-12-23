@@ -364,7 +364,7 @@ struct Ln {
 
 impl Ln {
     fn new(opts: &Options, utf8: bool) -> Ln {
-        // 標準出力は -v のときだけ使う。複製できなくても処理は続け、終了時に書き込みエラーとして
+        // 標準出力は -v のときだけ使う。取得できなくても (Windows だけ) 処理は続け、終了時に書き込みエラーとして
         // 報告する
         let (out, write_error, line_buffered) = match opts.verbose.then(fsh_common::stdout_file) {
             None => (None, None, false),
@@ -811,7 +811,7 @@ impl Ln {
             (Ok(()), None) => true,
             (Err(e), _) => write_failure(&e) == 0,
             (Ok(()), Some(e)) if is_broken_pipe(&e) => true,
-            // 標準出力を複製できなかった (fast-shell だけで起きる。原因を付ける)
+            // 標準出力を取得できなかった (Windows でハンドルを複製できないときだけ。原因を付ける)
             (Ok(()), Some(e)) if self.out.is_none() => write_failure(&e) == 0,
             (Ok(()), Some(_)) => {
                 fsh_common::report_close_stdout_write_error(PROG);
