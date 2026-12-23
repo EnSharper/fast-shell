@@ -269,8 +269,11 @@ fn nth_from_start(block: &[u8], delim: u8, nth: u64) -> Option<usize> {
 /// 通常ファイルの `start_pos..end_pos` の最後の `n` 行を出力する (GNU の `file_lines`)。
 ///
 /// データは `end_pos` より手前で終わる場合がある (大きさを 4096 などと報告する sysfs のファイルや、
-/// 読んでいる間に短くなったファイル)。そのときは読めた分だけを対象にする。ただし GNU が最初に読む
-/// ブロック ([`GNU_BUFSIZ`] の倍数の位置から `end_pos` まで) にデータが無ければ、GNU と同じく何も出力しない。
+/// 読んでいる間に短くなったファイル)。そのときは読めた分だけを対象にする。ただし GNU は
+/// `start_pos` から [`GNU_BUFSIZ`] ごとに区切ったブロックを末尾から読むので、それに合わせる。
+///
+/// - 最後の 2 つのブロックにデータが無ければ、何も出力しない。
+/// - 最後のブロックにデータが無ければ、改行で終わらない最後の行を 1 行と数えない。
 #[expect(
     clippy::too_many_arguments,
     reason = "GNU の同名の関数に合わせた引数で、まとめると対応が追いにくくなる"
@@ -316,26 +319,27 @@ fn file_lines(
                 }
             }
         }
-        // GNU が最初に読むブロックの前までの長さ (2 つ目以降のブロックでは 0)
-        let before_gnu_first = if first {
-            len - ((len - 1) % GNU_BUFSIZ + 1)
-        } else {
-            0
-        };
-        if filled as u64 <= before_gnu_first {
-            *read_pos = bpos + before_gnu_first;
-            xlseek(out, file, SeekFrom::Start(*read_pos), pretty)?;
-            out.return_buf(whole);
-            return Ok(true);
-        }
         let buf = &buf[..filled];
         if first {
-            first = false;
+            let data_end = bpos + filled as u64;
+            // GNU が最初に読むブロックの位置と、その 1 つ前のブロックの位置
+            let gnu_first = start_pos + (end_pos - start_pos - 1) / GNU_BUFSIZ * GNU_BUFSIZ;
+            let gnu_second = gnu_first.saturating_sub(GNU_BUFSIZ).max(start_pos);
+            if data_end <= gnu_second && gnu_second < gnu_first {
+                *read_pos = gnu_second;
+                xlseek(out, file, SeekFrom::Start(gnu_second), pretty)?;
+                out.return_buf(whole);
+                return Ok(true);
+            }
             // 改行で終わらないファイルの最後の不完全な行も 1 行と数える
-            if buf[buf.len() - 1] != delim {
+            if data_end > gnu_first && buf.last().is_some_and(|&b| b != delim) {
                 need -= 1;
             }
+        } else if filled == 0 {
+            // 読んでいる間にファイルが短くなった
+            return Ok(true);
         }
+        first = false;
         let count = count_byte(buf, delim);
         if count > need {
             let idx = nth_from_end(buf, delim, need).expect("区切りの数を数えた");
@@ -684,8 +688,12 @@ mod tests {
         assert_eq!(run(b"a\nb\nc\n", 4096, 2), (b"b\nc\n".to_vec(), 6));
         assert_eq!(run(b"a\nb\nc", 4096, 1), (b"c".to_vec(), 5));
         assert_eq!(run(b"", 4096, 10), (Vec::new(), 0));
-        // GNU が最初に読む 8192 バイト目からのデータが無い
-        assert_eq!(run(b"a\nb\n", 12288, 1), (Vec::new(), 8192));
+        // GNU が最初に読む 8192 バイト目以降が空でも、その前のブロックは読む
+        assert_eq!(run(b"a\nb\n", 12288, 1), (b"b\n".to_vec(), 4));
+        // その場合、改行で終わらない最後の行は数えない
+        assert_eq!(run(b"a\nb\nc", 12288, 1), (b"b\nc".to_vec(), 5));
+        // 続けて 2 つのブロックが空なら、何も出力しない
+        assert_eq!(run(b"a\nb\n", 28672, 1), (Vec::new(), 16384));
         // 8192 バイト目以降に少しだけある
         let mut data = vec![b'x'; 8192];
         data.extend(b"\nend\n");
