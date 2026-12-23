@@ -426,3 +426,27 @@ fn mtime_after_2038() {
     assert_eq!((err.as_str(), code), ("", 0));
     assert!(out.ends_with(" 0 2300000000 2042 f\n"), "{out}");
 }
+
+/// `-q` は、行・段落の区切り (U+2028・U+2029)・非文字も `?` にする (glibc の `wcwidth` が -1)。
+#[cfg(target_os = "linux")]
+#[test]
+fn hide_unprintable_characters() {
+    let d = temp_dir("hide-unprintable");
+    let d = d.join("names");
+    std::fs::create_dir(&d).unwrap();
+    for n in [
+        "a\u{2028}",
+        "b\u{ffff}",
+        "c\u{fdd0}",
+        "d\u{85}",
+        "e\u{3042}",
+    ] {
+        std::fs::write(d.join(n), "").unwrap();
+    }
+    let mut c = command(&d, &["-1q"]);
+    c.env("LC_ALL", "C.UTF-8");
+    assert_eq!(
+        result(c.output().unwrap()),
+        ok("a?\nb?\nc?\nd?\ne\u{3042}\n")
+    );
+}

@@ -156,8 +156,9 @@ hyperfine (`-N`、ウォームアップ 3 回) による GNU coreutils 9.4 と�
   ロケールの月の略称 (`nl_langinfo (ABMON_1 + i)`) を幅を揃えて使う (ja_JP・de_DE・ar_SA・en_US の UTF-8 で
   GNU と一致を確認した)。それ以外の名前 (2 つ目以降の `%b`、幅や修飾の付いた `%5b`・`%-b`・`%^b`、`%B`・`%a`・`%A`・`%p`) は C ロケールのもの
   (`fsh_common::strftime`。`%c`・`%x` などは libc に任せるのでロケールのもの)。`--time-style=locale` は翻訳の無い
-  既定の書式 (C・C.UTF-8 の GNU と同じ)。`wcwidth`・`iswprint` は `unicode-width` と Rust の `char` の分類で
-  近似する (`-q` の `?` の置き換えと列の幅の計算)。
+  既定の書式 (C・C.UTF-8 の GNU と同じ)。`wcwidth`・`iswprint` は `unicode-width` と
+  `fsh_common::mbchar::is_print` で近似する (`-q` の `?` の置き換えと列の幅の計算。未割り当ての文字は、GNU では
+  表示できないとされるが、表示できるとする)。
 - **ケーパビリティ** (`LS_COLORS` の `ca`): 調べない (libcap を使わずにビルドした GNU と同じ。この環境の GNU も同じ)。
 - **SELinux**: コンテキストは拡張属性の値をそのまま表示する (mcstrans の変換をしない。SMACK は扱わない)。
 - **seccomp で拒まれた `statx`**: 古い Docker などの seccomp が `statx` を `EPERM` で拒む環境では、std と

@@ -116,7 +116,7 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
   だけを真とする。Latin-1 などのロケールで 0x80 以上のバイトを表示可能とする GNU 版とは、段の
   幅と `-c`・`-v` の表示が異なる。
 - **ヘッダーの幅**: 中央寄せに使う `mbswidth` は文字の幅を unicode-width の表で求めるため、
-  一部の文字 (U+00AD・U+2028・U+31E4 等) で glibc の `wcwidth` と幅が異なり、`C.UTF-8` で
+  一部の文字 (U+00AD・U+31E4 等) で glibc の `wcwidth` と幅が異なり、`C.UTF-8` で
   `-h` や `-D` にそれらを含めるとヘッダーの位置が 1 桁ずれる。
 - **Windows**: `TZ` を見ず、OS のタイムゾーンの設定で地方時に変換する。`%Z` は Windows の
   タイムゾーン名 (`Tokyo Standard Time` 等) になる。夏時間かどうか (`isdst`) と `%Z` に出す名前

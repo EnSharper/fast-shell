@@ -80,6 +80,22 @@ pub fn char_len(s: &[u8]) -> usize {
     decode_complete(s).map_or(1, |(_, len)| len)
 }
 
+/// 制御文字か (glibc の `iswcntrl`)。C0・C1 の制御文字と、行・段落の区切り (U+2028・U+2029)。
+#[inline]
+pub fn is_cntrl(c: u32) -> bool {
+    matches!(c, 0..=0x1f | 0x7f..=0x9f | 0x2028 | 0x2029)
+}
+
+/// 表示できる文字か (glibc の `iswprint`。`wcwidth` が 0 以上になることと同じ)。
+///
+/// 制御文字 ([`is_cntrl`])・非文字 (U+FDD0〜U+FDEF と、U+FFFF など各面の末尾の 2 つ)・U+10FFFF を超える
+/// 文字は表示できない。未割り当ての文字は、glibc では表示できないが、割り当ての表を持たずに表示できると
+/// する (割り当ては Unicode の版で変わる)。サロゲートは [`decode`] が返さないので区別しない。
+#[inline]
+pub fn is_print(c: u32) -> bool {
+    !(is_cntrl(c) || matches!(c, 0xfdd0..=0xfdef) || c & 0xfffe == 0xfffe || c > 0x10_ffff)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,6 +153,43 @@ mod tests {
         assert_eq!(char_len(b"\xf4\x90\x80\x80"), 4);
         assert_eq!(char_len(b"\xf4\x90\x80"), 1);
         assert_eq!(char_len(b"\xff"), 1);
+    }
+
+    /// glibc 2.39 の C.UTF-8 の `iswcntrl`・`iswprint` で確かめた結果。
+    #[test]
+    fn classes() {
+        // (文字, 制御文字か, 表示できるか)
+        for (c, cntrl, print) in [
+            (0, true, false),
+            (0x1f, true, false),
+            (0x20, false, true),
+            (0x7e, false, true),
+            (0x7f, true, false),
+            (0x9f, true, false),
+            (0xa0, false, true),
+            (0xad, false, true),
+            (0x200b, false, true),
+            (0x2027, false, true),
+            (0x2028, true, false),
+            (0x2029, true, false),
+            (0x202a, false, true),
+            (0xe000, false, true),
+            (0xfdcf, false, true),
+            (0xfdd0, false, false),
+            (0xfdef, false, false),
+            (0xfdf0, false, true),
+            (0xfeff, false, true),
+            (0xfffd, false, true),
+            (0xfffe, false, false),
+            (0xffff, false, false),
+            (0x1_fffe, false, false),
+            (0x10_fffd, false, true),
+            (0x10_ffff, false, false),
+            (0x11_0000, false, false),
+            (0x7fff_ffff, false, false),
+        ] {
+            assert_eq!((is_cntrl(c), is_print(c)), (cntrl, print), "{c:x}");
+        }
     }
 
     /// Unicode の範囲では `char` の符号化と同じ。

@@ -2390,9 +2390,9 @@ impl Ts {
     }
 }
 
-/// `wcwidth` の近似 (制御文字と U+10FFFF を超える文字は表示できない)。
+/// `wcwidth` (表示できない文字は `None`)。
 fn char_width(c: u32) -> Option<usize> {
-    let c = char::from_u32(c).filter(|c| !c.is_control())?;
+    let c = char::from_u32(c).filter(|&c| mbchar::is_print(u32::from(c)))?;
     let w = mbswidth(c.encode_utf8(&mut [0; 4]).as_bytes(), true);
     Some(w.max(0) as usize)
 }
