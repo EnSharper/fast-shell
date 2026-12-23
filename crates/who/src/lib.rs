@@ -108,6 +108,12 @@ fn utf8_locale() -> bool {
     locale::ctype_is_utf8()
 }
 
+/// メモリを確保できなかったエラーを表示して終了コード 1 を返す (GNU の `xalloc_die`)。
+fn no_memory(prog: &str) -> i32 {
+    fsh_common::report_error(prog, "memory exhausted");
+    1
+}
+
 /// 引数のエラーを表示して終了コード 1 を返す (GNU の `usage (EXIT_FAILURE)`)。
 fn usage_error(prog: &str, e: &UsageError) -> i32 {
     fsh_common::getopt::report_usage_error(prog, e);

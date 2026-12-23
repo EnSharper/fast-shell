@@ -62,6 +62,8 @@ pub mod strftime;
 pub mod sum;
 pub mod tabstops;
 pub mod tempname;
+#[cfg(unix)]
+pub mod time64;
 pub mod width;
 #[cfg(windows)]
 pub mod winhost;
@@ -358,6 +360,12 @@ pub fn open_input(name: &OsStr) -> io::Result<Option<File>> {
 /// [`open_input`] が `None` を返した入力を読むときに使う。
 pub fn is_a_directory() -> io::Error {
     io::Error::new(io::ErrorKind::IsADirectory, "Is a directory")
+}
+
+/// ファイルの内容を溜めるメモリを確保できないエラー (`ENOMEM` と同じ `Cannot allocate memory` の
+/// メッセージ)。
+pub fn out_of_memory() -> io::Error {
+    io::Error::new(io::ErrorKind::OutOfMemory, "Cannot allocate memory")
 }
 
 /// 開いているファイルのメタデータを取得し、通常ファイルなら `Some` を返す。

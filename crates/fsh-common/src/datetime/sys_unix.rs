@@ -1,22 +1,23 @@
 //! Unix (Linux・macOS) の時刻の変換 (libc の `localtime_r`・`gmtime_r`・`mktime`・`timegm`・
-//! `tzset`・`strftime`)。
+//! `tzset`・`strftime`)。32 ビットの glibc でも 64 ビットの `time_t` で変換する ([`crate::time64`])。
 
 use std::ffi::CStr;
 
 use super::tm::Tm;
+use crate::time64::{self, time_t};
 
 /// `time_t` の範囲。
 #[allow(
     clippy::unnecessary_cast,
     reason = "time_t の幅がターゲットによって異なる"
 )]
-pub const TIME_T_MIN: i64 = libc::time_t::MIN as i64;
+pub const TIME_T_MIN: i64 = time_t::MIN as i64;
 /// `time_t` の範囲。
 #[allow(
     clippy::unnecessary_cast,
     reason = "time_t の幅がターゲットによって異なる"
 )]
-pub const TIME_T_MAX: i64 = libc::time_t::MAX as i64;
+pub const TIME_T_MAX: i64 = time_t::MAX as i64;
 
 /// libc の `struct tm` を [`Tm`] にする。
 fn from_c(tm: &libc::tm) -> Tm {
@@ -68,11 +69,11 @@ fn to_c(tm: &Tm) -> libc::tm {
     reason = "time_t の幅がターゲットによって異なる"
 )]
 pub fn localtime(t: i64) -> Option<Tm> {
-    let t: libc::time_t = t.try_into().ok()?;
+    let t: time_t = t.try_into().ok()?;
     // SAFETY: struct tm は整数とポインタだけなので、0 で埋めた値は有効。
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: t と tm は有効な領域を指す。
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+    if unsafe { time64::localtime_r(&t, &mut tm) }.is_null() {
         return None;
     }
     Some(from_c(&tm))
@@ -84,11 +85,11 @@ pub fn localtime(t: i64) -> Option<Tm> {
     reason = "time_t の幅がターゲットによって異なる"
 )]
 pub fn gmtime(t: i64) -> Option<Tm> {
-    let t: libc::time_t = t.try_into().ok()?;
+    let t: time_t = t.try_into().ok()?;
     // SAFETY: struct tm は整数とポインタだけなので、0 で埋めた値は有効。
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: t と tm は有効な領域を指す。
-    if unsafe { libc::gmtime_r(&t, &mut tm) }.is_null() {
+    if unsafe { time64::gmtime_r(&t, &mut tm) }.is_null() {
         return None;
     }
     Some(from_c(&tm))
@@ -98,7 +99,7 @@ pub fn gmtime(t: i64) -> Option<Tm> {
 pub fn mktime(tm: &Tm) -> Option<(i64, Tm)> {
     let mut c = to_c(tm);
     // SAFETY: c は有効な struct tm。
-    let t = unsafe { libc::mktime(&mut c) };
+    let t = unsafe { time64::mktime(&mut c) };
     #[allow(
         clippy::useless_conversion,
         reason = "time_t の幅がターゲットによって異なる"
@@ -110,7 +111,7 @@ pub fn mktime(tm: &Tm) -> Option<(i64, Tm)> {
 pub fn timegm(tm: &Tm) -> Option<(i64, Tm)> {
     let mut c = to_c(tm);
     // SAFETY: c は有効な struct tm。
-    let t = unsafe { libc::timegm(&mut c) };
+    let t = unsafe { time64::timegm(&mut c) };
     #[allow(
         clippy::useless_conversion,
         reason = "time_t の幅がターゲットによって異なる"

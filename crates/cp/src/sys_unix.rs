@@ -17,16 +17,14 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
 
 use fsh_common::cpath::{c_path, with_c_path};
+use fsh_common::time64;
+pub(crate) use fsh_common::time64::{fstat as c_fstat, fstatat as c_fstatat, stat_t};
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-pub(crate) use libc::{
-    fstat as c_fstat, fstatat as c_fstatat, ftruncate as c_ftruncate, lseek as c_lseek, off_t,
-    openat as c_openat, stat as stat_t,
-};
+pub(crate) use libc::{ftruncate as c_ftruncate, lseek as c_lseek, off_t, openat as c_openat};
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub(crate) use libc::{
-    fstat64 as c_fstat, fstatat64 as c_fstatat, ftruncate64 as c_ftruncate, lseek64 as c_lseek,
-    off64_t as off_t, openat64 as c_openat, stat64 as stat_t,
+    ftruncate64 as c_ftruncate, lseek64 as c_lseek, off64_t as off_t, openat64 as c_openat,
 };
 
 pub use libc::{
@@ -103,12 +101,12 @@ impl Dir {
         let p = c_path(file, libc::EINVAL)?;
         let flags = O_PATHSEARCH | libc::O_DIRECTORY | libc::O_CLOEXEC;
         // SAFETY: p は NUL で終わる有効な文字列。
-        let fd = unsafe { libc::open(p.as_ptr(), flags) };
+        let fd = unsafe { time64::open(p.as_ptr(), flags) };
         #[cfg(target_vendor = "apple")]
         let fd = if fd < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
             // SAFETY: 同上。
             unsafe {
-                libc::open(
+                time64::open(
                     p.as_ptr(),
                     libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
                 )
@@ -237,10 +235,6 @@ fn to_stat(st: &stat_t) -> Stat {
 }
 
 fn fstatat_raw(dirfd: c_int, name: &[u8], flags: c_int) -> io::Result<Stat> {
-    #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "32"))]
-    if let Some(r) = with_c_path(name, libc::EINVAL, |p| time64::statx(dirfd, p, flags))? {
-        return r;
-    }
     let mut st = std::mem::MaybeUninit::<stat_t>::uninit();
     with_c_path(name, libc::EINVAL, |p| {
         // SAFETY: p は NUL で終わる有効な文字列、st は書き込み可能な領域。
@@ -263,10 +257,6 @@ pub fn stat(name: &[u8], follow: bool) -> io::Result<Stat> {
 
 /// 開いたファイルの `fstat`。
 pub fn fstat(f: &File) -> io::Result<Stat> {
-    #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "32"))]
-    if let Some(r) = time64::statx(f.as_raw_fd(), c"", libc::AT_EMPTY_PATH) {
-        return r;
-    }
     let mut st = std::mem::MaybeUninit::<stat_t>::uninit();
     // SAFETY: f は開いた記述子、st は書き込み可能な領域。
     check(unsafe { c_fstat(f.as_raw_fd(), st.as_mut_ptr()) })?;
@@ -428,18 +418,13 @@ pub(crate) fn chmod_name(name: &[u8], mode: u32) -> io::Result<()> {
     })?
 }
 
-fn timespecs(times: Option<[Timespec; 2]>) -> [libc::timespec; 2] {
+fn timespecs(times: Option<[Timespec; 2]>) -> io::Result<[time64::timespec; 2]> {
     match times {
-        Some(t) => t.map(|t| libc::timespec {
-            tv_sec: t.sec as libc::time_t,
-            tv_nsec: t.nsec as _,
-        }),
-        None => {
-            [libc::timespec {
-                tv_sec: 0,
-                tv_nsec: libc::UTIME_NOW as _,
-            }; 2]
-        }
+        Some([a, m]) => Ok([
+            time64::new_timespec(a.sec, a.nsec)?,
+            time64::new_timespec(m.sec, m.nsec)?,
+        ]),
+        None => Ok([time64::new_timespec(0, libc::UTIME_NOW as i64)?; 2]),
     }
 }
 
@@ -450,34 +435,22 @@ pub fn utimensat(
     times: Option<[Timespec; 2]>,
     nofollow: bool,
 ) -> io::Result<()> {
-    let ts = timespecs(times);
+    let ts = timespecs(times)?;
     let flags = if nofollow {
         libc::AT_SYMLINK_NOFOLLOW
     } else {
         0
     };
-    #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "32"))]
-    {
-        let _ = ts;
-        with_c_path(name, libc::EINVAL, |p| {
-            time64::utimensat(dir.fd, p, times, flags)
-        })?
-    }
-    #[cfg(not(all(target_os = "linux", target_env = "gnu", target_pointer_width = "32")))]
     with_c_path(name, libc::EINVAL, |p| {
         // SAFETY: p は NUL で終わる有効な文字列、ts は 2 要素の配列。
-        check(unsafe { libc::utimensat(dir.fd, p.as_ptr(), ts.as_ptr(), flags) })
+        check(unsafe { time64::utimensat(dir.fd, p.as_ptr(), ts.as_ptr(), flags) })
     })?
 }
 
 pub fn futimens(f: &File, times: [Timespec; 2]) -> io::Result<()> {
-    #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "32"))]
-    return time64::futimens(f.as_raw_fd(), times);
-    #[cfg(not(all(target_os = "linux", target_env = "gnu", target_pointer_width = "32")))]
-    let ts = timespecs(Some(times));
-    #[cfg(not(all(target_os = "linux", target_env = "gnu", target_pointer_width = "32")))]
+    let ts = timespecs(Some(times))?;
     // SAFETY: f は開いた記述子、ts は 2 要素の配列。
-    check(unsafe { libc::futimens(f.as_raw_fd(), ts.as_ptr()) })
+    check(unsafe { time64::futimens(f.as_raw_fd(), ts.as_ptr()) })
 }
 
 /// `faccessat (dir, name, W_OK, AT_EACCESS) == 0`。
@@ -609,7 +582,7 @@ pub(crate) fn fadvise_sequential(f: &File) {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     // SAFETY: f は開いた記述子。posix_fadvise は助言だけで、失敗しても影響しない。
     unsafe {
-        libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_SEQUENTIAL);
+        libc::posix_fadvise64(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_SEQUENTIAL);
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let _ = f;
@@ -746,102 +719,5 @@ pub(crate) fn copy_xattrs(
     {
         let _ = (src_name, src, dst_name, dst, report);
         true
-    }
-}
-
-/// 32 ビットの glibc で 2038 年より後の時刻を扱う (GNU の `_TIME_BITS 64` に当たる)。
-///
-/// libc クレートの `fstatat64`・`utimensat`・`futimens` は 32 ビットの `time_t` の版に結び付き、
-/// 範囲外の時刻で `EOVERFLOW` になる。`stat` は `statx` で取り (カーネルが対応しなければ
-/// `fstatat64` に戻す)、時刻の設定は glibc 2.34 以降の `__utimensat64`・`__futimens64` を使う。
-///
-/// seccomp が `statx` を `EPERM` で拒む場合も `fstatat64` に戻すが、glibc 2.39 の 32 ビットの
-/// `fstatat64` も内部で `statx` を使う (`ENOSYS` のときだけ `fstatat64` のシステムコールに戻る) ため、
-/// 同じ `EPERM` で失敗する (GNU と同じ)。
-#[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "32"))]
-mod time64 {
-    use std::ffi::{c_int, CStr};
-    use std::io;
-
-    use super::{check, Stat, Timespec};
-
-    /// glibc の `struct __timespec64` (32 ビットのリトルエンディアン)。
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Timespec64 {
-        sec: i64,
-        nsec: i32,
-        _pad: i32,
-    }
-
-    extern "C" {
-        fn __utimensat64(
-            dirfd: c_int,
-            path: *const std::ffi::c_char,
-            times: *const Timespec64,
-            flags: c_int,
-        ) -> c_int;
-        fn __futimens64(fd: c_int, times: *const Timespec64) -> c_int;
-    }
-
-    fn ts64(times: Option<[Timespec; 2]>) -> [Timespec64; 2] {
-        match times {
-            Some(t) => t.map(|t| Timespec64 {
-                sec: t.sec,
-                nsec: t.nsec as i32,
-                _pad: 0,
-            }),
-            None => {
-                [Timespec64 {
-                    sec: 0,
-                    nsec: libc::UTIME_NOW as i32,
-                    _pad: 0,
-                }; 2]
-            }
-        }
-    }
-
-    pub fn utimensat(
-        dirfd: c_int,
-        path: &CStr,
-        times: Option<[Timespec; 2]>,
-        flags: c_int,
-    ) -> io::Result<()> {
-        let ts = ts64(times);
-        // SAFETY: path は NUL で終わる有効な文字列、ts は 2 要素の配列。
-        check(unsafe { __utimensat64(dirfd, path.as_ptr(), ts.as_ptr(), flags) })
-    }
-
-    pub fn futimens(fd: c_int, times: [Timespec; 2]) -> io::Result<()> {
-        let ts = ts64(Some(times));
-        // SAFETY: fd は開いた記述子、ts は 2 要素の配列。
-        check(unsafe { __futimens64(fd, ts.as_ptr()) })
-    }
-
-    /// `statx` で `stat` を取る。使えなければ (`ENOSYS`、または seccomp 等で拒まれた `EPERM`)
-    /// `None` (呼び出し側は `fstatat64` に戻す。seccomp の `EPERM` では `fstatat64` も失敗する)。
-    pub fn statx(dirfd: c_int, path: &CStr, flags: c_int) -> Option<io::Result<Stat>> {
-        let stx = match fsh_common::stat::statx(dirfd, path, flags, libc::STATX_BASIC_STATS)? {
-            Ok(stx) => stx,
-            Err(e) => return Some(Err(e)),
-        };
-        let ts = |t: libc::statx_timestamp| Timespec {
-            sec: t.tv_sec,
-            nsec: i64::from(t.tv_nsec),
-        };
-        Some(Ok(Stat {
-            dev: fsh_common::stat::makedev(stx.stx_dev_major, stx.stx_dev_minor),
-            ino: stx.stx_ino,
-            mode: u32::from(stx.stx_mode),
-            nlink: u64::from(stx.stx_nlink),
-            uid: stx.stx_uid,
-            gid: stx.stx_gid,
-            rdev: fsh_common::stat::makedev(stx.stx_rdev_major, stx.stx_rdev_minor),
-            size: stx.stx_size as i64,
-            blocks: stx.stx_blocks as i64,
-            blksize: i64::from(stx.stx_blksize),
-            atime: ts(stx.stx_atime),
-            mtime: ts(stx.stx_mtime),
-        }))
     }
 }

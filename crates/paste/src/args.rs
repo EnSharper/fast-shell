@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
-use fsh_common::mbchar::decode_complete;
+use fsh_common::mbchar::{decode_complete, is_print};
 use fsh_common::osstr;
 
 /// 区切りを出力しない位置を表す値 (GNU の `EMPTY_DELIM`)。`-d` の `\0` がこれになる。
@@ -157,8 +157,8 @@ pub fn collapse_escapes(arg: &[u8]) -> Option<Vec<u8>> {
 
 /// gnulib の `quotearg_n_style_colon (0, c_maybe_quoting_style, s)`。
 ///
-/// 制御文字・`"`・`:` (UTF-8 でなければ非 ASCII のバイトも) を含む場合だけ `"…"` で囲み、
-/// その中では `\` `"` と制御文字を C 言語の形式 (`\\` `\"` `\n` `\001`) でエスケープする。
+/// 表示できない文字・`"`・`:` (UTF-8 でなければ非 ASCII のバイトも) を含む場合だけ `"…"` で囲み、
+/// その中では `\` `"` と表示できない文字を C 言語の形式 (`\\` `\"` `\n` `\001`) でエスケープする。
 /// 囲まない場合は `\` もそのまま表示する。
 pub fn c_maybe_quote(s: &[u8], utf8: bool) -> String {
     // (テキスト, エスケープが必要なバイト列か)
@@ -172,8 +172,7 @@ pub fn c_maybe_quote(s: &[u8], utf8: bool) -> String {
         }
         if utf8 {
             if let Some((c, len)) = decode_complete(rest) {
-                let printable = char::from_u32(c).is_some_and(|c| !c.is_control());
-                units.push((&rest[..len], !printable));
+                units.push((&rest[..len], !is_print(c)));
                 rest = &rest[len..];
                 continue;
             }
@@ -270,6 +269,11 @@ mod tests {
         );
         assert_eq!(msg(b"\x01\x7f\xff\\", true), r#""\001\177\377\\""#);
         assert_eq!(msg("é\\".as_bytes(), true), "é\\");
+        // 行の区切りと非文字は表示できない (glibc の iswprint)
+        assert_eq!(
+            msg("\u{2028}\u{ffff}\\".as_bytes(), true),
+            r#""\342\200\250\357\277\277\\""#
+        );
         assert_eq!(msg("é\\".as_bytes(), false), r#""\303\251\\""#);
         match run(&["-d", r"x\"]) {
             Err(ArgError::Fatal(m)) => {

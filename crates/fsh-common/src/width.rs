@@ -12,13 +12,14 @@
 
 use unicode_width::UnicodeWidthChar;
 
-use crate::mbchar::{decode, decode_complete, Decoded};
+use crate::mbchar::{decode, decode_complete, is_cntrl, is_print, Decoded};
 
 /// `s` の表示幅。
 ///
-/// UTF-8 ロケールでは文字ごとの幅 (`wcwidth`) を足す。不正なバイトは 1 桁、末尾の
-/// 途中で切れた文字は 1 桁、制御文字は 0 桁 (文字の区切りは [`crate::mbchar`])。それ以外のロケールでは、表示可能な ASCII と
-/// 0x80 以上のバイトを 1 桁、制御文字を 0 桁と数える (C ロケールの `isprint`・`iscntrl`)。
+/// UTF-8 ロケールでは文字ごとの幅 (`wcwidth`) を足す。不正なバイトと、末尾の途中で切れた文字は
+/// 1 桁。表示できない文字は、制御文字なら 0 桁、それ以外は 1 桁 (文字の区切りと種類は
+/// [`crate::mbchar`])。それ以外のロケールでは、表示可能な ASCII と 0x80 以上のバイトを 1 桁、
+/// 制御文字を 0 桁と数える (C ロケールの `isprint`・`iscntrl`)。
 ///
 /// `s` は NUL を含まない前提 (gnulib は C 文字列として扱い、NUL より後を見ない)。
 pub fn mbswidth(s: &[u8], utf8: bool) -> i32 {
@@ -41,10 +42,10 @@ pub fn mbswidth(s: &[u8], utf8: bool) -> i32 {
         match decode(rest) {
             Decoded::Char(cp, len) => {
                 let w = match char::from_u32(cp) {
-                    Some(ch) if ch.is_control() => 0,
-                    Some(ch) => ch.width().unwrap_or(1) as i32,
-                    // U+10FFFF を超える文字は表示できないが、制御文字でもない
-                    None => 1,
+                    _ if is_cntrl(cp) => 0,
+                    Some(ch) if is_print(cp) => char_width(ch) as i32,
+                    // 表示できないが、制御文字でもない (非文字と U+10FFFF を超える文字)
+                    _ => 1,
                 };
                 width = width.saturating_add(w);
                 rest = &rest[len..];
@@ -164,8 +165,7 @@ fn to_printable(s: &[u8]) -> Option<(Vec<char>, bool)> {
     let mut rest = s;
     while !rest.is_empty() {
         let (cp, len) = decode_complete(rest)?;
-        // U+10FFFF を超える文字 (`char` にできない) も表示できない
-        match char::from_u32(cp).filter(|&c| is_printable(c)) {
+        match char::from_u32(cp).filter(|_| is_print(cp)) {
             Some(c) => chars.push(c),
             None => {
                 chars.push('\u{fffd}');
@@ -175,11 +175,6 @@ fn to_printable(s: &[u8]) -> Option<(Vec<char>, bool)> {
         rest = &rest[len..];
     }
     Some((chars, conversion))
-}
-
-/// `iswprint` の近似 (制御文字以外を表示可能とみなす)。
-fn is_printable(c: char) -> bool {
-    !c.is_control()
 }
 
 /// 表示可能な文字の幅 (`wcwidth`)。
@@ -205,6 +200,9 @@ mod tests {
         assert_eq!(mbswidth(b"\xfd\xbf\xbf\xbf\xbf\xbf", true), 1);
         assert_eq!(mbswidth(b"\xed\xa0\x80", true), 3);
         assert_eq!(mbswidth(b"a\xe0\x80", true), 2);
+        // 行・段落の区切りは制御文字 (0 桁)、非文字は表示できない文字 (1 桁)
+        assert_eq!(mbswidth("a\u{2028}\u{2029}b".as_bytes(), true), 2);
+        assert_eq!(mbswidth("\u{ffff}\u{fdd0}".as_bytes(), true), 2);
     }
 
     fn aligned(cell: &[u8], width: usize, a: Align, flags: u32, utf8: bool) -> Vec<u8> {

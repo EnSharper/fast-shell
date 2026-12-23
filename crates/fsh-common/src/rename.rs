@@ -33,11 +33,7 @@ mod unix {
     use std::mem::MaybeUninit;
     use std::os::fd::{AsRawFd, BorrowedFd};
 
-    // 32bit の glibc では LFS の版を使う (大きな i ノード番号で `EOVERFLOW` にならないよう)
-    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-    use libc::{fstatat as c_fstatat, stat as stat_t};
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    use libc::{fstatat64 as c_fstatat, stat64 as stat_t};
+    use crate::time64::{fstatat as c_fstatat, stat_t};
 
     fn raw(fd: Option<BorrowedFd<'_>>) -> c_int {
         fd.map_or(libc::AT_FDCWD, |f| f.as_raw_fd())
