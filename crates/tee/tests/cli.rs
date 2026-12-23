@@ -416,3 +416,30 @@ fn splice_grows_the_pipes() {
         }
     }
 }
+
+/// read/write で書く場合も、大きな書き込みが続いたら出力のパイプを広げる。
+#[cfg(target_os = "linux")]
+#[test]
+fn large_writes_grow_the_output_pipe() {
+    let dir = workdir!("write-capacity");
+    let input = b"0123456789abcdef".repeat(100_000);
+    std::fs::write(dir.join("large"), &input).unwrap();
+    std::fs::write(dir.join("small"), &input[..10_000]).unwrap();
+    for args in ["/dev/null", "f g", "-p f", "--output-error=exit f"] {
+        for (name, expected) in [("large", 256 << 10), ("small", 64 << 10)] {
+            // 標準入力が通常ファイルなら `tee(2)` は使えない
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", &format!("exec \"$0\" {args} < {name}"), BIN])
+                .current_dir(&dir);
+            let Some((_, stdout, out)) = fsh_testutil::pipe_capacities(cmd, b"") else {
+                return;
+            };
+            assert_eq!(stdout, expected, "{args} {name}");
+            let data = read(dir.join(name));
+            assert!(out == data, "{args} {name}");
+            if args.contains('f') {
+                assert!(read(dir.join("f")) == data, "{args} {name}");
+            }
+        }
+    }
+}
