@@ -418,7 +418,7 @@ fn read_batch(dir: NonNull<libc::DIR>) -> (Batch, Option<io::Error>) {
         // SAFETY: readdir が返した項目は次の readdir・closedir まで有効で、d_name は NUL で終わる。
         let (name, ino, dtype) = unsafe {
             (
-                CStr::from_ptr((*ent).d_name.as_ptr()).to_bytes(),
+                CStr::from_ptr((&raw const (*ent).d_name).cast()).to_bytes(),
                 (*ent).d_ino,
                 (*ent).d_type,
             )
