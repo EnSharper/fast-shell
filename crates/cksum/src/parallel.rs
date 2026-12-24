@@ -908,7 +908,8 @@ mod tests {
         const B: Kind = Kind::Barrier;
         assert_eq!(plans(&[BIG, B, BIG]).0, []);
         assert_eq!(plans(&[BIG, BIG, B, BIG, B, BIG, BIG]).0, [0..2, 5..7]);
-        assert_eq!(plans(&[B, B, BIG, Kind::InTurn, BIG]).0, [2..5]);
+        let kinds = [B, B, BIG, Kind::InTurn, BIG, B, BIG, BIG];
+        assert_eq!(plans(&kinds).0, [2..5, 6..8]);
         // 1 つだけなら分けない
         assert_eq!(plans(&[Kind::File(100 * MIB), B]).0, []);
         // 区切りが多くても、調べる回数はファイルの数程度
