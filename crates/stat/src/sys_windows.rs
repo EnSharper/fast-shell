@@ -75,7 +75,8 @@ pub fn stat(
             file = OpenOptions::new()
                 .access_mode(0)
                 .custom_flags(flags)
-                .open(name)?;
+                .open(name)?
+                .into();
             file.as_raw_handle()
         }
     };
