@@ -2,7 +2,10 @@
 //!
 //! GNU と同じく、行の解析で決まったアルゴリズム・ダイジェスト長・BSD 逆順形式の判定は
 //! 以降の行・一覧ファイルにも引き継ぐ (エラーメッセージのアルゴリズム名にも影響する)。
+//! 解析は 1 行ずつ順に行い、行ごとにそのときの値を [`Entry`] に残して、ファイルの計算だけを
+//! [`parallel::run`] に任せる。
 
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
@@ -18,6 +21,7 @@ use crate::algo::{Algo, Output, ALGORITHM_TAGS, BLAKE2B_MAX_BITS};
 use crate::args::Options;
 use crate::mode::Mode;
 use crate::output::{problematic_chars, push_base64, push_filename};
+use crate::parallel::{self, Target};
 use crate::{DigestError, Digester};
 
 /// 未指定のアルゴリズムで、タグを探す長さの上限 (最長のタグ `BLAKE2b` / `SHA224` 等の長さ)。
@@ -41,6 +45,29 @@ struct Parsed {
     digest: Vec<u8>,
     file_name: Vec<u8>,
 }
+
+/// 一覧の 1 行の内容。
+enum Entry {
+    /// 形式が正しくない行。
+    Misformatted {
+        line_number: u64,
+        /// その行までの解析で決まったアルゴリズム (メッセージに使う)。
+        algo: Algo,
+    },
+    File {
+        parsed: Parsed,
+        algo: Algo,
+        digest_bits: u64,
+        digest_hex_bytes: u64,
+    },
+}
+
+/// 一覧を読むバッファの大きさ。
+const LIST_BUF_SIZE: usize = 64 * 1024;
+
+/// 通常ファイルの一覧を読むバッファの大きさの上限 (バッファに読んだ分ごとに、ファイルの計算を複数の
+/// スレッドに分けるため、大きめにする)。
+const MAX_LIST_BUF_SIZE: usize = 1024 * 1024;
 
 /// 検証の状態 (GNU の大域変数に当たるものを含む)。
 pub struct Checker<'a> {
@@ -105,7 +132,13 @@ impl<'a> Checker<'a> {
                 return false;
             }
         };
-        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let capacity = match fsh_common::regular_file_metadata(&file) {
+            Ok(Some(meta)) => usize::try_from(meta.len())
+                .unwrap_or(usize::MAX)
+                .clamp(LIST_BUF_SIZE, MAX_LIST_BUF_SIZE),
+            _ => LIST_BUF_SIZE,
+        };
+        let mut reader = BufReader::with_capacity(capacity, file);
 
         let mut n_misformatted: u64 = 0;
         let mut n_mismatched: u64 = 0;
@@ -113,104 +146,120 @@ impl<'a> Checker<'a> {
         let mut properly_formatted = false;
         let mut matched = false;
         let mut line_number: u64 = 0;
-        let mut line = Vec::new();
         let mut text = Vec::new();
         let mut read_error = false;
+        let mut entries = Vec::new();
+        let mut at_end = false;
 
-        loop {
-            line_number += 1;
-            line.clear();
-            match read_line(&mut reader, &mut line) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(_) => {
-                    read_error = true;
+        while !at_end {
+            // 続きを読んで待たされる前に、既に読んだ行のファイルを検証する (一覧がパイプから少しずつ
+            // 届く場合の、結果を表示する時点を変えないため)
+            entries.clear();
+            loop {
+                line_number += 1;
+                match self.read_entry(&mut reader, line_number, is_stdin) {
+                    Ok(Some(entry)) => entries.extend(entry),
+                    Ok(None) => at_end = true,
+                    Err(_) => {
+                        read_error = true;
+                        at_end = true;
+                    }
+                }
+                if at_end || !reader.buffer().contains(&b'\n') {
                     break;
                 }
             }
-            if line[0] == b'#' {
-                continue;
-            }
-            let mut len = line.len();
-            if line[len - 1] == b'\n' {
-                len -= 1;
-            }
-            if len > 0 && line[len - 1] == b'\r' {
-                len -= 1;
-            }
-            if len == 0 {
-                continue;
-            }
-            line.truncate(len);
-            line.push(0);
-
-            let parsed = self
-                .split_3(&mut line, len)
-                .filter(|p| !(is_stdin && p.file_name == b"-"));
-            let Some(parsed) = parsed else {
-                n_misformatted += 1;
-                if self.opts.warn {
-                    fsh_common::report_error(
-                        self.opts.mode.prog(),
-                        format!(
-                            "{shown}: {line_number}: improperly formatted {} checksum line",
-                            self.algo.tag()
-                        ),
-                    );
-                }
-                continue;
+            let target = |i: usize| match &entries[i] {
+                Entry::Misformatted { .. } => None,
+                Entry::File {
+                    parsed,
+                    algo,
+                    digest_bits,
+                    ..
+                } => Some(Target {
+                    name: Cow::Owned(osstr::from_bytes(&parsed.file_name)),
+                    algo: *algo,
+                    digest_bits: *digest_bits,
+                }),
             };
-
-            properly_formatted = true;
-            let needs_escape = !self.opts.status_only && problematic_chars(&parsed.file_name);
-            let file_os = osstr::from_bytes(&parsed.file_name);
-            let result = digester.digest_file(
-                &file_os,
-                self.algo,
-                self.digest_bits,
-                self.opts.ignore_missing,
-            );
-            text.clear();
-            match result {
-                Err(DigestError::Failed) => {
-                    n_open_or_read_failures += 1;
-                    if !self.opts.status_only {
-                        if needs_escape {
-                            text.push(b'\\');
+            let opts = self.opts;
+            let prog = opts.mode.prog();
+            let (utf8, base64) = (self.utf8, self.base64);
+            parallel::run(entries.len(), target, digester, |i, result| {
+                let (parsed, digest_bits, digest_hex_bytes) = match &entries[i] {
+                    Entry::Misformatted { line_number, algo } => {
+                        n_misformatted += 1;
+                        if opts.warn {
+                            fsh_common::report_error(
+                                prog,
+                                format!(
+                                    "{shown}: {line_number}: improperly formatted {} checksum line",
+                                    algo.tag()
+                                ),
+                            );
                         }
-                        push_filename(&mut text, &parsed.file_name, needs_escape);
-                        text.extend_from_slice(b": FAILED open or read\n");
+                        return;
                     }
-                }
-                Err(DigestError::Missing) => {}
-                Ok((output, _)) => {
-                    let digest = match output {
-                        Output::Digest(d) => d,
-                        // bsd・sysv・crc は検証できない (解析の段階で除いている)
-                        _ => Vec::new(),
-                    };
-                    let ok = self.digest_matches(&parsed.digest, &digest);
-                    if ok {
-                        matched = true;
-                    } else {
-                        n_mismatched += 1;
-                    }
-                    if !self.opts.status_only {
-                        if !ok || !self.opts.quiet {
+                    Entry::File {
+                        parsed,
+                        digest_bits,
+                        digest_hex_bytes,
+                        ..
+                    } => (parsed, *digest_bits, *digest_hex_bytes),
+                };
+                properly_formatted = true;
+                let needs_escape = !opts.status_only && problematic_chars(&parsed.file_name);
+                text.clear();
+                match result {
+                    Some(Err(DigestError::Open(e)))
+                        if opts.ignore_missing && e.kind() == io::ErrorKind::NotFound => {}
+                    Some(Err(e)) => {
+                        e.report(prog, &osstr::from_bytes(&parsed.file_name), utf8);
+                        n_open_or_read_failures += 1;
+                        if !opts.status_only {
                             if needs_escape {
                                 text.push(b'\\');
                             }
                             push_filename(&mut text, &parsed.file_name, needs_escape);
-                        }
-                        if !ok {
-                            text.extend_from_slice(b": FAILED\n");
-                        } else if !self.opts.quiet {
-                            text.extend_from_slice(b": OK\n");
+                            text.extend_from_slice(b": FAILED open or read\n");
                         }
                     }
+                    Some(Ok((output, _))) => {
+                        let digest = match output {
+                            Output::Digest(d) => d,
+                            // bsd・sysv・crc は検証できない (解析の段階で除いている)
+                            _ => Vec::new(),
+                        };
+                        let ok = digest_matches(
+                            &parsed.digest,
+                            &digest,
+                            digest_bits,
+                            digest_hex_bytes,
+                            base64,
+                        );
+                        if ok {
+                            matched = true;
+                        } else {
+                            n_mismatched += 1;
+                        }
+                        if !opts.status_only {
+                            if !ok || !opts.quiet {
+                                if needs_escape {
+                                    text.push(b'\\');
+                                }
+                                push_filename(&mut text, &parsed.file_name, needs_escape);
+                            }
+                            if !ok {
+                                text.extend_from_slice(b": FAILED\n");
+                            } else if !opts.quiet {
+                                text.extend_from_slice(b": OK\n");
+                            }
+                        }
+                    }
+                    None => {}
                 }
-            }
-            out.write(&text);
+                out.write(&text);
+            });
         }
 
         if read_error {
@@ -276,27 +325,48 @@ impl<'a> Checker<'a> {
             && (!self.opts.strict || n_misformatted == 0)
     }
 
-    /// 一覧のダイジェスト文字列 `expected` と計算結果 `digest` を比べる
-    /// (GNU の `b64_equal` / `hex_equal`)。
-    fn digest_matches(&self, expected: &[u8], digest: &[u8]) -> bool {
-        let n_bytes = (self.digest_bits / 8) as usize;
-        let digest = &digest[..n_bytes.min(digest.len())];
-        let d_len = expected.len() as u64;
-        if self.base64 && d_len < self.digest_hex_bytes {
-            let mut b64 = Vec::new();
-            push_base64(&mut b64, digest);
-            expected == b64.as_slice()
-        } else if d_len == self.digest_hex_bytes {
-            const HEX: &[u8; 16] = b"0123456789abcdef";
-            let n = (self.digest_hex_bytes / 2) as usize;
-            digest.len() >= n
-                && digest[..n].iter().enumerate().all(|(i, &b)| {
-                    expected[2 * i].to_ascii_lowercase() == HEX[usize::from(b >> 4)]
-                        && expected[2 * i + 1].to_ascii_lowercase() == HEX[usize::from(b & 0xf)]
-                })
-        } else {
-            false
+    /// 一覧の次の 1 行を読んで解析する。空行と注釈の行は `Some(None)`、終わりなら `None`。
+    fn read_entry(
+        &mut self,
+        reader: &mut impl BufRead,
+        line_number: u64,
+        is_stdin: bool,
+    ) -> io::Result<Option<Option<Entry>>> {
+        let mut line = Vec::new();
+        if read_line(reader, &mut line)? == 0 {
+            return Ok(None);
         }
+        if line[0] == b'#' {
+            return Ok(Some(None));
+        }
+        let mut len = line.len();
+        if line[len - 1] == b'\n' {
+            len -= 1;
+        }
+        if len > 0 && line[len - 1] == b'\r' {
+            len -= 1;
+        }
+        if len == 0 {
+            return Ok(Some(None));
+        }
+        line.truncate(len);
+        line.push(0);
+
+        let parsed = self
+            .split_3(&mut line, len)
+            .filter(|p| !(is_stdin && p.file_name == b"-"));
+        Ok(Some(Some(match parsed {
+            Some(parsed) => Entry::File {
+                parsed,
+                algo: self.algo,
+                digest_bits: self.digest_bits,
+                digest_hex_bytes: self.digest_hex_bytes,
+            },
+            None => Entry::Misformatted {
+                line_number,
+                algo: self.algo,
+            },
+        })))
     }
 
     /// GNU の `split_3`。`s` は長さ `s_len` の行の後ろに NUL を 1 つ付けたもの (書き換える)。
@@ -477,6 +547,35 @@ impl<'a> Checker<'a> {
             return false;
         }
         at(len) == 0
+    }
+}
+
+/// 一覧のダイジェスト文字列 `expected` と計算結果 `digest` を比べる (GNU の `b64_equal` / `hex_equal`)。
+/// `digest_bits`・`digest_hex_bytes` は、その行を解析したときの値。
+fn digest_matches(
+    expected: &[u8],
+    digest: &[u8],
+    digest_bits: u64,
+    digest_hex_bytes: u64,
+    base64: bool,
+) -> bool {
+    let n_bytes = (digest_bits / 8) as usize;
+    let digest = &digest[..n_bytes.min(digest.len())];
+    let d_len = expected.len() as u64;
+    if base64 && d_len < digest_hex_bytes {
+        let mut b64 = Vec::new();
+        push_base64(&mut b64, digest);
+        expected == b64.as_slice()
+    } else if d_len == digest_hex_bytes {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let n = (digest_hex_bytes / 2) as usize;
+        digest.len() >= n
+            && digest[..n].iter().enumerate().all(|(i, &b)| {
+                expected[2 * i].to_ascii_lowercase() == HEX[usize::from(b >> 4)]
+                    && expected[2 * i + 1].to_ascii_lowercase() == HEX[usize::from(b & 0xf)]
+            })
+    } else {
+        false
     }
 }
 
