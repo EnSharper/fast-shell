@@ -7,7 +7,7 @@
 //! ブロックの境界の位置で変わる (境界をまたぐ一致の扱いが異なる)。そのような区切りでは
 //! GNU と同じ大きさ (8192 バイトから) と同じ境界でブロックを読む。それ以外の区切りでは
 //! 結果が境界によらない (GNU が未出力のデータの外にある古い内容を読んでしまう場合を除く。
-//! README の「GNU との差異」を参照) ので、大きなブロックで読み、`memrchr` 等で高速に探す。
+//! README の「GNU との差異」を参照) ので、大きなブロックで読み、[`RevScanner`] で高速に探す。
 //! 区切りの比較は常に未出力のデータ (`past_end` まで) の中だけで行う。
 
 use std::io::{self, Read, Seek, SeekFrom};
@@ -16,6 +16,7 @@ use fsh_common::io_error_message;
 use fsh_common::quote::{shell_quote, Style};
 use fsh_common::regex::Regex;
 use fsh_common::safeio::{full_read, safe_read};
+use fsh_common::scan::RevScanner;
 
 use crate::output::{Fatal, Output};
 
@@ -155,7 +156,7 @@ impl Tac {
                         if let [byte] = sep[..] {
                             // 1 バイトの区切りは見つけた位置がそのまま一致になる
                             // (残りの比較や重なりの判定が要らない)
-                            for start in memchr::memrchr_iter(byte, &self.buf[..end]) {
+                            for start in RevScanner::new(&self.buf[..end], byte, None) {
                                 emit_record(
                                     &self.buf,
                                     out,
@@ -168,10 +169,10 @@ impl Tac {
                             }
                         } else {
                             let mut limit = end;
-                            for start in memchr::memrchr_iter(sep[0], &self.buf[..end]) {
+                            for start in RevScanner::new(&self.buf[..end], sep[0], Some(sep[1])) {
                                 // 直前に見つけた区切りと重ならないもの (GNU と同じ)
                                 if start + sep_len > limit
-                                    || self.buf[start + 1..start + sep_len] != sep[1..]
+                                    || self.buf[start + 2..start + sep_len] != sep[2..]
                                 {
                                     continue;
                                 }
@@ -299,7 +300,7 @@ impl Tac {
 }
 
 /// 位置 `start` の長さ `len` の区切りで終わる (`-b` なら始まる) レコードを出力する。
-#[inline]
+#[inline(always)]
 fn emit_record(
     buf: &[u8],
     out: &mut Output,
@@ -310,13 +311,13 @@ fn emit_record(
     first_time: &mut bool,
 ) -> Result<(), Fatal> {
     if before {
-        out.write(&buf[start..*past_end])?;
+        out.write_range(buf, start, *past_end)?;
         *past_end = start;
     } else {
         let match_end = start + len;
         // ファイルの末尾の区切りなら空のレコードは出力しない
         if !*first_time || match_end != *past_end {
-            out.write(&buf[match_end..*past_end])?;
+            out.write_range(buf, match_end, *past_end)?;
         }
         *past_end = match_end;
         *first_time = false;

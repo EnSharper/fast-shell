@@ -6,12 +6,14 @@
 //! (NUL より後ろは無視し、フィールドの区切りを NUL に置き換えて処理する)。
 
 use std::io;
+use std::ops::Range;
 
 use fsh_common::ctype::{field_sep, is_blank};
 use fsh_common::f80::printf::{Formatter, Spec};
 use fsh_common::f80::{Kind, F80};
 use fsh_common::out::Out;
 use fsh_common::quote::locale_quote_bytes;
+use fsh_common::scan::{self, MaskFinder};
 
 use crate::args::{Invalid, Options, Round, Scale};
 use crate::fast::{Fast, Text};
@@ -57,6 +59,15 @@ impl Sse {
     }
 }
 
+/// 区切りの指定が無い場合にフィールドが終わるバイト (`field_sep` か NUL)。
+const FIELD_END: &[u8; 4] = b" \t\n\0";
+
+/// 数値の先頭になり得ないバイトか (`strtod_int` が `InvalidNumber` を返す)。
+#[inline(always)]
+fn cannot_start_number(c: u8) -> bool {
+    !c.is_ascii_digit() && c != b'-' && c != b'.'
+}
+
 /// `buf[i]` (範囲外は NUL)。
 fn at(buf: &[u8], i: usize) -> u8 {
     buf.get(i).copied().unwrap_or(0)
@@ -65,7 +76,7 @@ fn at(buf: &[u8], i: usize) -> u8 {
 /// `buf[start..]` を C の文字列として見た部分。
 fn cstr(buf: &[u8], start: usize) -> &[u8] {
     let s = buf.get(start..).unwrap_or_default();
-    s.iter().position(|&b| b == 0).map_or(s, |n| &s[..n])
+    scan::find(0, s).map_or(s, |n| &s[..n])
 }
 
 /// 変換器。
@@ -83,6 +94,8 @@ pub struct Converter<'a> {
     text: Text,
     /// 行の全体が 1 つの数値なら [`Converter::fast_line`] で処理できるか。
     whole_line: bool,
+    /// 変換できない 1 つの語だけの行を [`Converter::text_lines`] で読み飛ばせるか。
+    skips_text: bool,
     /// 変換した文字列に何も付けずに出力するか (`--suffix` と `--format` の前後の文字列が無い)。
     plain: bool,
     fixed: Formatter,
@@ -111,6 +124,11 @@ impl<'a> Converter<'a> {
             text: Text::new(),
             whole_line: o.suffix.is_none()
                 && !splits_number
+                && fields::includes(o.fields.as_deref(), 1),
+            skips_text: o.invalid == Invalid::Ignore
+                && o.suffix.is_none()
+                && o.delimiter.is_none()
+                && o.line_delim == b'\n'
                 && fields::includes(o.fields.as_deref(), 1),
             plain: o.suffix.is_none() && o.format_prefix.is_empty() && o.format_suffix.is_empty(),
             o,
@@ -193,6 +211,25 @@ impl<'a> Converter<'a> {
         Ok(Some(end + 1))
     }
 
+    /// `buf` の先頭から続く、変換できない 1 つの語だけの行 (空の行を含む) の長さの合計。
+    ///
+    /// `--invalid=ignore` ではこのような行はそのまま出力されるので、まとめて書き出せる
+    /// (変換できない数値があったことにはなる)。
+    #[inline]
+    pub fn text_lines(&self, buf: &[u8]) -> usize {
+        let mut end = 0;
+        if self.skips_text {
+            let mut finder = MaskFinder::new(*FIELD_END);
+            while buf.get(end).is_some_and(|&c| cannot_start_number(c)) {
+                match finder.find_from(buf, end) {
+                    Some(i) if buf[i] == b'\n' => end = i + 1,
+                    _ => break,
+                }
+            }
+        }
+        end
+    }
+
     /// 高速な方法で変換した数値を、接尾辞を付けて幅を揃えて出力する。
     fn write_text(&mut self, out: &mut Out) -> io::Result<()> {
         if self.plain && self.padding_width == 0 {
@@ -227,13 +264,13 @@ impl<'a> Converter<'a> {
             let end = self.next_field(buf, start);
             if buf[end] != 0 {
                 buf[end] = 0;
-                if !self.process_field(buf, start, field, out)? {
+                if !self.process_field(buf, start..end, field, out)? {
                     valid = false;
                 }
                 out.push(self.o.delimiter.unwrap_or(b' '))?;
                 pos = end + 1;
             } else {
-                if !self.process_field(buf, start, field, out)? {
+                if !self.process_field(buf, start..end, field, out)? {
                     valid = false;
                 }
                 break;
@@ -260,27 +297,34 @@ impl<'a> Converter<'a> {
                 while buf[end] != 0 && field_sep(buf[end]) {
                     end += 1;
                 }
-                while buf[end] != 0 && !field_sep(buf[end]) {
+                // 短いフィールドが多いので、先頭の部分は 1 バイトずつ調べる
+                // (`buf` の末尾の近くでは `scan::find_set` の準備の方が高くつく)
+                let short = buf.len().min(end + 32);
+                while end < short && buf[end] != 0 && !field_sep(buf[end]) {
                     end += 1;
+                }
+                if end == short {
+                    // `buf` は NUL で終わるので必ず見つかる
+                    end += scan::find_set(&buf[end..], FIELD_END).unwrap_or(buf.len() - end);
                 }
             }
         }
         end
     }
 
-    /// GNU の `process_field`。
+    /// GNU の `process_field`。フィールドは `buf[start..end]` で、NUL を含まず、`buf[end]` は NUL。
     fn process_field(
         &mut self,
         buf: &mut [u8],
-        start: usize,
+        Range { start, end }: Range<usize>,
         field: u64,
         out: &mut Out,
     ) -> Result<bool, Stop> {
         if !fields::includes(self.o.fields.as_deref(), field) {
-            out.write(cstr(buf, start))?;
+            out.write_range(buf, start, end)?;
             return Ok(true);
         }
-        let p = self.trim_field(buf, start, field);
+        let p = self.trim_field(buf, start..end, field);
         if let Some(fast) = &self.fast {
             let text = &mut self.text;
             if fast
@@ -291,6 +335,11 @@ impl<'a> Converter<'a> {
                 self.write_text(out)?;
                 return Ok(true);
             }
+        }
+        if self.o.invalid == Invalid::Ignore && cannot_start_number(at(buf, p)) {
+            // 変換できないフィールドはそのまま出力する (メッセージは表示しない)
+            out.write(cstr(buf, start))?;
+            return Ok(false);
         }
         let (mut valid, val, precision) = self.process_suffixed_number(buf, p, out)?;
         if valid {
@@ -306,13 +355,19 @@ impl<'a> Converter<'a> {
 
     /// GNU の `process_suffixed_number` の前半。末尾の `--suffix` を取り除き、自動で埋める幅を
     /// 決めて、先頭の空白を除いた位置を返す。
-    fn trim_field(&mut self, buf: &mut [u8], start: usize, field: u64) -> usize {
-        let len = cstr(buf, start).len();
+    fn trim_field(
+        &mut self,
+        buf: &mut [u8],
+        Range { start, end }: Range<usize>,
+        field: u64,
+    ) -> usize {
+        let mut len = end - start;
         if let Some(suffix) = &self.o.suffix {
             if len > suffix.len()
                 && &buf[start + len - suffix.len()..start + len] == suffix.as_slice()
             {
-                buf[start + len - suffix.len()] = 0;
+                len -= suffix.len();
+                buf[start + len] = 0;
             }
         }
         let mut p = start;
@@ -321,7 +376,7 @@ impl<'a> Converter<'a> {
         }
         if self.auto_padding {
             self.padding_width = if p > start || field > 1 {
-                cstr(buf, start).len() as u64
+                len as u64
             } else {
                 0
             };
@@ -358,6 +413,10 @@ impl<'a> Converter<'a> {
     ) -> Result<(Sse, F80, u64), Stop> {
         let (mut e, end, val, precision) = self.strtod_human(buf, p);
         if !e.is_ok() {
+            // 表示しないメッセージの引用符付けは、短い行や長い 1 行で変換そのものより高くつく
+            if self.o.invalid == Invalid::Ignore {
+                return Ok((e, val, precision));
+            }
             let msg = match e {
                 Sse::Overflow => "value too large to be converted: ",
                 Sse::InvalidNumber => "invalid number: ",
@@ -375,12 +434,14 @@ impl<'a> Converter<'a> {
             return Ok((e, val, precision));
         }
         if at(buf, end) != 0 {
-            let msg = format!(
-                "invalid suffix in input {}: {}",
-                self.q(cstr(buf, p)),
-                self.q(cstr(buf, end))
-            );
-            self.conv_error(out, msg)?;
+            if self.o.invalid != Invalid::Ignore {
+                let msg = format!(
+                    "invalid suffix in input {}: {}",
+                    self.q(cstr(buf, p)),
+                    self.q(cstr(buf, end))
+                );
+                self.conv_error(out, msg)?;
+            }
             e = Sse::InvalidSuffix;
         }
         Ok((e, val, precision))
