@@ -406,7 +406,12 @@ fn open_files0(list: &OsStr, utf8: bool) -> Result<Inputs, String> {
         InFile::open(list).map_err(cannot_open)?
     };
     let list_shown = quote_name(list, utf8);
-    if !matches!(fsh_common::regular_file_metadata(&file), Ok(Some(_))) {
+    let meta = fsh_common::regular_file_metadata(&file);
+    // GNU が一覧を閉じて確かめるのは、全体を先に読む大きさの通常ファイルだけ
+    if from_stdin && !matches!(&meta, Ok(Some(m)) if m.len() <= 10 * 1024 * 1024) {
+        fsh_common::closeout::ignore_stdin();
+    }
+    if !matches!(meta, Ok(Some(_))) {
         return Ok(Inputs::Stream(Files0Stream {
             reader: BufReader::new(file),
             from_stdin,

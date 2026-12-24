@@ -731,3 +731,27 @@ fn file_reuses_state_around_dst() {
     assert_eq!(String::from_utf8_lossy(&out.stderr), "");
     assert_eq!(out.status.code(), Some(0));
 }
+
+/// 標準入力を閉じるときのエラーを、GNU と同じ場合にだけ報告する。
+#[test]
+fn stdin_close_error() {
+    let dir = fsh_testutil::fresh_dir(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("stdin_close_error"),
+    );
+    let cases: &[(&[&str], &str, i32, &str)] = &[(
+        &["-u", "-f", "-", "+%s"],
+        "@1\n",
+        1,
+        "date: 'standard input': Input/output error\n",
+    )];
+    for &(args, input, code, stderr) in cases {
+        let Some(r) = fsh_testutil::run_with_stdin_close_failure(BIN, args, &dir, input) else {
+            return;
+        };
+        assert_eq!(
+            (r.code, r.stderr.as_str()),
+            (Some(code), stderr),
+            "{args:?}"
+        );
+    }
+}

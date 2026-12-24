@@ -525,6 +525,7 @@ fn run(o: Options, utf8: bool, loc: &sys::LocaleInfo) -> Result<i32, Failure> {
             )));
         }
         let ordered = set.check(&files[0], c == b'c')?;
+        fsh_common::closeout::ignore_stdin();
         return Ok(if ordered { 0 } else { 1 });
     }
 

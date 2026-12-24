@@ -460,6 +460,8 @@ fn read_exclude_file(name: &[u8]) -> std::io::Result<Vec<u8>> {
     let mut data = Vec::new();
     if name == b"-" {
         fsh_common::stdin_file()?.read_to_end(&mut data)?;
+        // GNU が閉じて確かめるのは --files0-from=- だけ
+        fsh_common::closeout::ignore_stdin();
     } else {
         std::fs::File::open(osstr::from_bytes(name))?.read_to_end(&mut data)?;
     }

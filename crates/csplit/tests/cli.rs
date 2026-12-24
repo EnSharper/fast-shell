@@ -471,3 +471,30 @@ fn close_errors_are_reported() {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "{args:?}");
     }
 }
+
+/// 標準入力を閉じるときのエラーを、GNU と同じ場合にだけ報告する (`{*}` で入力が尽きた場合は閉じない)。
+#[test]
+fn stdin_close_error() {
+    let dir = fsh_testutil::fresh_dir(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("stdin_close_error"),
+    );
+    let cases: &[(&[&str], &str, i32, &str)] = &[
+        (&["-s", "-", "/b/", "{*}"], "a\nb\n", 0, ""),
+        (
+            &["-s", "-", "2"],
+            "a\nb\n",
+            1,
+            "csplit: read error: Input/output error\n",
+        ),
+    ];
+    for &(args, input, code, stderr) in cases {
+        let Some(r) = fsh_testutil::run_with_stdin_close_failure(BIN, args, &dir, input) else {
+            return;
+        };
+        assert_eq!(
+            (r.code, r.stderr.as_str()),
+            (Some(code), stderr),
+            "{args:?}"
+        );
+    }
+}

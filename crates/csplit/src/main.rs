@@ -183,7 +183,12 @@ fn run(opts: Options, mut out: Out, utf8: bool) -> (Out, bool) {
     sp.quiet = opts.quiet;
     sp.elide_empty = opts.elide_empty;
     sp.suppress_matched = opts.suppress_matched;
-    let ok = match sp.run() {
+    let result = sp.run();
+    if result.is_err() {
+        // GNU は、途中で終了するときは入力を閉じない
+        fsh_common::closeout::ignore_stdin();
+    }
+    let ok = match result {
         Ok(()) | Err(Exit::Success) => true,
         Err(Exit::Die) => false,
         Err(Exit::Fatal) => {

@@ -180,6 +180,14 @@ pub fn ignore_stdout() {
     STDOUT_IGNORED.store(true, Ordering::Relaxed);
 }
 
+/// これまでに使った標準入力を、終了時に閉じて確かめないようにする。GNU が標準入力を閉じずに終了する経路
+/// (`sort -c` など) や、閉じる対象にしない使い方 (`du -X -`) で、標準入力を使った後に呼ぶ。その後に
+/// また使えば、確かめるようになる。
+pub fn ignore_stdin() {
+    #[cfg(unix)]
+    set_stdin_used(false);
+}
+
 /// 標準出力への書き込みの失敗を表示したことを記録する (終了時の `close` も失敗したときに、同じ失敗を
 /// 二重に表示しない)。
 pub(crate) fn stdout_failure_reported() {
@@ -231,7 +239,8 @@ fn stdin_close_message(prog: &str) -> Option<(&'static str, bool)> {
         "sort" => ("close failed: -", true),
         "split" | "wc" => ("-", true),
         "base32" | "base64" | "basenc" | "fmt" => ("closing standard input", false),
-        "date" | "od" | "pr" | "tr" | "tsort" => ("standard input", false),
+        "date" => ("'standard input'", false),
+        "od" | "pr" | "tr" | "tsort" => ("standard input", false),
         "comm" | "cut" | "dircolors" | "expand" | "fold" | "head" | "join" | "nl" | "paste"
         | "tac" | "tail" | "unexpand" => ("-", false),
         "csplit" | "shuf" => ("read error", false),
@@ -241,15 +250,21 @@ fn stdin_close_message(prog: &str) -> Option<(&'static str, bool)> {
     })
 }
 
-/// 使った標準入力を、GNU が閉じるコマンドなら閉じる。失敗したら表示して偽を返す。
+/// GNU 9.4 の `prog` が、使わなくても標準入力を閉じるか (`atexit (close_stdin)`)。
+#[cfg(unix)]
+fn always_closes_stdin(prog: &str) -> bool {
+    matches!(prog, "cp" | "install" | "ln" | "mv" | "rm")
+}
+
+/// 標準入力を、GNU が閉じる場合なら閉じる。失敗したら表示して偽を返す。
 #[cfg(unix)]
 fn close_stdin(before_stdout: bool) -> bool {
-    if !STDIN_USED.load(Ordering::Relaxed) {
-        return true;
-    }
     let Some(prog) = STDOUT_PROG.get() else {
         return true;
     };
+    if !STDIN_USED.load(Ordering::Relaxed) && !always_closes_stdin(prog) {
+        return true;
+    }
     let Some((message, first)) = stdin_close_message(prog) else {
         return true;
     };
@@ -262,11 +277,15 @@ fn close_stdin(before_stdout: bool) -> bool {
     if e.raw_os_error() == Some(libc::EBADF) {
         return true;
     }
-    if !STDOUT_REPORTED.load(Ordering::Relaxed) {
-        crate::report_error(
-            prog,
-            format_args!("{message}: {}", crate::io_error_message(&e)),
-        );
+    if STDOUT_REPORTED.load(Ordering::Relaxed) {
+        return false;
+    }
+    if *prog == "du" {
+        // GNU は `errno` を渡さない
+        crate::report_error(prog, message);
+    } else {
+        let e = crate::io_error_message(&e);
+        crate::report_error(prog, format_args!("{message}: {e}"));
     }
     false
 }
