@@ -95,8 +95,9 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 
 ## GNU との差異
 
-- **パイプの容量** (Linux): 大きな転送が続くと、出力のパイプの容量を 256 KiB に広げる (GNU は変更しない。
+- **パイプの容量** (Linux): 大きな転送が続くと、入力と出力のパイプの容量を 256 KiB に広げる (GNU は変更しない。
   条件と影響は [ルートの README](../../README.md#パイプの容量の変更-linux) を参照)。
+  入力の側は、256 MiB の文章の `cat | tac | wc -c` で 400〜401 ms から 351 ms になる。
 - **SIGPIPE**: 出力先のパイプが閉じられた場合、シグナルで終了せず終了コード 0 で静かに終了する。
 - **書き込みエラー** (`/dev/full` 等): 終了時に `write error: ...` か `write error` を表示する。
   どちらになるかは GNU の `fwrite` の並び (8 KiB ごと) と glibc の stdio のバッファ
