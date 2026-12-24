@@ -27,5 +27,8 @@ digest = "0.10"
 sha1 = { version = "0.11", default-features = false }
 sm3 = "0.4"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 fsh-testutil = { path = "../fsh-testutil" }

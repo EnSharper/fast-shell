@@ -16,10 +16,9 @@
 compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 mod args;
-mod nproc;
 
 use args::{ArgError, Command};
-use fsh_common::locale;
+use fsh_common::{locale, nproc};
 
 const PROG: &str = "nproc";
 

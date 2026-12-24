@@ -69,6 +69,19 @@ pub fn file_id(_file: &File) -> Option<FileId> {
     None
 }
 
+/// 標準エラーの出力先の識別子。取得できなければ `None`。
+#[expect(
+    clippy::disallowed_methods,
+    reason = "標準エラーの記述子を借りて複製するだけで、`std::io` 経由では書き込まない"
+)]
+pub fn stderr_id() -> Option<FileId> {
+    #[cfg(unix)]
+    let file = std::os::fd::AsFd::as_fd(&std::io::stderr()).try_clone_to_owned();
+    #[cfg(windows)]
+    let file = std::os::windows::io::AsHandle::as_handle(&std::io::stderr()).try_clone_to_owned();
+    file_id(&File::from(file.ok()?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

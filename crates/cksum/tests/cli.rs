@@ -310,3 +310,242 @@ fn large_file_matches_pipe() {
         }
     }
 }
+
+/// 複数のスレッドに分ける大きさ (合計 8 MiB 以上) のファイルを含む、いろいろな引数。
+fn mixed_operands(dir: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for i in 0..60usize {
+        let name = format!("f{i}");
+        let len = if i % 3 == 0 { 600_000 } else { i * 100 };
+        std::fs::write(dir.join(&name), vec![i as u8; len]).unwrap();
+        names.push(name);
+        match i {
+            10 => names.push("missing".into()),
+            20 | 21 | 40 => names.push("-".into()),
+            30 => names.push(".".into()),
+            _ => {}
+        }
+    }
+    names.push("f3".into());
+    names
+}
+
+/// `OMP_NUM_THREADS` をいろいろに変えて `args` を実行し、出力がどれも同じであることを確かめて返す。
+fn same_for_any_threads(dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
+    let run = |threads: Option<&str>| {
+        // 標準出力と標準エラーの書き込みの順序も比べるため、同じファイルに書く
+        let path = dir.join("merged.out");
+        let file = std::fs::File::create(&path).unwrap();
+        let mut cmd = Command::new(BIN);
+        cmd.args(args)
+            .current_dir(dir)
+            .env("LC_ALL", "C")
+            .env_remove("OMP_THREAD_LIMIT")
+            .env_remove("OMP_NUM_THREADS")
+            .stdin(Stdio::piped())
+            .stdout(file.try_clone().unwrap())
+            .stderr(file);
+        if let Some(n) = threads {
+            cmd.env("OMP_NUM_THREADS", n);
+        }
+        let mut child = cmd.spawn().unwrap();
+        let _ = child.stdin.take().unwrap().write_all(stdin);
+        let mut out = child.wait_with_output().unwrap();
+        out.stdout = std::fs::read(&path).unwrap();
+        out
+    };
+    let serial = run(Some("1"));
+    for threads in [None, Some("2"), Some("7"), Some("999999")] {
+        let out = run(threads);
+        assert!(
+            out.stdout == serial.stdout,
+            "{threads:?} {args:?}\n{}\n{}",
+            stdout_of(&serial),
+            stdout_of(&out)
+        );
+        assert_eq!(out.status.code(), serial.status.code(), "{threads:?}");
+    }
+    serial
+}
+
+/// スレッドの数によらず、出力の内容・標準エラーとの順序・終了コードが同じになる。
+#[test]
+fn threads_do_not_change_output() {
+    let dir = workdir!("threads");
+    let names = mixed_operands(&dir);
+    let mut args = vec!["-a", "sha256"];
+    args.extend(names.iter().map(String::as_str));
+    let out = same_for_any_threads(&dir, &args, b"hello\n");
+    let text = stdout_of(&out);
+    assert_eq!(out.status.code(), Some(1));
+    // エラーも含めて引数の順に出る (標準入力は最初の指定で読み終わる)
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), names.len());
+    for (line, name) in lines.iter().zip(&names) {
+        let shown = match name.as_str() {
+            "missing" => "cksum: missing: ".to_string(),
+            "." => "cksum: .: ".to_string(),
+            _ => format!("SHA256 ({name}) = "),
+        };
+        assert!(line.starts_with(&shown), "{name}: {line}");
+    }
+    let stdin: Vec<&&str> = lines.iter().filter(|l| l.contains("(-)")).collect();
+    assert!(stdin[0].ends_with(HELLO_SHA256));
+    assert!(stdin[1].ends_with("b855") && stdin[1] == stdin[2]);
+
+    args[1] = "crc";
+    same_for_any_threads(&dir, &args, b"hello\n");
+}
+
+/// `--check` でも、スレッドの数によらず同じ出力になる。
+#[test]
+fn threads_do_not_change_check() {
+    let dir = workdir!("threads-check");
+    let names = mixed_operands(&dir);
+    let mut args = vec!["-a", "md5", "--untagged"];
+    args.extend(names.iter().map(String::as_str).filter(|n| *n != "-"));
+    let out = cksum_in(&dir, &args, b"");
+    let mut list = String::new();
+    for (i, line) in stdout_of(&out).lines().enumerate() {
+        match i {
+            5 => list.push_str("garbage\n# comment\n\n"),
+            // 存在しないファイル
+            15 => list.push_str("00000000000000000000000000000000  missing\n"),
+            // 合わないダイジェスト
+            25 => list.push_str("00000000000000000000000000000000  f3\n"),
+            _ => {}
+        }
+        list.push_str(line);
+        list.push('\n');
+    }
+    std::fs::write(dir.join("sums"), &list).unwrap();
+    for flags in [
+        &["-w"][..],
+        &["--ignore-missing", "--quiet"],
+        &["--status"],
+        &["--strict", "-w"],
+    ] {
+        let mut args = vec!["-a", "md5", "-c"];
+        args.extend(flags);
+        args.push("sums");
+        let out = same_for_any_threads(&dir, &args, b"");
+        assert_eq!(out.status.code(), Some(1), "{flags:?}");
+        // 一覧を標準入力から読む
+        *args.last_mut().unwrap() = "-";
+        same_for_any_threads(&dir, &args, list.as_bytes());
+    }
+}
+
+/// `sha256sum * > SUMS` のように出力先が引数に含まれるとき、GNU と同じく、それまでに書いた行を含む
+/// 内容の結果になる。
+#[test]
+fn output_file_among_operands() {
+    let dir = workdir!("self");
+    let names = mixed_operands(&dir);
+    let mut args = vec!["-a", "sha256"];
+    args.extend(names[..12].iter().map(String::as_str));
+    args.push("merged.out");
+    args.extend(names[20..].iter().map(String::as_str));
+    let out = same_for_any_threads(&dir, &args, b"");
+    let text = stdout_of(&out);
+    let at = text.find("SHA256 (merged.out)").unwrap();
+    let (expected, _) = cksum_stdin(&["-a", "sha256", "--untagged"], &text.as_bytes()[..at]);
+    let line = text[at..].lines().next().unwrap();
+    assert!(line.ends_with(expected.split(' ').next().unwrap()));
+}
+
+/// ファイル記述子が足りなければ、1 つずつ処理した場合と同じ結果になる。
+#[cfg(target_os = "linux")]
+#[test]
+fn few_file_descriptors() {
+    let dir = workdir!("fds");
+    let names = mixed_operands(&dir);
+    let run = |limit: &str, threads: &str| {
+        Command::new("/bin/sh")
+            .args([
+                "-c",
+                "ulimit -n $0; exec \"$@\"",
+                limit,
+                BIN,
+                "-a",
+                "sha256",
+            ])
+            .args(&names)
+            .current_dir(&dir)
+            .env("LC_ALL", "C")
+            .env("OMP_NUM_THREADS", threads)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let expected = run("100", "1");
+    for limit in ["5", "6", "8", "20"] {
+        for _ in 0..5 {
+            let out = run(limit, "16");
+            assert_eq!(stderr_of(&out), stderr_of(&expected), "{limit}");
+            assert!(out.stdout == expected.stdout, "{limit}");
+        }
+    }
+}
+
+/// 書き込みに失敗しても、残りの処理とエラーの表示を続ける。
+#[cfg(target_os = "linux")]
+#[test]
+fn write_error_with_threads() {
+    let dir = workdir!("full");
+    let names = mixed_operands(&dir);
+    for threads in ["1", "8"] {
+        let out = Command::new(BIN)
+            .args(&names)
+            .current_dir(&dir)
+            .env("LC_ALL", "C")
+            .env("OMP_NUM_THREADS", threads)
+            .stdin(Stdio::null())
+            .stdout(fsh_testutil::dev_full())
+            .output()
+            .unwrap();
+        assert_eq!(
+            stderr_of(&out),
+            "cksum: missing: No such file or directory\n\
+             cksum: .: Is a directory\n\
+             cksum: write error\n",
+            "{threads}"
+        );
+        assert_eq!(out.status.code(), Some(1));
+    }
+}
+
+/// FIFO を先に開いて待つことなく、前のファイルの結果を先に出力する。
+#[cfg(target_os = "linux")]
+#[test]
+fn fifo_is_opened_in_turn() {
+    use std::io::{BufRead, BufReader};
+    let dir = workdir!("fifo");
+    let names = mixed_operands(&dir);
+    let fifo = dir.join("fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let rest: Vec<&String> = names[13..].iter().filter(|n| n.starts_with('f')).collect();
+    let mut child = Command::new(BIN)
+        .args(&names[..10])
+        .arg("fifo")
+        .args(&rest)
+        .current_dir(&dir)
+        .env("OMP_NUM_THREADS", "4")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    for name in &names[..10] {
+        let line = lines.next().unwrap().unwrap();
+        assert!(line.ends_with(&format!(" {name}")), "{line}");
+    }
+    // ここまでの行は、FIFO に書く前に届く
+    std::fs::write(&fifo, b"hello\n").unwrap();
+    assert_eq!(lines.next().unwrap().unwrap(), "3015617425 6 fifo");
+    assert_eq!(lines.count(), rest.len());
+    assert!(child.wait().unwrap().success());
+}

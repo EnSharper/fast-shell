@@ -25,6 +25,13 @@ MD5 (128 ビット) のダイジェストを計算・検証する。GNU coreutil
 - `--check` はアルゴリズム名の無い行 (`DIGEST  FILE`、BSD 逆順形式の `DIGEST FILE`) と BSD 形式の行を
   受け付ける。Base64 のダイジェストは受け付けない。
 
+## 複数の CPU コアの利用
+
+2 つ以上のファイルの合計が 8 MiB 以上なら、複数の CPU コアで同時に計算する (既定では 8 スレッドまで。出力は変わらない)。
+スレッドの数は環境変数 `OMP_NUM_THREADS` で変えられ、`OMP_NUM_THREADS=1 md5sum ...` とすれば 1 コアだけを使う。
+`export` すると、この変数を見る他のプログラムにも効く。GNU と引数を揃えるため、指定用の引数は設けない。
+詳細と計測は [cksum の README](../cksum/README.md#複数の-cpu-コアの利用) を参照。
+
 ## 実装
 
 RustCrypto の `md-5` ではなく自前の実装 (`fsh_common::md5`。sort の `-R` と共通) を使う。入力の読み込み・出力・`--check` の解析は cksum と同じ (cksum の README の「実装」を参照)。

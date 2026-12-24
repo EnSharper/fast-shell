@@ -9,6 +9,7 @@ mod check;
 mod crc;
 mod mode;
 mod output;
+mod parallel;
 
 pub use mode::Mode;
 
@@ -22,6 +23,8 @@ use fsh_common::mapread::{for_each_chunk, Mapping};
 use fsh_common::out::LineOut;
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::{io_error_message, locale, IN_BUF_SIZE};
+use parallel::{Digested, Target};
+use std::borrow::Cow;
 
 /// `mode` のコマンドとして動き、終了コードを返す。
 pub fn main(mode: Mode) -> i32 {
@@ -75,64 +78,87 @@ pub fn main(mode: Mode) -> i32 {
 }
 
 /// ファイルの読み込みに失敗した理由。
+#[derive(Debug)]
 pub(crate) enum DigestError {
-    /// `--ignore-missing` で存在しないファイル (何も表示しない)。
-    Missing,
-    /// エラーを表示した。
-    Failed,
+    /// 開けない。
+    Open(io::Error),
+    /// 開いた後の読み込みに失敗した。
+    Read(io::Error),
+}
+
+impl DigestError {
+    /// GNU と同じ形式で表示する。
+    pub fn report(&self, prog: &str, name: &OsStr, utf8: bool) {
+        let (DigestError::Open(e) | DigestError::Read(e)) = self;
+        fsh_common::report_error(
+            prog,
+            format!(
+                "{}: {}",
+                shell_quote_os(name, Style::IfNeeded, utf8),
+                io_error_message(e)
+            ),
+        );
+    }
 }
 
 /// ファイルを読んでダイジェストを計算する状態。
 pub(crate) struct Digester {
     prog: &'static str,
+    /// 読み込みのバッファ。[`Digester::try_clone`] で作ったものは、最初に使うときに長さを増やす。
     buf: Vec<u8>,
-    utf8: bool,
+    /// `--debug` の CRC の実装の表示がまだか。
     debug: bool,
-    /// `--debug` の CRC の実装の表示を済ませたか。
-    debug_shown: bool,
 }
 
 impl Digester {
-    pub fn new(prog: &'static str, utf8: bool, debug: bool) -> Digester {
+    pub fn new(prog: &'static str, debug: bool) -> Digester {
         Digester {
             prog,
             buf: vec![0; IN_BUF_SIZE],
-            utf8,
             debug,
-            debug_shown: false,
         }
     }
 
-    /// `name` (`-` は標準入力) を読み、(結果, バイト数) を返す。
-    ///
-    /// エラーは GNU と同じ形式で表示する。`ignore_missing` なら存在しないファイルは
-    /// 表示せずに [`DigestError::Missing`] を返す。
-    pub fn digest_file(
-        &mut self,
-        name: &OsStr,
-        algo: Algo,
-        digest_bits: u64,
-        ignore_missing: bool,
-    ) -> Result<(algo::Output, u64), DigestError> {
-        let file = if name == "-" {
+    /// 別のスレッドで使うものを作る。バッファを確保できなければ `None`。
+    fn try_clone(&self) -> Option<Digester> {
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(IN_BUF_SIZE).ok()?;
+        Some(Digester {
+            prog: self.prog,
+            buf,
+            debug: false,
+        })
+    }
+
+    /// `--debug` の表示がまだか。
+    fn debug(&self) -> bool {
+        self.debug
+    }
+
+    /// `target` のファイル (`-` は標準入力) を開いて読み、(結果, バイト数) を返す。
+    fn digest(&mut self, target: &Target<'_>) -> Digested {
+        let file = if *target.name == *"-" {
             fsh_common::stdin_file()
         } else {
-            File::open(name)
+            File::open(&target.name)
         };
-        let mut file = match file {
-            Ok(f) => f,
-            Err(e) => {
-                if ignore_missing && e.kind() == io::ErrorKind::NotFound {
-                    return Err(DigestError::Missing);
-                }
-                self.report(name, &e);
-                return Err(DigestError::Failed);
-            }
-        };
-        if algo == Algo::Crc && self.debug && !self.debug_shown {
-            self.debug_shown = true;
+        let mut file = file.map_err(DigestError::Open)?;
+        if target.algo == Algo::Crc && std::mem::take(&mut self.debug) {
             show_crc_debug(self.prog);
         }
+        self.digest_open(&mut file, target.algo, target.digest_bits)
+            .map_err(DigestError::Read)
+    }
+
+    /// 開いたファイルを終わりまで読み、(結果, バイト数) を返す。
+    fn digest_open(
+        &mut self,
+        file: &mut File,
+        algo: Algo,
+        digest_bits: u64,
+    ) -> io::Result<(algo::Output, u64)> {
+        // 確保は済んでいる
+        self.buf.resize(IN_BUF_SIZE, 0);
         let mut hasher = Hasher::new(algo, digest_bits);
         // 計算が軽く、カーネルからのコピーが時間の大半を占めるものだけを写像する。他は計算が律速で、
         // 写像しても速くならない
@@ -141,7 +167,7 @@ impl Digester {
             _ => Mapping::Never,
         };
         let (length, result) = for_each_chunk(
-            &mut file,
+            file,
             &mut self.buf,
             mapping,
             &mut hasher,
@@ -150,22 +176,8 @@ impl Digester {
                 data.len()
             },
         );
-        if let Err(e) = result {
-            self.report(name, &e);
-            return Err(DigestError::Failed);
-        }
+        result?;
         Ok((hasher.finish(length), length))
-    }
-
-    fn report(&self, name: &OsStr, e: &io::Error) {
-        fsh_common::report_error(
-            self.prog,
-            format!(
-                "{}: {}",
-                shell_quote_os(name, Style::IfNeeded, self.utf8),
-                io_error_message(e)
-            ),
-        );
     }
 }
 
@@ -193,7 +205,8 @@ fn run(opts: &Options, out: &mut LineOut, utf8: bool) -> bool {
     } else {
         &opts.files[..]
     };
-    let mut digester = Digester::new(opts.mode.prog(), utf8, opts.debug);
+    let prog = opts.mode.prog();
+    let mut digester = Digester::new(prog, opts.debug && opts.algo == Algo::Crc);
     if opts.check {
         let mut checker = check::Checker::new(opts, utf8);
         let mut ok = true;
@@ -204,15 +217,29 @@ fn run(opts: &Options, out: &mut LineOut, utf8: bool) -> bool {
     }
     let mut ok = true;
     let mut line = Vec::new();
-    for file in files {
-        match digester.digest_file(file, opts.algo, opts.digest_bits, false) {
-            Ok((result, length)) => {
+    let target = |i: usize| {
+        Some(Target {
+            name: Cow::Borrowed(files[i].as_os_str()),
+            algo: opts.algo,
+            digest_bits: opts.digest_bits,
+        })
+    };
+    parallel::run(
+        files.len(),
+        target,
+        &mut digester,
+        |i, result| match result {
+            Some(Ok((result, length))) => {
                 line.clear();
-                output::format_result(&mut line, opts, file, &result, length);
+                output::format_result(&mut line, opts, &files[i], &result, length);
                 out.write(&line);
             }
-            Err(_) => ok = false,
-        }
-    }
+            Some(Err(e)) => {
+                e.report(prog, &files[i], utf8);
+                ok = false;
+            }
+            None => {}
+        },
+    );
     ok
 }

@@ -37,6 +37,7 @@ pub mod mbchar;
 pub mod md5;
 pub mod modechange;
 pub mod mountlist;
+pub mod nproc;
 pub mod osstr;
 pub mod out;
 pub mod outfile;
