@@ -105,7 +105,7 @@ jobs:
       # 配布する glibc の Linux の実行ファイルが libgcc_s.so を読み込まず (起動時間のため)、glibc 2.34 より
       # 新しい版を要求しない (docs/install.md の対応環境) ことを、パッケージにする前に確かめる。
       # リンクの性質の検査なので、Tier 2 (aarch64) でも失敗すれば止める
-      - name: Check Linux executables (libgcc_s, glibc version)
+      - name: Check Linux executables (libgcc_s, glibc version, 32-bit libc functions)
         if: contains(matrix.target, '-linux-gnu')
         env:
           TARGET: ${{ matrix.target }}

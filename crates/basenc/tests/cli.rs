@@ -113,6 +113,33 @@ fn wrap() {
     );
 }
 
+/// 何度かに分けて読む大きさの入力を、いろいろな幅と端数で符号化し、復号すると元に戻る。
+/// 折り返した結果は、折り返さない結果を 1 行ずつ区切ったものと同じになる。
+#[test]
+fn large_inputs() {
+    let data: Vec<u8> = (0..300_001u32)
+        .map(|i| (i.wrapping_mul(0x9e37_79b1) >> 21) as u8)
+        .collect();
+    for encoding in ["--base64", "--base64url", "--base32", "--base32hex"] {
+        for len in [245_760, 300_001] {
+            let input = &data[..len];
+            let whole = ok(&[encoding, "-w0"], input);
+            assert_eq!(ok(&[encoding, "-d"], &whole), input, "{encoding} {len}");
+            for width in ["1", "8", "76", "77", "1000", "99999999999999999999"] {
+                let lines: Vec<u8> = match width.parse::<usize>() {
+                    Ok(width) => whole
+                        .chunks(width)
+                        .flat_map(|line| line.iter().copied().chain(*b"\n"))
+                        .collect(),
+                    Err(_) => whole.clone(),
+                };
+                let out = ok(&[encoding, "-w", width], input);
+                assert!(out == lines, "{encoding} {len} {width}");
+            }
+        }
+    }
+}
+
 #[test]
 fn z85_length() {
     let (out, err) = fail(&["--z85"], b"abc");
@@ -218,4 +245,21 @@ fn help_and_version() {
         "{help}"
     );
     fsh_testutil::assert_version(BIN, &["--version"], "basenc");
+}
+
+/// 大きな入力が続いたら、既定の容量のパイプを広げる (`fsh_common::pipegrow`)。小さい入力では変えない。
+#[cfg(target_os = "linux")]
+#[test]
+fn large_input_grows_the_pipe() {
+    let input = b"0123456789abcdef\n".repeat(300_000);
+    for args in [["--base64", "-w0"], ["--base64", "-di"]] {
+        for (input, expected) in [(&input[..], 256 << 10), (&input[..17_000], 64 << 10)] {
+            let mut cmd = Command::new(BIN);
+            cmd.args(args).env("LC_ALL", "C");
+            let Some((stdin, _, _)) = fsh_testutil::pipe_capacities(cmd, input) else {
+                return;
+            };
+            assert_eq!(stdin, expected, "{args:?} {}", input.len());
+        }
+    }
 }

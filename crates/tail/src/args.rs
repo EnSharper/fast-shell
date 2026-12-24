@@ -3,7 +3,7 @@
 //! 通常のオプションは `fsh_common::getopt` で解析する。`--follow` は省略可能な引数
 //! (`--follow[=HOW]`) を取る。
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 
 use fsh_common::argmatch::xargmatch;
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
@@ -64,7 +64,7 @@ pub struct Options {
     pub presume_input_pipe: bool,
     /// inotify を使わない (`---disable-inotify`、試験用)。
     pub disable_inotify: bool,
-    pub files: Vec<OsString>,
+    pub files: Vec<&'static OsStr>,
     /// 解析後に表示する警告 (`warning: --retry ignored; ...` 等)。
     pub warnings: Vec<String>,
 }
@@ -203,7 +203,7 @@ struct Obsolete {
 ///
 /// 旧形式 (`-5`, `+5c`, `-5f` 等) でなければ `Ok(None)`。
 fn parse_obsolete(
-    args: &[OsString],
+    args: &[&'static OsStr],
     posix_ver: i32,
     utf8: bool,
 ) -> Result<Option<Obsolete>, ParseError> {
@@ -297,7 +297,7 @@ fn parse_obsolete(
 /// - `posix_ver`: [`fsh_common::posixver::posix2_version`] の値 (旧形式の解釈に影響する)。
 /// - `utf8`: エラーメッセージの引用符の種類。
 pub fn parse(
-    args: Vec<OsString>,
+    args: Vec<&'static OsStr>,
     posixly_correct: bool,
     posix_ver: i32,
     utf8: bool,
@@ -321,7 +321,7 @@ pub fn parse(
             }
             Arg::Opt(opt, value) => (opt, value),
         };
-        let value_bytes = value.as_deref().map(osstr::to_bytes);
+        let value_bytes = value.map(osstr::to_bytes);
         let value_bytes = value_bytes.as_deref().unwrap_or_default();
         match opt {
             Opt::FollowName => {
@@ -423,34 +423,38 @@ const FOLLOW_MODES: [(&str, FollowMode); 2] = [
 mod tests {
     use super::*;
 
-    fn run_with(args: &[&str], posixly_correct: bool, ver: i32) -> Result<Command, ParseError> {
+    fn run_with(
+        args: &[&'static str],
+        posixly_correct: bool,
+        ver: i32,
+    ) -> Result<Command, ParseError> {
         parse(
-            args.iter().map(OsString::from).collect(),
+            args.iter().copied().map(OsStr::new).collect(),
             posixly_correct,
             ver,
             false,
         )
     }
 
-    fn run(args: &[&str]) -> Result<Command, ParseError> {
+    fn run(args: &[&'static str]) -> Result<Command, ParseError> {
         run_with(args, false, 200809)
     }
 
-    fn opts(args: &[&str]) -> Options {
+    fn opts(args: &[&'static str]) -> Options {
         match run(args) {
             Ok(Command::Run(o)) => o,
             other => panic!("unexpected: {other:?}"),
         }
     }
 
-    fn fatal(args: &[&str]) -> String {
+    fn fatal(args: &[&'static str]) -> String {
         match run(args) {
             Err(ParseError::Fatal(msg)) => msg,
             other => panic!("unexpected: {other:?}"),
         }
     }
 
-    fn usage(args: &[&str]) -> String {
+    fn usage(args: &[&'static str]) -> String {
         match run(args) {
             Err(ParseError::Usage(UsageError(msg))) => msg,
             other => panic!("unexpected: {other:?}"),

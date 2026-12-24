@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io;
 
 use fsh_common::out::Out;
+use fsh_common::pipegrow::PipeGrow;
 use fsh_common::safeio::safe_read;
 use fsh_common::scan;
 
@@ -12,6 +13,8 @@ use fsh_common::scan;
 pub struct Reader {
     /// `None` は Windows で開けなかったディレクトリ (読むと `Is a directory` になる)。
     file: Option<File>,
+    /// 大きな読み込みが続いたら、パイプの容量を広げる。
+    grow: PipeGrow,
     /// 通常ファイルか (通常ファイル以外は、読み込みで待つ前に溜めた出力を書き出す)。
     regular: bool,
     buf: Vec<u8>,
@@ -38,6 +41,7 @@ impl Reader {
             .is_some_and(|f| matches!(fsh_common::regular_file_metadata(f), Ok(Some(_))));
         Reader {
             file,
+            grow: PipeGrow::default(),
             regular,
             buf: Vec::new(),
             buf_size,
@@ -73,7 +77,9 @@ impl Reader {
         self.end = 0;
         let result = match self.file.as_mut() {
             None => Err(fsh_common::is_a_directory()),
-            Some(file) => safe_read(file, &mut self.buf),
+            Some(file) => {
+                safe_read(file, &mut self.buf).inspect(|&n| self.grow.after_read(file, n))
+            }
         };
         match result {
             Ok(0) => self.eof = true,

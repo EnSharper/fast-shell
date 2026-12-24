@@ -601,3 +601,30 @@ fn windows_readonly_files() {
     std::fs::set_permissions(dir.join("link"), perm).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// 更新時刻が 2038 年より後の項目 (32bit の glibc の `time_t` が 32 ビットの版の `stat` は `EOVERFLOW` に
+/// なる)。
+#[cfg(unix)]
+#[test]
+fn mtime_after_2038() {
+    let dir = temp_dir("y2038");
+    std::fs::create_dir(dir.join("d")).unwrap();
+    std::fs::write(dir.join("d/f"), "x").unwrap();
+    let far = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_300_000_000);
+    std::fs::File::open(dir.join("d/f"))
+        .unwrap()
+        .set_modified(far)
+        .unwrap();
+    std::fs::File::open(dir.join("d"))
+        .unwrap()
+        .set_modified(far)
+        .unwrap();
+    assert_eq!(
+        result(run_in(&dir, &["-rv", "d"])),
+        (
+            "removed 'd/f'\nremoved directory 'd'\n".to_owned(),
+            String::new(),
+            0
+        )
+    );
+}

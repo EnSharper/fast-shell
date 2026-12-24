@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek};
 
 use fsh_common::osstr;
+use fsh_common::pipegrow::InputPipe;
 use fsh_common::safeio::safe_read;
 
 use crate::rng::{Rand, RandError};
@@ -73,7 +74,12 @@ impl Lines {
                 .map_err(ReadError::Io)?;
             advise_huge_pages(data.spare_capacity_mut());
         }
-        match file.read_to_end(&mut data) {
+        let result = if hint < u64::MAX {
+            file.read_to_end(&mut data)
+        } else {
+            InputPipe::new(&file).read_to_end(&mut data)
+        };
+        match result {
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::OutOfMemory => {
                 return Err(ReadError::Io(no_memory()))
@@ -186,12 +192,13 @@ pub fn reservoir<R: Rand>(
     k: usize,
     rng: &mut R,
 ) -> Result<Lines, RandError> {
-    let Some(mut file) = file else {
+    let Some(file) = file else {
         return Err(read_error(&fsh_common::is_a_directory()));
     };
     let mut slots = Arena::default();
     // 区切りまで読めた行の数
     let mut n: u64 = 0;
+    let mut input = InputPipe::new(&file);
     let mut buf = vec![0u8; 1 << 20];
     // buf[start..len] が未処理のデータ。buf[start..scanned] には区切りが無いことを確かめた
     // (長い行をパイプから少しずつ読むときに、同じ範囲を探し直さないようにする)
@@ -222,7 +229,7 @@ pub fn reservoir<R: Rand>(
                     .map_err(|_| memory_exhausted())?;
                 buf.resize(buf.len() * 2, 0);
             }
-            match safe_read(&mut file, &mut buf[len..]) {
+            match safe_read(&mut input, &mut buf[len..]) {
                 Ok(0) => eof = true,
                 Ok(r) => len += r,
                 Err(e) => return Err(read_error(&e)),

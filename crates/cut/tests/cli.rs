@@ -330,3 +330,55 @@ fn write_error() {
         )
     );
 }
+
+/// 大きな入出力が続いたら、既定の容量のパイプを広げる (`fsh_common::pipegrow`)。
+#[cfg(target_os = "linux")]
+#[test]
+fn large_transfers_grow_the_pipes() {
+    let cmd = || {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["-b", "1-"]).env("LC_ALL", "C");
+        cmd
+    };
+    let input = b"0123456789abcdefghijklmnopqrstuvwxyz\n".repeat(200_000);
+    let Some((stdin, stdout, out)) = fsh_testutil::pipe_capacities(cmd(), &input) else {
+        return;
+    };
+    // 出力は 64 KiB 以下ずつ書くので広げない
+    assert_eq!((stdin, stdout), (256 << 10, 64 << 10));
+    assert!(out.len() >= input.len());
+    // 小さい入力では変えない
+    let small = &input[..10_000];
+    let got = fsh_testutil::pipe_capacities(cmd(), small).map(|g| (g.0, g.1));
+    assert_eq!(got.unwrap_or((64 << 10, 64 << 10)), (64 << 10, 64 << 10));
+}
+
+/// 1 行 (`head` の行の後の、改行の無い 100 MiB) を溜めるメモリが足りなければ、それまでの出力を書き出して
+/// `memory exhausted` で終わる (GNU の `xalloc_die`)。
+#[cfg(target_os = "linux")]
+#[test]
+fn memory_exhausted() {
+    let dir = std::env::temp_dir().join(format!("fsh-cut-memory-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("big"), "head\n").unwrap();
+    let f = std::fs::File::options()
+        .write(true)
+        .open(dir.join("big"))
+        .unwrap();
+    f.set_len(100 << 20).unwrap();
+    // アドレス空間を 64 MiB までに制限する
+    let out = Command::new("sh")
+        .args(["-c", "ulimit -v 65536; exec \"$0\" \"$@\"", BIN])
+        .args(["-f2", "big"])
+        .env("LC_ALL", "C")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "cut: memory exhausted\n"
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "head\n");
+    assert_eq!(out.status.code(), Some(1));
+}

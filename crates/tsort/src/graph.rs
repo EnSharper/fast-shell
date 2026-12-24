@@ -13,6 +13,8 @@
 //!   作る。ループを壊すために取り除く辺は [`REMOVED`] にして読み飛ばす。
 //! - 文字列はコピーせず、入力のバッファの範囲として持つ。
 
+use std::collections::TryReserveError;
+
 /// トークンの区切り (GNU の `DELIM`)。
 const DELIM: [u8; 3] = *b" \t\n";
 
@@ -42,8 +44,32 @@ static CLASS: [u8; 256] = {
 pub enum ParseError {
     /// トークンの数が奇数。
     OddTokens,
-    /// 文字列・辺の数が扱える上限 (`u32`) を超えた。
+    /// 文字列・辺の数が扱える上限 (`u32`) を超えたか、表のメモリを確保できない。
     TooLarge,
+}
+
+impl From<TryReserveError> for ParseError {
+    fn from(_: TryReserveError) -> Self {
+        ParseError::TooLarge
+    }
+}
+
+/// `value` を `n` 個並べた配列。
+fn filled<T: Clone>(value: T, n: usize) -> Result<Vec<T>, TryReserveError> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n)?;
+    v.resize(n, value);
+    Ok(v)
+}
+
+/// `v` の末尾に加える。
+#[inline]
+fn push<T>(v: &mut Vec<T>, value: T) -> Result<(), TryReserveError> {
+    if v.len() == v.capacity() {
+        v.try_reserve(1)?;
+    }
+    v.push(value);
+    Ok(())
 }
 
 /// 入力から作ったグラフ。番号は文字列の順 (GNU の木の中順) に振り直してある。
@@ -102,7 +128,7 @@ impl<'a> Graph<'a> {
                     pending = id;
                 } else {
                     if pending != id {
-                        edges.push((pending, id));
+                        push(&mut edges, (pending, id))?;
                     }
                     pending = NONE;
                 }
@@ -119,27 +145,30 @@ impl<'a> Graph<'a> {
         if edges.len() >= u32::MAX as usize {
             return Err(ParseError::TooLarge);
         }
-        Ok(Self::build(interner.keys, &edges))
+        Ok(Self::build(interner.keys, &edges)?)
     }
 
     /// 文字列の順に番号を振り直し、後続の配列を作る。
-    fn build(keys: Vec<&'a [u8]>, edges: &[(u32, u32)]) -> Self {
+    fn build(keys: Vec<&'a [u8]>, edges: &[(u32, u32)]) -> Result<Self, TryReserveError> {
         let n = keys.len();
         // 先頭 8 バイト (ビッグエンディアン) で大まかに並べ、同じなら残りを比べる。
         // 文字列は NUL を含まないので、8 バイトに満たない部分を 0 で埋めても strcmp と同じ順になる
-        let mut order: Vec<(u64, u32)> = keys
-            .iter()
-            .enumerate()
-            .map(|(id, key)| (prefix(key), id as u32))
-            .collect();
+        let mut order: Vec<(u64, u32)> = Vec::new();
+        order.try_reserve_exact(n)?;
+        order.extend(
+            keys.iter()
+                .enumerate()
+                .map(|(id, key)| (prefix(key), id as u32)),
+        );
         order.sort_unstable_by(|a, b| {
             a.0.cmp(&b.0).then_with(|| {
                 let (x, y) = (keys[a.1 as usize], keys[b.1 as usize]);
                 x.get(8..).unwrap_or(&[]).cmp(y.get(8..).unwrap_or(&[]))
             })
         });
-        let mut rank = vec![0u32; n];
-        let mut sorted = Vec::with_capacity(n);
+        let mut rank = filled(0u32, n)?;
+        let mut sorted = Vec::new();
+        sorted.try_reserve_exact(n)?;
         for (r, &(_, id)) in order.iter().enumerate() {
             rank[id as usize] = r as u32;
             sorted.push(keys[id as usize]);
@@ -147,8 +176,8 @@ impl<'a> Graph<'a> {
         drop(order);
         drop(keys);
 
-        let mut count = vec![0u32; n];
-        let mut off = vec![0usize; n + 1];
+        let mut count = filled(0u32, n)?;
+        let mut off = filled(0usize, n + 1)?;
         for &(j, k) in edges {
             off[rank[j as usize] as usize + 1] += 1;
             count[rank[k as usize] as usize] += 1;
@@ -157,19 +186,21 @@ impl<'a> Graph<'a> {
             off[i + 1] += off[i];
         }
         // 後ろの辺から、始点ごとの区間の先頭から詰める (GNU は後続のリストの先頭に追加する)
-        let mut fill = off.clone();
-        let mut succ = vec![0u32; edges.len()];
+        let mut fill = Vec::new();
+        fill.try_reserve_exact(off.len())?;
+        fill.extend_from_slice(&off);
+        let mut succ = filled(0u32, edges.len())?;
         for &(j, k) in edges.iter().rev() {
             let r = rank[j as usize] as usize;
             succ[fill[r]] = rank[k as usize];
             fill[r] += 1;
         }
-        Graph {
+        Ok(Graph {
             keys: sorted,
             count,
             off,
             succ,
-        }
+        })
     }
 
     /// 要素の数。
@@ -403,19 +434,19 @@ impl<'a> Interner<'a> {
         if id >= NONE as usize {
             return Err(ParseError::TooLarge);
         }
-        self.keys.push(key);
+        push(&mut self.keys, key)?;
         self.slots[i] = tag << 32 | id as u64;
         if self.keys.len() * 2 > self.slots.len() {
-            self.grow();
+            self.grow()?;
         }
         Ok(id as u32)
     }
 
     #[cold]
-    fn grow(&mut self) {
+    fn grow(&mut self) -> Result<(), TryReserveError> {
         let cap = self.slots.len() * 2;
         self.mask = cap - 1;
-        self.slots = vec![EMPTY; cap];
+        self.slots = filled(EMPTY, cap)?;
         for (id, key) in self.keys.iter().enumerate() {
             let h = hash(key);
             let mut i = h as usize & self.mask;
@@ -424,6 +455,7 @@ impl<'a> Interner<'a> {
             }
             self.slots[i] = (h >> 32) << 32 | id as u64;
         }
+        Ok(())
     }
 }
 

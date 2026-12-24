@@ -23,10 +23,15 @@ use crate::sys::{self, Kind, Stat};
 
 /// 末尾から逆向きに読むときの最初のブロックの大きさ。
 const BACKWARD_FIRST: u64 = 16 * 1024;
+/// GNU が末尾から逆向きに読むブロックの大きさ (glibc の `BUFSIZ`)。
+const GNU_BUFSIZ: u64 = 8 * 1024;
 /// 末尾から逆向きに読むときのブロックの最大の大きさ (読むたびに 2 倍にする)。
 const BACKWARD_MAX: u64 = 1024 * 1024;
 /// パイプ等を読むときのブロックの大きさ。
 const PIPE_CHUNK: usize = 64 * 1024;
+/// 通常ファイルをパイプと同じ方法で読むときのブロックの大きさ。この方法で読むのはブロック
+/// (`st_blksize`) 以下の小さいファイルなので、大きいブロックを確保してゼロで埋める手間を省く。
+const FILE_CHUNK: usize = 8 * 1024;
 
 /// 出力する範囲の指定。
 #[derive(Clone, Copy, Debug)]
@@ -69,6 +74,10 @@ pub fn tail(
             return Ok((false, 0));
         }
     };
+    if !st.is_regular() {
+        // 読み込みで待つ可能性がある
+        out.flush_before_wait()?;
+    }
     if p.count_lines {
         tail_lines(out, file, pretty, n_units, p, &st)
     } else {
@@ -105,6 +114,12 @@ fn try_seek(file: &mut File, pos: SeekFrom, st: &Stat) -> Option<u64> {
     file.seek(pos).ok()
 }
 
+/// 読み始めの位置から `read` バイト進んだ入力の、残りすべて。
+fn rest_of(st: &Stat, read: u64) -> Limit {
+    // 大きさが当てにならないファイル (procfs 等) でも、終わりまで読む
+    Limit::to_eof(st.is_regular().then(|| st.size.saturating_sub(read)))
+}
+
 fn tail_bytes(
     out: &mut Out,
     file: &mut File,
@@ -132,7 +147,7 @@ fn tail_bytes(
                 Start::Error => return Ok((false, read_pos)),
             }
         }
-        Limit::ToEof
+        rest_of(st, read_pos)
     } else if !p.presume_input_pipe && st.is_regular() && st.size > st.blksize {
         // 通常ファイル: 末尾から n バイトの位置へシークする (GNU と同じく、読み始めの位置より
         // 前には戻らない)。n が off_t に収まらない場合も同じ結果になる
@@ -190,7 +205,7 @@ fn tail_lines(
             Start::Eof => return Ok((true, read_pos)),
             Start::Error => return Ok((false, read_pos)),
         }
-        read_pos += out.dump(file, Limit::ToEof, pretty, None)?;
+        read_pos += out.dump(file, rest_of(st, read_pos), pretty, None)?;
         return Ok((true, read_pos));
     }
 
@@ -252,6 +267,13 @@ fn nth_from_start(block: &[u8], delim: u8, nth: u64) -> Option<usize> {
 }
 
 /// 通常ファイルの `start_pos..end_pos` の最後の `n` 行を出力する (GNU の `file_lines`)。
+///
+/// データは `end_pos` より手前で終わる場合がある (大きさを 4096 などと報告する sysfs のファイルや、
+/// 読んでいる間に短くなったファイル)。そのときは読めた分だけを対象にする。ただし GNU は
+/// `start_pos` から [`GNU_BUFSIZ`] ごとに区切ったブロックを末尾から読むので、それに合わせる。
+///
+/// - 最後の 2 つのブロックにデータが無ければ、何も出力しない。
+/// - 最後のブロックにデータが無ければ、改行で終わらない最後の行を 1 行と数えない。
 #[expect(
     clippy::too_many_arguments,
     reason = "GNU の同名の関数に合わせた引数で、まとめると対応が追いにくくなる"
@@ -273,7 +295,7 @@ fn file_lines(
     let mut need = n;
     let mut pos = end_pos;
     let mut block = BACKWARD_FIRST;
-    let mut buf = Vec::new();
+    let mut whole = out.take_buf(block.min(end_pos - start_pos) as usize);
     let mut first = true;
     let out_start = loop {
         if pos == start_pos {
@@ -282,12 +304,14 @@ fn file_lines(
         }
         let len = block.min(pos - start_pos);
         let bpos = pos - len;
-        buf.resize(len as usize, 0);
+        if (whole.len() as u64) < len {
+            whole.resize(len as usize, 0);
+        }
+        let buf = &mut whole[..len as usize];
         let mut filled = 0;
         while filled < buf.len() {
             match sys::read_at(file, &mut buf[filled..], bpos + filled as u64) {
-                // 読んでいる間にファイルが短くなった
-                Ok(0) => return Ok(true),
+                Ok(0) => break,
                 Ok(k) => filled += k,
                 Err(e) => {
                     out.read_error(pretty, &e)?;
@@ -295,21 +319,39 @@ fn file_lines(
                 }
             }
         }
+        let buf = &buf[..filled];
         if first {
-            first = false;
+            let data_end = bpos + filled as u64;
+            // GNU が最初に読むブロックの位置と、その 1 つ前のブロックの位置
+            let gnu_first = start_pos + (end_pos - start_pos - 1) / GNU_BUFSIZ * GNU_BUFSIZ;
+            let gnu_second = gnu_first.saturating_sub(GNU_BUFSIZ).max(start_pos);
+            if data_end <= gnu_second && gnu_second < gnu_first {
+                *read_pos = gnu_second;
+                xlseek(out, file, SeekFrom::Start(gnu_second), pretty)?;
+                out.return_buf(whole);
+                return Ok(true);
+            }
             // 改行で終わらないファイルの最後の不完全な行も 1 行と数える
-            if buf[buf.len() - 1] != delim {
+            if data_end > gnu_first && buf.last().is_some_and(|&b| b != delim) {
                 need -= 1;
             }
+        } else if filled == 0 {
+            // 読んでいる間にファイルが短くなった
+            return Ok(true);
         }
-        let count = count_byte(&buf, delim);
+        first = false;
+        let count = count_byte(buf, delim);
         if count > need {
-            let idx = nth_from_end(&buf, delim, need).expect("区切りの数を数えた");
+            let idx = nth_from_end(buf, delim, need).expect("区切りの数を数えた");
             if pos == end_pos {
                 // 出力する部分がすべて最初 (末尾) のブロックにある: そのまま書く。
-                // ファイル位置は GNU と同じく末尾のまま
+                // ファイル位置は GNU と同じく、読んだデータの終わり (通常は末尾で、既にそこにある)
                 out.write(&buf[idx + 1..])?;
-                *read_pos = end_pos;
+                *read_pos = bpos + filled as u64;
+                if *read_pos != end_pos {
+                    xlseek(out, file, SeekFrom::Start(*read_pos), pretty)?;
+                }
+                out.return_buf(whole);
                 return Ok(true);
             }
             break bpos + idx as u64 + 1;
@@ -318,6 +360,7 @@ fn file_lines(
         pos = bpos;
         block = (block * 2).min(BACKWARD_MAX);
     };
+    out.return_buf(whole);
     xlseek(out, file, SeekFrom::Start(out_start), pretty)?;
     *read_pos = out_start + out.dump(file, Limit::Bytes(end_pos - out_start), pretty, None)?;
     Ok(true)
@@ -332,9 +375,9 @@ struct Chunk {
 }
 
 impl Chunk {
-    fn new() -> Self {
+    fn new(size: usize) -> Self {
         Chunk {
-            data: vec![0u8; PIPE_CHUNK].into_boxed_slice(),
+            data: vec![0u8; size].into_boxed_slice(),
             len: 0,
             lines: 0,
         }
@@ -392,8 +435,14 @@ fn read_chunks(
         sys::grow_pipe(file);
     }
     let n = keep.n();
+    // 大きさが当てにならないファイル (procfs 等) なら大きい場合もあるが、ブロックの数が増えるだけ
+    let size = if st.is_regular() && st.size <= FILE_CHUNK as u64 {
+        FILE_CHUNK
+    } else {
+        PIPE_CHUNK
+    };
     let mut chunks = VecDeque::new();
-    chunks.push_back(Chunk::new());
+    chunks.push_back(Chunk::new(size));
     let mut spare: Option<Chunk> = None;
     let mut total = 0u64;
     loop {
@@ -409,7 +458,7 @@ fn read_chunks(
                 total -= w;
                 spare = chunks.pop_front();
             }
-            chunks.push_back(spare.take().map_or_else(Chunk::new, Chunk::reset));
+            chunks.push_back(spare.take().map_or_else(|| Chunk::new(size), Chunk::reset));
             continue;
         }
         let got = match safe_read(file, &mut last.data[last.len..]) {
@@ -528,10 +577,13 @@ fn start_bytes(
     if st.kind == Kind::Fifo {
         sys::grow_pipe(file);
     }
-    let mut buf = vec![0u8; IN_BUF_SIZE];
+    let mut buf = out.take_buf(IN_BUF_SIZE);
     while n > 0 {
         let got = match safe_read(file, &mut buf) {
-            Ok(0) => return Ok(Start::Eof),
+            Ok(0) => {
+                out.return_buf(buf);
+                return Ok(Start::Eof);
+            }
             Ok(got) => got,
             Err(e) => {
                 out.read_error(pretty, &e)?;
@@ -546,6 +598,7 @@ fn start_bytes(
             break;
         }
     }
+    out.return_buf(buf);
     Ok(Start::Ok)
 }
 
@@ -565,10 +618,13 @@ fn start_lines(
     if st.kind == Kind::Fifo {
         sys::grow_pipe(file);
     }
-    let mut buf = vec![0u8; IN_BUF_SIZE];
+    let mut buf = out.take_buf(IN_BUF_SIZE);
     loop {
         let got = match safe_read(file, &mut buf) {
-            Ok(0) => return Ok(Start::Eof),
+            Ok(0) => {
+                out.return_buf(buf);
+                return Ok(Start::Eof);
+            }
             Ok(got) => got,
             Err(e) => {
                 out.read_error(pretty, &e)?;
@@ -585,6 +641,7 @@ fn start_lines(
         }
         let idx = nth_from_start(block, delim, n - 1).expect("区切りの数を数えた");
         out.write(&block[idx + 1..])?;
+        out.return_buf(buf);
         return Ok(Start::Ok);
     }
 }
@@ -592,6 +649,64 @@ fn start_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 大きさを `end` と報告する、実際には `data` だけのファイルの最後の `n` 行と、処理後の入力の位置。
+    fn shrunk(test: &str, data: &[u8], end: u64, n: u64) -> (Vec<u8>, u64) {
+        let base = std::env::temp_dir().join(format!("fsh-tail-{test}-{}", std::process::id()));
+        let (input, output) = (base.with_extension("in"), base.with_extension("out"));
+        std::fs::write(&input, data).unwrap();
+        let mut file = File::open(&input).unwrap();
+        file.seek(SeekFrom::Start(end)).unwrap();
+        let mut out = Out::new(File::create(&output).unwrap().into(), true);
+        let mut read_pos = end;
+        let ok = file_lines(
+            &mut out,
+            &mut file,
+            OsStr::new("in"),
+            n,
+            b'\n',
+            0,
+            end,
+            &mut read_pos,
+        );
+        assert!(ok.unwrap());
+        out.finish().unwrap();
+        assert_eq!(file.stream_position().unwrap(), read_pos);
+        drop((file, out));
+        let got = std::fs::read(&output).unwrap();
+        let _ = std::fs::remove_file(&input);
+        let _ = std::fs::remove_file(&output);
+        (got, read_pos)
+    }
+
+    /// データが報告された大きさより手前で終わるファイル (GNU と比べて確かめた結果)。
+    #[test]
+    fn file_shorter_than_reported() {
+        let run = |data: &[u8], end, n| shrunk("shorter", data, end, n);
+        // 行数が足りない場合と、最初のブロックで足りる場合
+        assert_eq!(run(b"65536\n", 4096, 10), (b"65536\n".to_vec(), 6));
+        assert_eq!(run(b"a\nb\nc\n", 4096, 2), (b"b\nc\n".to_vec(), 6));
+        assert_eq!(run(b"a\nb\nc", 4096, 1), (b"c".to_vec(), 5));
+        assert_eq!(run(b"", 4096, 10), (Vec::new(), 0));
+        // GNU が最初に読む 8192 バイト目以降が空でも、その前のブロックは読む
+        assert_eq!(run(b"a\nb\n", 12288, 1), (b"b\n".to_vec(), 4));
+        // その場合、改行で終わらない最後の行は数えない
+        assert_eq!(run(b"a\nb\nc", 12288, 1), (b"b\nc".to_vec(), 5));
+        // 続けて 2 つのブロックが空なら、何も出力しない
+        assert_eq!(run(b"a\nb\n", 28672, 1), (Vec::new(), 16384));
+        // 8192 バイト目以降に少しだけある
+        let mut data = vec![b'x'; 8192];
+        data.extend(b"\nend\n");
+        assert_eq!(run(&data, 12288, 1), (b"end\n".to_vec(), 8197));
+        assert_eq!(run(&data, 12288, 5), (data.clone(), 8197));
+        // 最初に読む 16 KiB より前まで戻る
+        let lines = b"0123456\n".repeat(5000);
+        let end = lines.len() as u64 + 10;
+        assert_eq!(
+            run(&lines, end, 3000),
+            (lines[2000 * 8..].to_vec(), lines.len() as u64)
+        );
+    }
 
     #[test]
     fn nth_helpers() {

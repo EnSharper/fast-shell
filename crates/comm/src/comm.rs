@@ -38,6 +38,8 @@ pub enum Error {
     Read(usize, io::Error),
     /// 出力の書き込みエラー。
     Write(io::Error),
+    /// 長い行のためのメモリを確保できない (GNU の `xalloc_die`)。
+    NoMemory,
     /// `--check-order` で入力 (0 または 1) の並びが崩れていた。
     Disorder(usize),
 }
@@ -262,6 +264,7 @@ impl<R: Read, W: Write> Comm<R, W> {
             self.fill(r).map_err(|e| match e {
                 FillError::Read(e) => Error::Read(i, e),
                 FillError::Write(e) => Error::Write(e),
+                FillError::NoMemory => Error::NoMemory,
             })?;
         }
     }
@@ -275,7 +278,7 @@ impl<R: Read, W: Write> Comm<R, W> {
         };
         // 1 回に読む量の空きが無く、読み終えた部分が未処理の部分以上なら詰め直す
         if pos > 0 && end + 1 + chunk > len && pos >= end - pos {
-            self.release(r).map_err(FillError::Write)?;
+            self.release(r)?;
             let rd = &mut self.readers[r];
             rd.buf.copy_within(pos..end, 0);
             rd.end -= pos;
@@ -287,6 +290,12 @@ impl<R: Read, W: Write> Comm<R, W> {
         let rd = &mut self.readers[r];
         let want = rd.end + 1 + chunk;
         if rd.buf.len() < want {
+            // 2 倍にできなければ必要な分だけ広げる
+            let extra = want - rd.buf.len();
+            rd.buf
+                .try_reserve(extra)
+                .or_else(|_| rd.buf.try_reserve_exact(extra))
+                .map_err(|_| FillError::NoMemory)?;
             rd.buf.resize(want, 0);
         }
         if rd.interactive {
@@ -315,15 +324,19 @@ impl<R: Read, W: Write> Comm<R, W> {
     }
 
     /// バッファ `r` を詰め直す前に、その中を指している出力と行を移す。
-    fn release(&mut self, r: usize) -> io::Result<()> {
+    fn release(&mut self, r: usize) -> Result<(), FillError> {
         if self.out.span.is_some_and(|(sr, _, _)| sr == r) {
-            self.flush_span()?;
+            self.flush_span().map_err(FillError::Write)?;
         }
         let readers = &self.readers;
         for f in self.files.iter_mut().filter(|f| f.reader == r) {
             for line in [&mut f.cur, &mut f.prev, &mut f.prev2] {
                 if let Line::Buf { start, len } = *line {
-                    *line = Line::Own(readers[r].buf[start..=start + len].to_vec());
+                    let mut own = Vec::new();
+                    own.try_reserve_exact(len + 1)
+                        .map_err(|_| FillError::NoMemory)?;
+                    own.extend_from_slice(&readers[r].buf[start..=start + len]);
+                    *line = Line::Own(own);
                 }
             }
         }
@@ -496,6 +509,7 @@ impl<R: Read, W: Write> Comm<R, W> {
 enum FillError {
     Read(io::Error),
     Write(io::Error),
+    NoMemory,
 }
 
 #[cfg(test)]

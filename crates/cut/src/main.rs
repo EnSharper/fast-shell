@@ -25,6 +25,7 @@ use std::io;
 
 use args::{Command, Mode, Options};
 use cut::{Cutter, Spec};
+use fsh_common::pipegrow::InputPipe;
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::safeio::safe_read;
 use fsh_common::{io_error_message, locale, IN_BUF_SIZE};
@@ -130,6 +131,10 @@ fn start() -> i32 {
             fsh_common::report_close_stdout_write_error(PROG);
             1
         }
+        Err(WriteFailure::NoMemory) => {
+            fsh_common::report_error(PROG, "memory exhausted");
+            1
+        }
     }
 }
 
@@ -185,14 +190,15 @@ fn cut_file(
     out: &mut Out,
     buf: &mut [u8],
 ) -> Result<Result<(), io::Error>, WriteFailure> {
-    let mut file = match fsh_common::open_input(name) {
+    let file = match fsh_common::open_input(name) {
         Ok(Some(f)) => f,
         // Windows のディレクトリ。Unix (開けるが読むと EISDIR) と同じ結果にする
         Ok(None) => return Ok(Err(fsh_common::is_a_directory())),
         Err(e) => return Ok(Err(e)),
     };
+    let mut input = InputPipe::new(&file);
     let result = loop {
-        match safe_read(&mut file, buf) {
+        match safe_read(&mut input, buf) {
             Ok(0) => break Ok(()),
             Ok(n) => {
                 cutter.chunk(&buf[..n], out);

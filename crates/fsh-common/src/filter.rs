@@ -9,6 +9,7 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 
 use crate::out::Out;
+use crate::pipegrow::InputPipe;
 use crate::quote::{shell_quote_os, Style};
 use crate::safeio::safe_read;
 use crate::{io_error_message, is_a_directory, open_input, regular_file_metadata, IN_BUF_SIZE};
@@ -78,7 +79,7 @@ pub fn run(
         ));
     };
     for name in files {
-        let mut file = match open_input(name) {
+        let file = match open_input(name) {
             Ok(f) => f,
             Err(e) => {
                 report(out, name, &e);
@@ -94,11 +95,12 @@ pub fn run(
         let regular = file
             .as_ref()
             .is_some_and(|f| matches!(regular_file_metadata(f), Ok(Some(_))));
+        let mut input = file.as_ref().map(InputPipe::new);
         let error = loop {
             if !regular {
                 out.flush()?;
             }
-            let result = match file.as_mut() {
+            let result = match input.as_mut() {
                 None => Err(is_a_directory()),
                 Some(f) => safe_read(f, &mut buf),
             };

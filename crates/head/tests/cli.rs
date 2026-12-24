@@ -4,7 +4,7 @@
 
 use fsh_testutil::{stderr_of, workdir};
 use std::fs::File;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -410,7 +410,6 @@ fn options_after_operands() {
 #[cfg(unix)]
 #[test]
 fn broken_pipe_exits_quietly() {
-    use std::io::Read;
     let dir = workdir!("epipe");
     std::fs::write(dir.join("big"), b"zzzz\n".repeat(1_000_000)).unwrap();
     for args in [
@@ -459,4 +458,174 @@ fn write_error_messages() {
         stderr_of(&out),
         "head: error writing 'standard output': No space left on device\n"
     );
+}
+
+/// 複数のファイルの短い出力をまとめて書き出しても、エラーとの順序が変わらない。
+#[cfg(unix)]
+#[test]
+fn errors_stay_in_order_with_small_outputs() {
+    let dir = workdir!("order");
+    let mut args = vec!["-n1".to_owned(), "-q".to_owned()];
+    let mut expected = Vec::new();
+    for i in 0..300 {
+        std::fs::write(dir.join(format!("f{i}")), format!("line {i}\n")).unwrap();
+        args.push(format!("f{i}"));
+        expected.extend(format!("line {i}\n").bytes());
+        if i % 100 == 50 {
+            args.push(format!("missing{i}"));
+            expected.extend(format!("head: cannot open 'missing{i}' for reading: ").bytes());
+            expected.extend(NOT_FOUND.bytes());
+        }
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let log = File::create(dir.join("log")).unwrap();
+    let status = command(&dir, &args)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+    let got = std::fs::read(dir.join("log")).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&got),
+        String::from_utf8_lossy(&expected)
+    );
+}
+
+/// 存在しないファイルのエラー。
+#[cfg(unix)]
+const NOT_FOUND: &str = "No such file or directory\n";
+
+/// 標準入力のパイプを待つ前に、それまでの出力を書き出す。
+#[test]
+fn small_outputs_are_written_before_waiting_for_stdin() {
+    let dir = workdir!("wait");
+    std::fs::write(dir.join("a"), b"a\n").unwrap();
+    std::fs::write(dir.join("b"), b"b\n").unwrap();
+    let mut child = command(&dir, &["-n1", "a", "b", "-", "a"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let before = b"==> a <==\na\n\n==> b <==\nb\n\n==> standard input <==\n";
+    let mut got = vec![0; before.len()];
+    // 標準入力はまだ開いていて、何も書いていない
+    stdout.read_exact(&mut got).unwrap();
+    assert_eq!(got, before);
+    child.stdin.take().unwrap().write_all(b"in\n").unwrap();
+    got.clear();
+    stdout.read_to_end(&mut got).unwrap();
+    assert_eq!(got, b"in\n\n==> a <==\na\n");
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+/// 溜めた出力の書き出しで読み手の終了に気付いたら、エラーを表示せずに静かに終了する。
+#[cfg(unix)]
+#[test]
+fn broken_pipe_found_when_reporting_an_error() {
+    let dir = workdir!("epipe-held");
+    std::fs::write(dir.join("a"), b"a\n").unwrap();
+    for last in ["missing", "a"] {
+        let mut child = command(&dir, &["-q", "-n1", "-", "a", last])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // 標準入力の終わりを待っている間に、読み手を閉じる
+        drop(child.stdout.take());
+        drop(child.stdin.take());
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(stderr_of(&out), "", "{last}");
+        assert_eq!(out.status.code(), Some(0), "{last}");
+    }
+}
+
+/// 出力先が入力の 1 つでも、GNU と同じくそれまでの短い出力はまだ読めない。
+#[cfg(target_os = "linux")]
+#[test]
+fn output_is_one_of_the_inputs() {
+    let dir = workdir!("self");
+    std::fs::write(dir.join("a"), b"a\n").unwrap();
+    std::fs::write(dir.join("out"), b"").unwrap();
+    let out = std::fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join("out"))
+        .unwrap();
+    let status = command(&dir, &["-n1", "a", "out", "a"])
+        .stdout(out)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(
+        std::fs::read(dir.join("out")).unwrap(),
+        b"==> a <==\na\n\n==> out <==\n\n==> a <==\na\n"
+    );
+}
+
+/// 複数のファイルでも、書き込みの失敗を GNU と同じ時点・同じ文面で報告する。
+#[cfg(target_os = "linux")]
+#[test]
+fn write_errors_with_multiple_files() {
+    let dir = workdir!("full-multi");
+    std::fs::write(dir.join("a"), b"a\n").unwrap();
+    std::fs::write(dir.join("big"), vec![b'b'; 5000]).unwrap();
+    let missing = "head: cannot open 'missing' for reading: No such file or directory\n";
+    for (args, expected) in [
+        // バッファに収まれば終了時に報告する
+        (
+            &["-c9", "a", "a"][..],
+            "head: write error: No space left on device\n".to_owned(),
+        ),
+        // エラーの表示の前に書き出して失敗したら、終了時に原因を付けずに報告する
+        (
+            &["-c9", "a", "missing", "missing"][..],
+            format!("{missing}{missing}head: write error\n"),
+        ),
+        // その後にも出力があれば、原因を付ける
+        (
+            &["-c9", "a", "missing", "a"][..],
+            format!("{missing}head: write error: No space left on device\n"),
+        ),
+        // あふれたら、その場で終了する
+        (
+            &["-c4500", "a", "big", "missing"][..],
+            "head: error writing 'standard output': No space left on device\n".to_owned(),
+        ),
+    ] {
+        let out = command(&dir, args)
+            .stdout(fsh_testutil::dev_full())
+            .output()
+            .unwrap();
+        assert_eq!(stderr_of(&out), expected, "{args:?}");
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+    }
+}
+
+/// ソケットからパイプへコピーする間も、次のデータを待たずに読み手へ届く。
+#[cfg(unix)]
+#[test]
+fn socket_data_reaches_reader_while_waiting() {
+    let dir = workdir!("socket-copy");
+    let (input, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut child = command(&dir, &["-c100000"])
+        .stdin(std::os::fd::OwnedFd::from(input))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    peer.write_all(b"one\n").unwrap();
+    // 次のデータを待ち始めてから読む
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let mut stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0; 4];
+        let _ = tx.send(stdout.read_exact(&mut buf).is_ok().then_some(buf));
+    });
+    let got = rx.recv_timeout(std::time::Duration::from_secs(10));
+    let _ = child.kill();
+    child.wait().unwrap();
+    assert_eq!(got, Ok(Some(*b"one\n")));
 }

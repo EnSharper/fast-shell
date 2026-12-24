@@ -156,8 +156,9 @@ hyperfine (`-N`、ウォームアップ 3 回) による GNU coreutils 9.4 と�
   ロケールの月の略称 (`nl_langinfo (ABMON_1 + i)`) を幅を揃えて使う (ja_JP・de_DE・ar_SA・en_US の UTF-8 で
   GNU と一致を確認した)。それ以外の名前 (2 つ目以降の `%b`、幅や修飾の付いた `%5b`・`%-b`・`%^b`、`%B`・`%a`・`%A`・`%p`) は C ロケールのもの
   (`fsh_common::strftime`。`%c`・`%x` などは libc に任せるのでロケールのもの)。`--time-style=locale` は翻訳の無い
-  既定の書式 (C・C.UTF-8 の GNU と同じ)。`wcwidth`・`iswprint` は `unicode-width` と Rust の `char` の分類で
-  近似する (`-q` の `?` の置き換えと列の幅の計算)。
+  既定の書式 (C・C.UTF-8 の GNU と同じ)。`wcwidth`・`iswprint` は `unicode-width` と
+  `fsh_common::mbchar::is_print` で近似する (`-q` の `?` の置き換えと列の幅の計算。未割り当ての文字は、GNU では
+  表示できないとされるが、表示できるとする)。
 - **ケーパビリティ** (`LS_COLORS` の `ca`): 調べない (libcap を使わずにビルドした GNU と同じ。この環境の GNU も同じ)。
 - **SELinux**: コンテキストは拡張属性の値をそのまま表示する (mcstrans の変換をしない。SMACK は扱わない)。
 - **seccomp で拒まれた `statx`**: 古い Docker などの seccomp が `statx` を `EPERM` で拒む環境では、std と
@@ -166,9 +167,6 @@ hyperfine (`-N`、ウォームアップ 3 回) による GNU coreutils 9.4 と�
   を使うため、GNU と同じく失敗する。`fstatat64` に戻せるのは x86-64・aarch64 などの 64 ビットだけ。
 - **`--hyperlink` の絶対パス**: gnulib の `canonicalize_filename_mode (CAN_MISSING)` と同じくシンボリックリンクを
   たどるが、20 個を超えるリンクの輪の判定は (親のパス, 残りの名前) で行う (GNU は親の (デバイス, i ノード番号))。
-- **i686 (32 ビットの `time_t`)**: 2038-01-19 03:14:07 (UTC) より後や 1901 年より前の時刻は地方時に変換
-  できないため、秒数をそのまま表示する (`localtime_rz` が失敗した場合の GNU の表示と同じ。64 ビットの `time_t`
-  でビルドした GNU は日時を表示する)。項目の情報は `statx` で 64 ビットの時刻として取るので、並べ替えは正しい。
 - **長いパス**: 項目の情報をディレクトリの記述子からの相対で取るため、GNU が `dir/name` のパスで
   `File name too long` になる深さでも情報を取れる (拡張属性とハイパーリンクはパスで扱うので GNU と同じ)。
   そのため `-l` では、GNU が `cannot access 'X': File name too long` を表示して項目を `d????????? ? ? ? ?` と

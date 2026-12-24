@@ -33,6 +33,8 @@ pub enum WriteFailure {
     Error(io::Error),
     /// errno を表示しない `write error`。
     NoErrno,
+    /// 先頭のフィールドを溜めるメモリを確保できない (GNU の `xalloc_die`)。
+    NoMemory,
 }
 
 /// 標準出力。
@@ -51,6 +53,8 @@ pub struct Out {
     gnu_error: bool,
     /// GNU ならこの時点までに書き込みエラーで終了している。
     gnu_fatal: bool,
+    /// [`Out::append`] でメモリを確保できなかった。以降の出力は捨てる。
+    no_memory: bool,
 }
 
 impl Out {
@@ -66,6 +70,7 @@ impl Out {
             gnu_fill: 0,
             gnu_error: false,
             gnu_fatal: false,
+            no_memory: false,
         }
     }
 
@@ -109,7 +114,7 @@ impl Out {
     }
 
     fn write_out(&mut self, data: &[u8]) {
-        if self.failed.is_none() && !self.broken_pipe {
+        if self.failed.is_none() && !self.broken_pipe && !self.no_memory {
             match self.file.write_all(data) {
                 Ok(()) => {}
                 Err(e) if is_broken_pipe(&e) => self.broken_pipe = true,
@@ -117,6 +122,22 @@ impl Out {
             }
         }
         self.account(data.len() as u64);
+    }
+
+    /// 溜めているフィールド `field` に `data` を加える。確保できなければそれまでの出力を書き出し、
+    /// 次の [`Out::check`] を [`WriteFailure::NoMemory`] にする。
+    pub fn append(&mut self, field: &mut Vec<u8>, data: &[u8]) {
+        // 2 倍にできなければ必要な分だけ広げる
+        if field
+            .try_reserve(data.len())
+            .or_else(|_| field.try_reserve_exact(data.len()))
+            .is_err()
+        {
+            self.flush();
+            self.no_memory = true;
+            return;
+        }
+        field.extend_from_slice(data);
     }
 
     /// GNU の stdio で `n` バイトを出力したときのバッファの動きをたどる。
@@ -137,6 +158,9 @@ impl Out {
     pub fn check(&mut self) -> Result<(), WriteFailure> {
         if self.broken_pipe {
             return Err(WriteFailure::BrokenPipe);
+        }
+        if self.no_memory {
+            return Err(WriteFailure::NoMemory);
         }
         if self.gnu_fatal {
             if let Some(e) = self.failed.take() {

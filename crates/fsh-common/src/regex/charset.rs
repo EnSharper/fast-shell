@@ -126,7 +126,7 @@ impl Pred {
 
 /// glibc の `iswcntrl` (Cc と行・段落の区切り)。
 fn is_cntrl_char(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+    crate::mbchar::is_cntrl(u32::from(c))
 }
 
 /// タイトルケースの文字 (glibc は大文字かつ小文字とする)。

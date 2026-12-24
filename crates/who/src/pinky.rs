@@ -1,5 +1,6 @@
 //! `pinky`: 軽量な finger。ユーザーの情報を表示する (GNU coreutils 9.4 の `pinky.c`)。
 
+use std::collections::TryReserveError;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 
@@ -181,7 +182,9 @@ pub fn run_pinky() -> i32 {
                 now: None,
             };
             if o.do_short_format {
-                pinky.short_pinky(&names);
+                if pinky.short_pinky(&names).is_err() {
+                    return crate::no_memory(PROG);
+                }
             } else {
                 for name in &names {
                     pinky.print_long_entry(name);
@@ -314,13 +317,13 @@ impl Pinky<'_> {
     }
 
     /// GNU の `short_pinky`・`scan_entries`。
-    fn short_pinky(&mut self, names: &[Vec<u8>]) {
+    fn short_pinky(&mut self, names: &[Vec<u8>]) -> Result<(), TryReserveError> {
         let mut buf = Vec::new();
         let entries = utmp::read_utmp(
             OsStr::new(utmp::UTMP_FILE),
             &mut buf,
             utmp::USER_PROCESS_ONLY,
-        );
+        )?;
         let time_format = TimeFormat::from_locale();
         if self.o.include_heading {
             self.print_heading(time_format);
@@ -330,6 +333,7 @@ impl Pinky<'_> {
                 self.print_entry(ut, time_format);
             }
         }
+        Ok(())
     }
 
     /// GNU の `print_long_entry`。

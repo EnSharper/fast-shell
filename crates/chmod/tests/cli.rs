@@ -538,3 +538,30 @@ fn write_errors() {
     }
     remove_tree(&dir);
 }
+
+/// 更新時刻が 2038 年より後の項目 (32bit の glibc の `time_t` が 32 ビットの版の `stat` は `EOVERFLOW` に
+/// なる)。
+#[cfg(unix)]
+#[test]
+fn mtime_after_2038() {
+    let dir = temp_dir("y2038");
+    std::fs::create_dir(dir.join("d")).unwrap();
+    std::fs::write(dir.join("d/f"), "x").unwrap();
+    assert_eq!(result(run_in(&dir, &["-R", "755", "d"])), ok(""));
+    let far = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_300_000_000);
+    std::fs::File::open(dir.join("d/f"))
+        .unwrap()
+        .set_modified(far)
+        .unwrap();
+    std::fs::File::open(dir.join("d"))
+        .unwrap()
+        .set_modified(far)
+        .unwrap();
+    assert_eq!(
+        result(run_in(&dir, &["-Rv", "700", "d"])),
+        ok(concat!(
+            "mode of 'd' changed from 0755 (rwxr-xr-x) to 0700 (rwx------)\n",
+            "mode of 'd/f' changed from 0755 (rwxr-xr-x) to 0700 (rwx------)\n"
+        ))
+    );
+}
