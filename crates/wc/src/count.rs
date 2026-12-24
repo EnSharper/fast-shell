@@ -23,6 +23,7 @@ use std::io::{self, Seek, SeekFrom};
 use fsh_common::bytes::{count_byte, count_if, prefetch_ahead};
 use fsh_common::mapread::{for_each_chunk, Mapping};
 use fsh_common::mbchar::{self, Decoded};
+use fsh_common::pipegrow::InputPipe;
 use fsh_common::safeio::safe_read;
 use unicode_width::UnicodeWidthChar;
 
@@ -99,8 +100,9 @@ fn count_bytes_only(file: &mut File, buf: &mut [u8], counts: &mut Counts) -> io:
             return Ok(());
         }
     }
+    let mut input = InputPipe::new(file);
     loop {
-        let n = safe_read(file, buf)?;
+        let n = safe_read(&mut input, buf)?;
         if n == 0 {
             return Ok(());
         }
