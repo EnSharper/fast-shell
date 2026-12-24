@@ -12,9 +12,9 @@ mod output;
 mod parallel;
 
 pub use mode::Mode;
-use std::fs::File;
 
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io;
 
 use algo::{Algo, Hasher};
