@@ -55,6 +55,8 @@ GNU coreutils 互換のコマンドを Rust で高速に再実装したものの
     待っている間の sleep は、GNU と同じくシグナルで終了します)。
   - Linux で通常ファイルをパイプへ出力する場合 (cat・head・tail・tee・dd・split -n K/N)、読み手が
     読む前に入力ファイルがその場で書き換えられると、書き換え後の内容が出力されることがあります。
+  - ハッシュの計算 (sha256sum・md5sum・b2sum など) は、複数のファイル (合計 8 MiB 以上) を渡すと、
+    自動で複数の CPU コアを使います。環境変数 OMP_NUM_THREADS=1 を指定すると 1 つのコアで計算します。
 
 ライセンス: MIT (LICENSE を参照)
 ただし dircolors に埋め込まれた既定のデータベース (dircolors -p の出力) は GNU coreutils 9.4 の

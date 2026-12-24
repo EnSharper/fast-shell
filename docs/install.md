@@ -221,6 +221,12 @@ fast-shell-deactivate
   カーネル内でのコピー (`splice`) を使うため、パイプにはファイルの内容そのものではなくページキャッシュへの
   参照が入ります。読み手が読む前に入力ファイルがその場で書き換えられると、書き換え後の内容が出力されます
   (GNU は読んだ時点の内容を出力します)。
+- **ハッシュの計算の並列化** (`sha256sum`・`md5sum`・`b2sum` など): 複数のファイル (合計 8 MiB 以上) を渡すと、
+  自動で複数の CPU コアを使います。時間は短くなりますが、CPU 時間の合計は増えます。環境変数 `OMP_NUM_THREADS=1` を
+  指定すると 1 つのコアで計算します。計算中に他のプロセスがファイルを書き換える場合は、GNU と結果が変わることがあります。
+- **パイプの容量** (Linux): 大きなデータをパイプでやり取りすると、パイプの容量を既定の 64 KiB から広げます (GNU は
+  変更しません)。出力の内容は変わりません。大きなデータを流すパイプラインを同時に百本以上動かす場合の影響は、
+  ルートの [README](../README.md) の「パイプの容量の変更 (Linux)」を参照してください。
 - **ヘルプ・バージョン**: `--help`・`--version` の文面は独自です。メッセージの翻訳には対応していません。
 
 ## 開発者向け: ソースからのインストール
@@ -233,7 +239,7 @@ Rust (1.85 以降) があれば、ソースからビルドして `~/.cargo/bin` 
 コマンドごとに `crates/<コマンド>` を指定してインストールします (例は `cat`・`head`・`tail`・`wc`)。
 
 ```bash
-git clone -b v0.1.0-alpha.2 https://github.com/EnSharper/fast-shell && for c in cat head tail wc; do cargo install --locked --path fast-shell/crates/$c; done
+git clone -b v0.1.0-alpha.3 https://github.com/EnSharper/fast-shell && for c in cat head tail wc; do cargo install --locked --path fast-shell/crates/$c; done
 ```
 
 `stdbuf` は、実行ファイルと同じフォルダか、その `../libexec/fast-shell/` に共有ライブラリ `libstdbuf.so`
