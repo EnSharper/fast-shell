@@ -486,7 +486,7 @@ fn run(o: Options, utf8: bool, loc: &sys::LocaleInfo) -> Result<i32, Failure> {
     };
     let temps = TempFactory::new(temp_dirs, compress_program, utf8, sys::max_open_temps());
     let threads = if nthreads == 0 {
-        sys::num_processors().min(8)
+        sys::default_threads(|name| std::env::var_os(name))
     } else {
         nthreads
     };
