@@ -313,3 +313,26 @@ fn close_errors_are_reported() {
     assert_eq!(out.stderr, "uniq: write error: Input/output error\n");
     assert_eq!(out.code, Some(1));
 }
+
+/// 大きな入出力が続いたら、既定の容量のパイプを広げる (`fsh_common::pipegrow`)。
+#[cfg(target_os = "linux")]
+#[test]
+fn large_transfers_grow_the_pipes() {
+    let cmd = || {
+        let mut cmd = Command::new(BIN);
+        cmd.env("LC_ALL", "C");
+        cmd
+    };
+    let input = (0..900_000)
+        .flat_map(|i| format!("{i:07}\n").into_bytes())
+        .collect::<Vec<u8>>();
+    let Some((stdin, stdout, out)) = fsh_testutil::pipe_capacities(cmd(), &input) else {
+        return;
+    };
+    assert_eq!((stdin, stdout), (256 << 10, 256 << 10));
+    assert!(out.len() >= input.len());
+    // 小さい入力では変えない
+    let small = &input[..10_000];
+    let got = fsh_testutil::pipe_capacities(cmd(), small).map(|g| (g.0, g.1));
+    assert_eq!(got.unwrap_or((64 << 10, 64 << 10)), (64 << 10, 64 << 10));
+}

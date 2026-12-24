@@ -391,6 +391,9 @@ dependencies = [
 [[package]]
 name = "fsh-testutil"
 version = "0.1.0-alpha.2"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "fsh-true"

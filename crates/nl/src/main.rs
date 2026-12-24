@@ -23,6 +23,7 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 
 use args::{Env, Outcome};
+use fsh_common::pipegrow::InputPipe;
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::OutFile;
 use fsh_common::{io_error_message, locale, OUT_BUF_SIZE};
@@ -199,7 +200,7 @@ fn nl_file(
     } else {
         File::open(name)
     };
-    let mut input = match opened {
+    let input = match opened {
         Ok(f) => f,
         Err(e) => {
             flush_before_error(out);
@@ -209,7 +210,7 @@ fn nl_file(
     };
     // 通常ファイル以外 (パイプ・端末) からの入力は、読み込みを待つ前に出力を書き出す
     let interactive = !matches!(fsh_common::regular_file_metadata(&input), Ok(Some(_)));
-    match numberer.process(&mut input, out, interactive) {
+    match numberer.process(&mut InputPipe::new(&input), out, interactive) {
         Ok(()) => Ok(true),
         Err(nl::Error::Write(e)) => Err(write_failure(&e)),
         Err(nl::Error::Read(e)) => {

@@ -138,6 +138,30 @@ fn words_in_large_input_with_neutral_bytes() {
     assert_eq!(out, " 400000 1200000 4000000\n");
 }
 
+/// 64 バイトずつまとめて数える経路 (`-L` 無し。AVX2) と、1 文字ずつ数える経路 (`-L` あり) が一致する。
+#[test]
+fn large_multibyte_input_matches_general_path() {
+    let units: [&[u8]; 4] = [
+        "日本語の 文章\u{3000}を数える。\n".as_bytes(),
+        "絵文字😀も混ざる\u{a0}text “quoted”\u{2028}\n".as_bytes(),
+        b"\xffbroken \xe3\x81 \xed\xa0\x80\xf4\x90\x80\x80\n",
+        b"plain ascii text of some length to fill the blocks with, again and again\n",
+    ];
+    for picks in [&[0][..], &[0, 1], &[0, 1, 3], &[0, 1, 2, 3]] {
+        let unit: Vec<u8> = picks.iter().flat_map(|&i| units[i]).copied().collect();
+        let mut input = unit.repeat((1 << 20) / unit.len());
+        // 途中で切れた文字で終わる
+        input.extend_from_slice(b"\xf0\x9f");
+        let (fast, _) = wc_stdin(&["-lwmc"], &input, "C.UTF-8");
+        let (general, _) = wc_stdin(&["-lwmcL"], &input, "C.UTF-8");
+        let fields =
+            |s: &str| -> Vec<String> { s.split_whitespace().take(4).map(str::to_owned).collect() };
+        assert_eq!(fields(&fast), fields(&general), "{picks:?}");
+        let (chars, _) = wc_stdin(&["-m"], &input, "C.UTF-8");
+        assert_eq!(chars.trim(), fields(&general)[2], "{picks:?}");
+    }
+}
+
 #[test]
 fn files_and_total() {
     let dir = workdir!("files");

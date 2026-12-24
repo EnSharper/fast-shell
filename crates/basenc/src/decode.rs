@@ -735,7 +735,7 @@ mod tests {
             Encoding::Base64,
             Encoding::Base32,
         ] {
-            let mut enc = Vec::new();
+            let mut enc = vec![0; e.encoded_len(all.len())];
             crate::encode::encode(e, &all, &mut enc);
             assert_eq!(dec(e, &enc), (all.clone(), true), "{e:?}");
         }
