@@ -1212,6 +1212,54 @@ fn large_inexact_group() {
     }
 }
 
+/// 少しずつしか分かれない大きな組 (続きを読むのをやめて、行を比べて並べ替える) と、その逆順。
+#[test]
+fn slowly_splitting_groups() {
+    const N: usize = 40_000;
+    let line = |n: usize| "a".repeat(n) + "\n";
+    // 37 は N と互いに素
+    let lengths = || (0..N).map(|i| i * 37 % N / 200);
+    let shuffled: String = lengths().map(line).collect();
+    let sorted: String = (0..N).map(|n| line(n / 200)).collect();
+    let reversed: String = (0..N).rev().map(|n| line(n / 200)).collect();
+    let unique: String = (0..N / 200).map(line).collect();
+    for input in [&shuffled, &reversed] {
+        for args in [&["-s", "-k1,1"][..], &["--parallel=4"], &["--parallel=1"]] {
+            check(args, input.as_bytes(), 0, sorted.as_bytes(), b"");
+        }
+        check(&["-r"], input.as_bytes(), 0, reversed.as_bytes(), b"");
+        check(&["-u"], input.as_bytes(), 0, unique.as_bytes(), b"");
+    }
+}
+
+/// 逆順の入力でも、`-s` では等しいキーの行を入力の順に保つ。
+#[test]
+fn reversed_input_stays_stable() {
+    const N: usize = 200_000;
+    let line = |key: usize, i: usize| format!("{key:06} {i}\n");
+    let input: String = (0..N).map(|i| line((N - 1 - i) / 3, i)).collect();
+    let mut order: Vec<(usize, usize)> = (0..N).map(|i| ((N - 1 - i) / 3, i)).collect();
+    order.sort_unstable();
+    let want: String = order.iter().map(|&(key, i)| line(key, i)).collect();
+    for key in ["-k1,1", "-k1,1n", "-k1,1V"] {
+        check(&["-s", key], input.as_bytes(), 0, want.as_bytes(), b"");
+    }
+}
+
+/// 多くのキーで、キーごとに 1 行ずつしか分かれない入力 (段数の上限に達する)。
+#[test]
+fn many_keys() {
+    const N: usize = 200;
+    // i 行目は i 番目のキーだけが違う
+    let line = |i: usize| ",".repeat(i) + "x" + &",".repeat(N - i) + "\n";
+    let input: String = (0..N).map(line).collect();
+    let want: String = (0..N).rev().map(line).collect();
+    let keys: Vec<String> = (1..=N).map(|k| format!("-k{k},{k}")).collect();
+    let mut args = vec!["-s", "-t,"];
+    args.extend(keys.iter().map(String::as_str));
+    check(&args, input.as_bytes(), 0, want.as_bytes(), b"");
+}
+
 /// `-c` は、読み足すときに直前の行を写す。バッファ (1 MiB) の境目をまたぐ行も比べられる。
 #[test]
 fn check_across_buffers() {

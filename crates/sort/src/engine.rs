@@ -205,7 +205,7 @@ impl Settings<'_> {
         }
     }
 
-    /// 比較関数 `f` (全順序) で並べ替える。
+    /// 比較関数 `f` で並べ替える (等しい行の順序は決まらない)。
     ///
     /// `threads` 個に分けてスレッドで並べ替え、並列にマージする。`tmp` はマージの複写先
     /// (足りなければ広げる)。
@@ -214,8 +214,13 @@ impl Settings<'_> {
         F: Fn(&Rec, &Rec) -> Ordering + Sync + Send + Copy,
     {
         let n = recs.len();
-        // 並べ替え済みなら、マージ (と複写先の確保) を省く。そうでなければすぐに分かることが多い
-        if threads > 1 && recs.is_sorted_by(|a, b| f(a, b) != Ordering::Greater) {
+        // 並べ替え済みか逆順なら、マージ (と複写先の確保) を省く。そうでなければすぐに分かる
+        // ことが多い
+        if recs.is_sorted_by(|a, b| f(a, b) != Ordering::Greater) {
+            return;
+        }
+        if recs.is_sorted_by(|a, b| f(a, b) != Ordering::Less) {
+            recs.reverse();
             return;
         }
         let extra = n.saturating_sub(tmp.len());

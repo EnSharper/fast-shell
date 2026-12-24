@@ -16,9 +16,14 @@ use crate::rec::{Pos, Rec, DROPPED, PREFETCH};
 /// これ以下の行数の組は、値を読み込み直さずに行を比べて並べ替える。
 const SMALL: usize = 8;
 
-/// 組を分ける段数の上限。超えたら行を比べて並べ替える (1 行ずつしか分かれない入力で、
-/// 再帰が深くなって計算量が増えるのを防ぐ)。
-const MAX_DEPTH: usize = 8;
+/// 同じキー (か行全体) の続きを読んでもほとんど分かれない ([`Stage::is_stalled`]) 段数の上限。
+/// 超えたら行を比べて並べ替える。それ以外の段では組の行数が半分以下になるので、少しずつしか
+/// 分かれない入力でも、段数はキーごとに行数の対数程度に収まる。
+const MAX_STALLS: usize = 1;
+
+/// 全体の段数の上限。超えたら行を比べて並べ替える (`-k` が非常に多いときに、再帰でスタックを
+/// 使い切らないようにする)。
+const MAX_DEPTH: usize = 64;
 
 /// 行を比べて並列に並べ替えるときの、1 つのスレッドの最小の行数。
 const LINES_PER_THREAD: usize = 8 * 1024;
@@ -32,7 +37,33 @@ struct Stage {
     pos: Pos,
     /// 組を分けるのに使う `aux` のビット。
     mask: u64,
+    /// 値を読み込んだ行の数。
+    lines: usize,
+    /// `pos` のキーで、ほとんど分かれずに続きを読んだ段数。
+    stalls: usize,
+    /// 続きや次のキーを読んだ段数の合計。
     depth: usize,
+}
+
+impl Stage {
+    /// 値の等しい `n` 行が、読み込んだ行の半分より多いか (そのような組は多くても 1 つ)。
+    fn is_stalled(&self, n: usize) -> bool {
+        n > self.lines / 2
+    }
+
+    /// 値の等しい `n` 行を、続きを読まずに行を比べて並べ替えるか。
+    fn gives_up(&self, n: usize) -> bool {
+        self.stalls >= MAX_STALLS && self.is_stalled(n)
+    }
+}
+
+/// `b` が、`a` と同じキー (か行全体) の続きか。
+fn continues(a: Pos, b: Pos) -> bool {
+    match (a, b) {
+        (Pos::Line(_), Pos::Line(_)) => true,
+        (Pos::Key(j) | Pos::KeyRest(j), Pos::KeyRest(k)) => j == k,
+        _ => false,
+    }
 }
 
 /// 行に読み込んだ値。
@@ -40,6 +71,8 @@ struct Loaded {
     pos: Pos,
     /// すべての行の値が正確か (`Comparator::load`)。
     exact: bool,
+    stalls: usize,
+    depth: usize,
 }
 
 /// 並べ替えに使う値。`mask` で選んだビットだけの `aux` を `pfx` に続ける。
@@ -70,24 +103,36 @@ impl Settings<'_> {
         let mut tmp = Vec::new();
         let pos = self.cmp.first_pos();
         let exact = self.load(data, recs, pos, true);
-        self.sort_loaded(data, recs, Loaded { pos, exact }, 0, Some(&mut tmp));
+        let loaded = Loaded {
+            pos,
+            exact,
+            stalls: 0,
+            depth: 0,
+        };
+        self.sort_loaded(data, recs, loaded, Some(&mut tmp));
     }
 
     /// 値を読み込んだ `recs` を並べ替える。
-    fn sort_loaded(
-        &self,
-        data: &[u8],
-        recs: &mut [Rec],
-        Loaded { pos, exact }: Loaded,
-        depth: usize,
-        mut tmp: Workspace<'_>,
-    ) {
+    fn sort_loaded(&self, data: &[u8], recs: &mut [Rec], loaded: Loaded, mut tmp: Workspace<'_>) {
+        let Loaded {
+            pos,
+            exact,
+            stalls,
+            depth,
+        } = loaded;
         // 正確でない値があれば、まず `pfx` だけで並べ替える
         let mask = if exact { self.cmp.aux_mask(pos) } else { 0 };
         self.sort_by(recs, tmp.as_deref_mut(), |a, b| {
             words(a, mask).cmp(&words(b, mask))
         });
-        self.refine(data, recs, Stage { pos, mask, depth }, tmp);
+        let st = Stage {
+            pos,
+            mask,
+            lines: recs.len(),
+            stalls,
+            depth,
+        };
+        self.refine(data, recs, st, tmp);
     }
 
     /// `f` で並べ替える。
@@ -125,13 +170,15 @@ impl Settings<'_> {
         if threads <= 1 {
             for g in recs.chunk_by_mut(|a, b| word(a) == word(b)) {
                 if g.len() > 1 {
-                    self.sort_group(data, g, st, None);
+                    self.sort_group(data, g, st, tmp.as_deref_mut());
                 }
             }
             return;
         }
         // 組の境目で分けて並列に処理する。大きな組は、後で 1 つずつ全スレッドで処理する
         let per = recs.len().div_ceil(threads * 8);
+        // 行を比べて並べ替えるときに、全スレッドで分けられる行数
+        let share = self.nthreads * LINES_PER_THREAD;
         let mut parts = Vec::new();
         let mut large = Vec::new();
         let mut rest = recs;
@@ -141,9 +188,12 @@ impl Settings<'_> {
             let w = word(&rest[at]);
             let lo = rest[..at].partition_point(|r| word(r) < w);
             let hi = at + rest[at..].partition_point(|r| word(r) == w);
-            // 行を比べて並べ替える組は時間がかかるので、小さめでも全スレッドで処理する
-            let is_large = self.threads_for(hi - lo) > 1
-                || (st.mask == 0 && hi - lo > per && !rest[lo..hi].iter().all(Rec::is_exact));
+            // 行を比べて並べ替える組 (半分より多い組は、続きを読んでもあまり分かれずにそうなる
+            // ことが多い) は時間がかかるので、全スレッドで分けられるなら 1 つずつ処理する
+            let n = hi - lo;
+            let is_large = self.threads_for(n) > 1
+                || st.is_stalled(n)
+                || (st.mask == 0 && n >= share && !rest[lo..hi].iter().all(Rec::is_exact));
             let (head, tail) = rest.split_at_mut(hi);
             rest = tail;
             if is_large {
@@ -179,7 +229,13 @@ impl Settings<'_> {
             Pos::Key(k) if st.mask == 0 => {
                 if g.iter().all(Rec::is_exact) {
                     // 値が正確な行だけの組なので、`aux` でさらに分ける
-                    return self.sort_loaded(data, g, Loaded { pos, exact: true }, st.depth, tmp);
+                    let loaded = Loaded {
+                        pos,
+                        exact: true,
+                        stalls: st.stalls,
+                        depth: st.depth,
+                    };
+                    return self.sort_loaded(data, g, loaded, tmp);
                 }
                 if !self.same_keys(data, g, k) {
                     return self.sort_by_lines(data, g, pos, tmp);
@@ -188,6 +244,9 @@ impl Settings<'_> {
             }
             _ => self.cmp.next_pos(pos, &g[0]),
         };
+        if next.is_some_and(|p| continues(pos, p)) && st.gives_up(g.len()) {
+            return self.sort_by_lines(data, g, pos, tmp);
+        }
         while let Some(p) = next {
             if matches!(p, Pos::KeyRest(_)) && g.iter().any(|r| r.bounds().is_none()) {
                 return self.sort_by_lines(data, g, pos, tmp);
@@ -196,7 +255,18 @@ impl Settings<'_> {
             let exact = self.load(data, g, pos, tmp.is_some());
             let (mask, first) = (self.cmp.aux_mask(pos), g[0]);
             if !exact || g.iter().any(|r| words(r, mask) != words(&first, mask)) {
-                return self.sort_loaded(data, g, Loaded { pos, exact }, st.depth + 1, tmp);
+                let stalls = if continues(st.pos, pos) {
+                    st.stalls + usize::from(st.is_stalled(g.len()))
+                } else {
+                    0
+                };
+                let loaded = Loaded {
+                    pos,
+                    exact,
+                    stalls,
+                    depth: st.depth + 1,
+                };
+                return self.sort_loaded(data, g, loaded, tmp);
             }
             next = self.cmp.next_pos(pos, &first);
         }
