@@ -52,6 +52,8 @@ pub enum Interruptible {
 /// 以外からパイプへは、大きさのある通常ファイルなど、待たない入力 (`never_waits`) だけを `splice` で
 /// コピーし、他は [`Outcome::Fallback`] を返す。パイプ同士なら、カーネルはロックを放して待つ。
 ///
+/// 出力がメッセージ単位のソケット (`SOCK_DGRAM` 等) の場合も [`Outcome::Fallback`] を返す。
+///
 /// ソケットは `poll` で待ってからでも `splice` しない。入力の終わりでない 0 バイト (TCP の緊急データの
 /// 位置、長さ 0 のデータグラム) を区別できず、パイプの空きに入らないデータグラムの残りが捨てられ、
 /// 受信の時間切れ (`SO_RCVTIMEO`) や接続の切断のエラーを read と同じように受け取れないため。
@@ -160,6 +162,10 @@ fn transfer(
         return (Interruptible::Finished(Outcome::Fallback), 0);
     };
     let (in_type, out_type) = (in_meta.file_type(), out_meta.file_type());
+    // メッセージ単位のソケットは、送れない大きさになると送ったはずの分も失われることがあり、区切りも変わる
+    if out_type.is_socket() && !is_stream_socket(output) {
+        return (Interruptible::Finished(Outcome::Fallback), 0);
+    }
     let method = if in_type.is_file() && out_type.is_file() {
         Method::CopyFileRange
     } else if in_type.is_fifo() || (out_type.is_fifo() && never_waits(&in_meta)) {
@@ -244,6 +250,25 @@ fn transfer(
             },
         }
     }
+}
+
+/// ストリームのソケット (書き込みの区切りが相手に伝わらない) か。
+#[cfg(target_os = "linux")]
+fn is_stream_socket(file: &File) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut kind: libc::c_int = 0;
+    let mut len = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: `kind` と `len` は書き込める変数で、`len` は `kind` の大きさ。
+    let r = unsafe {
+        libc::getsockopt(
+            file.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_TYPE,
+            (&raw mut kind).cast(),
+            &mut len,
+        )
+    };
+    r == 0 && kind == libc::SOCK_STREAM
 }
 
 /// 読み込みが次のデータの到着を待たないと分かっている (パイプ以外の) 入力か。

@@ -19,11 +19,10 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 
 mod args;
 
-use std::fs::File;
 use std::io::{self, Write};
 
 use args::Command;
-use fsh_common::{io_error_message, is_broken_pipe};
+use fsh_common::{io_error_message, is_broken_pipe, OutFile};
 
 const PROG: &str = "yes";
 
@@ -76,7 +75,11 @@ fn run() -> i32 {
     drop(line);
 
     let err = match fsh_common::stdout_file() {
-        Ok(out) => output_forever(&out, buf),
+        Ok(mut out) => {
+            // GNU の書き込みの単位 (BUFSIZ)
+            out.set_message_size(8192);
+            output_forever(&mut out, buf)
+        }
         Err(e) => e,
     };
     if is_broken_pipe(&err) {
@@ -116,7 +119,7 @@ fn fill_buffer(line: &[u8], size: usize) -> Vec<u8> {
 }
 
 /// `buf` を書き込みエラーになるまで繰り返し出力し、そのエラーを返す。
-fn output_forever(out: &File, buf: &'static [u8]) -> io::Error {
+fn output_forever(out: &mut OutFile, buf: &'static [u8]) -> io::Error {
     #[cfg(target_os = "linux")]
     let start = match vmsplice_forever(out, buf) {
         Ok(offset) => offset,
@@ -125,7 +128,6 @@ fn output_forever(out: &File, buf: &'static [u8]) -> io::Error {
     #[cfg(not(target_os = "linux"))]
     let start = 0;
 
-    let mut out = out;
     if let Err(e) = out.write_all(&buf[start..]) {
         return e;
     }
@@ -141,7 +143,7 @@ fn output_forever(out: &File, buf: &'static [u8]) -> io::Error {
 /// パイプに使えないなど、`EPIPE` 以外のエラーが起きたら、通常の書き込みで続きを出力するよう
 /// 途中まで渡した位置 (`buf` 内のオフセット) を `Ok` で返す。`EPIPE` は `Err` で返す。
 #[cfg(target_os = "linux")]
-fn vmsplice_forever(out: &File, buf: &'static [u8]) -> io::Result<usize> {
+fn vmsplice_forever(out: &OutFile, buf: &'static [u8]) -> io::Result<usize> {
     use std::os::fd::AsRawFd;
 
     let fd = out.as_raw_fd();
