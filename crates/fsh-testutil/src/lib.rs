@@ -66,6 +66,25 @@ impl Outcome {
     }
 }
 
+/// `cmd` の子プロセスに、標準入出力のほかの記述子を渡さない (記述子の上限を下げるテスト用)。
+///
+/// macOS には `pipe2` が無く、標準ライブラリはパイプを作ってから `FD_CLOEXEC` を付ける。その間に
+/// 別のテストのスレッドが子プロセスを起動すると、パイプがその子に漏れて、使える記述子が減る。
+#[cfg(unix)]
+pub fn close_inherited_fds(cmd: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: fcntl は async-signal-safe。印を付けるだけで、exec するまでは閉じない。
+    unsafe {
+        cmd.pre_exec(|| {
+            for fd in 3..1024 {
+                // 開いていない番号では失敗する (何もしなくてよい)
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            Ok(())
+        })
+    }
+}
+
 /// `bin args` を空の一時ディレクトリで実行する。
 ///
 /// - 標準入力は `/dev/null` (Windows では NUL)。標準出力は `stdout` (`None` ならパイプ)。
