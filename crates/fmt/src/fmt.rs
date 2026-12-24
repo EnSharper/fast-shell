@@ -402,6 +402,9 @@ impl<'a> Fmt<'a> {
                 return false;
             }
             self.out.push(b'\n');
+            if self.prefix_length == 0 && self.buf[self.pos..self.end].first() == Some(&b'\n') {
+                self.copy_blank_lines();
+            }
             c = self.get_prefix();
         }
 
@@ -445,6 +448,15 @@ impl<'a> Fmt<'a> {
         last.is_final = true;
         self.next_char = c;
         true
+    }
+
+    /// 接頭辞が無い場合に、行頭から続く (読み込み済みの) 空行をまとめて出力する。
+    #[inline(never)]
+    fn copy_blank_lines(&mut self) {
+        let rest = &self.buf[self.pos..self.end];
+        let n = rest.iter().position(|&b| b != b'\n').unwrap_or(rest.len());
+        self.out.write(&rest[..n]);
+        self.pos += n;
     }
 
     /// 接頭辞が合わない行か空行を出力する (GNU の `copy_rest`)。`c` は接頭辞と合わなかった
