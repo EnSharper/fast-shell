@@ -457,6 +457,135 @@ pub fn assert_data_arrives_while_waiting(cmd: impl Fn() -> Command) {
     }
 }
 
+/// ソケットからパイプへのコピーが、read/write で読んだ場合 (GNU) と同じ結果になることを確かめる。
+///
+/// 入力の終わりでない 0 バイトや、1 度しか返らないエラーがあるため、`splice` では取り違えやすい。
+/// `cmd` は、標準入力をすべて標準出力へコピーするコマンド。`expected` は、読み込みのエラーの文面から、
+/// 標準エラー出力と終了コードを返す。
+#[cfg(target_os = "linux")]
+pub fn assert_socket_inputs(cmd: impl Fn() -> Command, expected: impl Fn(&str) -> (String, i32)) {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::Duration;
+
+    let tcp_pair = || {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let peer = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        (listener.accept().expect("accept").0, peer)
+    };
+    // (標準入力, コピーされるはずのデータ, 読み込みのエラー) を確かめる。`before_read` は、出力を読み始める
+    // 前に、コマンドが動いている間に行う処理
+    let check = |name: &str,
+                 input: OwnedFd,
+                 before_read: &mut dyn FnMut(),
+                 data: &[u8],
+                 error: Option<&str>| {
+        let mut child = cmd()
+            .env("LC_ALL", "C")
+            .stdin(input)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        before_read();
+        let mut stdout = child.stdout.take().expect("piped");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            let _ = stdout.read_to_end(&mut got);
+            let _ = tx.send(got);
+        });
+        let got = rx.recv_timeout(Duration::from_secs(20));
+        if got.is_err() {
+            let _ = child.kill();
+        }
+        let out = child.wait_with_output().expect("wait");
+        reader.join().expect("reader");
+        let got = got.unwrap_or_else(|_| panic!("{name}: does not finish"));
+        assert_eq!(got.len(), data.len(), "{name}");
+        assert!(got == data, "{name}");
+        assert_eq!(
+            (stderr_of(&out), out.status.code()),
+            error.map_or((String::new(), Some(0)), |e| {
+                let (message, code) = expected(e);
+                (message, Some(code))
+            }),
+            "{name}"
+        );
+    };
+    let mut nothing = || {};
+
+    // TCP の緊急データの位置では、splice が 0 を返す
+    let (input, mut peer) = tcp_pair();
+    let rest = b"after\n".repeat(1000);
+    peer.write_all(b"before\n").expect("write");
+    // SAFETY: 有効な記述子と、長さの合ったデータを渡す。
+    let n = unsafe { libc::send(peer.as_raw_fd(), b"U".as_ptr().cast(), 1, libc::MSG_OOB) };
+    assert_eq!(n, 1);
+    peer.write_all(&rest).expect("write");
+    drop(peer);
+    let data = [b"before\n", &rest[..]].concat();
+    check("urgent data", input.into(), &mut nothing, &data, None);
+
+    // 受信の時間切れ
+    let (input, mut peer) = UnixStream::pair().expect("socketpair");
+    input
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .expect("SO_RCVTIMEO");
+    peer.write_all(b"data\n").expect("write");
+    let error = Some("Resource temporarily unavailable");
+    check("timeout", input.into(), &mut nothing, b"data\n", error);
+    drop(peer);
+
+    // 接続を待っているソケット
+    let input = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let error = Some("Transport endpoint is not connected");
+    check("listening TCP", input.into(), &mut nothing, b"", error);
+    let path = std::env::temp_dir().join(format!("fsh-listen-{}", std::process::id()));
+    let _ = fs::remove_file(&path);
+    let input = UnixListener::bind(&path).expect("bind");
+    fs::remove_file(&path).expect("remove");
+    let error = Some("Invalid argument");
+    check("listening Unix", input.into(), &mut nothing, b"", error);
+
+    // 接続の切断。読まれていないデータを残して閉じると、FIN ではなく RST が送られる
+    for nonblocking in [false, true] {
+        let (mut input, peer) = tcp_pair();
+        input.write_all(b"unread").expect("write");
+        peer.peek(&mut [0]).expect("peek");
+        input.set_nonblocking(nonblocking).expect("O_NONBLOCK");
+        drop(peer);
+        let error = Some("Connection reset by peer");
+        check("reset", input.into(), &mut nothing, b"", error);
+    }
+
+    // 読み手が遅く、パイプの空きが小さいときに受け取るメッセージ
+    let mut fds = [0; 2];
+    // SAFETY: 長さ 2 の配列を渡す。
+    let r = unsafe {
+        let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC;
+        libc::socketpair(libc::AF_UNIX, kind, 0, fds.as_mut_ptr())
+    };
+    assert_eq!(r, 0);
+    // SAFETY: socketpair が返した有効な記述子で、他に所有者はいない。
+    let (input, mut peer) =
+        unsafe { (OwnedFd::from_raw_fd(fds[0]), fs::File::from_raw_fd(fds[1])) };
+    let messages: Vec<Vec<u8>> = (b'a'..=b'z').map(|c| vec![c; 10_000]).collect();
+    let data = messages.concat();
+    let writer = std::thread::spawn(move || {
+        for message in messages {
+            if peer.write_all(&message).is_err() {
+                return;
+            }
+        }
+    });
+    let mut wait = || std::thread::sleep(Duration::from_millis(100));
+    check("messages", input, &mut wait, &data, None);
+    writer.join().expect("writer");
+}
+
 /// 擬似端末を作り (マスター, スレーブ) を返す。
 #[cfg(target_os = "linux")]
 fn open_pty() -> (fs::File, fs::File) {

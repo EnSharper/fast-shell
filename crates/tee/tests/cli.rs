@@ -460,3 +460,13 @@ fn data_arrives_while_waiting_for_input() {
         cmd
     });
 }
+
+/// ソケットの入力の終わりとエラーを、GNU と同じく read の結果で判断する。
+#[cfg(target_os = "linux")]
+#[test]
+fn socket_inputs() {
+    fsh_testutil::assert_socket_inputs(
+        || Command::new(BIN),
+        |e| (format!("tee: read error: {e}\n"), 1),
+    );
+}

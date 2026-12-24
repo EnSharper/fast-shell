@@ -629,3 +629,17 @@ fn data_arrives_while_waiting_for_input() {
     let dir = workdir!("wait-copy");
     fsh_testutil::assert_data_arrives_while_waiting(|| command(&dir, &["-c100000"]));
 }
+
+/// ソケットの入力の終わりとエラーを、GNU と同じく read の結果で判断する。
+#[cfg(target_os = "linux")]
+#[test]
+fn socket_inputs() {
+    fsh_testutil::assert_socket_inputs(
+        || {
+            let mut cmd = Command::new(BIN);
+            cmd.arg("-c1000000");
+            cmd
+        },
+        |e| (format!("head: error reading 'standard input': {e}\n"), 1),
+    );
+}

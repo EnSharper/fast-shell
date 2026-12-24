@@ -302,30 +302,9 @@ fn data_arrives_while_waiting_for_input() {
     fsh_testutil::assert_data_arrives_while_waiting(|| Command::new(BIN));
 }
 
-/// ソケットの接続が切られたエラーを、終わりとみなさずに報告する。
+/// ソケットの入力の終わりとエラーを、GNU と同じく read の結果で判断する。
 #[cfg(target_os = "linux")]
 #[test]
-fn connection_reset_is_reported() {
-    use std::io::Read;
-    use std::os::fd::OwnedFd;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let (mut input, _) = listener.accept().unwrap();
-    let mut child = Command::new(BIN)
-        .env("LC_ALL", "C")
-        .stdin(OwnedFd::from(input.try_clone().unwrap()))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    peer.write_all(b"data").unwrap();
-    let mut buf = [0; 4];
-    child.stdout.as_mut().unwrap().read_exact(&mut buf).unwrap();
-    // 読まれていないデータを残して閉じると、FIN ではなく RST が送られる
-    input.write_all(b"unread").unwrap();
-    peer.peek(&mut buf).unwrap();
-    drop(peer);
-    let out = child.wait_with_output().unwrap();
-    assert_eq!(stderr_of(&out), "cat: -: Connection reset by peer\n");
-    assert_eq!(out.status.code(), Some(1));
+fn socket_inputs() {
+    fsh_testutil::assert_socket_inputs(|| Command::new(BIN), |e| (format!("cat: -: {e}\n"), 1));
 }

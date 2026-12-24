@@ -49,9 +49,12 @@ pub enum Interruptible {
 ///
 /// パイプへの `splice` は、入力の次のデータを待つ間もパイプをロックしたままにするので、待つことの
 /// ある入力 (端末・ソケット等) では、コピー済みのデータを読み手が読めなくなる。そのため、パイプ
-/// 以外からパイプへは、待たないと分かっている入力 (`never_waits`) と、`poll` で待ってから呼び出せる
-/// ソケットだけを `splice` でコピーし、他は [`Outcome::Fallback`] を返す。パイプ同士なら、カーネルは
-/// ロックを放して待つ。
+/// 以外からパイプへは、大きさのある通常ファイルなど、待たない入力 (`never_waits`) だけを `splice` で
+/// コピーし、他は [`Outcome::Fallback`] を返す。パイプ同士なら、カーネルはロックを放して待つ。
+///
+/// ソケットは `poll` で待ってからでも `splice` しない。入力の終わりでない 0 バイト (TCP の緊急データの
+/// 位置、長さ 0 のデータグラム) を区別できず、パイプの空きに入らないデータグラムの残りが捨てられ、
+/// 受信の時間切れ (`SO_RCVTIMEO`) や接続の切断のエラーを read と同じように受け取れないため。
 #[cfg(target_os = "linux")]
 pub fn copy(input: &File, output: &File) -> Outcome {
     copy_limited(input, output, u64::MAX).0
@@ -159,9 +162,7 @@ fn transfer(
     let (in_type, out_type) = (in_meta.file_type(), out_meta.file_type());
     let method = if in_type.is_file() && out_type.is_file() {
         Method::CopyFileRange
-    } else if in_type.is_fifo()
-        || (out_type.is_fifo() && (in_type.is_socket() || never_waits(&in_meta)))
-    {
+    } else if in_type.is_fifo() || (out_type.is_fifo() && never_waits(&in_meta)) {
         Method::Splice
     } else if out_type.is_fifo() {
         return (Interruptible::Finished(Outcome::Fallback), 0);
@@ -187,13 +188,6 @@ fn transfer(
     const INTERRUPTIBLE_CHUNK: usize = 16 << 20;
     let chunk = if restart { CHUNK } else { INTERRUPTIBLE_CHUNK };
     let (fd_in, fd_out) = (input.as_raw_fd(), output.as_raw_fd());
-    // ソケットは、出力先のパイプをロックする splice の前に poll で待つ。O_NONBLOCK なら splice も
-    // 入力を待たず、read/write に切り替えれば GNU と同じ EAGAIN のエラーになる
-    let wait_first = in_type.is_socket() && {
-        // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
-        let flags = unsafe { libc::fcntl(fd_in, libc::F_GETFL) };
-        flags & libc::O_NONBLOCK == 0
-    };
     let mut copied: u64 = 0;
     loop {
         let remaining = limit - copied;
@@ -201,25 +195,6 @@ fn transfer(
             return (Interruptible::Finished(Outcome::Done), copied);
         }
         let len = usize::try_from(remaining).map_or(chunk, |r| r.min(chunk));
-        if wait_first {
-            let mut fds = libc::pollfd {
-                fd: fd_in,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: 要素が 1 つの有効な pollfd を渡す。
-            if unsafe { libc::poll(&mut fds, 1, -1) } < 0 {
-                match std::io::Error::last_os_error().raw_os_error() {
-                    Some(libc::EINTR) if restart => continue,
-                    Some(libc::EINTR) => return (Interruptible::Interrupted, copied),
-                    _ => return (Interruptible::Finished(Outcome::Fallback), copied),
-                }
-            }
-            // ソケットのエラー (ECONNRESET 等) は 1 度しか返らないので、read で受け取って報告する
-            if fds.revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
-                return (Interruptible::Finished(Outcome::Fallback), copied);
-            }
-        }
         // SAFETY: 2 つの記述子は呼び出し中に有効で、オフセットに NULL を渡すので
         // ユーザー空間のメモリには触れない。
         let n = unsafe {
@@ -276,6 +251,8 @@ fn transfer(
 /// 大きさのある通常ファイル、ブロックデバイス、`/dev/zero`・`/dev/full`・`/dev/random`・`/dev/urandom`
 /// (`/dev/random` が待つのは、起動直後の、まだ何も読めない間だけ)。
 /// 大きさが 0 の通常ファイルには、読むと待つもの (tracefs の `trace_pipe` 等) があるので含めない。
+/// 通常ファイルでも、FUSE や応答の無い NFS では読み込みが長く待つことがあるが、新しいデータの到着を
+/// 待つわけではないので含める。
 #[cfg(target_os = "linux")]
 fn never_waits(meta: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -383,17 +360,7 @@ mod tests {
         let (input, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
         peer.write_all(b"data").unwrap();
         let input = File::from(OwnedFd::from(input));
-        assert_eq!(copy_limited(&input, &wr, 4), (Outcome::Done, 4));
-        // O_NONBLOCK のソケットは待たずに戻る
-        set_nonblocking(&input);
         assert_eq!(copy_limited(&input, &wr, 4), (Outcome::Fallback, 0));
-    }
-
-    fn set_nonblocking(file: &File) {
-        use std::os::fd::AsRawFd;
-        // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
-        let r = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
-        assert_eq!(r, 0);
     }
 
     #[test]

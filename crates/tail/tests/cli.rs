@@ -977,3 +977,21 @@ fn input_pipe_grows() {
         assert!(out == input[skipped..], "{arg}");
     }
 }
+
+/// ソケットの入力の終わりとエラーを、GNU と同じく read の結果で判断する。
+#[cfg(target_os = "linux")]
+#[test]
+fn socket_inputs() {
+    fsh_testutil::assert_socket_inputs(
+        || {
+            let mut cmd = Command::new(BIN);
+            cmd.arg("-c+1");
+            cmd
+        },
+        |e| match e {
+            // GNU は EAGAIN を入力の終わりとして扱う
+            "Resource temporarily unavailable" => (String::new(), 0),
+            _ => (format!("tail: error reading 'standard input': {e}\n"), 1),
+        },
+    );
+}
