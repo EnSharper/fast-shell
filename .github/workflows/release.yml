@@ -216,6 +216,7 @@ jobs:
 
           - 出力先のパイプが閉じられた場合、SIGPIPE で終了せず終了コード 0 で静かに終了します (コマンドを実行するもの (env・nice・nohup・timeout・stdbuf・chroot・runcon) が実行したコマンドと、待っている間の sleep は、GNU と同じくシグナルで終了します)。
           - Linux で通常ファイルをパイプへ出力する場合 (cat・head・tail・tee・dd・split -n K/N)、読み手が読む前に入力ファイルがその場で書き換えられると、書き換え後の内容が出力されることがあります。
+          - ハッシュの計算 (sha256sum・md5sum・b2sum など) は、多くのファイルを渡すと自動で複数の CPU コアを使います。環境変数 \`OMP_NUM_THREADS=1\` を指定すると 1 つのコアで計算します。
           EOF
           cat release/notes.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
