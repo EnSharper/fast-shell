@@ -8,7 +8,7 @@
 //! - 値は `mant × 2^exp` (正規化数は `mant` の最上位ビットが立っている)。
 //!   非正規化数は `exp == MIN_EXP` で `mant < 2^63`。
 //! - 無効な演算 (`inf - inf` 等) の結果は x87 と同じく符号の付いた NaN (`-nan` と表示される)。
-//! - [`strtold`] は glibc の `strtold` (C ロケール) 相当の解析、[`printf`] は glibc の
+//! - [`strtold`](fn@strtold) は glibc の `strtold` (C ロケール) 相当の解析、[`printf`] は glibc の
 //!   `printf` の `%Lf` `%Le` `%Lg` `%La` 相当の書式化。
 
 use std::cmp::Ordering;

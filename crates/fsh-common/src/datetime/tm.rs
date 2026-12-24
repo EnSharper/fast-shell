@@ -17,7 +17,7 @@ use crate::bytes::until_nul;
 /// タイムゾーンの略称 (`tm_zone`)。`[u8]` として読む。
 ///
 /// `date -f` では行ごとに [`Tm`] を何度も複製するため、ほとんどの略称が収まる
-/// [`Zone::INLINE`] バイトまでは確保せずに持つ。
+/// `Zone::INLINE` バイトまでは確保せずに持つ。
 #[derive(Clone)]
 pub struct Zone(ZoneRepr);
 

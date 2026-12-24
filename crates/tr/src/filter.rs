@@ -224,7 +224,7 @@ fn squeeze_range(
 
 /// x86 / x86-64 の AVX2 による実装 (実行時に AVX2 と POPCNT が使えるか確かめる)。
 ///
-/// [`Translator`]・[`SetMask`] は AVX2 と POPCNT が使える場合にだけ作られる。
+/// `Translator`・`SetMask` は AVX2 と POPCNT が使える場合にだけ作られる。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 // Rust 1.87 以降は `target_feature` の関数内で intrinsics を unsafe ブロック無しで呼べるが、
 // MSRV (1.85) では必要になる。ツールチェーンにより lint が出たり出なかったりするため
