@@ -470,3 +470,19 @@ fn socket_inputs() {
         |e| (format!("tee: read error: {e}\n"), 1),
     );
 }
+
+/// 1 つのメッセージで送れない大きさの出力は、GNU と同じ単位に分けてソケットへ送る。
+#[cfg(target_os = "linux")]
+#[test]
+fn long_messages() {
+    let dir = fsh_testutil::fresh_dir(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("long_messages"),
+    );
+    let path = dir.join("f");
+    let data = b"0123456\n".repeat(50_000);
+    std::fs::write(&path, &data).expect("write");
+    let mut cmd = Command::new(BIN);
+    cmd.args([] as [&str; 0])
+        .stdin(std::fs::File::open(&path).expect("open"));
+    fsh_testutil::assert_long_messages(&mut cmd, 30000, &data, 8192);
+}

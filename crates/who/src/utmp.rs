@@ -136,7 +136,7 @@ type ReadResult<'a> = Result<(Vec<Utmp<'a>>, Option<i32>), TryReserveError>;
 ///
 /// # Errors
 ///
-/// 記録のためのメモリを確保できない場合 (GNU の `xalloc_die`。呼び出し側は [`crate::no_memory`] で
+/// 記録のためのメモリを確保できない場合 (GNU の `xalloc_die`。呼び出し側は `crate::no_memory` で
 /// 終了する)。
 pub fn read_utmp<'a>(
     file: &OsStr,

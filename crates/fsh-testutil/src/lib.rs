@@ -457,6 +457,69 @@ pub fn assert_data_arrives_while_waiting(cmd: impl Fn() -> Command) {
     }
 }
 
+/// 1 つのメッセージで送れない大きさの出力を、メッセージ単位のソケット (`SOCK_SEQPACKET`) へ、GNU の
+/// 書き込みの単位 `unit` に分けて送ることを確かめる。
+///
+/// `send_buffer` はソケットの送信バッファの大きさ (およそこの 2 倍が 1 つのメッセージの上限になる)。
+#[cfg(target_os = "linux")]
+pub fn assert_long_messages(cmd: &mut Command, send_buffer: i32, data: &[u8], unit: usize) {
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let mut fds = [0; 2];
+    // SAFETY: 2 つの記述子を書き込める配列を渡す。
+    let r = unsafe {
+        libc::socketpair(
+            libc::AF_UNIX,
+            libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC,
+            0,
+            fds.as_mut_ptr(),
+        )
+    };
+    assert_eq!(r, 0, "socketpair");
+    // SAFETY: socketpair が返した、他に所有者のいない記述子。
+    let [stdout, peer] = fds.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+    // SAFETY: 有効な記述子と、`c_int` の値とその大きさを渡す。
+    let r = unsafe {
+        libc::setsockopt(
+            stdout.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&raw const send_buffer).cast(),
+            size_of::<i32>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(r, 0, "SO_SNDBUF");
+
+    let child = cmd
+        .env("LC_ALL", "C")
+        .stdout(stdout)
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    // 送る側の記述子を閉じる (閉じないと、下の読み込みが終わらない)
+    cmd.stdout(Stdio::null());
+    let mut peer = fs::File::from(peer);
+    let mut buf = vec![0; 1 << 20];
+    let (mut got, mut sizes) = (Vec::new(), Vec::new());
+    loop {
+        let n = peer.read(&mut buf).expect("read");
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&buf[..n]);
+        sizes.push(n);
+    }
+    let out = child.wait_with_output().expect("wait");
+    assert_eq!(
+        (stderr_of(&out), out.status.code()),
+        (String::new(), Some(0))
+    );
+    assert_eq!(got.len(), data.len());
+    assert!(got == data);
+    assert!(sizes.contains(&unit), "{sizes:?}");
+}
+
 /// ソケットからパイプへのコピーが、read/write で読んだ場合 (GNU) と同じ結果になることを確かめる。
 ///
 /// 入力の終わりでない 0 バイトや、1 度しか返らないエラーがあるため、`splice` では取り違えやすい。
@@ -560,6 +623,37 @@ pub fn assert_socket_inputs(cmd: impl Fn() -> Command, expected: impl Fn(&str) -
         let error = Some("Connection reset by peer");
         check("reset", input.into(), &mut nothing, b"", error);
     }
+
+    // 受け取ったデータがある場合の切断。データを読む前に切断するとデータも失われるので、読まれるまで待つ
+    let (mut input, mut peer) = tcp_pair();
+    peer.write_all(b"data\n").expect("write");
+    let command_input = input.try_clone().expect("dup");
+    let mut peer = Some(peer);
+    let mut reset = || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let mut unread: libc::c_int = 0;
+            // SAFETY: 有効な記述子と、結果を書き込める変数を渡す。
+            let r = unsafe { libc::ioctl(input.as_raw_fd(), libc::FIONREAD, &mut unread) };
+            assert_eq!(r, 0, "FIONREAD");
+            if unread == 0 || std::time::Instant::now() > deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        input.write_all(b"unread").expect("write");
+        let peer = peer.take().expect("called once");
+        peer.peek(&mut [0]).expect("peek");
+        drop(peer);
+    };
+    let error = Some("Connection reset by peer");
+    check(
+        "reset after data",
+        command_input.into(),
+        &mut reset,
+        b"data\n",
+        error,
+    );
 
     // 読み手が遅く、パイプの空きが小さいときに受け取るメッセージ
     let mut fds = [0; 2];
