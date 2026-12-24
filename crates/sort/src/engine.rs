@@ -18,9 +18,10 @@ use fsh_common::out::Out;
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::OutFile;
 
-use crate::compare::Comparator;
+use crate::compare::{diff_reversed, Comparator};
 use crate::debug;
-use crate::input::{self, die, Failure, Input, LineReader};
+use crate::input::{self, die, line_code, Failure, Input, LineReader, CODE_BYTES, CODE_MORE};
+use crate::key::{key_bounds, Ignore};
 use crate::rec::{Rec, DROPPED, PREFETCH};
 use crate::tempfile::{AbnormalExit, Temp, TempFactory, TempWriter};
 
@@ -1126,60 +1127,133 @@ impl Settings<'_> {
 
     /// `-c` / `-C`: 並んでいるか調べる (GNU の `check`)。並んでいれば真。
     pub fn check(&self, name: &OsStr, diagnose: bool) -> Result<bool, Failure> {
+        let cmp = self.cmp;
+        let Some(key) = cmp.keys.first() else {
+            // 短い行は、行の区切りを探すのと同時に求めた値だけで比べる
+            return self.check_lines(
+                name,
+                diagnose,
+                LineReader::next_coded,
+                line_code,
+                |la, a, lb, b| {
+                    let o = a.cmp(&b);
+                    if o != Ordering::Equal || a & 0xff != CODE_MORE {
+                        return diff_reversed(o, cmp.reverse);
+                    }
+                    cmp.compare_lines(&la[CODE_BYTES..], &lb[CODE_BYTES..])
+                },
+            );
+        };
+        if key.is_special() {
+            let value = |line: &[u8]| cmp.first_rec(line);
+            self.check_lines(
+                name,
+                diagnose,
+                |reader| next_with(reader, value),
+                value,
+                |la, a, lb, b| cmp.cmp_recs(la, &a, lb, &b),
+            )
+        } else {
+            // どの行も前後の行と 1 度ずつしか比べないので、キーの範囲と、そのまま比べるキーなら
+            // 先頭の値だけを求める
+            let plain = key.ignore == Ignore::None && !key.translate;
+            let value = |line: &[u8]| {
+                let (b, l) = key_bounds(line, key, cmp.tab);
+                let l = l.max(b);
+                let code = if plain { line_code(&line[b..l]) } else { 0 };
+                (code, (b, l))
+            };
+            self.check_lines(
+                name,
+                diagnose,
+                |reader| next_with(reader, value),
+                value,
+                |la, (a, at), lb, (b, bt)| {
+                    if a != b {
+                        return diff_reversed(a.cmp(&b), key.reverse);
+                    }
+                    cmp.compare_from(la, lb, 0, (Some(at), Some(bt)))
+                },
+            )
+        }
+    }
+
+    /// 各行の値を `value` で求め、隣り合う行を `compare` で比べる。`next` は、バッファにある次の
+    /// 行の範囲と値を返す (`None` なら読み足して `value` で求める)。
+    fn check_lines<T: Copy>(
+        &self,
+        name: &OsStr,
+        diagnose: bool,
+        next: impl Fn(&mut LineReader) -> Option<((usize, usize), T)>,
+        value: impl Fn(&[u8]) -> T,
+        compare: impl Fn(&[u8], T, &[u8], T) -> Ordering,
+    ) -> Result<bool, Failure> {
         let inp = input::open(name, self.utf8)?;
         let mut reader = LineReader::new(Box::new(inp), self.eol, 1 << 20);
-        let mut prev_rec: Option<Rec> = None;
-        // 直前の行の、reader のバッファの中の範囲。読み足すとバッファの内容が動くので、
-        // その前に行を saved に写して None にする
-        let mut prev_at: Option<(usize, usize)> = None;
+        // 直前の行の、reader のバッファの中の範囲と値
+        let mut prev: Option<((usize, usize), T)> = None;
         let mut saved: Vec<u8> = Vec::new();
         let mut lineno: u64 = 0;
+        let in_order =
+            |o: Ordering| o == Ordering::Less || o == Ordering::Equal && !self.cmp.unique;
         loop {
-            let r = match reader.next_buffered() {
-                Some(r) => r,
-                None => {
-                    if let Some((start, end)) = prev_at.take() {
-                        saved.clear();
-                        saved.extend_from_slice(&reader.buf()[start..end]);
-                    }
-                    match reader.next_line() {
-                        Ok(Some(r)) => r,
-                        Ok(None) => return Ok(true),
-                        Err(e) => return Err(read_failure(&e, name, self.utf8)),
+            while let Some((at, v)) = next(&mut reader) {
+                lineno += 1;
+                if let Some((prev_at, prev_v)) = prev {
+                    let buf = reader.buf();
+                    let line = &buf[at.0..at.1];
+                    if !in_order(compare(&buf[prev_at.0..prev_at.1], prev_v, line, v)) {
+                        self.report_disorder(name, diagnose, lineno, line);
+                        return Ok(false);
                     }
                 }
+                prev = Some((at, v));
+            }
+            // 読み足すとバッファの内容が動くので、その前に直前の行を写す
+            if let Some((at, _)) = prev {
+                saved.clear();
+                saved.extend_from_slice(&reader.buf()[at.0..at.1]);
+            }
+            let at = match reader.next_line() {
+                Ok(Some(at)) => at,
+                Ok(None) => return Ok(true),
+                Err(e) => return Err(read_failure(&e, name, self.utf8)),
             };
             lineno += 1;
-            let line = &reader.buf()[r.0..r.1];
-            let rec = self.cmp.first_rec(line);
-            if let Some(prev_rec) = &prev_rec {
-                let prev_line = match prev_at {
-                    Some((start, end)) => &reader.buf()[start..end],
-                    None => &saved[..],
-                };
-                let o = self.cmp.cmp_recs(prev_line, prev_rec, line, &rec);
-                let disorder = if self.cmp.unique {
-                    o != Ordering::Less
-                } else {
-                    o == Ordering::Greater
-                };
-                if disorder {
-                    if diagnose {
-                        let mut msg = Vec::new();
-                        msg.extend_from_slice(b"sort: ");
-                        msg.extend_from_slice(&fsh_common::osstr::to_bytes(name));
-                        msg.extend_from_slice(format!(":{lineno}: disorder: ").as_bytes());
-                        msg.extend_from_slice(line);
-                        msg.push(self.eol);
-                        fsh_common::closeout::write_stderr(&msg);
-                    }
+            let line = &reader.buf()[at.0..at.1];
+            let v = value(line);
+            if let Some((_, prev_v)) = prev {
+                if !in_order(compare(&saved, prev_v, line, v)) {
+                    self.report_disorder(name, diagnose, lineno, line);
                     return Ok(false);
                 }
             }
-            prev_at = Some(r);
-            prev_rec = Some(rec);
+            prev = Some((at, v));
         }
     }
+
+    /// `-c` で見つけた、順序の誤った行を表示する。
+    fn report_disorder(&self, name: &OsStr, diagnose: bool, lineno: u64, line: &[u8]) {
+        if !diagnose {
+            return;
+        }
+        let mut msg = b"sort: ".to_vec();
+        msg.extend_from_slice(&fsh_common::osstr::to_bytes(name));
+        msg.extend_from_slice(format!(":{lineno}: disorder: ").as_bytes());
+        msg.extend_from_slice(line);
+        msg.push(self.eol);
+        fsh_common::closeout::write_stderr(&msg);
+    }
+}
+
+/// バッファにある次の行の範囲と、その行の値。
+#[inline]
+fn next_with<T>(
+    reader: &mut LineReader,
+    value: impl Fn(&[u8]) -> T,
+) -> Option<((usize, usize), T)> {
+    let at = reader.next_buffered()?;
+    Some((at, value(&reader.buf()[at.0..at.1])))
 }
 
 /// `-m` の出力が入力のどれかと同じファイルなら、その入力を一時ファイルに写す

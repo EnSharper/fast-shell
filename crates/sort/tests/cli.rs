@@ -450,6 +450,57 @@ fn obsolete_key() {
     check(&["+1", "-2"], b"x b\ny a\n", 0, b"y a\nx b\n", b"");
 }
 
+/// `-c` は短い行の先頭の値だけで比べる。値に入る長さの前後の行と、NUL を含む行で、乱れを
+/// 正しく見つける。
+#[test]
+fn check_finds_disorder_around_code_length() {
+    let mut lines: Vec<Vec<u8>> = Vec::new();
+    for tail in [&b""[..], b"\0", b"\0\0", b"b", b"\xff", b"bcdefghijk"] {
+        for n in 0..10 {
+            lines.push([&b"aaaaaaaaaa"[..n], tail].concat());
+        }
+    }
+    lines.sort();
+    lines.dedup();
+    let join = |lines: &[Vec<u8>], eol: u8| -> Vec<u8> {
+        let mut data = Vec::new();
+        for l in lines {
+            data.extend_from_slice(l);
+            data.push(eol);
+        }
+        data
+    };
+    let input = join(&lines, b'\n');
+    for args in [
+        &["-c"][..],
+        &["-c", "-u"],
+        &["-c", "-k1"],
+        &["-c", "-t,", "-k1,1"],
+    ] {
+        check(args, &input, 0, b"", b"");
+    }
+    let reversed: Vec<_> = lines.iter().rev().cloned().collect();
+    check(&["-c", "-r"], &join(&reversed, b'\n'), 0, b"", b"");
+    for i in 1..lines.len() {
+        // i 行目 (0 から) までは正しい順で、その次に 1 つ前の行が来る
+        let mut bad = lines[..=i].to_vec();
+        bad.push(lines[i - 1].clone());
+        let msg = |eol: u8| {
+            let mut m = format!("sort: -:{}: disorder: ", i + 2).into_bytes();
+            m.extend_from_slice(&lines[i - 1]);
+            m.push(eol);
+            m
+        };
+        check(&["-c"], &join(&bad, b'\n'), 1, b"", &msg(b'\n'));
+        check(&["-c", "-k1"], &join(&bad, b'\n'), 1, b"", &msg(b'\n'));
+        // 等しい行は `-u` のときだけ乱れ
+        let mut same = lines[..=i].to_vec();
+        same.push(lines[i].clone());
+        check(&["-c"], &join(&same, b'\n'), 0, b"", b"");
+        check(&["-C", "-u"], &join(&same, b'\n'), 1, b"", b"");
+    }
+}
+
 #[test]
 fn check_disorder() {
     check(&["-c"], b"a\nc\nb\n", 1, b"", b"sort: -:3: disorder: b\n");

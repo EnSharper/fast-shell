@@ -10,8 +10,9 @@ use fsh_common::f80::{self, Kind, F80};
 use fsh_common::filevercmp::filevercmp;
 use fsh_common::md5::Md5;
 
-use crate::key::{key_bounds, Ignore, Key, Tab};
+use crate::key::{Fields, Ignore, Key, Tab};
 use crate::version::version_prefix;
+use crate::word::be_word;
 
 /// 比較の設定。
 #[derive(Clone)]
@@ -32,7 +33,7 @@ pub struct Comparator {
 
 /// `diff` の符号を `reversed` なら反転する (GNU の `diff_reversed`)。
 #[inline]
-fn diff_reversed(diff: Ordering, reversed: bool) -> Ordering {
+pub fn diff_reversed(diff: Ordering, reversed: bool) -> Ordering {
     if reversed {
         diff.reverse()
     } else {
@@ -477,10 +478,11 @@ impl Comparator {
     /// (計算済みの行だけ)。
     fn keycompare(&self, a: &[u8], b: &[u8], from: usize, first: KeyPos) -> Ordering {
         let mut pos = first;
+        let (mut fa, mut fb) = (Fields::new(a, self.tab), Fields::new(b, self.tab));
         for key in &self.keys[from..] {
             let (pa, pb) = std::mem::take(&mut pos);
-            let (ba, la) = pa.unwrap_or_else(|| key_bounds(a, key, self.tab));
-            let (bb, lb) = pb.unwrap_or_else(|| key_bounds(b, key, self.tab));
+            let (ba, la) = pa.unwrap_or_else(|| fa.bounds(key));
+            let (bb, lb) = pb.unwrap_or_else(|| fb.bounds(key));
             // 終了位置が開始位置より前なら空のキー
             let ta = &a[ba..la.max(ba)];
             let tb = &b[bb..lb.max(bb)];
@@ -723,13 +725,8 @@ pub fn text_word(s: &[u8], key: &Key) -> TextWord {
     if key.ignore != Ignore::None || key.translate {
         return filtered_text_word(s, key);
     }
-    let mut buf = [0u8; 8];
-    match s.first_chunk::<8>() {
-        Some(head) => buf = *head,
-        None => buf[..s.len()].copy_from_slice(s),
-    }
     TextWord {
-        word: u64::from_be_bytes(buf),
+        word: be_word(s),
         class: s.len().min(usize::from(TEXT_MORE)) as u8,
         used: s.len().min(8),
     }
