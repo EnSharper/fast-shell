@@ -22,14 +22,14 @@ mod count;
 mod utf8block;
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufRead, BufReader, BufWriter, IsTerminal, Read, Write};
 
 use args::{Command, Options, TotalMode};
 use count::{Config, Counts};
 use fsh_common::osstr;
 use fsh_common::quote::{shell_quote_os, Style};
-use fsh_common::{io_error_message, is_broken_pipe, locale, IN_BUF_SIZE, OUT_BUF_SIZE};
+use fsh_common::{io_error_message, is_broken_pipe, locale, InFile, IN_BUF_SIZE, OUT_BUF_SIZE};
 
 const PROG: &str = "wc";
 
@@ -141,7 +141,7 @@ impl Inputs {
 
 /// パイプ等から逐次読む `--files0-from` の一覧。
 struct Files0Stream {
-    reader: BufReader<File>,
+    reader: BufReader<InFile>,
     from_stdin: bool,
     /// エラーメッセージ用の一覧の名前
     list_shown: String,
@@ -298,7 +298,7 @@ fn run(opts: Options, utf8: bool, posixly_correct: bool) -> io::Result<bool> {
             }
             Input::StdinUnnamed => (None, fsh_common::stdin_file()),
             Input::Named(name) if name == "-" => (Some(name), fsh_common::stdin_file()),
-            Input::Named(name) => (Some(name), File::open(name)),
+            Input::Named(name) => (Some(name), InFile::open(name)),
         };
         // 名前の無い標準入力は GNU と同じく 'standard input' と表示する
         let shown = || name.map_or_else(|| "'standard input'".to_owned(), |n| quote_name(n, utf8));
@@ -403,10 +403,15 @@ fn open_files0(list: &OsStr, utf8: bool) -> Result<Inputs, String> {
     let mut file = if from_stdin {
         fsh_common::stdin_file().map_err(cannot_open)?
     } else {
-        File::open(list).map_err(cannot_open)?
+        InFile::open(list).map_err(cannot_open)?
     };
     let list_shown = quote_name(list, utf8);
-    if !matches!(fsh_common::regular_file_metadata(&file), Ok(Some(_))) {
+    let meta = fsh_common::regular_file_metadata(&file);
+    // GNU が一覧を閉じて確かめるのは、全体を先に読む大きさの通常ファイルだけ
+    if from_stdin && !matches!(&meta, Ok(Some(m)) if m.len() <= 10 * 1024 * 1024) {
+        fsh_common::closeout::ignore_stdin();
+    }
+    if !matches!(meta, Ok(Some(_))) {
         return Ok(Inputs::Stream(Files0Stream {
             reader: BufReader::new(file),
             from_stdin,

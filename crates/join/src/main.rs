@@ -19,12 +19,11 @@ mod args;
 mod join;
 
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io::{self, BufWriter};
 
 use args::{ArgError, Command, Options};
 use fsh_common::quote::{shell_quote_os, Style};
-use fsh_common::{io_error_message, locale, osstr, OUT_BUF_SIZE};
+use fsh_common::{io_error_message, locale, osstr, InFile, OUT_BUF_SIZE};
 
 const PROG: &str = "join";
 
@@ -131,7 +130,7 @@ fn write_failure(e: &io::Error) -> i32 {
 /// 開いた入力。Windows でディレクトリを開こうとした場合は、Unix (開けるが読むと
 /// `EISDIR`) と同じく読み込みエラーとして報告するため、読み込み時に失敗させる。
 enum Input {
-    File(File),
+    File(InFile),
     Directory,
 }
 

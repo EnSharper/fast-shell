@@ -237,6 +237,22 @@ pub fn close_failure_command(
     }
 }
 
+/// `bin args` を、標準入力を読み書き両用で開いた `dir` のファイル `f` (中身は `input`) にして実行し、それを
+/// 閉じるときに失敗させる ([`close_failure_command`]。`None` ならテストを飛ばす)。
+#[must_use]
+pub fn run_with_stdin_close_failure(
+    bin: &str,
+    args: &[&str],
+    dir: &std::path::Path,
+    input: &str,
+) -> Option<Outcome> {
+    fs::write(dir.join("f"), input).unwrap();
+    let mut cmd = close_failure_command(bin, args, dir, "f")?;
+    let mut options = fs::File::options();
+    cmd.stdin(options.read(true).write(true).open(dir.join("f")).unwrap());
+    Some(Outcome::from_output(&cmd.output().unwrap()))
+}
+
 /// `bin args` がヘルプを表示して成功することを確かめ、その出力を返す。
 ///
 /// 終了コードが 0・標準エラーが空・標準出力が `usage` で始まることを確かめる

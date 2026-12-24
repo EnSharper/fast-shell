@@ -13,12 +13,12 @@
 //! `isspace`、句読点は `ispunct` (C・UTF-8 ロケールではどちらも ASCII の範囲だけ)。
 
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io;
 
 use fsh_common::ctype::is_space;
 use fsh_common::out::StickyOut;
 use fsh_common::safeio::safe_read;
+use fsh_common::InFile;
 
 use crate::args::Options;
 
@@ -198,7 +198,7 @@ pub struct Fmt<'a> {
     out: &'a mut StickyOut,
 
     // 入力
-    file: Option<File>,
+    file: Option<InFile>,
     buf: Vec<u8>,
     pos: usize,
     end: usize,

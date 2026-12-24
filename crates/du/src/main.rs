@@ -21,14 +21,13 @@ mod exclude;
 mod mounts;
 
 use std::ffi::OsString;
-use std::fs::File;
 use std::io::{BufRead, BufReader};
 
 use args::{Command, Env, Options};
 use fsh_common::environ::getenv;
 use fsh_common::fts::Follow;
 use fsh_common::quote::{shell_quote, Style};
-use fsh_common::{io_error_message, locale, osstr};
+use fsh_common::{io_error_message, locale, osstr, InFile};
 
 const PROG: &str = "du";
 
@@ -161,7 +160,7 @@ fn start() -> i32 {
 enum Names {
     Argv(std::vec::IntoIter<OsString>),
     Stream {
-        reader: BufReader<File>,
+        reader: BufReader<InFile>,
         /// 読んだ名前の数 (`argv_iter_n_args`)。
         n: usize,
         done: bool,
@@ -207,7 +206,7 @@ fn run(mut o: Box<Options>, utf8: bool) -> i32 {
             let file = if f == "-" {
                 fsh_common::stdin_file()
             } else {
-                File::open(f)
+                InFile::open(f)
             };
             match file {
                 Ok(file) => (

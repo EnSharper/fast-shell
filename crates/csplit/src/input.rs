@@ -6,10 +6,10 @@
 //! 閉じるときに、溜めた範囲をまとめて書き出す。
 
 use std::collections::VecDeque;
-use std::fs::File;
 use std::io;
 
 use fsh_common::safeio::safe_read;
+use fsh_common::InFile;
 
 /// 1 回に読む量。
 const CHUNK: usize = 1 << 20;
@@ -19,7 +19,7 @@ pub type Line = (usize, usize);
 
 pub struct Input {
     /// `None` は Windows でディレクトリを開いた場合 (読むと `Is a directory` のエラー)。
-    file: Option<File>,
+    file: Option<InFile>,
     buf: Vec<u8>,
     /// `buf` の中の有効なデータの長さ。
     filled: usize,
@@ -43,7 +43,7 @@ pub struct Input {
 }
 
 impl Input {
-    pub fn new(file: Option<File>) -> Input {
+    pub fn new(file: Option<InFile>) -> Input {
         Input {
             file,
             buf: Vec::new(),
@@ -271,7 +271,7 @@ mod tests {
         data.extend_from_slice(b"\nx\ntail");
         std::fs::write(&path, &data).unwrap();
 
-        let mut input = Input::new(Some(File::open(&path).unwrap()));
+        let mut input = Input::new(Some(InFile::open(&path).unwrap()));
         let mut flush = |_: &[u8]| Ok(());
         let mut lines = Vec::new();
         while let Ok(Some((_, start, end))) = input.remove_line(&mut flush) {

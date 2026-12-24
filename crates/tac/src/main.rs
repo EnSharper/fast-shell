@@ -29,7 +29,7 @@ use engine::{Separator, Tac};
 use fsh_common::pipegrow::InputPipe;
 use fsh_common::quote::{shell_quote, Style};
 use fsh_common::regex::{Regex, Syntax};
-use fsh_common::{io_error_message, locale, osstr};
+use fsh_common::{io_error_message, locale, osstr, InFile};
 use input::{CopyError, Spilled};
 use output::{Fatal, Output};
 
@@ -166,7 +166,7 @@ fn tac_file(tac: &mut Tac, name: &OsStr, out: &mut Output, utf8: bool) -> Result
     let opened = if is_stdin {
         fsh_common::stdin_file()
     } else {
-        File::open(name)
+        InFile::open(name)
     };
     let mut file = match opened {
         Ok(f) => f,
@@ -180,7 +180,7 @@ fn tac_file(tac: &mut Tac, name: &OsStr, out: &mut Output, utf8: bool) -> Result
         }
     };
     match seekable_size(&mut file) {
-        Some(size) => tac.tac_seekable(&mut file, &display, size, out),
+        Some(size) => tac.tac_seekable(&mut *file, &display, size, out),
         None => tac_nonseekable(tac, &mut file, &display, out, utf8),
     }
 }

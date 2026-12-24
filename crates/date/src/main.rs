@@ -352,7 +352,7 @@ impl App {
                 .map_err(|e| Fatal(format!("standard input: {}", io_error_message(&e))))?;
             (OsStr::new("standard input"), file)
         } else {
-            let file = std::fs::File::open(input).map_err(|e| {
+            let file = fsh_common::InFile::open(input).map_err(|e| {
                 Fatal(format!(
                     "{}: {}",
                     shell_quote_os(input, Style::IfNeeded, self.utf8),

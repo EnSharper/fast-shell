@@ -9,13 +9,12 @@
 //! (空白以外の表示可能な ASCII) の並びをまとめて処理する。結果は 1 バイトずつの処理と同じ。
 
 use std::ffi::OsString;
-use std::fs::File;
 use std::io;
 use std::rc::Rc;
 
 use fsh_common::out::Out;
 use fsh_common::quote::{shell_quote, Style};
-use fsh_common::{io_error_message, osstr, scan};
+use fsh_common::{io_error_message, osstr, scan, InFile};
 
 use crate::args::Options;
 use crate::reader::{Reader, EOF};
@@ -432,7 +431,7 @@ impl Pr {
             self.open_stdin(p);
             return Ok(true);
         }
-        let file = match File::open(name) {
+        let file = match InFile::open(name) {
             Ok(f) => Some(f),
             Err(e)
                 if cfg!(windows)

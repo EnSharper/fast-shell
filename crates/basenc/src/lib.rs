@@ -177,7 +177,7 @@ pub fn main(program: Program) -> i32 {
         }
     };
     let mut input = Input {
-        file: input.as_ref().map(InputPipe::new),
+        file: input.as_deref().map(InputPipe::new),
     };
     let result = if opts.decode {
         do_decode(&opts, &mut input, &mut out)

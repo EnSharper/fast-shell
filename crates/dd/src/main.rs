@@ -216,8 +216,9 @@ fn run(dd: &mut Dd, s: &Settings) -> i32 {
     match &s.input_file {
         None => {
             let name = b"standard input".to_vec();
+            // GNU と同じく、fd 0 をそのまま使って dd.rs の cleanup で閉じる
             let file = match fsh_common::stdin_file() {
-                Ok(f) => f,
+                Ok(f) => f.into_file(),
                 Err(e) => return die("setting flags for 'standard input'".into(), &e),
             };
             if let Err(e) = sys::set_fd_flags(&file, 0, s.input_flags, s.input_flags != 0) {
@@ -249,7 +250,7 @@ fn run(dd: &mut Dd, s: &Settings) -> i32 {
     match &s.output_file {
         None => {
             let name = b"standard output".to_vec();
-            // GNU と同じく、fd 1 をそのまま使って dd.rs の cleanup で閉じる
+            // 標準入力と同じく、fd 1 をそのまま使う
             let file = match fsh_common::stdout_file() {
                 Ok(f) => f.into_file(),
                 Err(e) => return die("setting flags for 'standard output'".into(), &e),

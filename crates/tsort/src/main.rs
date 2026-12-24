@@ -19,14 +19,13 @@ mod args;
 mod graph;
 
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io::{self, Read};
 
 use args::Command;
 use fsh_common::out::Out;
 use fsh_common::quote::{shell_quote, Style};
 use fsh_common::OutFile;
-use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
+use fsh_common::{io_error_message, is_broken_pipe, locale, osstr, InFile};
 use graph::{Graph, ParseError, Sink};
 
 const PROG: &str = "tsort";
@@ -143,7 +142,7 @@ fn tsort(name: &OsStr, out: &mut Output, utf8: bool) -> Result<bool, String> {
 }
 
 /// 入力を最後まで読む。`None` は (Windows で開けなかった) ディレクトリ。
-fn read_all(file: Option<File>) -> io::Result<Vec<u8>> {
+fn read_all(file: Option<InFile>) -> io::Result<Vec<u8>> {
     let mut file = file.ok_or_else(fsh_common::is_a_directory)?;
     let size = fsh_common::regular_file_metadata(&file)
         .ok()

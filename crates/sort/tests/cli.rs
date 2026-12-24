@@ -1428,3 +1428,26 @@ fn stdout_close_errors_are_reported() {
     assert_eq!(out.stderr, "sort: write error: Input/output error\n");
     assert_eq!(out.code, Some(2));
 }
+
+/// 標準入力を閉じるときのエラーを、GNU と同じ場合にだけ報告する (`-c`・`-C` では閉じない)。
+#[test]
+fn stdin_close_error() {
+    let dir = fsh_testutil::fresh_dir(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("stdin_close_error"),
+    );
+    let cases: &[(&[&str], &str, i32, &str)] = &[
+        (&["-c"], "a\nb\n", 0, ""),
+        (&["-C", "-"], "b\na\n", 1, ""),
+        (&[], "a\n", 2, "sort: close failed: -: Input/output error\n"),
+    ];
+    for &(args, input, code, stderr) in cases {
+        let Some(r) = fsh_testutil::run_with_stdin_close_failure(BIN, args, &dir, input) else {
+            return;
+        };
+        assert_eq!(
+            (r.code, r.stderr.as_str()),
+            (Some(code), stderr),
+            "{args:?}"
+        );
+    }
+}

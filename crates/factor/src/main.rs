@@ -23,14 +23,13 @@ mod num64;
 mod primes;
 mod sieve;
 
-use std::fs::File;
 use std::io::{self, IsTerminal, Write};
 
 use args::{Command, Config};
 use fsh_common::quote::locale_quote_bytes;
 use fsh_common::safeio::safe_read;
 use fsh_common::OutFile;
-use fsh_common::{io_error_message, is_broken_pipe, locale, osstr};
+use fsh_common::{io_error_message, is_broken_pipe, locale, osstr, InFile};
 
 const PROG: &str = "factor";
 
@@ -175,7 +174,7 @@ struct Factorer {
 
 impl Factorer {
     /// 標準入力のトークンを順に分解する。すべて正しい数なら `Ok(true)`。
-    fn read_stdin(&mut self, mut file: File) -> io::Result<bool> {
+    fn read_stdin(&mut self, mut file: InFile) -> io::Result<bool> {
         let mut ok = true;
         let mut buf = vec![0u8; fsh_common::IN_BUF_SIZE];
         // buf[..len] が読み込み済みで、そのうち buf[..start] は処理済み

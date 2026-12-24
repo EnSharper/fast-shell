@@ -380,3 +380,25 @@ fn mtime_after_2038() {
     assert_eq!(stderr_of(&out), "");
     assert_eq!(stdout_of(&out), "10\t2300000000\tf\n");
 }
+
+/// 標準入力を閉じるときのエラーを、GNU と同じ場合にだけ報告する (`-X -` では閉じない)。
+#[test]
+fn stdin_close_error() {
+    let dir = fsh_testutil::fresh_dir(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("stdin_close_error"),
+    );
+    let cases: &[(&[&str], &str, i32, &str)] = &[
+        (&["-X", "-", "f"], "", 0, ""),
+        (&["--files0-from=-"], "f\0", 1, "du: error reading '-'\n"),
+    ];
+    for &(args, input, code, stderr) in cases {
+        let Some(r) = fsh_testutil::run_with_stdin_close_failure(BIN, args, &dir, input) else {
+            return;
+        };
+        assert_eq!(
+            (r.code, r.stderr.as_str()),
+            (Some(code), stderr),
+            "{args:?}"
+        );
+    }
+}

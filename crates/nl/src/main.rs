@@ -19,14 +19,13 @@ mod args;
 mod nl;
 
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io::{self, BufWriter, Write};
 
 use args::{Env, Outcome};
 use fsh_common::pipegrow::InputPipe;
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::OutFile;
-use fsh_common::{io_error_message, locale, OUT_BUF_SIZE};
+use fsh_common::{io_error_message, locale, InFile, OUT_BUF_SIZE};
 
 const PROG: &str = "nl";
 
@@ -198,7 +197,7 @@ fn nl_file(
     let opened = if name == "-" {
         fsh_common::stdin_file()
     } else {
-        File::open(name)
+        InFile::open(name)
     };
     let input = match opened {
         Ok(f) => f,

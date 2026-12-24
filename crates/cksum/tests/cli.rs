@@ -708,3 +708,28 @@ fn large_input_grows_the_pipe() {
         }
     }
 }
+
+/// 一覧を標準入力から読んでも記述子を増やさないので、一覧にある `/dev/fd/3` は開けない。
+#[cfg(target_os = "linux")]
+#[test]
+fn list_from_stdin_is_not_on_another_descriptor() {
+    let dir = fsh_testutil::fresh_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("list_fd"));
+    let list = format!("{HELLO_SHA256}  a\n{HELLO_SHA256}  /dev/fd/3\n");
+    std::fs::write(dir.join("a"), "hello\n").unwrap();
+    std::fs::write(dir.join("list"), list).unwrap();
+    let out = Command::new("sh")
+        .args(["-c", "exec \"$0\" -a sha256 -c - < list 3<&-", BIN])
+        .current_dir(&dir)
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "a: OK\n/dev/fd/3: FAILED open or read\n"
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.starts_with("cksum: /dev/fd/3: No such file or directory\n"),
+        "{err}"
+    );
+}

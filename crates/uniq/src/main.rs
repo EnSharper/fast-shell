@@ -26,7 +26,7 @@ use args::{ArgError, Command, Env, Options};
 use fsh_common::pipegrow::InputPipe;
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::OutFile;
-use fsh_common::{io_error_message, is_broken_pipe, locale, posixver, OUT_BUF_SIZE};
+use fsh_common::{io_error_message, is_broken_pipe, locale, posixver, InFile, OUT_BUF_SIZE};
 
 const PROG: &str = "uniq";
 
@@ -132,7 +132,7 @@ fn is_dash(name: &OsStr) -> bool {
 
 /// 入力を開く。Windows ではディレクトリを開くとアクセス拒否になるため、
 /// Unix (開けるが読むと EISDIR) と同じく読み込みエラーとして報告する。
-fn open_input(name: &OsStr, utf8: bool) -> Result<File, String> {
+fn open_input(name: &OsStr, utf8: bool) -> Result<InFile, String> {
     match fsh_common::open_input(name) {
         Ok(Some(f)) => Ok(f),
         Ok(None) => Err(format!(

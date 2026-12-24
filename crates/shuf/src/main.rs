@@ -28,7 +28,7 @@ use args::{Command, Options, ParseError};
 use fsh_common::out::Out;
 use fsh_common::quote::{shell_quote, Style};
 use fsh_common::OutFile;
-use fsh_common::{io_error_message, locale, osstr};
+use fsh_common::{io_error_message, locale, osstr, InFile};
 use input::{Lines, ReadError};
 use perm::{prefetch, randperm, Idx, PermError};
 use rng::{FileRng, OsRng, Rand, RandError};
@@ -196,7 +196,7 @@ enum Input {
     Range { lo: usize },
     /// 大きな入力から `-n` 行だけ選ぶ (reservoir sampling)。読み込みは乱数源を
     /// 開いてから行う (GNU と同じ順序)。
-    Reservoir(Option<File>),
+    Reservoir(Option<InFile>),
     /// 読み込まない (`-n 0`)。
     Nothing,
 }
@@ -232,7 +232,7 @@ fn run(opts: Options, utf8: bool) -> Result<(), Fatal> {
         };
         if opts.repeat
             || head == usize::MAX
-            || input::size_hint(file.as_ref()) <= RESERVOIR_MIN_INPUT
+            || input::size_hint(file.as_deref()) <= RESERVOIR_MIN_INPUT
         {
             let lines = Lines::read(file, opts.eol).map_err(|e| match e {
                 ReadError::Io(e) => Fatal::Msg(format!("read error: {}", io_error_message(&e))),

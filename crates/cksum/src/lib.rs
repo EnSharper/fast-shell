@@ -22,7 +22,7 @@ use args::{ArgError, Command, Options};
 use fsh_common::mapread::{for_each_chunk, Mapping};
 use fsh_common::out::LineOut;
 use fsh_common::quote::{shell_quote_os, Style};
-use fsh_common::{io_error_message, locale, IN_BUF_SIZE};
+use fsh_common::{io_error_message, locale, InFile, IN_BUF_SIZE};
 use parallel::{Digested, Target};
 use std::borrow::Cow;
 
@@ -135,7 +135,7 @@ impl Digester {
         let file = if *target.name == *"-" {
             fsh_common::stdin_file()
         } else {
-            File::open(&target.name)
+            InFile::open(&target.name)
         };
         let mut file = file.map_err(DigestError::Open)?;
         if target.algo == Algo::Crc && std::mem::take(&mut self.debug) {

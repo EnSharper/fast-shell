@@ -7,6 +7,7 @@ use std::io::{self, Read};
 use fsh_common::io_error_message;
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::safeio::safe_read;
+use fsh_common::InFile;
 
 use crate::word::be_word;
 
@@ -82,7 +83,7 @@ pub fn too_many_files(e: &io::Error) -> bool {
 
 /// 開いた入力。Windows でディレクトリを開いた場合は `file` が `None` (読むとエラー)。
 pub struct Input {
-    pub file: Option<File>,
+    pub file: Option<InFile>,
     pub name: OsString,
 }
 
@@ -102,7 +103,10 @@ impl Input {
     /// (`Read::read_buf` の既定の実装) ので、ファイルから直接読む。
     pub fn read_up_to(&mut self, limit: usize, data: &mut Vec<u8>) -> io::Result<usize> {
         match &self.file {
-            Some(f) => f.take(limit as u64).read_to_end(data),
+            Some(f) => {
+                let f: &File = f;
+                f.take(limit as u64).read_to_end(data)
+            }
             None => Err(fsh_common::is_a_directory()),
         }
     }

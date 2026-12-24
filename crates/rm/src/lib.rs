@@ -572,7 +572,7 @@ impl<'s> Rm<'s> {
     fn stdin_tty(&mut self) -> bool {
         let presume = self.presume_tty;
         *self.stdin_tty.get_or_insert_with(|| {
-            presume || fsh_common::stdin_file().is_ok_and(|f| std::io::IsTerminal::is_terminal(&f))
+            presume || fsh_common::stdin_file().is_ok_and(|f| std::io::IsTerminal::is_terminal(&*f))
         })
     }
 

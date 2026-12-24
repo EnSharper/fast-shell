@@ -628,3 +628,18 @@ fn mtime_after_2038() {
         )
     );
 }
+
+/// 標準入力は、使わなくても終了時に閉じて確かめる (GNU の `atexit (close_stdin)`)。
+#[test]
+fn stdin_close_error() {
+    let dir = fsh_testutil::fresh_dir(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("stdin_close_error"),
+    );
+    let Some(r) = fsh_testutil::run_with_stdin_close_failure(BIN, &["-f", "none"], &dir, "") else {
+        return;
+    };
+    assert_eq!(
+        (r.code, r.stderr.as_str()),
+        (Some(1), "rm: error closing file: Input/output error\n")
+    );
+}

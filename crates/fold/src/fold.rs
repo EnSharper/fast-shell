@@ -230,7 +230,7 @@ pub fn fold_file(name: &OsStr, opts: &Options, out: &mut Out) -> io::Result<Outc
         pos: 0,
         column: 0,
     };
-    let mut input = file.as_ref().map(InputPipe::new);
+    let mut input = file.as_deref().map(InputPipe::new);
     let error = loop {
         st.make_room(out)?;
         if !regular {

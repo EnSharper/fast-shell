@@ -327,3 +327,32 @@ fn long_messages() {
     let expected = b"0123456$\n".repeat(50_000);
     fsh_testutil::assert_long_messages(&mut cmd, 80_000, &expected, 128 * 1024);
 }
+
+/// 標準入力と同じファイルに書いて、`close` で初めて分かるエラーを見落とさない。
+#[test]
+fn stdin_close_error() {
+    let dir = fsh_testutil::fresh_dir(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("stdin_close_error"),
+    );
+    std::fs::write(dir.join("f"), "").unwrap();
+    // 標準入力だけの場合と、標準出力も同じファイルの場合
+    for same in [false, true] {
+        let Some(mut cmd) = fsh_testutil::close_failure_command(BIN, &["-"], &dir, "f") else {
+            return;
+        };
+        let f = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(dir.join("f"))
+            .unwrap();
+        if same {
+            cmd.stdout(f.try_clone().unwrap());
+        }
+        let out = cmd.stdin(f).output().unwrap();
+        assert_eq!(
+            stderr_of(&out),
+            "cat: closing standard input: Input/output error\n"
+        );
+        assert_eq!(out.status.code(), Some(1));
+    }
+}

@@ -19,13 +19,12 @@ mod args;
 mod comm;
 
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io::{self, BufWriter, Write};
 
 use args::{ArgError, Command, Env, Options};
 use comm::{Comm, Config, Error};
 use fsh_common::quote::{shell_quote_os, Style};
-use fsh_common::{io_error_message, is_broken_pipe, locale, OUT_BUF_SIZE};
+use fsh_common::{io_error_message, is_broken_pipe, locale, InFile, OUT_BUF_SIZE};
 
 pub(crate) const PROG: &str = "comm";
 
@@ -131,7 +130,7 @@ fn file_error(name: &OsStr, msg: &str, utf8: bool) -> String {
 
 /// 入力を開く。Windows ではディレクトリを開くとアクセス拒否になるため、
 /// Unix (開けるが読むと EISDIR) と同じ文面にする。
-fn open_input(name: &OsStr, utf8: bool) -> Result<File, String> {
+fn open_input(name: &OsStr, utf8: bool) -> Result<InFile, String> {
     match fsh_common::open_input(name) {
         Ok(Some(f)) => Ok(f),
         Ok(None) => Err(file_error(
@@ -143,7 +142,7 @@ fn open_input(name: &OsStr, utf8: bool) -> Result<File, String> {
     }
 }
 
-fn is_interactive(file: &File) -> bool {
+fn is_interactive(file: &InFile) -> bool {
     !matches!(fsh_common::regular_file_metadata(file), Ok(Some(_)))
 }
 
@@ -151,7 +150,7 @@ fn is_interactive(file: &File) -> bool {
 ///
 /// 書き出せなかった場合は、GNU (終了時の `close_stdout`) と同じく続けて
 /// `write error` を表示する (理由は起動時に標準出力が閉じていた場合だけ付ける)。
-fn fail<W: Write>(comm: &mut Comm<File, W>, msg: impl std::fmt::Display) -> i32 {
+fn fail<W: Write>(comm: &mut Comm<InFile, W>, msg: impl std::fmt::Display) -> i32 {
     let flushed = comm.flush();
     if flushed.as_ref().is_err_and(is_broken_pipe) {
         return 0;
@@ -235,7 +234,7 @@ fn run(opts: Options, utf8: bool) -> i32 {
 }
 
 /// 処理中のエラーを表示する。
-fn report<W: Write>(comm: &mut Comm<File, W>, opts: &Options, e: Error, utf8: bool) -> i32 {
+fn report<W: Write>(comm: &mut Comm<InFile, W>, opts: &Options, e: Error, utf8: bool) -> i32 {
     match e {
         Error::Write(e) => write_failure(&e),
         Error::Read(i, e) => fail(

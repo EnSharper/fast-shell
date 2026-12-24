@@ -1,18 +1,18 @@
 //! 入力ファイルの読み込み (GNU の stdio の `getc` に当たる部分)。
 
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io;
 
 use fsh_common::out::Out;
 use fsh_common::pipegrow::PipeGrow;
 use fsh_common::safeio::safe_read;
 use fsh_common::scan::MaskFinder;
+use fsh_common::InFile;
 
 /// バッファ付きの入力。
 pub struct Reader {
     /// `None` は Windows で開けなかったディレクトリ (読むと `Is a directory` になる)。
-    file: Option<File>,
+    file: Option<InFile>,
     /// 大きな読み込みが続いたら、パイプの容量を広げる。
     grow: PipeGrow,
     /// 通常ファイルか (通常ファイル以外は、読み込みで待つ前に溜めた出力を書き出す)。
@@ -37,7 +37,7 @@ pub fn open(name: &OsStr, buf_size: usize, line_delim: u8) -> io::Result<Reader>
 }
 
 impl Reader {
-    fn new(file: Option<File>, buf_size: usize, line_delim: u8) -> Self {
+    fn new(file: Option<InFile>, buf_size: usize, line_delim: u8) -> Self {
         let regular = file
             .as_ref()
             .is_some_and(|f| matches!(fsh_common::regular_file_metadata(f), Ok(Some(_))));

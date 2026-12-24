@@ -15,7 +15,7 @@ use std::io::{self, Seek, SeekFrom};
 
 use fsh_common::quote::{shell_quote, Style};
 use fsh_common::safeio::safe_read;
-use fsh_common::{io_error_message, osstr};
+use fsh_common::{io_error_message, osstr, InFile};
 
 /// 読み込みバッファの大きさ。
 const BUF_SIZE: usize = 256 * 1024;
@@ -25,7 +25,7 @@ const SKIP_CHUNK: usize = 8192;
 
 /// 開いているファイル。
 struct Current {
-    file: File,
+    file: InFile,
     /// 表示用の名前 (`-` なら `standard input`)。
     display: Vec<u8>,
     /// 標準入力か。
@@ -100,7 +100,7 @@ impl Input {
             let (opened, display) = if is_stdin {
                 (fsh_common::stdin_file(), b"standard input".to_vec())
             } else {
-                (File::open(name), osstr::to_bytes(name).into_owned())
+                (InFile::open(name), osstr::to_bytes(name).into_owned())
             };
             match opened {
                 Ok(file) => {

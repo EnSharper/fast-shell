@@ -109,8 +109,23 @@ NFS やクォータのあるファイルシステムでは、`write` が成功�
   `fsh_common::stdout_file` は Unix では fd 1 を複製せずに使い、drop では閉じない (`OutFile`)。
   エラーは最初の `close` で 1 度だけ返ることがあり、複製を黙って閉じると失われるため。
 - 書き込んだファイル: drop せずに `fsh_common::close_file` (`OutFile`・`Out` は `close`) で閉じてエラーを報告する。
-- 標準エラーは閉じないので、`close` で初めて分かる標準エラーの失敗は終了コードに反映しない (GNU は反映する。
-  `write` の失敗は GNU と同じく反映する)。
+- 標準入力: `cmd <>file >&0` のように書き込みもできるファイルを指すことがあるので、`fsh_common::stdin_file`・
+  `open_input` は Unix では fd 0 を複製せずに使い、drop では閉じない (`InFile`)。GNU が終了前に標準入力を閉じる
+  コマンドでは、使った標準入力を終了時に閉じ、失敗したら GNU と同じメッセージを表示して `exit_failure` で終了する
+  (cp・install・ln・mv・rm は、GNU と同じく使わなくても閉じる)。GNU が閉じない経路 (`sort -c`、`du -X -` など) では、
+  `closeout::ignore_stdin` を呼んで確かめないようにする。
+- 標準エラー: 書いた場合だけ終了時に閉じ、失敗したら `exit_failure` で終了する。
+- **GNU との違い**:
+  - 標準入力を閉じる順序や時点が違う場合があり、標準入力のエラーと `write error` のどちらを表示するかが違うことが
+    ある。終了コードは、下の `sort -o` の場合を除いて同じ。`wc --files0-from=-` では `cannot read file names from '-'` の代わりに `-: <エラー>` を表示する。
+  - 他のエラーで失敗したとき、GNU は標準入力を閉じずに終了することがあるが、本実装は閉じるので、標準入力のエラーが
+    1 行多く出ることがある (tsort、comm・join・paste の一部、`base64 -d`、`od -j`、`du --files0-from=-` など)。終了コードは同じ。
+  - 標準エラーに何も書かなければ閉じて確かめないので、標準エラーを閉じるときに初めて分かるエラーを見落とし、GNU が
+    失敗する場面で 0 を返すことがある (factor・numfmt・ptx で標準入力と標準エラーが同じファイルの場合など)。
+  - 入力を `/dev/stdin` のように名前で指定した場合は、閉じるときのエラーを見落とし、GNU が失敗する場面で 0 を返すことが
+    ある (`cut -c1 /dev/stdin <>file >&0` など。comm・join・pr・base64・`tail -f` も同じ)。
+  - `csplit -` で標準入力を閉じるときだけ失敗した場合、GNU は作ったファイルを消すが、本実装は残す (終了コードは同じ)。
+  - `sort -o out <>file >&0` では、GNU は標準出力を付け替えるときのエラーを見落として 0 を返すが、本実装は報告する。
 - テストでは `fsh_testutil::run_with_close_failure` で `close` の失敗を注入できる (x86 の glibc の Linux だけ)。
 - Windows では、ハンドルを閉じるときのエラーを報告しない。
 

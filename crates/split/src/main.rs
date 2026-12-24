@@ -26,7 +26,7 @@ use std::io;
 
 use args::{ArgError, Command, Options, SplitType};
 use fsh_common::quote::{shell_quote, Style};
-use fsh_common::{io_error_message, locale, osstr};
+use fsh_common::{io_error_message, locale, osstr, InFile};
 use output::{Fatal, Stream, Target};
 use split::Splitter;
 
@@ -206,7 +206,7 @@ fn split_input<'a>(
     let input = if infile == "-" {
         fsh_common::stdin_file()
     } else {
-        File::open(infile)
+        InFile::open(infile)
     };
     let input = input.map_err(|e| {
         Fatal::new(format!(

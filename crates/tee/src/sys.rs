@@ -116,27 +116,3 @@ pub fn wait_writable(output: &File) -> bool {
 pub fn wait_writable(_output: &File) -> bool {
     false
 }
-
-/// 標準入力を `File` として取得する。
-///
-/// Unix では GNU と同じく記述子 0 をそのまま使う (複製しないので、記述子が尽きていても
-/// 失敗しない)。返した `File` を閉じると記述子 0 も閉じる (GNU も終了前に閉じる)。
-///
-/// # Safety
-///
-/// プロセスで 1 回だけ呼ぶこと (2 回目は同じ記述子を二重に所有し、二重に閉じることになる)。
-/// また、返した `File` が生きている間は `std::io::stdin` を使わないこと。
-pub unsafe fn stdin_file() -> io::Result<File> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::FromRawFd;
-        // SAFETY: 記述子 0〜2 は起動時から開いている (閉じていれば fsh_common::stdfds が
-        // 起動時に逆向きの /dev/null で埋める。開けなければ std が abort する)。呼び出し側が
-        // 1 回だけ呼ぶことを保証するので、記述子 0 の所有者はこの `File` だけになる。
-        Ok(unsafe { File::from_raw_fd(0) })
-    }
-    #[cfg(not(unix))]
-    {
-        fsh_common::stdin_file()
-    }
-}
