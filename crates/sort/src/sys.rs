@@ -101,10 +101,11 @@ pub fn open_max() -> u64 {
     20
 }
 
-/// 開いたままにしておく一時ファイルの数の上限。標準入出力・出力先・入力・作成中の
-/// 一時ファイル・圧縮プログラムとのパイプの分を記述子の上限から引く。超えた分は名前を
-/// 残して閉じる。Windows には記述子の上限が無いので制限しない (閉じたときに削除される
-/// ように開くため、名前で開き直せない)。
+/// 開いたままにしておく一時ファイルの数の上限。いま空いている記述子の数から、これから開く
+/// 入力・作成中の一時ファイル・圧縮プログラムとのパイプの分を引く。超えた分は名前を残して
+/// 閉じる。最初の一時ファイルを作る直前に呼ぶ (標準入出力・出力先・読んでいる入力のほか、
+/// 親から受け継いだ記述子も空きから除かれる)。Windows には記述子の上限が無いので制限しない
+/// (閉じたときに削除されるように開くため、名前で開き直せない)。
 pub fn max_open_temps() -> usize {
     #[cfg(windows)]
     {
@@ -112,8 +113,26 @@ pub fn max_open_temps() -> usize {
     }
     #[cfg(not(windows))]
     {
-        usize::try_from(open_max().saturating_sub(10)).unwrap_or(usize::MAX)
+        usize::try_from(free_descriptors().saturating_sub(7)).unwrap_or(usize::MAX)
     }
+}
+
+/// 空いている記述子の数。番号は小さい順に使われるので、[`SCAN`] より大きい番号は調べずに
+/// 空いているとみなす (上限が大きいときに時間をかけない)。
+#[cfg(unix)]
+fn free_descriptors() -> u64 {
+    const SCAN: u64 = 1024;
+    let max = open_max();
+    let used = (0..max.min(SCAN))
+        // SAFETY: F_GETFD は記述子の状態を読むだけで、開いていない番号なら -1 (EBADF) を返す。
+        .filter(|&fd| unsafe { libc::fcntl(fd as libc::c_int, libc::F_GETFD) } != -1)
+        .count();
+    max - used as u64
+}
+
+#[cfg(not(any(unix, windows)))]
+fn free_descriptors() -> u64 {
+    open_max().saturating_sub(3)
 }
 
 /// 既定のメモリの上限 (GNU の `default_sort_size`)。

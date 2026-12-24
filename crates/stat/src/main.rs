@@ -1074,7 +1074,7 @@ impl App {
                 let t = st.btime.filter(|t| t.nsec >= 0).unwrap_or_default();
                 out_epoch_sec(&mut self.out, prefix, t.sec, t.nsec);
             }
-            b'x' | b'y' | b'z' => {
+            b'x'..=b'z' => {
                 let t = match m {
                     b'x' => st.atime,
                     b'y' => st.mtime,
@@ -1082,7 +1082,7 @@ impl App {
                 };
                 out_string(&mut self.out, prefix, self.time.format(t));
             }
-            b'X' | b'Y' | b'Z' => {
+            b'X'..=b'Z' => {
                 let t = match m {
                     b'X' => st.atime,
                     b'Y' => st.mtime,

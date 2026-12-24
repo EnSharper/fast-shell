@@ -395,6 +395,7 @@ fn deep_tree_with_few_descriptors() {
         cmd.args(["-R", "go-r", "t"])
             .current_dir(&dir)
             .env("LC_ALL", "C");
+        fsh_testutil::close_inherited_fds(&mut cmd);
         {
             use std::os::unix::process::CommandExt;
             // SAFETY: setrlimit は async-signal-safe で、子プロセスの中で呼ぶだけ。

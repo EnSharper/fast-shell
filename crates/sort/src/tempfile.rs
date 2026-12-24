@@ -15,7 +15,7 @@ use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use fsh_common::io_error_message;
 use fsh_common::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -31,8 +31,8 @@ pub struct TempFactory {
     next: AtomicUsize,
     compress: Option<OsString>,
     utf8: bool,
-    /// 開いたままにしておく一時ファイルの数の上限と、いま開いている数。
-    max_open: usize,
+    /// 開いたままにしておく一時ファイルの数の上限 (最初に作るときに調べる) と、いま開いている数。
+    max_open: OnceLock<usize>,
     open: Arc<AtomicUsize>,
 }
 
@@ -124,19 +124,13 @@ fn temp_path(dir: &OsStr, random: &str) -> PathBuf {
 }
 
 impl TempFactory {
-    /// `max_open` は開いたままにしておく一時ファイルの数の上限。
-    pub fn new(
-        dirs: Vec<OsString>,
-        compress: Option<OsString>,
-        utf8: bool,
-        max_open: usize,
-    ) -> TempFactory {
+    pub fn new(dirs: Vec<OsString>, compress: Option<OsString>, utf8: bool) -> TempFactory {
         TempFactory {
             dirs,
             next: AtomicUsize::new(0),
             compress,
             utf8,
-            max_open,
+            max_open: OnceLock::new(),
             open: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -178,7 +172,8 @@ impl TempFactory {
 
     /// 書き込みを始めずに一時ファイルだけを作る (記述子を確保しておく)。
     pub fn reserve(&self) -> Result<Reserved, Failure> {
-        let keep = self.open.load(Ordering::Relaxed) >= self.max_open;
+        let max_open = *self.max_open.get_or_init(crate::sys::max_open_temps);
+        let keep = self.open.load(Ordering::Relaxed) >= max_open;
         self.create_file(keep)
     }
 
