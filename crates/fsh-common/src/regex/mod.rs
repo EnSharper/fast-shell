@@ -520,8 +520,24 @@ impl Regex {
         if hay.len() < self.min_len {
             return Ok(None);
         }
-        let mut searcher = self.has_backref.then(|| Searcher::new(self, hay));
+        // 文字単位の方式では文字の途中から始めないので、一般の経路に任せる
+        if self.mode != Mode::Utf8Chars {
+            if let Some(Fast::Anywhere(finder)) = &self.fast {
+                let lit = finder.needle();
+                return Ok(memmem::rfind(hay, lit).map(|s| (s, s + lit.len())));
+            }
+        }
         let mut s = hay.len();
+        if let Some(req) = &self.required {
+            // 一致は必ずこの文字列を含むので、最後に現れる位置より後ろからは始まらない (後ろの
+            // 開始位置ごとに末尾まで照合して、長さの 2 乗の時間がかかるのを避ける)
+            match memmem::rfind(hay, req.needle()) {
+                Some(p) => s = s.min(p + 1),
+                None => return Ok(None),
+            }
+        }
+        let mut searcher = self.has_backref.then(|| Searcher::new(self, hay));
+        let mut dfa = self.forward_dfa().map(RefCell::borrow_mut);
         while s > 0 {
             s -= 1;
             if !self.can_be_empty {
@@ -533,7 +549,18 @@ impl Regex {
             if self.mode == Mode::Utf8Chars && !is_char_boundary(hay, s) {
                 continue;
             }
-            let Some(end) = self.pike.borrow_mut().run(self, hay, s) else {
+            let found = match &mut dfa {
+                Some(d) => match d.longest(self, hay, s).0 {
+                    Some(found) => found,
+                    None => {
+                        // 状態が多すぎるので、以降は Pike VM に任せる
+                        dfa = None;
+                        self.pike.borrow_mut().run(self, hay, s)
+                    }
+                },
+                None => self.pike.borrow_mut().run(self, hay, s),
+            };
+            let Some(end) = found else {
                 continue;
             };
             let end = match &mut searcher {
