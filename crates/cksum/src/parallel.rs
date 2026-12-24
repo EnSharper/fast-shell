@@ -1,20 +1,30 @@
 //! 複数のファイルのダイジェストを、結果を渡す順序を変えずに、必要なら複数のスレッドで計算する。
 //!
-//! [`run`] は、残りのファイルの大きさの合計が [`MIN_BYTES`] 以上とわかるまでは 1 つずつ処理し、
-//! わかったら [`max_threads`] 個までのスレッド (主スレッドを含む) に分ける。
+//! [`run`] は、続くファイルの大きさの合計が [`MIN_BYTES`] 以上とわかるまでは 1 つずつ処理し、わかったら
+//! 複数のスレッド (主スレッドを含む) に分ける。
 //!
 //! # 1 つずつ処理した場合と同じ結果にする方法
 //!
-//! 先に計算するのは、大きさが 0 でない通常ファイルだけにする。次のものは、結果を渡す順番が来てから
-//! 初めて開いて処理する。順番の前の結果はすべて出力してあるので、エラーの文面・順序も、書き込みとの
-//! 前後関係も、1 つずつ処理した場合と同じになる。
+//! 引数のファイルを 3 つに分ける ([`classify`])。
 //!
-//! - `-` (標準入力): 複数回の指定で読み込みの位置を共有する。
-//! - FIFO・デバイスなど: 待たされたり、開くだけで相手に影響したりする。
-//! - 大きさが 0 のファイル: `/proc/kmsg` のように、通常ファイルに見えて読むと待たされるものがある。
-//! - 標準出力・標準エラーの出力先と同じファイル (`sha256sum * > SUMS` の `SUMS`): 内容が、前の結果を
-//!   書き込んだ後のものでなければならない。
-//! - 開けない・読めないファイル: 先に試して失敗したら、順番が来たときにやり直す。
+//! - **先に計算してよいもの** ([`Kind::File`]): 大きさが 0 でない通常ファイル。
+//! - **区切り** ([`Kind::Barrier`]): 標準入力 (`-`)・FIFO・ソケット・デバイスと、`/proc` にあるもの。読み終わるまで
+//!   待たされ、その間に書く側が後ろのファイルを書き換えることがある
+//!   (`gen | tee out | sha256sum - out`)。区切りの前までで計算を分け、スレッドがすべて終わってから
+//!   呼び出したスレッドだけで処理し、読み終わるまで後ろのファイルを開かない。`/proc/self/fd/N`・`/dev/fd/N` は
+//!   自分のプロセスの記述子の番号なので、他のスレッドが開いたファイルを指してしまわないためにも、
+//!   他にスレッドが無い状態で開く (シンボリックリンクを経由する場合も同じ)。
+//! - **順番が来てから処理するもの** ([`Kind::InTurn`]): 無いファイル・ディレクトリ・大きさ 0 のファイル。待たされない
+//!   ので、後ろのファイルは先に計算してよい。標準出力・標準エラーの出力先と同じファイル
+//!   (`sha256sum * > SUMS` の `SUMS`) も、内容が前の結果を書き込んだ後のものになるよう、ここに含める。先に開いて
+//!   失敗したものも、順番が来てから開き直す。
+//!
+//! 大きさ 0 の通常ファイルには、読むと待たされるもの (tracefs の `trace_pipe` など) もあるが、普通の空のファイルと
+//! 見分けられない。順番が来て読んだときに中身があれば、待たされた可能性があるので、そこまでで打ち切り、後ろの
+//! ファイルは計算し直す。先に開けなかったものが、順番が来たときに読めた場合も同じ。
+//!
+//! 前のファイルの計算に時間がかかることだけを当てにして後ろのファイルを書き換える使い方では、1 つずつ処理した
+//! 場合と結果が変わりうる。出力の読み手が書き換える場合も同じ。
 //!
 //! # 資源の上限
 //!
@@ -26,8 +36,9 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::OsStr;
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::io;
+use std::ops::Range;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use fsh_common::fileid::{self, FileId};
@@ -47,6 +58,9 @@ const HARD_MAX_THREADS: usize = 128;
 
 /// 先頭の結果を渡せない間に、先に計算しておく数の上限。
 const WINDOW: usize = 16 * 1024;
+
+/// 一緒に取った残りのファイルを他のスレッドに任せるファイルの大きさ。
+const LARGE: u64 = 1024 * 1024;
 
 /// スレッドのスタックの大きさ。計算は再帰せず、大きい配列も置かない。
 const THREAD_STACK: usize = 512 * 1024;
@@ -80,37 +94,53 @@ where
         emit(i, result);
         bytes
     };
+    let mut look = (len > 1 && target(0).is_none_or(|t| is_worth_splitting(t.algo)))
+        .then(|| nproc::omp_threads(|name| std::env::var_os(name)))
+        .filter(|&omp| max_threads(omp, || DEFAULT_MAX_THREADS) > 1)
+        .map(|omp| (omp, Lookahead::default(), Classifier::new()));
     let mut i = 0;
-    // `--debug` は最初にファイルを開いたときに表示する行があるので、分けない
-    if len > 1 && !digester.debug() {
-        let omp = nproc::omp_threads(|name| std::env::var_os(name));
-        if max_threads(omp, || DEFAULT_MAX_THREADS) > 1 {
-            let mut look = Lookahead::default();
-            let size = |k: usize| target(k).map_or(0, |t| known_size(&t.name));
+    while i < len {
+        // 最後の 1 つは分けられない
+        if let Some((omp, ahead, classifier)) = look.as_mut().filter(|_| i + 1 < len) {
+            let kind = |k: usize| target(k).map_or(Kind::InTurn, |t| classifier.classify(&t.name));
             let threads = Cell::new(1);
             // 使える CPU が 1 つなら、大きさを確かめるまでもなく分けない
             let can_split = || {
-                threads.set(max_threads(omp, available_cpus));
+                threads.set(max_threads(*omp, available_cpus));
                 threads.get() > 1
             };
-            // 最後の 1 つは分けられない
-            while i + 1 < len {
-                match look.next(i, len, size, can_split) {
-                    Plan::Serial => look.done(one(i, digester, &mut emit)),
-                    Plan::GiveUp => break,
-                    Plan::Parallel => {
-                        let threads = threads.get().min(len - i);
-                        i = parallel(i..len, threads, WINDOW, &target, digester, &mut emit);
-                        break;
+            match ahead.next(i, len, kind, can_split) {
+                Plan::Serial => {}
+                Plan::GiveUp => look = None,
+                Plan::Parallel { bytes, files } => {
+                    let split = Split::new(threads.get(), bytes, files);
+                    let stopped;
+                    (i, stopped) =
+                        parallel(i..len, split, classifier, &target, digester, &mut emit);
+                    ahead.restart(i);
+                    match stopped {
+                        Stopped::Finished => continue,
+                        // 区切りになっているものは、他にスレッドが無い状態で処理する
+                        Stopped::Barrier => {}
+                        Stopped::OutOfResources => look = None,
                     }
                 }
-                i += 1;
             }
         }
+        let bytes = one(i, digester, &mut emit);
+        if let Some((_, ahead, _)) = &mut look {
+            ahead.done(bytes);
+        }
+        i += 1;
     }
-    for i in i..len {
-        one(i, digester, &mut emit);
-    }
+}
+
+/// 複数のスレッドに分ける計算か。
+///
+/// CRC・`bsd`・`sysv` は計算が軽く、CPU 時間の増加に見合うほど速くならないので、環境変数の指定があっても
+/// 分けない。これらは `--check` に使えず、1 回の実行で使う計算は 1 種類なので、最初の対象だけで決められる。
+fn is_worth_splitting(algo: Algo) -> bool {
+    !matches!(algo, Algo::Crc | Algo::Bsd | Algo::Sysv)
 }
 
 /// 使ってよいスレッドの数 (1 なら分けない)。スレッドの数はここだけで決める。
@@ -137,18 +167,20 @@ fn available_cpus() -> usize {
 enum Plan {
     /// 1 つだけ処理して、また調べる。
     Serial,
-    /// 残りを分ける。
-    Parallel,
+    /// 分ける。`files` 個で合計 `bytes` バイトほどになる見込み。
+    Parallel { bytes: u64, files: usize },
     /// 残りの合計が [`MIN_BYTES`] に届かないか、スレッドを増やせない。以後は調べなくてよい。
     GiveUp,
 }
 
-/// 残りの大きさの合計が [`MIN_BYTES`] 以上かを調べる。
+/// 区切りまでの大きさの合計が [`MIN_BYTES`] 以上かを調べる。
 ///
 /// すべてのファイルの大きさを調べると、小さいファイルが多いときに計算の 1 割程度の時間がかかる。一部
 /// だけを調べ、その平均から見込みがあるときだけ、合計が [`MIN_BYTES`] に届くまで調べて確かめる。
 #[derive(Default)]
 struct Lookahead {
+    /// ここまでは調べずに 1 つずつ処理する。
+    serial_until: usize,
     /// 次に調べる番号。
     next: usize,
     /// 最後に調べてから処理した量。
@@ -163,45 +195,68 @@ impl Lookahead {
     const EVERY: usize = 128;
     const EVERY_BYTES: u64 = 1024 * 1024;
 
-    /// `i` 番目からのファイルの処理のしかた。`size(k)` は `k` 番目の大きさ (不明なら 0)、`can_split()` は
-    /// 使うスレッドの数が 2 以上か (見込みがあるときに 1 回だけ呼ぶ)。
+    /// `i` 番目からのファイルの処理のしかた。`kind(k)` は `k` 番目の扱い、`can_split()` は使うスレッドの数が
+    /// 2 以上か (見込みがあるときに 1 回だけ呼ぶ)。
     fn next(
         &mut self,
         i: usize,
         len: usize,
-        size: impl Fn(usize) -> u64,
+        kind: impl Fn(usize) -> Kind,
         can_split: impl FnOnce() -> bool,
     ) -> Plan {
-        if i < self.next && self.bytes < Self::EVERY_BYTES {
+        if i < self.serial_until || (i < self.next && self.bytes < Self::EVERY_BYTES) {
             return Plan::Serial;
         }
         let first = self.next == 0;
         self.next = i + Self::EVERY;
         self.bytes = 0;
-        let rest = len - i;
-        let sample = rest.min(if first { Self::FIRST } else { Self::SAMPLE });
-        let add = |sum: u64, k: usize| sum.saturating_add(size(k));
-        let mut sum = (i..i + sample).fold(0, add);
-        if sum.saturating_mul(rest as u64) / (sample as u64) < MIN_BYTES {
-            return if sample == rest {
-                Plan::GiveUp
-            } else {
-                Plan::Serial
-            };
+        let sample = i.saturating_add(if first { Self::FIRST } else { Self::SAMPLE });
+        let mut can_split = Some(can_split);
+        let mut sum = 0u64;
+        for k in i..len {
+            if k >= sample {
+                // `files` は 1 以上
+                let files = (k - i) as u64;
+                let expected = sum.saturating_mul((len - i) as u64) / files;
+                if expected < MIN_BYTES {
+                    // ここまでに調べた分は調べ直さない。大きい順に並んだ小さいファイルが多いと、見込みが
+                    // 外れるたびに長く調べることになる
+                    self.serial_until = k;
+                    return Plan::Serial;
+                }
+                if can_split.take().is_some_and(|f| !f()) {
+                    return Plan::GiveUp;
+                }
+                if sum >= MIN_BYTES {
+                    return Plan::Parallel {
+                        bytes: expected,
+                        files: len - i,
+                    };
+                }
+            }
+            match kind(k) {
+                Kind::File(size) => sum = sum.saturating_add(size),
+                Kind::InTurn => {}
+                Kind::Barrier => {
+                    let files = k - i;
+                    if files > 1 && sum >= MIN_BYTES {
+                        if can_split.take().is_some_and(|f| !f()) {
+                            return Plan::GiveUp;
+                        }
+                        return Plan::Parallel { bytes: sum, files };
+                    }
+                    self.serial_until = k + 1;
+                    self.next = k + 1;
+                    return Plan::Serial;
+                }
+            }
         }
-        if !can_split() {
+        if sum < MIN_BYTES || can_split.take().is_some_and(|f| !f()) {
             return Plan::GiveUp;
         }
-        for k in i + sample..len {
-            if sum >= MIN_BYTES {
-                break;
-            }
-            sum = add(sum, k);
-        }
-        if sum >= MIN_BYTES {
-            Plan::Parallel
-        } else {
-            Plan::GiveUp
+        Plan::Parallel {
+            bytes: sum,
+            files: len - i,
         }
     }
 
@@ -209,36 +264,160 @@ impl Lookahead {
     fn done(&mut self, bytes: u64) {
         self.bytes = self.bytes.saturating_add(bytes);
     }
-}
 
-/// 先に計算してよいファイルの大きさ。それ以外は 0。
-fn known_size(name: &OsStr) -> u64 {
-    ahead_metadata(name).map_or(0, |m| m.len())
-}
-
-/// `name` が、順番を待たずに開いてよい、大きさが 0 でない通常ファイルなら、そのメタデータ。
-fn ahead_metadata(name: &OsStr) -> Option<Metadata> {
-    if name == "-" || is_special_name(name) {
-        return None;
+    /// `i` 番目から調べ直す。
+    fn restart(&mut self, i: usize) {
+        self.next = i;
+        self.bytes = 0;
     }
-    std::fs::metadata(name)
-        .ok()
-        .filter(|m| m.is_file() && m.len() > 0)
 }
 
-/// 調べるだけで相手に影響したり、通常ファイルに見えて位置を共有したりする名前か。
-fn is_special_name(name: &OsStr) -> bool {
-    let bytes = name.as_encoded_bytes();
-    if cfg!(windows) {
+/// 順番を待たずに計算してよいか (モジュールの説明を参照)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// 先に計算してよい通常ファイル (大きさは 0 でない)。
+    File(u64),
+    /// 順番が来てから処理する。後ろは先に計算してよい。
+    InTurn,
+    /// 処理が終わるまで、後ろを計算してはならない。
+    Barrier,
+}
+
+/// ファイルを、開かずに [`Kind`] に分ける。
+#[derive(Clone, Copy)]
+struct Classifier {
+    /// `/proc` のデバイス番号。
+    #[cfg(unix)]
+    proc_dev: Option<u64>,
+}
+
+#[cfg(unix)]
+impl Classifier {
+    /// たどるシンボリックリンクの数の上限 (Linux の上限と同じ)。
+    const MAX_LINKS: usize = 40;
+
+    fn new() -> Classifier {
+        use std::os::unix::fs::MetadataExt;
+        Classifier {
+            proc_dev: std::fs::symlink_metadata("/proc/self")
+                .ok()
+                .map(|m| m.dev()),
+        }
+    }
+
+    /// `/proc/self/fd/N` は、開くと別のファイルになるシンボリックリンクなので、リンクを自分でたどって
+    /// 途中に `/proc` のものが無いかを確かめる。
+    fn classify(self, name: &OsStr) -> Kind {
+        use std::os::unix::fs::MetadataExt;
+        use std::path::Path;
+        if name == "-" {
+            return Kind::Barrier;
+        }
+        let is_proc = |m: &std::fs::Metadata| self.proc_dev == Some(m.dev());
+        let mut path = Cow::Borrowed(Path::new(name));
+        for _ in 0..Self::MAX_LINKS {
+            // 大きさが 0 でなくても待たされうるもの (sysfs) と、macOS などの `/dev/fd/N`
+            if path.starts_with("/sys") || (!cfg!(target_os = "linux") && path.starts_with("/dev"))
+            {
+                return Kind::Barrier;
+            }
+            let parent = match path.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p,
+                _ => Path::new("."),
+            };
+            let meta = match std::fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                // 閉じている記述子の番号は、他のスレッドがファイルを開くと有効になる
+                Err(e)
+                    if e.kind() == io::ErrorKind::NotFound
+                        && std::fs::metadata(parent).is_ok_and(|m| is_proc(&m)) =>
+                {
+                    return Kind::Barrier;
+                }
+                Err(_) => return Kind::InTurn,
+            };
+            let kind = meta.file_type();
+            if is_proc(&meta) {
+                return Kind::Barrier;
+            } else if kind.is_file() && meta.len() > 0 {
+                return Kind::File(meta.len());
+            } else if kind.is_file() || kind.is_dir() {
+                return Kind::InTurn;
+            } else if !kind.is_symlink() {
+                return Kind::Barrier;
+            }
+            let Ok(link) = std::fs::read_link(&path) else {
+                return Kind::InTurn;
+            };
+            path = Cow::Owned(parent.join(link));
+        }
+        Kind::InTurn
+    }
+}
+
+#[cfg(not(unix))]
+impl Classifier {
+    fn new() -> Classifier {
+        Classifier {}
+    }
+
+    fn classify(self, name: &OsStr) -> Kind {
         // 名前付きパイプ (`\\.\pipe\x`・`\\server\pipe\x`) は、メタデータを調べるだけで接続してしまう
-        matches!(bytes, [b'\\' | b'/', b'\\' | b'/', ..])
-    } else if cfg!(target_os = "linux") {
-        // Linux の `/dev/fd/N` は、通常ファイルなら新しく開き直すので、他と同じに扱える
-        false
-    } else {
-        // macOS などの `/dev/fd/N` は記述子の複製になり、同じ番号の指定で位置を共有する
-        bytes.starts_with(b"/dev/")
+        if name == "-" || matches!(name.as_encoded_bytes(), [b'\\' | b'/', b'\\' | b'/', ..]) {
+            return Kind::Barrier;
+        }
+        match std::fs::metadata(name) {
+            Ok(m) if m.is_file() && m.len() > 0 => Kind::File(m.len()),
+            Ok(m) if m.is_file() || m.is_dir() => Kind::InTurn,
+            Ok(_) => Kind::Barrier,
+            Err(_) => Kind::InTurn,
+        }
     }
+}
+
+/// 計算の分け方。
+#[derive(Clone, Copy, Debug)]
+struct Split {
+    /// スレッドの数 (呼び出したスレッドを含む。2 以上)。
+    threads: usize,
+    /// 1 度に取る数の上限。
+    batch: usize,
+    /// 先に計算しておく数の上限。
+    window: usize,
+}
+
+impl Split {
+    /// スレッド 1 つ当たりのバイト数の目安。合計が少ないときに多くのスレッドを使うと、縮む時間の割に
+    /// CPU 時間が増える。
+    const PER_THREAD: u64 = 4 * 1024 * 1024;
+    /// 1 度に取るバイト数の目安と、数の上限。小さいファイルを 1 つずつ取ると、ロックの競合が増える。
+    const PER_BATCH: u64 = 256 * 1024;
+    const MAX_BATCH: u64 = 16;
+
+    /// `files` 個で合計 `bytes` バイトの計算を、`max_threads` 以下のスレッドに分ける。
+    fn new(max_threads: usize, bytes: u64, files: usize) -> Split {
+        let threads = (bytes / Self::PER_THREAD).clamp(2, max_threads.max(2) as u64) as usize;
+        let mean = (bytes / files.max(1) as u64).max(1);
+        // 終わり際に 1 つのスレッドだけが残らないよう、少しずつ分ける
+        let even = (files / (threads * 8)) as u64;
+        let batch = (Self::PER_BATCH / mean).min(even).clamp(1, Self::MAX_BATCH) as usize;
+        Split {
+            threads: threads.min(files),
+            batch,
+            window: WINDOW,
+        }
+    }
+}
+
+/// [`parallel`] が終わった理由。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stopped {
+    /// 範囲の終わりか、順番が来てから読んだものに中身があった所まで処理した。
+    Finished,
+    /// 区切りの手前まで処理した。
+    Barrier,
+    /// 記述子かメモリーが足りない所の手前まで処理した。
+    OutOfResources,
 }
 
 /// 先に計算した結果。
@@ -247,6 +426,8 @@ enum Slot {
     Pending,
     /// 順番が来てから処理する。
     InTurn,
+    /// 順番が来てから処理する (標準出力・標準エラーの出力先)。
+    Output,
     Done(Output, u64),
 }
 
@@ -254,50 +435,52 @@ enum Slot {
 struct State {
     /// 次に計算を始める番号。
     claimed: usize,
+    /// 取ったが計算せずに戻した範囲。
+    returned: Vec<Range<usize>>,
     /// 次に結果を渡す番号。
     emitted: usize,
+    /// 処理する範囲の終わりと、その理由。区切りなどが見つかると手前に縮める。
+    end: usize,
+    stopped: Stopped,
     /// `emitted..claimed` の結果 (番号を長さで割った余りの位置に置く)。
     ring: Vec<Slot>,
     /// 結果を渡しているスレッドがあるか。
     emitting: bool,
     /// `ring` が空くのを待っているスレッドの数。
     waiting: usize,
-    /// 記述子などが足りないので、新しい計算を始めない。
-    stop: bool,
-    /// 順番が来たものを開けなかったので、結果を渡すのもやめて、残りを呼び出し側に任せる。
-    halted: bool,
 }
 
 /// 計算と受け渡しをするスレッドの集まり。
 struct Pool<'p, T, E> {
-    len: usize,
+    split: Split,
+    classifier: Classifier,
     target: &'p T,
     /// 標準出力・標準エラーの出力先。
     outputs: Vec<FileId>,
     state: Mutex<State>,
-    /// `ring` が空いた。
+    /// `ring` が空いたか、範囲が縮んだ。
     room: Condvar,
     /// 結果の渡し先。使うのは `State::emitting` を真にしたスレッドだけなので、待たされることは無い。
     emit: Mutex<&'p mut E>,
 }
 
-/// `range` を `threads` 個 (2 以上) のスレッドで計算する。`digester` は呼び出したスレッドで使う。
+/// `range` を複数のスレッドで計算する。`digester` は呼び出したスレッドで使う。
 ///
-/// 結果を渡し終えた次の番号を返す。`range` の終わりより手前なら、残りは呼び出し側が処理する
-/// (先に計算した結果が残っていても捨てる。記述子などが足りなかった場合だけなので、やり直しの費用は問題にしない)。
+/// 結果を渡し終えた次の番号と、そこで終わった理由を返す。`range` の終わりより手前なら、残りは呼び出し側が
+/// 処理する (先に計算した結果が残っていても捨てる)。戻った時点で、他のスレッドは終わっている。
 fn parallel<'a, T, E>(
-    range: std::ops::Range<usize>,
-    threads: usize,
-    window: usize,
+    range: Range<usize>,
+    split: Split,
+    classifier: &Classifier,
     target: &T,
     digester: &mut Digester,
     emit: &mut E,
-) -> usize
+) -> (usize, Stopped)
 where
     T: Fn(usize) -> Option<Target<'a>> + Sync,
     E: FnMut(usize, Option<Digested>) + Send,
 {
-    let window = window.min(range.len());
+    let window = split.window.min(range.len());
     let mut outputs = Vec::new();
     outputs.extend(
         fsh_common::stdout_file()
@@ -306,23 +489,25 @@ where
     );
     outputs.extend(fileid::stderr_id());
     let pool = Pool {
-        len: range.end,
+        split,
+        classifier: *classifier,
         target,
         outputs,
         state: Mutex::new(State {
             claimed: range.start,
+            returned: Vec::new(),
             emitted: range.start,
+            end: range.end,
+            stopped: Stopped::Finished,
             ring: (0..window).map(|_| Slot::Pending).collect(),
             emitting: false,
             waiting: 0,
-            stop: false,
-            halted: false,
         }),
         room: Condvar::new(),
         emit: Mutex::new(emit),
     };
     std::thread::scope(|scope| {
-        for _ in 1..threads {
+        for _ in 1..split.threads {
             // バッファの確保に失敗するとプロセスが終了してしまうので、スレッドを作る前に確かめる
             let Some(mut other) = digester.try_clone() else {
                 break;
@@ -330,15 +515,46 @@ where
             let pool = &pool;
             let spawned = std::thread::Builder::new()
                 .stack_size(THREAD_STACK)
-                .spawn_scoped(scope, move || pool.work(&mut other));
+                .spawn_scoped(scope, move || {
+                    unshare_descriptors();
+                    pool.work(&mut other);
+                });
             if spawned.is_err() {
                 break;
             }
         }
         pool.work(digester);
     });
-    let state = pool.state.into_inner();
-    state.unwrap_or_else(PoisonError::into_inner).emitted
+    let state = pool
+        .state
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    (state.emitted, state.stopped)
+}
+
+impl State {
+    /// 処理する範囲を `end` の手前までに縮める。
+    fn shrink(&mut self, end: usize, stopped: Stopped, room: &Condvar) {
+        if end < self.end {
+            self.end = end;
+            self.stopped = stopped;
+            room.notify_all();
+        }
+    }
+}
+
+/// panic で巻き戻るときに、他のスレッドが待ち続けないように範囲を閉じる (リリースビルドは panic で
+/// プロセスが終了するので、デバッグビルドとテストのため)。
+struct CloseOnPanic<'g>(&'g Mutex<State>, &'g Condvar);
+
+impl Drop for CloseOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let emitted = state.emitted;
+            state.shrink(emitted, Stopped::Finished, self.1);
+        }
+    }
 }
 
 impl<'a, T, E> Pool<'_, T, E>
@@ -346,77 +562,127 @@ where
     T: Fn(usize) -> Option<Target<'a>> + Sync,
     E: FnMut(usize, Option<Digested>) + Send,
 {
-    /// 状態を参照する。他のスレッドが panic していたら panic する (リリースビルドは panic で終了する)。
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().expect("別のスレッドが panic した")
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// 計算するものが無くなるまで、計算と結果の受け渡しを続ける。
     fn work(&self, digester: &mut Digester) {
+        let _guard = CloseOnPanic(&self.state, &self.room);
+        let mut computed = Vec::with_capacity(self.split.batch);
         let mut state = self.lock();
         loop {
-            let claimed;
+            let mut claimed;
             (state, claimed) = self.claim(state);
-            let Some(i) = claimed else { return };
+            if claimed.is_empty() {
+                return;
+            }
             drop(state);
-            let computed = match (self.target)(i) {
-                Some(t) => self.compute(&t, digester),
-                None => Ok(Slot::InTurn),
-            };
+            let mut shrink = None;
+            let mut i = claimed.start;
+            while i < claimed.end {
+                let slot = match (self.target)(i) {
+                    None => Ok(Slot::InTurn),
+                    Some(t) => {
+                        let kind = self.classifier.classify(&t.name);
+                        if matches!(kind, Kind::File(size) if size >= LARGE) && i + 1 < claimed.end
+                        {
+                            // 時間がかかるので、一緒に取った残りは他のスレッドに任せる
+                            self.give_back(i + 1..claimed.end);
+                            claimed.end = i + 1;
+                        }
+                        self.compute(&t, kind, digester)
+                    }
+                };
+                match slot {
+                    Ok(slot) => computed.push(slot),
+                    Err(stopped) => {
+                        shrink = Some((i, stopped));
+                        break;
+                    }
+                }
+                i += 1;
+            }
             state = self.lock();
-            let slot = computed.unwrap_or_else(|OutOfResources| {
-                self.stop(&mut state);
-                Slot::InTurn
-            });
-            let at = i % state.ring.len();
-            state.ring[at] = slot;
+            if let Some((end, stopped)) = shrink {
+                state.shrink(end, stopped, &self.room);
+            }
+            for (i, slot) in claimed.zip(computed.drain(..)) {
+                let at = i % state.ring.len();
+                state.ring[at] = slot;
+            }
             state = self.emit_ready(state, digester);
         }
     }
 
-    /// 次に計算する番号を取る。`ring` に空きが無ければ待つ。もう無ければ `None`。
-    fn claim<'s>(
-        &self,
-        mut state: MutexGuard<'s, State>,
-    ) -> (MutexGuard<'s, State>, Option<usize>) {
-        while !state.stop && state.claimed < self.len {
-            if state.claimed - state.emitted < state.ring.len() {
-                state.claimed += 1;
-                let i = state.claimed - 1;
-                return (state, Some(i));
+    /// 取った範囲のうち、計算していない分を戻す。
+    fn give_back(&self, rest: Range<usize>) {
+        let mut state = self.lock();
+        state.returned.push(rest);
+        // 他のスレッドがすべて終わっていても、戻したスレッド自身が後で取る
+        if state.waiting > 0 {
+            self.room.notify_one();
+        }
+    }
+
+    /// 次に計算する番号を取る。`ring` に空きが無ければ待つ。もう無ければ空の範囲を返す。
+    fn claim<'s>(&self, mut state: MutexGuard<'s, State>) -> (MutexGuard<'s, State>, Range<usize>) {
+        loop {
+            if let Some(rest) = state.returned.pop() {
+                let rest = rest.start..rest.end.min(state.end);
+                if rest.is_empty() {
+                    continue;
+                }
+                return (state, rest);
+            }
+            let start = state.claimed;
+            if start >= state.end {
+                return (state, start..start);
+            }
+            let end = state.end.min(state.emitted + state.ring.len());
+            if start < end {
+                state.claimed = end.min(start + self.split.batch);
+                let claimed = start..state.claimed;
+                return (state, claimed);
             }
             state.waiting += 1;
-            state = self.room.wait(state).expect("別のスレッドが panic した");
+            state = self
+                .room
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
             state.waiting -= 1;
         }
-        (state, None)
     }
 
-    /// 新しい計算を始めないようにする。
-    fn stop(&self, state: &mut State) {
-        state.stop = true;
-        self.room.notify_all();
-    }
-
-    /// `t` を先に計算する。順番を待つべきものなら [`Slot::InTurn`]。
-    fn compute(&self, t: &Target<'_>, digester: &mut Digester) -> Result<Slot, OutOfResources> {
-        if ahead_metadata(&t.name).is_none() {
-            return Ok(Slot::InTurn);
+    /// `t` を先に計算する。範囲をその手前までに縮めるべきなら、理由を `Err` で返す。
+    fn compute(
+        &self,
+        t: &Target<'_>,
+        kind: Kind,
+        digester: &mut Digester,
+    ) -> Result<Slot, Stopped> {
+        match kind {
+            Kind::File(_) => {}
+            Kind::InTurn => return Ok(Slot::InTurn),
+            Kind::Barrier => return Err(Stopped::Barrier),
         }
         let mut file = match open_ahead(&t.name) {
             Ok(file) => file,
-            Err(e) if is_out_of_resources(&e) => return Err(OutOfResources),
+            Err(e) if is_out_of_resources(&e) => return Err(Stopped::OutOfResources),
             Err(_) => return Ok(Slot::InTurn),
         };
         // 調べた後に別のものに置き換わっていないか、開いたもので確かめる
         let Ok(Some(meta)) = fsh_common::regular_file_metadata(&file) else {
-            return Ok(Slot::InTurn);
+            return Err(Stopped::Barrier);
         };
         #[cfg(unix)]
         let id = Some(FileId::from_metadata(&meta));
         #[cfg(not(unix))]
         let id = fileid::file_id(&file);
-        if meta.len() == 0 || id.is_none_or(|id| self.outputs.contains(&id)) {
+        if id.is_none_or(|id| self.outputs.contains(&id)) {
+            return Ok(Slot::Output);
+        }
+        if meta.len() == 0 {
             return Ok(Slot::InTurn);
         }
         Ok(
@@ -433,20 +699,20 @@ where
         mut state: MutexGuard<'s, State>,
         digester: &mut Digester,
     ) -> MutexGuard<'s, State> {
-        if state.emitting || state.halted {
+        if state.emitting {
             return state;
         }
         state.emitting = true;
-        loop {
+        while state.emitted < state.end {
             let i = state.emitted;
             let at = i % state.ring.len();
             let slot = std::mem::replace(&mut state.ring[at], Slot::Pending);
             if matches!(slot, Slot::Pending) {
-                state.emitting = false;
-                return state;
+                break;
             }
             // 書き込みや、順番が来てから処理するものの読み込みで待っても、他のスレッドは計算を続けられる
             drop(state);
+            let in_turn = matches!(slot, Slot::InTurn);
             let result = match slot {
                 Slot::Done(output, bytes) => Some(Ok((output, bytes))),
                 _ => (self.target)(i).map(|t| digester.digest(&t)),
@@ -456,23 +722,40 @@ where
                 // スレッドが開いたファイルを数えて待つのでは足りない (glibc は、スレッドが初めてメモリーを
                 // 確保するときに、CPU の数を調べるためのファイルを開くことがある)
                 state = self.lock();
-                self.stop(&mut state);
-                state.halted = true;
-                return state;
+                state.shrink(i, Stopped::OutOfResources, &self.room);
+                break;
             }
-            (self.emit.lock().expect("別のスレッドが panic した"))(i, result);
+            // 読めないか空のはずのものに中身があれば、読むのに待たされた可能性がある
+            let waited = in_turn && matches!(&result, Some(Ok((_, bytes))) if *bytes > 0);
+            (self.emit.lock().unwrap_or_else(PoisonError::into_inner))(i, result);
             state = self.lock();
             state.emitted += 1;
+            if waited {
+                state.shrink(i + 1, Stopped::Finished, &self.room);
+            }
             // 1 つ空くたびに起こさないよう、半分空くまで待たせる
             if state.waiting > 0 && state.claimed - state.emitted <= state.ring.len() / 2 {
                 self.room.notify_all();
             }
         }
+        state.emitting = false;
+        state
     }
 }
 
-/// ファイル記述子かメモリーが足りない。
-struct OutOfResources;
+/// 記述子の表を、他のスレッドと別にする。
+///
+/// Linux では、表を共有するスレッドがあると、開く・読む・閉じるたびに排他の処理が入り、小さいファイルが
+/// 多いと CPU 時間が 1 割前後増える。新しいスレッドが使うのは、自分で開いたファイルと、複製される標準出力・
+/// 標準エラーだけなので、分けても動作は変わらない。
+fn unshare_descriptors() {
+    // SAFETY: 呼び出したスレッドの記述子の表を複製するだけで、メモリーには触れない。開いている記述子は
+    // 同じ番号のまま使える。失敗したら (seccomp で禁じられている場合など) 共有したまま続ける。
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::unshare(libc::CLONE_FILES);
+    }
+}
 
 /// 先に計算するために開く。FIFO などに置き換わっていても待たない。
 fn open_ahead(name: &OsStr) -> io::Result<File> {
@@ -520,28 +803,72 @@ mod tests {
         assert_eq!(max(omp(Some(ULONG_MAX), ULONG_MAX), 4), HARD_MAX_THREADS);
     }
 
-    /// 大きさ `sizes` のファイルを順に処理したときに、分けることになる番号 (分けなければ `None`) と、
-    /// 大きさを調べた回数。
-    fn parallel_at(sizes: &[u64]) -> (Option<usize>, usize) {
+    /// `kinds` を順に処理したときに、分けることになる範囲と、種類を調べた回数。分けた後は、範囲の終わりから
+    /// 調べ直す。
+    fn plans(kinds: &[Kind]) -> (Vec<Range<usize>>, usize) {
         let mut look = Lookahead::default();
         let asked = Cell::new(0);
-        let size = |k: usize| {
+        let kind = |k: usize| {
             asked.set(asked.get() + 1);
-            sizes[k]
+            kinds[k]
         };
-        for i in 0..sizes.len() {
-            match look.next(i, sizes.len(), size, || true) {
-                Plan::Serial => look.done(sizes[i]),
-                Plan::Parallel => return (Some(i), asked.get()),
+        let mut ranges = Vec::new();
+        let mut i = 0;
+        while i < kinds.len() {
+            match look.next(i, kinds.len(), kind, || true) {
+                Plan::Serial => {
+                    if let Kind::File(size) = kinds[i] {
+                        look.done(size);
+                    }
+                    i += 1;
+                }
+                Plan::Parallel { .. } => {
+                    let end = kinds[i..].iter().position(|k| *k == Kind::Barrier);
+                    let end = end.map_or(kinds.len(), |n| i + n);
+                    ranges.push(i..end);
+                    look.restart(end);
+                    i = end;
+                }
                 Plan::GiveUp => break,
             }
         }
-        (None, asked.get())
+        (ranges, asked.get())
+    }
+
+    #[test]
+    fn split() {
+        let split = |max, bytes, files| {
+            let s = Split::new(max, bytes, files);
+            (s.threads, s.batch)
+        };
+        assert_eq!(split(8, 8 * MIB, 2), (2, 1));
+        assert_eq!(split(8, 8 * MIB, 1600), (2, 16));
+        assert_eq!(split(8, 16 * MIB, 320), (4, 5));
+        assert_eq!(split(8, 1000 * MIB, 1000), (8, 1));
+        assert_eq!(split(8, u64::MAX, 3), (3, 1));
+        assert_eq!(split(128, u64::MAX, 1_000_000), (128, 1));
+    }
+
+    #[test]
+    fn light_algorithms_are_not_split() {
+        let split = crate::algo::ALGORITHM_ARGS
+            .iter()
+            .filter(|(_, algo)| !is_worth_splitting(*algo))
+            .map(|(name, _)| *name);
+        assert_eq!(split.collect::<Vec<_>>(), ["bsd", "sysv", "crc"]);
+    }
+
+    const MIB: u64 = 1024 * 1024;
+
+    /// 大きさが `sizes` の通常ファイルについて、分け始める番号と、種類を調べた回数。
+    fn parallel_at(sizes: &[u64]) -> (Option<usize>, usize) {
+        let kinds: Vec<Kind> = sizes.iter().map(|&n| Kind::File(n)).collect();
+        let (ranges, asked) = plans(&kinds);
+        (ranges.first().map(|r| r.start), asked)
     }
 
     #[test]
     fn lookahead() {
-        const MIB: u64 = 1024 * 1024;
         assert_eq!(parallel_at(&[4 * MIB, 4 * MIB]), (Some(0), 2));
         assert_eq!(parallel_at(&[4 * MIB, 4 * MIB - 1]).0, None);
         assert_eq!(parallel_at(&[u64::MAX, u64::MAX]).0, Some(0));
@@ -552,17 +879,41 @@ mod tests {
         assert!(asked < 10_000 / 15, "{asked}");
         // スレッドを増やせなければ、最初に調べた分だけで終わる
         let mut look = Lookahead::default();
-        assert_eq!(look.next(0, 10_000, |_| MIB, || false), Plan::GiveUp);
+        let plan = look.next(0, 10_000, |_| Kind::File(MIB), || false);
+        assert_eq!(plan, Plan::GiveUp);
         // 小さいファイルの後ろに大きいファイルがあれば、近付いたときに気付く
         let mut sizes = vec![100; 1000];
         sizes.extend([4 * MIB; 10]);
         let (at, _) = parallel_at(&sizes);
         assert!(at.is_some_and(|i| i <= 1001), "{at:?}");
-        // 見込みが外れたら、二度と全体を調べない
+        // 見込みが外れても、同じファイルを何度も調べない
         let mut sizes = vec![MIB / 32; 32];
         sizes.extend([0; 5000]);
         let (at, asked) = parallel_at(&sizes);
-        assert_eq!((at, asked), (None, sizes.len()));
+        assert_eq!(at, None);
+        assert!(asked < sizes.len(), "{asked}");
+        let sizes: Vec<u64> = (0..20_000)
+            .rev()
+            .map(|i| i * i * i / 5_000_000_000)
+            .collect();
+        let (at, asked) = parallel_at(&sizes);
+        assert_eq!(at, None);
+        assert!(asked < 2 * sizes.len(), "{asked}");
+    }
+
+    /// 区切りの前後は別々に合計する。
+    #[test]
+    fn lookahead_stops_at_barriers() {
+        const BIG: Kind = Kind::File(4 * MIB);
+        const B: Kind = Kind::Barrier;
+        assert_eq!(plans(&[BIG, B, BIG]).0, []);
+        assert_eq!(plans(&[BIG, BIG, B, BIG, B, BIG, BIG]).0, [0..2, 5..7]);
+        assert_eq!(plans(&[B, B, BIG, Kind::InTurn, BIG]).0, [2..5]);
+        // 1 つだけなら分けない
+        assert_eq!(plans(&[Kind::File(100 * MIB), B]).0, []);
+        // 区切りが多くても、調べる回数はファイルの数程度
+        let kinds = [BIG, B].repeat(1000);
+        assert_eq!(plans(&kinds), (vec![], kinds.len()));
     }
 
     /// テスト用のディレクトリ。drop で消す。
@@ -630,41 +981,159 @@ mod tests {
             let expected: Vec<String> = (0..names.len())
                 .map(|i| describe(i, target(i).map(|t| digester.digest(&t))))
                 .collect();
-            for threads in [2, 3, 50] {
-                for window in [1, 7, WINDOW] {
-                    let mut got = Vec::new();
-                    let mut emit = |i, result| got.push(describe(i, result));
-                    let end = parallel(
-                        3..names.len(),
-                        threads,
-                        window,
-                        &target,
-                        &mut digester,
-                        &mut emit,
-                    );
-                    assert_eq!(end, names.len());
-                    assert!(got == expected[3..], "threads={threads} window={window}");
-                }
+            for (threads, window, batch) in [
+                (2, 1, 1),
+                (3, 7, 3),
+                (50, 7, 16),
+                (3, WINDOW, 1),
+                (50, WINDOW, 16),
+            ] {
+                let split = Split {
+                    threads,
+                    batch,
+                    window,
+                };
+                let mut got = Vec::new();
+                let end = parallel(
+                    3..names.len(),
+                    split,
+                    &Classifier::new(),
+                    &target,
+                    &mut digester,
+                    &mut |i, result| got.push(describe(i, result)),
+                );
+                assert_eq!(end, (names.len(), Stopped::Finished));
+                assert!(got == expected[3..], "{split:?}");
             }
         }
     }
 
-    /// 先に計算するのは、待つことの無いものだけ。
+    /// 区切りの手前までの結果だけを渡して終わる。
     #[test]
-    fn computes_only_plain_files_ahead() {
-        let temp = Temp::new("ahead");
+    fn stops_before_barrier() {
+        let temp = Temp::new("barrier");
         let plain = temp.0.join("plain");
         std::fs::write(&plain, b"x").unwrap();
-        let empty = temp.0.join("empty");
-        std::fs::write(&empty, b"").unwrap();
-        assert_eq!(known_size(plain.as_os_str()), 1);
-        assert_eq!(known_size(empty.as_os_str()), 0);
-        assert_eq!(known_size(temp.0.as_os_str()), 0);
-        assert_eq!(known_size(temp.0.join("missing").as_os_str()), 0);
-        assert_eq!(known_size(OsStr::new("-")), 0);
-        #[cfg(unix)]
-        assert_eq!(known_size(OsStr::new("/dev/null")), 0);
+        let mut digester = Digester::new("cksum", false);
+        for barrier in [0, 1, 40, 99] {
+            for batch in [1, 8] {
+                let split = Split {
+                    threads: 4,
+                    batch,
+                    window: 16,
+                };
+                let target = |i: usize| {
+                    Some(Target {
+                        name: Cow::Borrowed(if i == barrier {
+                            OsStr::new("-")
+                        } else {
+                            plain.as_os_str()
+                        }),
+                        algo: Algo::Crc,
+                        digest_bits: 0,
+                    })
+                };
+                let mut got = Vec::new();
+                let end = parallel(
+                    0..100,
+                    split,
+                    &Classifier::new(),
+                    &target,
+                    &mut digester,
+                    &mut |i, _| got.push(i),
+                );
+                assert_eq!(end, (barrier, Stopped::Barrier));
+                assert_eq!(got, (0..barrier).collect::<Vec<_>>());
+            }
+        }
+    }
+
+    /// 計算か受け渡しの途中で panic しても、他のスレッドが待ち続けない。
+    #[test]
+    fn panic_does_not_hang() {
+        let temp = Temp::new("panic");
+        let plain = temp.0.join("plain");
+        std::fs::write(&plain, b"x").unwrap();
+        for in_emit in [false, true] {
+            let result = std::panic::catch_unwind(|| {
+                let target = |i: usize| {
+                    assert!(in_emit || i != 20, "テスト用の panic");
+                    Some(Target {
+                        name: Cow::Borrowed(plain.as_os_str()),
+                        algo: Algo::Crc,
+                        digest_bits: 0,
+                    })
+                };
+                let split = Split {
+                    threads: 4,
+                    batch: 1,
+                    window: 2,
+                };
+                parallel(
+                    0..1000,
+                    split,
+                    &Classifier::new(),
+                    &target,
+                    &mut Digester::new("cksum", false),
+                    &mut |i, _| assert!(!in_emit || i != 20, "テスト用の panic"),
+                )
+            });
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn classify() {
+        let temp = Temp::new("classify");
+        let classifier = Classifier::new();
+        let kind = |path: PathBuf| classifier.classify(path.as_os_str());
+        std::fs::write(temp.0.join("plain"), b"x").unwrap();
+        std::fs::write(temp.0.join("empty"), b"").unwrap();
+        assert_eq!(kind(temp.0.join("plain")), Kind::File(1));
+        assert_eq!(kind(temp.0.join("empty")), Kind::InTurn);
+        assert_eq!(kind(temp.0.clone()), Kind::InTurn);
+        assert_eq!(kind(temp.0.join("missing")), Kind::InTurn);
+        assert_eq!(kind(temp.0.join("plain/x")), Kind::InTurn);
+        assert_eq!(kind("-".into()), Kind::Barrier);
         #[cfg(windows)]
-        assert_eq!(known_size(OsStr::new(r"\\.\pipe\none")), 0);
+        assert_eq!(kind(r"\\.\pipe\none".into()), Kind::Barrier);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = |to: &str, name: &str| {
+                let path = temp.0.join(name);
+                symlink(to, &path).unwrap();
+                kind(path)
+            };
+            assert_eq!(kind("/dev/null".into()), Kind::Barrier);
+            assert_eq!(link("plain", "l1"), Kind::File(1));
+            assert_eq!(link("l1", "l2"), Kind::File(1));
+            assert_eq!(link("missing", "l3"), Kind::InTurn);
+            assert_eq!(link("l4", "l4"), Kind::InTurn);
+            assert_eq!(link("/dev/null", "l5"), Kind::Barrier);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            let file = File::open(temp.0.join("plain")).unwrap();
+            let dirs = ["/dev/fd", "/proc/self/fd", "/proc/thread-self/fd"];
+            for (n, dir) in dirs.iter().enumerate() {
+                let open = format!("{dir}/{}", file.as_raw_fd());
+                assert_eq!(kind((&open).into()), Kind::Barrier, "{open}");
+                let closed = format!("{dir}/99999");
+                assert_eq!(kind((&closed).into()), Kind::Barrier, "{closed}");
+                for (m, to) in [open, closed].iter().enumerate() {
+                    let path = temp.0.join(format!("p{n}{m}"));
+                    std::os::unix::fs::symlink(to, &path).unwrap();
+                    assert_eq!(kind(path), Kind::Barrier, "{to}");
+                }
+            }
+            assert_eq!(kind("/proc/self/status".into()), Kind::Barrier);
+            // `/proc` を経由するだけで、開くのは普通のファイル
+            let cwd = std::env::current_dir().unwrap().join("Cargo.toml");
+            assert!(matches!(kind(cwd), Kind::File(_)));
+            let cwd = kind("/proc/self/cwd/Cargo.toml".into());
+            assert!(matches!(cwd, Kind::File(_)));
+        }
     }
 }

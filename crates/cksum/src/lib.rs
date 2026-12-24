@@ -130,11 +130,6 @@ impl Digester {
         })
     }
 
-    /// `--debug` の表示がまだか。
-    fn debug(&self) -> bool {
-        self.debug
-    }
-
     /// `target` のファイル (`-` は標準入力) を開いて読み、(結果, バイト数) を返す。
     fn digest(&mut self, target: &Target<'_>) -> Digested {
         let file = if *target.name == *"-" {

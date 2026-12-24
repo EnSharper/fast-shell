@@ -311,12 +311,12 @@ fn large_file_matches_pipe() {
     }
 }
 
-/// 複数のスレッドに分ける大きさ (合計 8 MiB 以上) のファイルを含む、いろいろな引数。
+/// いろいろな引数。`-` で区切られるどの部分も、複数のスレッドに分ける大きさ (合計 8 MiB 以上) にする。
 fn mixed_operands(dir: &Path) -> Vec<String> {
     let mut names = Vec::new();
     for i in 0..60usize {
         let name = format!("f{i}");
-        let len = if i % 3 == 0 { 600_000 } else { i * 100 };
+        let len = if i % 3 == 0 { 1_600_000 } else { i * 100 };
         std::fs::write(dir.join(&name), vec![i as u8; len]).unwrap();
         names.push(name);
         match i {
@@ -392,9 +392,6 @@ fn threads_do_not_change_output() {
     let stdin: Vec<&&str> = lines.iter().filter(|l| l.contains("(-)")).collect();
     assert!(stdin[0].ends_with(HELLO_SHA256));
     assert!(stdin[1].ends_with("b855") && stdin[1] == stdin[2]);
-
-    args[1] = "crc";
-    same_for_any_threads(&dir, &args, b"hello\n");
 }
 
 /// `--check` でも、スレッドの数によらず同じ出力になる。
@@ -496,6 +493,7 @@ fn write_error_with_threads() {
     let names = mixed_operands(&dir);
     for threads in ["1", "8"] {
         let out = Command::new(BIN)
+            .args(["-a", "sha256"])
             .args(&names)
             .current_dir(&dir)
             .env("LC_ALL", "C")
@@ -530,6 +528,7 @@ fn fifo_is_opened_in_turn() {
         .success());
     let rest: Vec<&String> = names[13..].iter().filter(|n| n.starts_with('f')).collect();
     let mut child = Command::new(BIN)
+        .args(["-a", "sha256", "--untagged"])
         .args(&names[..10])
         .arg("fifo")
         .args(&rest)
@@ -545,9 +544,150 @@ fn fifo_is_opened_in_turn() {
     }
     // ここまでの行は、FIFO に書く前に届く
     std::fs::write(&fifo, b"hello\n").unwrap();
-    assert_eq!(lines.next().unwrap().unwrap(), "3015617425 6 fifo");
+    assert_eq!(
+        lines.next().unwrap().unwrap(),
+        format!("{HELLO_SHA256}  fifo")
+    );
     assert_eq!(lines.count(), rest.len());
     assert!(child.wait().unwrap().success());
+}
+
+/// 合計が並列にする大きさを超えるファイルを作り、名前を返す。
+#[cfg(target_os = "linux")]
+fn big_files(dir: &Path) -> Vec<String> {
+    (0..6)
+        .map(|i| {
+            let name = format!("big{i}");
+            std::fs::write(dir.join(&name), vec![i; 2_000_000]).unwrap();
+            name
+        })
+        .collect()
+}
+
+/// 待たされる入力より後ろのファイルは、それを読み終えてから読む。書く側は、読み手が開いた後・閉じる前に
+/// 後ろのファイル `out` を書き換える。
+#[cfg(target_os = "linux")]
+#[test]
+fn files_after_a_waiting_input_are_read_later() {
+    use std::io::{BufRead, BufReader, Read};
+    let dir = workdir!("barrier");
+    let big = big_files(&dir);
+    let fifo = dir.join("fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    std::os::unix::fs::symlink("fifo", dir.join("link")).unwrap();
+    std::fs::write(dir.join("out"), b"new contents\n").unwrap();
+    let mut args = vec!["-a", "sha256", "--tag"];
+    args.extend(big.iter().map(String::as_str));
+    args.push("out");
+    let sums = stdout_of(&cksum_in(&dir, &args, b""));
+    let sum = |name: &str| {
+        let line = sums.lines().find(|l| l.contains(&format!("({name})")));
+        line.unwrap().to_owned()
+    };
+    let all = ["-", "/dev/stdin", "/dev/fd/0", "fifo", "link"];
+    // (前にあるファイルの数, 待たされる入力)
+    for (before, inputs) in [(1, &all[..]), (0, &["-"]), (5, &["fifo"])] {
+        for &waiting in inputs {
+            for check in [false, true] {
+                std::fs::write(dir.join("out"), b"old").unwrap();
+                let names: Vec<&str> = big[..before]
+                    .iter()
+                    .map(String::as_str)
+                    .chain([waiting, "out"])
+                    .chain(big[before..].iter().map(String::as_str))
+                    .collect();
+                let mut expected: Vec<String> = names
+                    .iter()
+                    .map(|n| match *n {
+                        n if n == waiting => format!("SHA256 ({n}) = {HELLO_SHA256}"),
+                        n => sum(n),
+                    })
+                    .collect();
+                let mut cmd = Command::new(BIN);
+                cmd.args(["-a", "sha256"]);
+                if check {
+                    std::fs::write(dir.join("list"), expected.join("\n") + "\n").unwrap();
+                    cmd.args(["-c", "list"]);
+                    expected = names.iter().map(|n| format!("{n}: OK")).collect();
+                } else {
+                    cmd.args(&names);
+                }
+                let mut child = cmd
+                    .current_dir(&dir)
+                    .env("LC_ALL", "C")
+                    .env("OMP_NUM_THREADS", "4")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let mut stdout = BufReader::new(child.stdout.take().unwrap());
+                let mut got = String::new();
+                for _ in 0..before {
+                    stdout.read_line(&mut got).unwrap();
+                }
+                let mut input: Box<dyn Write> = if waiting.contains("fifo") || waiting == "link" {
+                    // 読み手が開くまで待つ
+                    Box::new(std::fs::File::options().write(true).open(&fifo).unwrap())
+                } else {
+                    Box::new(child.stdin.take().unwrap())
+                };
+                input.write_all(b"hello\n").unwrap();
+                std::fs::write(dir.join("out"), b"new contents\n").unwrap();
+                drop(input);
+                stdout.read_to_string(&mut got).unwrap();
+                let got: Vec<&str> = got.lines().collect();
+                assert_eq!(got, expected, "{before} {waiting} {check}");
+                assert!(child.wait().unwrap().success());
+            }
+        }
+    }
+}
+
+/// 記述子の番号を指す名前が、他のスレッドの開いたファイルにならない。
+#[cfg(target_os = "linux")]
+#[test]
+fn closed_descriptors_with_threads() {
+    let dir = workdir!("closed_fds");
+    let big = big_files(&dir);
+    std::os::unix::fs::symlink("/dev/fd/4", dir.join("link")).unwrap();
+    let mut names = Vec::new();
+    for (i, big) in big.iter().cycle().take(18).enumerate() {
+        names.push(big.clone());
+        names.push(match i % 4 {
+            0 => format!("/dev/fd/{}", 3 + i % 5),
+            1 => format!("/proc/self/fd/{}", 3 + i % 5),
+            2 => format!("/proc/thread-self/fd/{}", 3 + i % 5),
+            _ => "link".to_owned(),
+        });
+    }
+    let run = |threads: &str| {
+        let close = "exec 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-; exec \"$0\" \"$@\"";
+        Command::new("/bin/sh")
+            .args(["-c", close, BIN, "-a", "sha256"])
+            .args(&names)
+            .env("LC_ALL", "C")
+            .env("OMP_NUM_THREADS", threads)
+            .current_dir(&dir)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let expected = run("1");
+    assert_eq!(
+        stderr_of(&expected)
+            .matches("No such file or directory")
+            .count(),
+        18
+    );
+    for _ in 0..5 {
+        let out = run("8");
+        assert_eq!(stderr_of(&out), stderr_of(&expected));
+        assert_eq!(stdout_of(&out), stdout_of(&expected));
+    }
 }
 
 /// 大きな入力が続いたら、既定の容量のパイプを広げる (`fsh_common::pipegrow`)。小さい入力では変えない。
