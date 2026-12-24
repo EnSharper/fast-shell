@@ -247,7 +247,17 @@ fn tab_runs() {
             }
             expected.push(b);
         }
-        let args = ["-w", &width.to_string()];
-        assert!(fold(&args, &input) == expected, "width={width}");
+        let width = width.to_string();
+        assert!(fold(&["-w", &width], &input) == expected, "width={width}");
+    }
+    // `-b` ではタブも 1 桁
+    let tabs = [b'\t'; 100];
+    for width in [1usize, 7, 8, 9, 80] {
+        let expected: Vec<&[u8]> = tabs.chunks(width).collect();
+        assert_eq!(
+            fold(&["-b", "-w", &width.to_string()], &tabs),
+            expected.join(&b'\n'),
+            "width={width}"
+        );
     }
 }

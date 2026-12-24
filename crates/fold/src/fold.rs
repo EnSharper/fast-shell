@@ -127,13 +127,13 @@ impl State {
             if column <= width {
                 self.column = column;
                 self.pos += 1;
-                // 文章の中の 1 つずつのタブが遅くならないよう、8 つ以上続くときだけまとめる
-                if c == b'\t' && self.buf[self.pos..self.end].starts_with(&[b'\t'; 8]) {
-                    self.tab_run(width);
-                }
                 continue;
             }
             self.step(c, opts, out)?;
+            // タブだけが続く場合。文章の中のタブが遅くならないよう、折り返した後だけ調べる
+            if c == b'\t' && !opts.count_bytes {
+                self.tab_run(width);
+            }
         }
         Ok(())
     }
