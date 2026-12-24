@@ -395,3 +395,78 @@ fn stdout_close_errors_are_reported() {
     assert_eq!(out.stderr, "tee: write error: Input/output error\n");
     assert_eq!(out.code, Some(1));
 }
+
+/// `splice` で大きくコピーするとき、既定の容量のパイプを広げる (`fsh_common::pipegrow`)。
+#[cfg(target_os = "linux")]
+#[test]
+fn splice_grows_the_pipes() {
+    let dir = workdir!("pipe-capacity");
+    let input = b"0123456789abcdef".repeat(100_000);
+    // 出力先が標準出力だけ (splice)・ファイルが 1 つ (tee と splice)・2 つ (tee と read/write)
+    for args in [&[][..], &["f"], &["f", "g"]] {
+        let mut cmd = Command::new(BIN);
+        cmd.args(args).current_dir(&dir);
+        let Some((stdin, stdout, out)) = fsh_testutil::pipe_capacities(cmd, &input) else {
+            return;
+        };
+        assert_eq!((stdin, stdout), (256 << 10, 256 << 10), "{args:?}");
+        assert!(out == input, "{args:?}");
+        for f in args {
+            assert!(read(dir.join(f)) == input, "{args:?} {f}");
+        }
+    }
+}
+
+/// read/write で書く場合も、大きな書き込みが続いたら出力のパイプを広げる。
+#[cfg(target_os = "linux")]
+#[test]
+fn large_writes_grow_the_output_pipe() {
+    let dir = workdir!("write-capacity");
+    let input = b"0123456789abcdef".repeat(100_000);
+    std::fs::write(dir.join("large"), &input).unwrap();
+    std::fs::write(dir.join("small"), &input[..10_000]).unwrap();
+    for args in ["/dev/null", "f g", "-p f", "--output-error=exit f"] {
+        for (name, expected) in [("large", 256 << 10), ("small", 64 << 10)] {
+            // 標準入力が通常ファイルなら `tee(2)` は使えない
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", &format!("exec \"$0\" {args} < {name}"), BIN])
+                .current_dir(&dir);
+            let Some((_, stdout, out)) = fsh_testutil::pipe_capacities(cmd, b"") else {
+                return;
+            };
+            assert_eq!(stdout, expected, "{args} {name}");
+            let data = read(dir.join(name));
+            assert!(out == data, "{args} {name}");
+            if args.contains('f') {
+                assert!(read(dir.join("f")) == data, "{args} {name}");
+            }
+        }
+    }
+}
+
+/// 端末・ソケット・パイプから読む場合、次の入力を待つ間も、書いたデータを読み手が読める。
+#[cfg(target_os = "linux")]
+#[test]
+fn data_arrives_while_waiting_for_input() {
+    fsh_testutil::assert_data_arrives_while_waiting(|| Command::new(BIN));
+    fsh_testutil::assert_data_arrives_while_waiting(|| {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["/dev/null"]);
+        cmd
+    });
+    fsh_testutil::assert_data_arrives_while_waiting(|| {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["-p"]);
+        cmd
+    });
+}
+
+/// ソケットの入力の終わりとエラーを、GNU と同じく read の結果で判断する。
+#[cfg(target_os = "linux")]
+#[test]
+fn socket_inputs() {
+    fsh_testutil::assert_socket_inputs(
+        || Command::new(BIN),
+        |e| (format!("tee: read error: {e}\n"), 1),
+    );
+}

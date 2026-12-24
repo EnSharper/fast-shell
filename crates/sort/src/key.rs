@@ -81,6 +81,11 @@ impl Key {
         self.numeric || self.general_numeric || self.human_numeric
     }
 
+    /// テキスト以外として比べるキーか (数値・月・乱数・バージョン番号)。
+    pub fn is_special(&self) -> bool {
+        self.is_numeric() || self.month || self.random || self.version
+    }
+
     /// 並べ替えの指定が何も無いか (GNU の `default_key_compare`。`reverse` は見ない)。
     pub fn is_default_compare(&self) -> bool {
         !(self.ignore != Ignore::None

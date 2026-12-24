@@ -15,7 +15,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileTypeExt;
 
 use fsh_common::fastcopy::{self, Outcome};
-use fsh_common::IN_BUF_SIZE;
+use fsh_common::{pipegrow, IN_BUF_SIZE};
 
 use crate::{Exit, Tee};
 
@@ -28,8 +28,8 @@ pub enum Fast {
     Fallback,
 }
 
-/// パイプの容量 (1 MiB。非特権ユーザーの既定の上限)。
-const PIPE_SIZE: libc::c_int = 1 << 20;
+/// 1 回の `tee(2)` で複製する最大のバイト数 (実際にはパイプの容量まで)。
+const TEE_LEN: usize = 1 << 20;
 
 /// 入力を可能な範囲でカーネル内でコピーする。
 pub fn copy(
@@ -48,8 +48,8 @@ pub fn copy(
     if !is_fifo(input) {
         return single(tee, input, pipe_check);
     }
-    grow_pipe(input);
-    grow_pipe(first);
+    pipegrow::grow(input, pipegrow::GROWN_PIPE_SIZE);
+    pipegrow::grow(first, pipegrow::GROWN_PIPE_SIZE);
     // splice が使えなかったファイルには以後 read/write で書く
     let mut splice_ok = true;
     loop {
@@ -66,7 +66,7 @@ pub fn copy(
             continue;
         };
         // SAFETY: 有効な 2 つの記述子に対する tee。ポインタは渡さない。
-        let n = unsafe { libc::tee(input.as_raw_fd(), stdout.as_raw_fd(), PIPE_SIZE as usize, 0) };
+        let n = unsafe { libc::tee(input.as_raw_fd(), stdout.as_raw_fd(), TEE_LEN, 0) };
         if n == 0 {
             return Ok(Fast::Finished);
         }
@@ -165,16 +165,4 @@ fn splice_exact(input: &File, output: &File, len: usize, splice_ok: &mut bool) -
 
 fn is_fifo(file: &File) -> bool {
     file.metadata().is_ok_and(|m| m.file_type().is_fifo())
-}
-
-/// パイプの容量を [`PIPE_SIZE`] まで広げる (失敗しても速度が変わるだけなので無視する)。
-fn grow_pipe(pipe: &File) {
-    let fd = pipe.as_raw_fd();
-    // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
-    unsafe {
-        let current = libc::fcntl(fd, libc::F_GETPIPE_SZ);
-        if (0..PIPE_SIZE).contains(&current) {
-            libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE);
-        }
-    }
 }

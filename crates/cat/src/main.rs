@@ -272,7 +272,7 @@ fn ensure_buf(buf: &mut Vec<u8>) {
 }
 
 /// 入力をそのまま出力にコピーする (read/write)。
-fn copy_plain(input: &mut File, out: &mut File, buf: &mut Vec<u8>) -> Result<(), CopyError> {
+fn copy_plain(input: &mut File, out: &mut OutFile, buf: &mut Vec<u8>) -> Result<(), CopyError> {
     ensure_buf(buf);
     loop {
         let n = safe_read(input, buf).map_err(CopyError::Read)?;

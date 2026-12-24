@@ -324,31 +324,57 @@ pub fn assert_write_error_status(bin: &str, args: &[&str], prog: &str, code: i32
     );
 }
 
+/// 新しいパイプ 2 本が既定の容量 (64 KiB) で、どちらも `size` バイトまで広げられるか試す。
+///
+/// 容量を調べるテストは、偽なら飛ばす。次の環境では広げられない。
+///
+/// - 利用者ごとの上限 (`/proc/sys/fs/pipe-user-pages-soft`・`pipe-user-pages-hard`) までの残りが少ない
+/// - `/proc/sys/fs/pipe-max-size` が小さい
+/// - ページの大きさが違う
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn pipes_can_grow(size: usize) -> bool {
+    let pipes = [new_pipe(), new_pipe()];
+    pipes.iter().all(|(r, _)| pipe_capacity(r) == 64 << 10)
+        && pipes.iter().all(|(r, _)| {
+            use std::os::fd::AsRawFd;
+            // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
+            let n = unsafe { libc::fcntl(r.as_raw_fd(), libc::F_SETPIPE_SZ, size as libc::c_int) };
+            usize::try_from(n) == Ok(size)
+        })
+}
+
+/// パイプを作り、(読み取り側, 書き込み側) を返す。
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn new_pipe() -> (fs::File, fs::File) {
+    use std::os::fd::FromRawFd;
+    let mut fds = [0; 2];
+    // SAFETY: `fds` は 2 要素の配列。成功したら 2 つの記述子の所有権を得る。
+    unsafe {
+        assert_eq!(libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC), 0);
+        (fs::File::from_raw_fd(fds[0]), fs::File::from_raw_fd(fds[1]))
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn pipe_capacity(f: &fs::File) -> usize {
+    use std::os::fd::AsRawFd;
+    // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
+    let n = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETPIPE_SZ) };
+    usize::try_from(n).unwrap()
+}
+
 /// `cmd` を、既定の容量のパイプ 2 本 (標準入力と標準出力) でつないで動かす。
 ///
 /// `input` を標準入力に流し、終わった後の (入力のパイプの容量, 出力のパイプの容量, 出力) を返す。
-/// 作ったパイプの容量が 64 KiB でない環境 (ページの大きさが違う・利用者ごとの上限に達している) では、
-/// 調べずに `None` を返す。
+/// 作ったパイプが 64 KiB でないか、256 KiB まで広げられない環境 ([`pipes_can_grow`]) では、調べずに
+/// `None` を返す。
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn pipe_capacities(mut cmd: Command, input: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     use std::io::{Read, Write};
-    use std::os::fd::{AsRawFd, FromRawFd};
 
-    let pipe = || {
-        let mut fds = [0; 2];
-        // SAFETY: `fds` は 2 要素の配列。成功したら 2 つの記述子の所有権を得る。
-        unsafe {
-            assert_eq!(libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC), 0);
-            (fs::File::from_raw_fd(fds[0]), fs::File::from_raw_fd(fds[1]))
-        }
-    };
-    let capacity = |f: &fs::File| {
-        // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
-        let n = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETPIPE_SZ) };
-        usize::try_from(n).unwrap()
-    };
-    let ((in_r, mut in_w), (mut out_r, out_w)) = (pipe(), pipe());
-    if (capacity(&in_r), capacity(&out_r)) != (64 << 10, 64 << 10) {
+    let ((in_r, mut in_w), (mut out_r, out_w)) = (new_pipe(), new_pipe());
+    let default = [&in_r, &out_r].map(pipe_capacity) == [64 << 10; 2];
+    if !default || !pipes_can_grow(256 << 10) {
         return None;
     }
     let mut child = cmd
@@ -364,7 +390,225 @@ pub fn pipe_capacities(mut cmd: Command, input: &[u8]) -> Option<(usize, usize, 
         out_r.read_to_end(&mut output).unwrap();
     });
     assert!(child.wait().unwrap().success());
-    Some((capacity(&in_r), capacity(&out_r), output))
+    Some((pipe_capacity(&in_r), pipe_capacity(&out_r), output))
+}
+
+/// 端末・ソケット・パイプの標準入力から標準出力のパイプへ、次の入力を待つ間も書き込み済みの
+/// データが読み手に届くことを確かめる。`cmd` は、読めた分をすぐに標準出力へ書くコマンド。
+///
+/// パイプへの `splice` は、次の入力を待つ間もパイプをロックしたままにするので、入力の種類に
+/// よってはデータが届かなくなる。
+#[cfg(target_os = "linux")]
+pub fn assert_data_arrives_while_waiting(cmd: impl Fn() -> Command) {
+    use std::io::{Read, Write};
+    use std::os::fd::OwnedFd;
+    use std::time::Duration;
+
+    let (master, slave) = open_pty();
+    let (socket, peer) = std::os::unix::net::UnixStream::pair().expect("socketpair");
+    let (pipe_rd, pipe_wr) = new_pipe();
+    let inputs = [
+        ("terminal", OwnedFd::from(slave), master),
+        ("socket", socket.into(), OwnedFd::from(peer).into()),
+        ("pipe", pipe_rd.into(), pipe_wr),
+    ];
+    for (name, input, mut peer) in inputs {
+        let mut child = cmd()
+            .stdin(input)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        let mut stdout = child.stdout.take().expect("piped");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        // 届かない場合は read も戻らないので、別のスレッドで読んで時間を区切る
+        let reader = std::thread::spawn(move || {
+            while wait.recv().is_ok() {
+                let mut buf = [0; 4];
+                let got = stdout.read_exact(&mut buf).ok().map(|()| buf);
+                if tx.send(got).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut results = Vec::new();
+        for line in [b"one\n", b"two\n"] {
+            peer.write_all(line).expect("write input");
+            // コマンドが次の入力を待ち始めてから読む (早すぎても誤って失敗することは無い)
+            std::thread::sleep(Duration::from_millis(50));
+            go.send(()).expect("reader");
+            let got = rx.recv_timeout(Duration::from_secs(10));
+            let ok = got == Ok(Some(*line));
+            results.push(got);
+            if !ok {
+                break;
+            }
+        }
+        // 止めればロックが外れ、読み手も戻る
+        let _ = child.kill();
+        child.wait().expect("wait");
+        drop((go, rx));
+        reader.join().expect("reader");
+        assert_eq!(
+            results,
+            [Ok(Some(*b"one\n")), Ok(Some(*b"two\n"))],
+            "{name}"
+        );
+    }
+}
+
+/// ソケットからパイプへのコピーが、read/write で読んだ場合 (GNU) と同じ結果になることを確かめる。
+///
+/// 入力の終わりでない 0 バイトや、1 度しか返らないエラーがあるため、`splice` では取り違えやすい。
+/// `cmd` は、標準入力をすべて標準出力へコピーするコマンド。`expected` は、読み込みのエラーの文面から、
+/// 標準エラー出力と終了コードを返す。
+#[cfg(target_os = "linux")]
+pub fn assert_socket_inputs(cmd: impl Fn() -> Command, expected: impl Fn(&str) -> (String, i32)) {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::Duration;
+
+    let tcp_pair = || {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let peer = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        (listener.accept().expect("accept").0, peer)
+    };
+    // (標準入力, コピーされるはずのデータ, 読み込みのエラー) を確かめる。`before_read` は、出力を読み始める
+    // 前に、コマンドが動いている間に行う処理
+    let check = |name: &str,
+                 input: OwnedFd,
+                 before_read: &mut dyn FnMut(),
+                 data: &[u8],
+                 error: Option<&str>| {
+        let mut child = cmd()
+            .env("LC_ALL", "C")
+            .stdin(input)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        before_read();
+        let mut stdout = child.stdout.take().expect("piped");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            let _ = stdout.read_to_end(&mut got);
+            let _ = tx.send(got);
+        });
+        let got = rx.recv_timeout(Duration::from_secs(20));
+        if got.is_err() {
+            let _ = child.kill();
+        }
+        let out = child.wait_with_output().expect("wait");
+        reader.join().expect("reader");
+        let got = got.unwrap_or_else(|_| panic!("{name}: does not finish"));
+        assert_eq!(got.len(), data.len(), "{name}");
+        assert!(got == data, "{name}");
+        assert_eq!(
+            (stderr_of(&out), out.status.code()),
+            error.map_or((String::new(), Some(0)), |e| {
+                let (message, code) = expected(e);
+                (message, Some(code))
+            }),
+            "{name}"
+        );
+    };
+    let mut nothing = || {};
+
+    // TCP の緊急データの位置では、splice が 0 を返す
+    let (input, mut peer) = tcp_pair();
+    let rest = b"after\n".repeat(1000);
+    peer.write_all(b"before\n").expect("write");
+    // SAFETY: 有効な記述子と、長さの合ったデータを渡す。
+    let n = unsafe { libc::send(peer.as_raw_fd(), b"U".as_ptr().cast(), 1, libc::MSG_OOB) };
+    assert_eq!(n, 1);
+    peer.write_all(&rest).expect("write");
+    drop(peer);
+    let data = [b"before\n", &rest[..]].concat();
+    check("urgent data", input.into(), &mut nothing, &data, None);
+
+    // 受信の時間切れ
+    let (input, mut peer) = UnixStream::pair().expect("socketpair");
+    input
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .expect("SO_RCVTIMEO");
+    peer.write_all(b"data\n").expect("write");
+    let error = Some("Resource temporarily unavailable");
+    check("timeout", input.into(), &mut nothing, b"data\n", error);
+    drop(peer);
+
+    // 接続を待っているソケット
+    let input = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let error = Some("Transport endpoint is not connected");
+    check("listening TCP", input.into(), &mut nothing, b"", error);
+    let path = std::env::temp_dir().join(format!("fsh-listen-{}", std::process::id()));
+    let _ = fs::remove_file(&path);
+    let input = UnixListener::bind(&path).expect("bind");
+    fs::remove_file(&path).expect("remove");
+    let error = Some("Invalid argument");
+    check("listening Unix", input.into(), &mut nothing, b"", error);
+
+    // 接続の切断。読まれていないデータを残して閉じると、FIN ではなく RST が送られる
+    for nonblocking in [false, true] {
+        let (mut input, peer) = tcp_pair();
+        input.write_all(b"unread").expect("write");
+        peer.peek(&mut [0]).expect("peek");
+        input.set_nonblocking(nonblocking).expect("O_NONBLOCK");
+        drop(peer);
+        let error = Some("Connection reset by peer");
+        check("reset", input.into(), &mut nothing, b"", error);
+    }
+
+    // 読み手が遅く、パイプの空きが小さいときに受け取るメッセージ
+    let mut fds = [0; 2];
+    // SAFETY: 長さ 2 の配列を渡す。
+    let r = unsafe {
+        let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC;
+        libc::socketpair(libc::AF_UNIX, kind, 0, fds.as_mut_ptr())
+    };
+    assert_eq!(r, 0);
+    // SAFETY: socketpair が返した有効な記述子で、他に所有者はいない。
+    let (input, mut peer) =
+        unsafe { (OwnedFd::from_raw_fd(fds[0]), fs::File::from_raw_fd(fds[1])) };
+    let messages: Vec<Vec<u8>> = (b'a'..=b'z').map(|c| vec![c; 10_000]).collect();
+    let data = messages.concat();
+    let writer = std::thread::spawn(move || {
+        for message in messages {
+            if peer.write_all(&message).is_err() {
+                return;
+            }
+        }
+    });
+    let mut wait = || std::thread::sleep(Duration::from_millis(100));
+    check("messages", input, &mut wait, &data, None);
+    writer.join().expect("writer");
+}
+
+/// 擬似端末を作り (マスター, スレーブ) を返す。
+#[cfg(target_os = "linux")]
+fn open_pty() -> (fs::File, fs::File) {
+    use std::os::fd::FromRawFd;
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: 記述子を書き込む先は有効で、名前・属性・大きさは NULL (指定しない) でよい。
+    let r = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(r, 0, "openpty");
+    // 並行するテストの子プロセスに渡らないようにする
+    for fd in [master, slave] {
+        // SAFETY: openpty が返した有効な記述子に対する fcntl。
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
+    // SAFETY: openpty が返した有効な記述子で、他に所有者はいない。
+    unsafe { (fs::File::from_raw_fd(master), fs::File::from_raw_fd(slave)) }
 }
 
 #[cfg(test)]

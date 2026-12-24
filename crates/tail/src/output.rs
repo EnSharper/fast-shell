@@ -305,13 +305,6 @@ impl Out {
         } else {
             sys::fstat(input).map_or(Kind::Other, |st| st.kind)
         };
-        // 端末・ソケットからパイプへの `splice` は、次のデータを待つ間も出力先のパイプをロックしている
-        // ので、コピー済みのデータを読み手が読めない
-        in_kernel &= match kind {
-            Kind::Socket => false,
-            Kind::CharDevice => !input.is_terminal(),
-            _ => true,
-        };
         if in_kernel {
             self.flush_before_wait()?;
             // 溜めた分を書けなければ、GNU と同じ時点でエラーになるよう read/write でコピーする

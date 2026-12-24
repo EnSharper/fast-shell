@@ -23,11 +23,6 @@ pub struct Info {
     pub size: u64,
     /// I/O の推奨サイズ (GNU の `ST_BLKSIZE`)。
     pub blksize: u64,
-    /// 端末かソケットか。
-    ///
-    /// これらからパイプへの `splice` は、次のデータを待つ間も出力先のパイプをロックしているので、
-    /// コピー済みのデータを読み手が読めない。カーネル内コピーの対象から外す。
-    pub interactive: bool,
 }
 
 impl Input {
@@ -140,13 +135,12 @@ impl Input {
                 regular: false,
                 size: 0,
                 blksize: DEFAULT_BLKSIZE,
-                interactive: false,
             });
         };
         let meta = file.metadata()?;
         #[cfg(unix)]
-        let (regular, blksize, interactive) = {
-            use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let (regular, blksize) = {
+            use std::os::unix::fs::MetadataExt;
             // gnulib の ST_BLKSIZE と同じく、異常な値なら DEV_BSIZE (512)
             let b = meta.blksize();
             let blksize = if b > 0 && b <= (usize::MAX / 8 + 1) as u64 {
@@ -154,22 +148,17 @@ impl Input {
             } else {
                 512
             };
-            let kind = meta.file_type();
-            let interactive = kind.is_socket()
-                || (kind.is_char_device() && std::io::IsTerminal::is_terminal(file));
-            (kind.is_file(), blksize, interactive)
+            (meta.is_file(), blksize)
         };
         #[cfg(not(unix))]
-        let (regular, blksize, interactive) = (
+        let (regular, blksize) = (
             fsh_common::regular_file_metadata(file)?.is_some(),
             DEFAULT_BLKSIZE,
-            false,
         );
         Ok(Info {
             regular,
             size: meta.len(),
             blksize,
-            interactive,
         })
     }
 }

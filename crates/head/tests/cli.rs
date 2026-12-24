@@ -460,6 +460,24 @@ fn write_error_messages() {
     );
 }
 
+/// `splice` で大きくコピーするとき、既定の容量のパイプを広げる (`fsh_common::pipegrow`)。
+#[cfg(target_os = "linux")]
+#[test]
+fn splice_grows_the_pipes() {
+    let dir = workdir!("pipe-capacity");
+    let input = b"0123456789abcdef".repeat(100_000);
+    std::fs::write(dir.join("f"), &input).unwrap();
+    for (n, expected) in [("1000000", 256 << 10), ("65536", 64 << 10)] {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["-c", n, "f"]).current_dir(&dir);
+        let Some((_, stdout, out)) = fsh_testutil::pipe_capacities(cmd, b"") else {
+            return;
+        };
+        assert_eq!(stdout, expected, "{n}");
+        assert!(out == input[..n.parse().unwrap()], "{n}");
+    }
+}
+
 /// 複数のファイルの短い出力をまとめて書き出しても、エラーとの順序が変わらない。
 #[cfg(unix)]
 #[test]
@@ -604,28 +622,24 @@ fn write_errors_with_multiple_files() {
     }
 }
 
-/// ソケットからパイプへコピーする間も、次のデータを待たずに読み手へ届く。
-#[cfg(unix)]
+/// 端末・ソケット・パイプからコピーする場合、次の入力を待つ間も、書いたデータを読み手が読める。
+#[cfg(target_os = "linux")]
 #[test]
-fn socket_data_reaches_reader_while_waiting() {
-    let dir = workdir!("socket-copy");
-    let (input, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
-    let mut child = command(&dir, &["-c100000"])
-        .stdin(std::os::fd::OwnedFd::from(input))
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    peer.write_all(b"one\n").unwrap();
-    // 次のデータを待ち始めてから読む
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    let mut stdout = child.stdout.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = [0; 4];
-        let _ = tx.send(stdout.read_exact(&mut buf).is_ok().then_some(buf));
-    });
-    let got = rx.recv_timeout(std::time::Duration::from_secs(10));
-    let _ = child.kill();
-    child.wait().unwrap();
-    assert_eq!(got, Ok(Some(*b"one\n")));
+fn data_arrives_while_waiting_for_input() {
+    let dir = workdir!("wait-copy");
+    fsh_testutil::assert_data_arrives_while_waiting(|| command(&dir, &["-c100000"]));
+}
+
+/// ソケットの入力の終わりとエラーを、GNU と同じく read の結果で判断する。
+#[cfg(target_os = "linux")]
+#[test]
+fn socket_inputs() {
+    fsh_testutil::assert_socket_inputs(
+        || {
+            let mut cmd = Command::new(BIN);
+            cmd.arg("-c1000000");
+            cmd
+        },
+        |e| (format!("head: error reading 'standard input': {e}\n"), 1),
+    );
 }

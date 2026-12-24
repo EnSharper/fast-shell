@@ -32,5 +32,6 @@ windows-sys = { version = "0.101", features = [
 ] }
 
 [dev-dependencies]
+fsh-testutil = { path = "../fsh-testutil" }
 # 自前の MD5 (src/md5.rs) の結果を比べる
 md5_ref = { package = "md-5", version = "0.10" }

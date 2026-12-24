@@ -13,6 +13,9 @@
 
 use std::fs::File;
 
+#[cfg(target_os = "linux")]
+use crate::pipegrow;
+
 /// [`copy`] / [`copy_limited`] の結果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -42,7 +45,16 @@ pub enum Interruptible {
 ///
 /// 両方が通常ファイルなら `copy_file_range`、どちらかがパイプなら `splice`、
 /// 入力が通常ファイルならそれ以外の出力 (`/dev/null`、ソケット等) に `sendfile` を使う。
-/// `splice` を使うときは、両端のパイプの容量を 1 MiB まで広げる。
+/// `splice` を使うときは、両端の既定の容量のパイプを広げる ([`crate::pipegrow`])。
+///
+/// パイプへの `splice` は、入力の次のデータを待つ間もパイプをロックしたままにするので、待つことの
+/// ある入力 (端末・ソケット等) では、コピー済みのデータを読み手が読めなくなる。そのため、パイプ
+/// 以外からパイプへは、大きさのある通常ファイルなど、待たない入力 (`never_waits`) だけを `splice` で
+/// コピーし、他は [`Outcome::Fallback`] を返す。パイプ同士なら、カーネルはロックを放して待つ。
+///
+/// ソケットは `poll` で待ってからでも `splice` しない。入力の終わりでない 0 バイト (TCP の緊急データの
+/// 位置、長さ 0 のデータグラム) を区別できず、パイプの空きに入らないデータグラムの残りが捨てられ、
+/// 受信の時間切れ (`SO_RCVTIMEO`) や接続の切断のエラーを read と同じように受け取れないため。
 #[cfg(target_os = "linux")]
 pub fn copy(input: &File, output: &File) -> Outcome {
     copy_limited(input, output, u64::MAX).0
@@ -88,7 +100,7 @@ pub fn copy_limited(input: &File, output: &File, limit: u64) -> (Outcome, u64) {
 ///   届き、ハンドラーは実行されたが EINTR にはならなかった)。この確認は転送するたびに
 ///   行い、`limit` に達した場合も `Finished(Done)` より先に行う。
 ///
-/// 1 回のシステムコールで転送する量は、`splice` ではパイプの容量 (広げられれば 1 MiB、
+/// 1 回のシステムコールで転送する量は、`splice` ではパイプの容量 (広げられれば 256 KiB、
 /// 既定 64 KiB) まで、`copy_file_range`・`sendfile` では 16 MiB までに抑える。そのため
 /// シグナルに気づくのが遅れるのは、最大でこの量を転送する間になる。ただし、`pending()`
 /// を確かめた後、システムコールがブロックし始めるまでの間にシグナルが届いた場合は
@@ -150,8 +162,10 @@ fn transfer(
     let (in_type, out_type) = (in_meta.file_type(), out_meta.file_type());
     let method = if in_type.is_file() && out_type.is_file() {
         Method::CopyFileRange
-    } else if in_type.is_fifo() || out_type.is_fifo() {
+    } else if in_type.is_fifo() || (out_type.is_fifo() && never_waits(&in_meta)) {
         Method::Splice
+    } else if out_type.is_fifo() {
+        return (Interruptible::Finished(Outcome::Fallback), 0);
     } else if in_type.is_file() {
         Method::Sendfile
     } else {
@@ -159,12 +173,12 @@ fn transfer(
     };
 
     // パイプの既定の容量 (64 KiB) で足りる量なら広げない (fcntl の呼び出しを省く)
-    if method == Method::Splice && limit > DEFAULT_PIPE_SIZE {
+    if method == Method::Splice && limit > pipegrow::DEFAULT_PIPE_SIZE as u64 {
         // パイプの容量 (既定 64 KiB) が 1 回の splice で転送できる量の上限になるため、
         // 拡張して呼び出し回数を減らす
         for (file, is_fifo) in [(input, in_type.is_fifo()), (output, out_type.is_fifo())] {
             if is_fifo {
-                grow_pipe(file);
+                pipegrow::grow(file, pipegrow::GROWN_PIPE_SIZE);
             }
         }
     }
@@ -232,30 +246,24 @@ fn transfer(
     }
 }
 
-/// パイプの容量を [`PIPE_SIZE`] まで広げる (既に大きければ何もしない)。
+/// 読み込みが次のデータの到着を待たないと分かっている (パイプ以外の) 入力か。
 ///
-/// 上限 (`/proc/sys/fs/pipe-max-size`) やユーザーごとの制限を超える場合は
-/// 失敗するが、速度が変わるだけなので無視する。
+/// 大きさのある通常ファイル、ブロックデバイス、`/dev/zero`・`/dev/full`・`/dev/random`・`/dev/urandom`
+/// (`/dev/random` が待つのは、起動直後の、まだ何も読めない間だけ)。
+/// 大きさが 0 の通常ファイルには、読むと待つもの (tracefs の `trace_pipe` 等) があるので含めない。
+/// 通常ファイルでも、FUSE や応答の無い NFS では読み込みが長く待つことがあるが、新しいデータの到着を
+/// 待つわけではないので含める。
 #[cfg(target_os = "linux")]
-fn grow_pipe(pipe: &File) {
-    use std::os::fd::AsRawFd;
-    let fd = pipe.as_raw_fd();
-    // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
-    unsafe {
-        let current = libc::fcntl(fd, libc::F_GETPIPE_SZ);
-        if (0..PIPE_SIZE).contains(&current) {
-            libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE);
-        }
+fn never_waits(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let file_type = meta.file_type();
+    if file_type.is_char_device() {
+        let dev = meta.rdev();
+        // メモリーデバイス (メジャー番号 1) の zero・full・random・urandom
+        return libc::major(dev) == 1 && matches!(libc::minor(dev), 5 | 7..=9);
     }
+    (file_type.is_file() && meta.len() > 0) || file_type.is_block_device()
 }
-
-/// splice で使うパイプの容量 (1 MiB。非特権ユーザーの既定の上限)。
-#[cfg(target_os = "linux")]
-const PIPE_SIZE: libc::c_int = 1 << 20;
-
-/// Linux のパイプの既定の容量 (64 KiB)。
-#[cfg(target_os = "linux")]
-const DEFAULT_PIPE_SIZE: u64 = 64 * 1024;
 
 /// Linux 以外ではカーネル内コピーを使わない。
 #[cfg(not(target_os = "linux"))]
@@ -328,6 +336,33 @@ mod tests {
         unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) }
     }
 
+    /// 待つことのある入力からパイプへは `splice` を使わない。
+    #[test]
+    fn only_inputs_that_never_wait_are_spliced_to_pipes() {
+        use std::os::fd::OwnedFd;
+        let (_rd, wr) = pipe();
+        for (path, spliced) in [
+            ("/dev/zero", true),
+            ("/dev/urandom", true),
+            ("/dev/tty", false),
+            ("/proc/self/stat", false),
+        ] {
+            let Ok(input) = File::open(path) else {
+                continue;
+            };
+            let expected = if spliced {
+                (Outcome::Done, 10)
+            } else {
+                (Outcome::Fallback, 0)
+            };
+            assert_eq!(copy_limited(&input, &wr, 10), expected, "{path}");
+        }
+        let (input, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        peer.write_all(b"data").unwrap();
+        let input = File::from(OwnedFd::from(input));
+        assert_eq!(copy_limited(&input, &wr, 4), (Outcome::Fallback, 0));
+    }
+
     #[test]
     fn file_to_pipe_and_pipe_to_file_with_splice() {
         let data: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
@@ -354,6 +389,53 @@ mod tests {
         let mut got = Vec::new();
         output.read_to_end(&mut got).unwrap();
         assert_eq!(got, data);
+    }
+
+    fn capacity(f: &File) -> usize {
+        use std::os::fd::AsRawFd;
+        // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
+        let n = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETPIPE_SZ) };
+        usize::try_from(n).unwrap()
+    }
+
+    /// 既定の容量のパイプだけを広げる。足りる量のときと、`O_NONBLOCK` のパイプでは広げない。
+    #[test]
+    fn only_default_pipes_are_grown() {
+        use std::os::fd::AsRawFd;
+        const DEFAULT: usize = pipegrow::DEFAULT_PIPE_SIZE;
+        if !fsh_testutil::pipes_can_grow(1 << 20) {
+            return;
+        }
+        let input = temp_file("grow-in", b"x");
+        let output = temp_file("grow-out", b"");
+        // (F_SETPIPE_SZ、F_SETFL、転送の上限、転送後の容量)
+        for (size, flags, limit, expected) in [
+            (0, 0, u64::MAX, pipegrow::GROWN_PIPE_SIZE),
+            (0, 0, DEFAULT as u64, DEFAULT),
+            // 1 ページでは、入力の終わりを確かめる splice が読み手を待ってしまう
+            (8192, 0, u64::MAX, 8192),
+            (128 << 10, 0, u64::MAX, 128 << 10),
+            (1 << 20, 0, u64::MAX, 1 << 20),
+            (0, libc::O_NONBLOCK, u64::MAX, DEFAULT),
+            (0, libc::O_DIRECT, u64::MAX, DEFAULT),
+        ] {
+            let (rd, wr) = pipe();
+            // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
+            unsafe {
+                if size != 0 {
+                    assert_eq!(libc::fcntl(wr.as_raw_fd(), libc::F_SETPIPE_SZ, size), size);
+                }
+                for f in [&rd, &wr] {
+                    assert_eq!(libc::fcntl(f.as_raw_fd(), libc::F_SETFL, flags), 0);
+                }
+            }
+            (&input).seek(SeekFrom::Start(0)).unwrap();
+            assert_eq!(copy_limited(&input, &wr, limit).1, 1);
+            assert_eq!(capacity(&rd), expected, "file to pipe {size} {flags:#o}");
+            drop(wr);
+            assert_eq!(copy_limited(&rd, &output, limit).1, 1);
+            assert_eq!(capacity(&rd), expected, "pipe to file {size} {flags:#o}");
+        }
     }
 
     #[test]
@@ -672,7 +754,7 @@ mod tests {
         );
         assert_eq!(handled.load(Ordering::SeqCst), SIGNALS);
         assert_eq!(reader.join().unwrap(), total);
-        // 1 回の splice (最大 1 MiB) の間に気づくはず。負荷に備えて余裕を持たせる
+        // 1 回の splice (最大 256 KiB) の間に気づくはず。負荷に備えて余裕を持たせる
         assert!(max_latency < Duration::from_secs(2), "{max_latency:?}");
     }
 
