@@ -6,6 +6,7 @@
 //! (NUL より後ろは無視し、フィールドの区切りを NUL に置き換えて処理する)。
 
 use std::io;
+use std::ops::Range;
 
 use fsh_common::ctype::{field_sep, is_blank};
 use fsh_common::f80::printf::{Formatter, Spec};
@@ -263,13 +264,13 @@ impl<'a> Converter<'a> {
             let end = self.next_field(buf, start);
             if buf[end] != 0 {
                 buf[end] = 0;
-                if !self.process_field(buf, start, field, out)? {
+                if !self.process_field(buf, start..end, field, out)? {
                     valid = false;
                 }
                 out.push(self.o.delimiter.unwrap_or(b' '))?;
                 pos = end + 1;
             } else {
-                if !self.process_field(buf, start, field, out)? {
+                if !self.process_field(buf, start..end, field, out)? {
                     valid = false;
                 }
                 break;
@@ -296,26 +297,34 @@ impl<'a> Converter<'a> {
                 while buf[end] != 0 && field_sep(buf[end]) {
                     end += 1;
                 }
-                // `buf` は NUL で終わるので必ず見つかる
-                end += scan::find_set(&buf[end..], FIELD_END).unwrap_or(buf.len() - end);
+                // 短いフィールドが多いので、先頭の部分は 1 バイトずつ調べる
+                // (`buf` の末尾の近くでは `scan::find_set` の準備の方が高くつく)
+                let short = buf.len().min(end + 32);
+                while end < short && buf[end] != 0 && !field_sep(buf[end]) {
+                    end += 1;
+                }
+                if end == short {
+                    // `buf` は NUL で終わるので必ず見つかる
+                    end += scan::find_set(&buf[end..], FIELD_END).unwrap_or(buf.len() - end);
+                }
             }
         }
         end
     }
 
-    /// GNU の `process_field`。
+    /// GNU の `process_field`。フィールドは `buf[start..end]` で、NUL を含まず、`buf[end]` は NUL。
     fn process_field(
         &mut self,
         buf: &mut [u8],
-        start: usize,
+        Range { start, end }: Range<usize>,
         field: u64,
         out: &mut Out,
     ) -> Result<bool, Stop> {
         if !fields::includes(self.o.fields.as_deref(), field) {
-            out.write(cstr(buf, start))?;
+            out.write_range(buf, start, end)?;
             return Ok(true);
         }
-        let p = self.trim_field(buf, start, field);
+        let p = self.trim_field(buf, start..end, field);
         if let Some(fast) = &self.fast {
             let text = &mut self.text;
             if fast
@@ -346,13 +355,19 @@ impl<'a> Converter<'a> {
 
     /// GNU の `process_suffixed_number` の前半。末尾の `--suffix` を取り除き、自動で埋める幅を
     /// 決めて、先頭の空白を除いた位置を返す。
-    fn trim_field(&mut self, buf: &mut [u8], start: usize, field: u64) -> usize {
-        let len = cstr(buf, start).len();
+    fn trim_field(
+        &mut self,
+        buf: &mut [u8],
+        Range { start, end }: Range<usize>,
+        field: u64,
+    ) -> usize {
+        let mut len = end - start;
         if let Some(suffix) = &self.o.suffix {
             if len > suffix.len()
                 && &buf[start + len - suffix.len()..start + len] == suffix.as_slice()
             {
-                buf[start + len - suffix.len()] = 0;
+                len -= suffix.len();
+                buf[start + len] = 0;
             }
         }
         let mut p = start;
@@ -361,7 +376,7 @@ impl<'a> Converter<'a> {
         }
         if self.auto_padding {
             self.padding_width = if p > start || field > 1 {
-                cstr(buf, start).len() as u64
+                len as u64
             } else {
                 0
             };

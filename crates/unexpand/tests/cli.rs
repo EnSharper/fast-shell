@@ -254,8 +254,8 @@ fn large_transfers_grow_the_pipes() {
     let Some((stdin, stdout, out)) = fsh_testutil::pipe_capacities(cmd(), &input) else {
         return;
     };
-    // 空白の無い行はまとめて書くので、出力のパイプも広げる
-    assert_eq!((stdin, stdout), (256 << 10, 256 << 10));
+    // 出力は 64 KiB 以下ずつ書くので広げない
+    assert_eq!((stdin, stdout), (256 << 10, 64 << 10));
     assert!(out.len() >= input.len());
     // 小さい入力では変えない
     let small = &input[..10_000];
