@@ -674,13 +674,13 @@ pub fn canonicalize(name: &[u8]) -> Option<Vec<u8>> {
     reason = "time_t・tm_gmtoff の幅がターゲットによって異なる"
 )]
 pub fn localtime_into(t: i64, tm: &mut fsh_common::datetime::tm::Tm) -> bool {
-    let Some(t): Option<libc::time_t> = t.try_into().ok() else {
+    let Some(t): Option<fsh_common::time64::time_t> = t.try_into().ok() else {
         return false;
     };
     // SAFETY: struct tm は整数とポインタだけなので、0 で埋めた値は有効。
     let mut c: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: t と c は有効な領域を指す。
-    if unsafe { libc::localtime_r(&t, &mut c) }.is_null() {
+    if unsafe { fsh_common::time64::localtime_r(&t, &mut c) }.is_null() {
         return false;
     }
     tm.sec = c.tm_sec;

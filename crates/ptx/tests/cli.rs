@@ -378,3 +378,31 @@ fn close_errors_are_reported() {
     assert_eq!(out.stderr, "ptx: write error: Input/output error\n");
     assert_eq!(out.code, Some(1));
 }
+
+/// 入力の全体を読むメモリが足りなければ、GNU の `read_file` の `ENOMEM` と同じく、ファイル名の付いた
+/// `Cannot allocate memory` のエラーになる。
+#[cfg(target_os = "linux")]
+#[test]
+fn input_too_large_for_memory() {
+    let dir = std::env::temp_dir().join(format!("fsh-ptx-memory-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::File::create(dir.join("big"))
+        .unwrap()
+        .set_len(100 << 20)
+        .unwrap();
+    // アドレス空間を 64 MiB までに制限する
+    let out = Command::new("sh")
+        .args(["-c", "ulimit -v 65536; exec \"$0\" \"$@\"", BIN])
+        .args(["big"])
+        .env("LC_ALL", "C")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "ptx: big: Cannot allocate memory\n"
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert_eq!(out.status.code(), Some(1));
+}

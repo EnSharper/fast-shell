@@ -573,3 +573,22 @@ fn merge_ff() {
             .to_vec()
     );
 }
+
+/// 更新時刻が 2038 年より後の項目 (32bit の glibc の `time_t` が 32 ビットの版の `stat` は `EOVERFLOW` に
+/// なる)。
+#[cfg(unix)]
+#[test]
+fn mtime_after_2038() {
+    let dir = std::env::temp_dir().join(format!("fsh-pr-y2038-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f"), "x\n").unwrap();
+    let far = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_300_000_000);
+    std::fs::File::open(dir.join("f"))
+        .unwrap()
+        .set_modified(far)
+        .unwrap();
+    let out = run_in(&dir, &["-D", "%Y", "f"], b"", "C");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.starts_with("\n\n2042 "), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

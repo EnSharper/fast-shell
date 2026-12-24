@@ -509,3 +509,31 @@ fn write_error() {
     assert!(dir.join("z").exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// 更新時刻が 2038 年より後の項目 (32bit の glibc の `time_t` が 32 ビットの版の `stat` は `EOVERFLOW` に
+/// なる)。
+#[cfg(unix)]
+#[test]
+fn mtime_after_2038() {
+    let dir = temp_dir("y2038");
+    std::fs::create_dir(dir.join("d")).unwrap();
+    for f in ["a", "b"] {
+        std::fs::write(dir.join(f), f).unwrap();
+    }
+    let far = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_300_000_000);
+    std::fs::File::open(dir.join("a"))
+        .unwrap()
+        .set_modified(far)
+        .unwrap();
+    std::fs::File::open(dir.join("b"))
+        .unwrap()
+        .set_modified(far)
+        .unwrap();
+    std::fs::File::open(dir.join("d"))
+        .unwrap()
+        .set_modified(far)
+        .unwrap();
+    assert_eq!(run_in(&dir, &["-f", "a", "b"]), ok(""));
+    assert_eq!(std::fs::read(dir.join("b")).unwrap(), b"a");
+    assert_eq!(run_in(&dir, &["-t", "d", "a"]), ok(""));
+}

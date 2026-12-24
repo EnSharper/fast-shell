@@ -9,7 +9,7 @@ use fsh_common::quote::{shell_quote, Style};
 use crate::args::{Field, HeaderMode, Options};
 use crate::sys::{self, FsUsage, Stat};
 use fsh_common::human::{self, AUTOSCALE, B, BASE_1024, GROUP_DIGITS, SI, SUPPRESS_POINT_ZERO};
-use fsh_common::mbchar::decode_complete;
+use fsh_common::mbchar::{decode_complete, is_cntrl};
 use fsh_common::mountlist::{MountEntry, DEV_BOGUS, DEV_UNKNOWN};
 use fsh_common::width::{self, Align};
 
@@ -189,8 +189,7 @@ impl<'a> Df<'a> {
         while !rest.is_empty() {
             let (ok, n) = if self.utf8 {
                 match decode_complete(rest) {
-                    // iswcntrl (Unicode の制御文字と行・段落の区切り)
-                    Some((ch, n)) => (!matches!(ch, 0..=0x1f | 0x7f..=0x9f | 0x2028 | 0x2029), n),
+                    Some((ch, n)) => (!is_cntrl(ch), n),
                     None => (false, 1),
                 }
             } else {

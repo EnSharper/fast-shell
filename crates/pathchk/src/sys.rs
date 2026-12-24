@@ -64,12 +64,7 @@ pub fn pathconf(_dir: &[u8], limit: Limit) -> io::Result<Option<u64>> {
 /// GNU と同じ `lstat` を直接呼ぶ。
 #[cfg(unix)]
 pub fn lstat(name: &CStr) -> io::Result<()> {
-    // 32bit の glibc では、libc クレートの `lstat` は LFS でない版に結び付き、2 GiB 以上の
-    // ファイルや 32bit に収まらない i ノード番号で `EOVERFLOW` になる。GNU と同じく 64bit 版を使う
-    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-    use libc::{lstat, stat as stat_t};
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    use libc::{lstat64 as lstat, stat64 as stat_t};
+    use fsh_common::time64::{lstat, stat_t};
 
     let mut st = std::mem::MaybeUninit::<stat_t>::uninit();
     // SAFETY: name は NUL で終わる有効な文字列、st は書き込める stat の領域

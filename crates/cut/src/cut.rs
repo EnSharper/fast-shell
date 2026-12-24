@@ -302,7 +302,7 @@ impl<'a> Fields<'a> {
             self.end_first(delimited, piece, out);
         } else {
             let mut buf = std::mem::take(&mut self.first);
-            buf.extend_from_slice(piece);
+            out.append(&mut buf, piece);
             self.end_first(delimited, &buf, out);
             buf.clear();
             self.first = buf;
@@ -317,7 +317,7 @@ impl<'a> Fields<'a> {
         if self.cur.idx == 1 {
             self.in_line = true;
             if self.buffer_first {
-                self.first.extend_from_slice(piece);
+                out.append(&mut self.first, piece);
             } else if self.first_selected {
                 out.put(piece);
             }
@@ -492,14 +492,14 @@ impl<'a> OneRecord<'a> {
             let rest = &data[pos..];
             if self.collecting_first {
                 let Some(k) = find(self.delim, rest) else {
-                    self.first.extend_from_slice(rest);
+                    out.append(&mut self.first, rest);
                     return;
                 };
                 if self.first_selected {
                     if self.first.is_empty() {
                         out.put(&rest[..k]);
                     } else {
-                        self.first.extend_from_slice(&rest[..k]);
+                        out.append(&mut self.first, &rest[..k]);
                         out.put(&self.first);
                     }
                 }

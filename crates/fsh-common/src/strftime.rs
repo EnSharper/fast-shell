@@ -949,13 +949,7 @@ mod tests {
             (b"CydeHIkljMmSUuVgGWwzq:", b"O"),
         ];
         let mut t: i64 = 0;
-        // 32 ビットの time_t (i686) では 2038 年まで
-        let limit: i64 = if std::mem::size_of::<libc::time_t>() < 8 {
-            i64::from(i32::MAX)
-        } else {
-            32_503_680_000
-        };
-        while t < limit {
+        while t < 32_503_680_000 {
             let tm = crate::datetime::gmtime(t).unwrap();
             for &(chars, mods) in combos {
                 for (&c, &m) in chars.iter().flat_map(|c| mods.iter().map(move |m| (c, m))) {

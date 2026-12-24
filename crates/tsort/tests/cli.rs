@@ -246,3 +246,30 @@ fn broken_pipe() {
     assert_eq!(out.status.code(), Some(0));
     assert!(out.stderr.is_empty(), "{}", stderr_of(&out));
 }
+
+/// 入力の全体を溜めるメモリが足りなければ、`memory exhausted` で終わる (GNU の `xalloc_die`)。
+#[cfg(target_os = "linux")]
+#[test]
+fn memory_exhausted() {
+    let dir = std::env::temp_dir().join(format!("fsh-tsort-memory-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::File::create(dir.join("big"))
+        .unwrap()
+        .set_len(100 << 20)
+        .unwrap();
+    // アドレス空間を 64 MiB までに制限する
+    let out = Command::new("sh")
+        .args(["-c", "ulimit -v 65536; exec \"$0\" \"$@\"", BIN])
+        .args(["big"])
+        .env("LC_ALL", "C")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "tsort: memory exhausted\n"
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert_eq!(out.status.code(), Some(1));
+}
