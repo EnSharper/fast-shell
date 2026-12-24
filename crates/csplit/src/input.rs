@@ -37,6 +37,9 @@ pub struct Input {
     pub first_available: u64,
     /// 出力ファイルに書くために溜めている範囲 (入力の中での位置)。
     pub pending: Option<(u64, u64)>,
+    /// 改行を探したバイト数の合計。
+    #[cfg(test)]
+    searched: u64,
 }
 
 impl Input {
@@ -52,6 +55,8 @@ impl Input {
             eof: false,
             first_available: 1,
             pending: None,
+            #[cfg(test)]
+            searched: 0,
         }
     }
 
@@ -100,10 +105,15 @@ impl Input {
                 }
                 return Ok(false);
             }
-            let from = (self.scanned - self.base) as usize;
+            // `scanned` から `start` までには改行が無いと分かっているので、読み足した部分だけを探す
+            // (`scanned` から探し直すと、長い行では行の長さの 2 乗の時間がかかる)
             let before = self.ends.len();
-            for i in memchr::memchr_iter(b'\n', &self.buf[from..self.filled]) {
-                self.ends.push_back(self.base + (from + i + 1) as u64);
+            #[cfg(test)]
+            {
+                self.searched += n as u64;
+            }
+            for i in memchr::memchr_iter(b'\n', &self.buf[start..self.filled]) {
+                self.ends.push_back(self.base + (start + i + 1) as u64);
             }
             if let Some(&last) = self.ends.back() {
                 self.scanned = self.scanned.max(last);
@@ -244,4 +254,41 @@ pub enum LoadError {
     NoMemory,
     /// 溜めていた書き込みに失敗した。
     Exit(crate::split::Exit),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 何回に分けて読んでも、改行を探すのは 1 バイトにつき 1 回だけ (長い行でも行の長さに比例する時間)。
+    #[test]
+    fn long_line_is_searched_once() {
+        let dir = std::env::temp_dir().join(format!("fsh-csplit-input-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("long");
+        let mut data = b"head\n".to_vec();
+        data.resize(5 * CHUNK + 123, b'a');
+        data.extend_from_slice(b"\nx\ntail");
+        std::fs::write(&path, &data).unwrap();
+
+        let mut input = Input::new(Some(File::open(&path).unwrap()));
+        let mut flush = |_: &[u8]| Ok(());
+        let mut lines = Vec::new();
+        while let Ok(Some((_, start, end))) = input.remove_line(&mut flush) {
+            lines.push((start as usize, end as usize));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        let long_end = 5 * CHUNK + 124;
+        let len = data.len();
+        assert_eq!(
+            lines,
+            [
+                (0, 5),
+                (5, long_end),
+                (long_end, long_end + 2),
+                (long_end + 2, len)
+            ]
+        );
+        assert_eq!(input.searched, len as u64);
+    }
 }
