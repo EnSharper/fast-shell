@@ -716,18 +716,23 @@ fn external_merge_with_few_descriptors() {
     // 一時ファイル専用のディレクトリ (名前を残した一時ファイルも、終わったら消えていること)
     std::fs::create_dir_all(dir.join("tmp")).unwrap();
     let tmp_is_empty = || std::fs::read_dir(dir.join("tmp")).unwrap().next().is_none();
+    // 並行するテストから漏れた記述子があると、使える記述子の数が変わる
+    let run = |script: &str| {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script, BIN])
+            .current_dir(&dir)
+            .env("LC_ALL", "C");
+        fsh_testutil::close_inherited_fds(&mut cmd)
+            .output()
+            .unwrap()
+    };
     for (limit, args) in [
         ("20", "-S 10K -T tmp"),
         ("20", "-S 10K -T tmp --batch-size=17"),
         ("12", "-S 10K -T tmp -u"),
     ] {
         let script = format!("ulimit -n {limit} && exec \"$0\" {args} in");
-        let out = Command::new("sh")
-            .args(["-c", &script, BIN])
-            .current_dir(&dir)
-            .env("LC_ALL", "C")
-            .output()
-            .unwrap();
+        let out = run(&script);
         assert_eq!(
             String::from_utf8_lossy(&out.stderr),
             "",
@@ -771,12 +776,7 @@ fn external_merge_with_few_descriptors() {
             continue;
         }
         let script = format!("ulimit -n {limit} && exec \"$0\" {args}");
-        let out = Command::new("sh")
-            .args(["-c", &script, BIN])
-            .current_dir(&dir)
-            .env("LC_ALL", "C")
-            .output()
-            .unwrap();
+        let out = run(&script);
         assert_eq!(
             String::from_utf8_lossy(&out.stderr),
             "",
@@ -795,6 +795,20 @@ fn external_merge_with_few_descriptors() {
         assert!(out.stdout == want, "ulimit -n {limit}; sort {args}");
         assert!(tmp_is_empty(), "ulimit -n {limit}; sort {args}");
     }
+    // 親から受け継いだ記述子が多くても、残りの記述子だけで進める (GNU と同じ)
+    let inherited: String = (3..9).map(|fd| format!(" {fd}</dev/null")).collect();
+    for limit in [12, 14, 16, 20, 24] {
+        for args in ["-S 10K -T tmp in", "-m -T tmp --batch-size=3 p*"] {
+            let out = run(&format!(
+                "exec{inherited}; ulimit -n {limit} && exec \"$0\" {args}"
+            ));
+            let what = format!("ulimit -n {limit}; sort {args} (記述子を 6 個受け継ぐ)");
+            assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{what}");
+            assert_eq!(out.status.code(), Some(0), "{what}");
+            assert!(out.stdout == expected, "{what}");
+            assert!(tmp_is_empty(), "{what}");
+        }
+    }
 }
 
 /// 名前を残した一時ファイル (記述子の上限が低いときに作る) は持ち主だけが読め、シグナルで
@@ -811,15 +825,14 @@ fn named_temp_files_are_private_and_removed_on_signals() {
     fn start(dir: &Path, setup: &str) -> (std::process::Child, std::process::ChildStdin) {
         let script =
             format!("umask 000; {setup} ulimit -n 16 && exec \"$0\" -S 10K --parallel=1 -T tmp");
-        let mut child = Command::new("sh")
-            .args(["-c", &script, BIN])
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &script, BIN])
             .current_dir(dir)
             .env("LC_ALL", "C")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::piped());
+        let mut child = fsh_testutil::close_inherited_fds(&mut cmd).spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
         let input: Vec<u8> = (0..60000u32)
             .flat_map(|i| format!("{:08}\n", i.wrapping_mul(7919) % 100_003).into_bytes())
