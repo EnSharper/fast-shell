@@ -14,7 +14,7 @@ use std::io::{self, SeekFrom};
 
 use fsh_common::fastcopy::{self, Outcome};
 use fsh_common::quote::{shell_quote, Style};
-use fsh_common::{bytes, io_error_message, IN_BUF_SIZE};
+use fsh_common::{bytes, io_error_message, scan, IN_BUF_SIZE};
 
 use crate::input::Input;
 use crate::output::{Fatal, Output};
@@ -49,19 +49,25 @@ impl Ctx<'_> {
         shell_quote(self.name, Style::IfNeeded, self.utf8)
     }
 
-    fn read_error(&self, out: &mut Output, e: &io::Error) {
+    fn read_error(&self, out: &mut Output, e: &io::Error) -> Result<(), Fatal> {
         out.report_error(format!(
             "error reading {}: {}",
             self.quoteaf(),
             io_error_message(e)
-        ));
+        ))
     }
 
-    fn shrunk(&self, out: &mut Output) {
-        out.report_error(format!("{}: file has shrunk too much", self.quotef()));
+    fn shrunk(&self, out: &mut Output) -> Result<(), Fatal> {
+        out.report_error(format!("{}: file has shrunk too much", self.quotef()))
     }
 
-    fn seek_error(&self, out: &mut Output, offset: i128, relative: bool, e: &io::Error) {
+    fn seek_error(
+        &self,
+        out: &mut Output,
+        offset: i128,
+        relative: bool,
+        e: &io::Error,
+    ) -> Result<(), Fatal> {
         let what = if relative {
             "cannot seek to relative offset"
         } else {
@@ -71,16 +77,16 @@ impl Ctx<'_> {
             "{}: {what} {offset}: {}",
             self.quotef(),
             io_error_message(e)
-        ));
+        ))
     }
 
     /// GNU の `elseek (fd, offset, SEEK_SET, ...)`。失敗したら報告して偽。
-    fn seek_to(&self, input: &mut Input, out: &mut Output, offset: u64) -> bool {
+    fn seek_to(&self, input: &mut Input, out: &mut Output, offset: u64) -> Result<bool, Fatal> {
         match input.seek(SeekFrom::Start(offset)) {
-            Ok(_) => true,
+            Ok(_) => Ok(true),
             Err(e) => {
-                self.seek_error(out, i128::from(offset), false, &e);
-                false
+                self.seek_error(out, i128::from(offset), false, &e)?;
+                Ok(false)
             }
         }
     }
@@ -102,8 +108,14 @@ pub fn head(
     }
 }
 
+/// コピーする量がこれ以下なら、カーネル内コピーを使わず read/write でコピーする。
+///
+/// 短いコピーでは、カーネル内コピーの準備 (入出力の `statx` など) の方が、データがユーザー空間を
+/// 通る分より重い。また、まとめて書き出す ([`Output::set_hold`]) にはユーザー空間を通す必要がある。
+const SMALL_COPY: u64 = 16 * 1024;
+
 /// 入力の現在位置から最大 `n` バイトをコピーする。
-/// カーネル内コピーを優先し、使えなければ read/write で処理する。
+/// 長ければカーネル内コピーを優先し、短いか、使えなければ read/write で処理する。
 ///
 /// 戻り値はコピーしたバイト数 (`n` 未満なら入力の終わりに達したかエラー) と読み込みエラー。
 fn copy_n(input: &mut Input, out: &mut Output, n: u64) -> Result<(u64, Option<io::Error>), Fatal> {
@@ -111,29 +123,45 @@ fn copy_n(input: &mut Input, out: &mut Output, n: u64) -> Result<(u64, Option<io
         return Ok((0, None));
     }
     let mut copied = 0;
-    if let (Some(src), Some(dst)) = (input.file(), out.direct()?) {
-        let (outcome, k) = fastcopy::copy_limited(src, dst, n);
-        out.add_copied(k);
-        match outcome {
-            Outcome::Done => return Ok((k, None)),
-            Outcome::BrokenPipe => return Err(Fatal::BrokenPipe),
-            Outcome::Fallback => copied = k,
+    let small = n <= SMALL_COPY
+        || input
+            .info()
+            .is_ok_and(|i| i.regular && i.size <= SMALL_COPY);
+    if !small && !input.info().is_ok_and(|i| i.interactive) {
+        if let (Some(src), Some(dst)) = (input.file(), out.direct()?) {
+            let (outcome, k) = fastcopy::copy_limited(src, dst, n);
+            out.add_copied(k);
+            match outcome {
+                Outcome::Done => return Ok((k, None)),
+                Outcome::BrokenPipe => return Err(Fatal::BrokenPipe),
+                Outcome::Fallback => copied = k,
+            }
         }
     }
     // 小さい出力で大きなバッファを確保しない
-    let cap = usize::try_from(n - copied).map_or(IN_BUF_SIZE, |r| r.min(IN_BUF_SIZE));
-    let mut buf = vec![0u8; cap];
+    let max = if small {
+        SMALL_COPY as usize
+    } else {
+        IN_BUF_SIZE
+    };
+    let cap = usize::try_from(n - copied).map_or(max, |r| r.min(max));
+    let mut buf = out.take_buf(cap);
+    let mut error = None;
     while copied < n {
         let want = usize::try_from(n - copied).map_or(cap, |r| r.min(cap));
         let k = match input.read(&mut buf[..want]) {
             Ok(0) => break,
             Ok(k) => k,
-            Err(e) => return Ok((copied, Some(e))),
+            Err(e) => {
+                error = Some(e);
+                break;
+            }
         };
         out.write(&buf[..k])?;
         copied += k as u64;
     }
-    Ok((copied, None))
+    out.return_buf(buf);
+    Ok((copied, error))
 }
 
 /// `-c N`: 先頭 `n` バイト。
@@ -141,7 +169,7 @@ fn head_bytes(ctx: &Ctx, input: &mut Input, out: &mut Output, n: u64) -> Result<
     match copy_n(input, out, n)? {
         (_, None) => Ok(true),
         (_, Some(e)) => {
-            ctx.read_error(out, &e);
+            ctx.read_error(out, &e)?;
             Ok(false)
         }
     }
@@ -161,20 +189,14 @@ fn head_lines(ctx: &Ctx, input: &mut Input, out: &mut Output, n: u64) -> Result<
         return Ok(true);
     }
     let mut remaining = n;
-    let max_size = if input.info().is_ok_and(|i| i.regular) {
-        IN_BUF_SIZE
-    } else {
-        BUFSIZ
-    };
     let mut size = BUFSIZ;
-    let mut buf = Vec::new();
+    let mut buf = out.take_buf(size);
     while remaining > 0 {
-        buf.resize(size, 0);
-        let len = match input.read(&mut buf) {
+        let len = match input.read(&mut buf[..size]) {
             Ok(0) => break,
             Ok(len) => len,
             Err(e) => {
-                ctx.read_error(out, &e);
+                ctx.read_error(out, &e)?;
                 return Ok(false);
             }
         };
@@ -184,17 +206,24 @@ fn head_lines(ctx: &Ctx, input: &mut Input, out: &mut Output, n: u64) -> Result<
                 out.write(&chunk[..=pos])?;
                 let past = (len - pos - 1) as u64;
                 if past > 0 {
-                    seek_back(ctx, input, out, past);
+                    seek_back(ctx, input, out, past)?;
                 }
-                return Ok(true);
+                break;
             }
             Err(count) => {
                 out.write(chunk)?;
                 remaining -= count;
             }
         }
-        size = (size * 2).min(max_size);
+        // 種類は、最初の読み込みで足りなかったときだけ調べる
+        if size < IN_BUF_SIZE && input.info().is_ok_and(|i| i.regular) {
+            size *= 2;
+            if buf.len() < size {
+                buf.resize(size, 0);
+            }
+        }
     }
+    out.return_buf(buf);
     Ok(true)
 }
 
@@ -202,17 +231,18 @@ fn head_lines(ctx: &Ctx, input: &mut Input, out: &mut Output, n: u64) -> Result<
 ///
 /// GNU と同じく、戻せない入力 (パイプ等) では何もしない。通常ファイルで失敗した場合は
 /// 報告するが、処理は成功として扱う (GNU と同じ)。
-fn seek_back(ctx: &Ctx, input: &mut Input, out: &mut Output, past: u64) {
+fn seek_back(ctx: &Ctx, input: &mut Input, out: &mut Output, past: u64) -> Result<(), Fatal> {
     let offset = -(past as i64);
     // Windows ではパイプ等の位置の変更が成功してしまう場合があるので、通常ファイルに限る
     if cfg!(windows) && !input.info().is_ok_and(|i| i.regular) {
-        return;
+        return Ok(());
     }
     if let Err(e) = input.seek(SeekFrom::Current(offset)) {
         if input.info().map_or(true, |i| i.regular) {
-            ctx.seek_error(out, i128::from(offset), true, &e);
+            ctx.seek_error(out, i128::from(offset), true, &e)?;
         }
     }
+    Ok(())
 }
 
 /// `-c -N` / `-n -N`: 末尾の `n` 単位を除いて出力する (GNU の `head` の `elide_from_end` 部分)。
@@ -230,7 +260,7 @@ fn elide_tail(
                 "cannot fstat {}: {}",
                 ctx.quoteaf(),
                 io_error_message(&e)
-            ));
+            ))?;
             return Ok(false);
         }
     };
@@ -239,7 +269,7 @@ fn elide_tail(
         match input.seek(SeekFrom::Current(0)) {
             Ok(pos) => current_pos = Some(pos),
             Err(e) => {
-                ctx.seek_error(out, 0, true, &e);
+                ctx.seek_error(out, 0, true, &e)?;
                 return Ok(false);
             }
         }
@@ -269,12 +299,12 @@ fn elide_tail(
     };
     let mut ok = true;
     if let Some(e) = error {
-        ctx.read_error(out, &e);
+        ctx.read_error(out, &e)?;
         ok = false;
     }
     // 通常ファイルなら、出力した分の直後に位置を合わせる (GNU と同じ)
     if let Some(pos) = current_pos {
-        if !ctx.seek_to(input, out, pos.saturating_add(written)) {
+        if !ctx.seek_to(input, out, pos.saturating_add(written))? {
             ok = false;
         }
     }
@@ -302,11 +332,11 @@ fn copy_exact(ctx: &Ctx, input: &mut Input, out: &mut Output, n: u64) -> Result<
     match copy_n(input, out, n)? {
         (k, None) if k == n => Ok(true),
         (_, None) => {
-            ctx.shrunk(out);
+            ctx.shrunk(out)?;
             Ok(false)
         }
         (_, Some(e)) => {
-            ctx.read_error(out, &e);
+            ctx.read_error(out, &e)?;
             Ok(false)
         }
     }
@@ -337,7 +367,7 @@ fn elide_lines_seekable(
         let got = match input.read_full_at(&mut buf[..want], chunk_start) {
             Ok(got) => got,
             Err(e) => {
-                ctx.read_error(out, &e);
+                ctx.read_error(out, &e)?;
                 return Ok(false);
             }
         };
@@ -352,7 +382,7 @@ fn elide_lines_seekable(
         match rfind_nth(chunk, ctx.line_end, skip) {
             Ok(p) => {
                 let stop = chunk_start + p as u64 + 1;
-                if !ctx.seek_to(input, out, start) {
+                if !ctx.seek_to(input, out, start)? {
                     return Ok(false);
                 }
                 return copy_exact(ctx, input, out, stop - start);
@@ -544,10 +574,24 @@ fn elide_lines_stream(
     Ok((written, None))
 }
 
+/// `n` がこれ以下なら、[`find_nth`] は個数を数えずに 1 つずつ探す。
+const FEW: u64 = 32;
+
 /// `hay` で `n` 個目 (1 始まり) の `byte` の位置を返す。
 /// 足りなければ `Err(含まれていた個数)`。`n` は 1 以上。
 fn find_nth(hay: &[u8], byte: u8, n: u64) -> Result<usize, u64> {
     debug_assert!(n > 0);
+    if n <= FEW {
+        // 先頭の近くで見つかることが多いので、ブロック全体を数えるより速い
+        let mut from = 0;
+        for found in 0..n {
+            match scan::find(byte, &hay[from..]) {
+                Some(p) => from += p + 1,
+                None => return Err(found),
+            }
+        }
+        return Ok(from - 1);
+    }
     let mut left = n;
     for (i, block) in hay.chunks(COUNT_BLOCK).enumerate() {
         let count = bytes::count_byte(block, byte);

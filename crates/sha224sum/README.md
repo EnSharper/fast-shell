@@ -57,5 +57,5 @@ hyperfine による GNU coreutils 9.4 (`/usr/bin/sha224sum`) との比較 (Linux
 
 ## GNU との差異
 
-cksum の README の「GNU との差異」と同じ (ロケールの判定、SIGPIPE、閉じられた標準入出力、
+cksum の README の「GNU との差異」と同じ (パイプの容量、ロケールの判定、SIGPIPE、閉じられた標準入出力、
 非常に長い一覧、不正なオプションの表示、ヘルプ・バージョンの文面、Windows での扱い)。

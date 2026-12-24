@@ -104,7 +104,7 @@ fn start() -> i32 {
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let posix_ver = fsh_common::posixver::posix2_version();
     let cmd = match args::parse(
-        std::env::args_os().skip(1).collect(),
+        fsh_common::argv::args_os().skip(1).collect(),
         posixly_correct,
         posix_ver,
         utf8,
@@ -140,9 +140,12 @@ fn start() -> i32 {
     let mut out = Out::new(stdout, utf8);
     let result = run(&mut out, opts);
     // 終了前に出力を書き出す (GNU の close_stdout)
-    let result = result.and_then(|code| out.flush().map(|()| code));
+    let result = match result {
+        Ok(code) | Err(Fatal::Exit(code)) => out.finish().map(|()| code),
+        Err(e) => Err(e),
+    };
     match result {
-        Ok(code) => i32::from(code),
+        Ok(code) | Err(Fatal::Exit(code)) => i32::from(code),
         // `tail ... | head` のように読み手が先に終了した場合は静かに終了する
         Err(Fatal::BrokenPipe) => 0,
         Err(Fatal::Write(e)) => {
@@ -156,14 +159,6 @@ fn start() -> i32 {
             fsh_common::report_write_error(PROG, &e);
             1
         }
-        Err(Fatal::Exit(code)) => match out.flush() {
-            Ok(()) | Err(Fatal::BrokenPipe) => i32::from(code),
-            Err(Fatal::Flush(e) | Fatal::Write(e)) => {
-                fsh_common::report_write_error(PROG, &e);
-                1
-            }
-            Err(Fatal::Exit(_)) => 1,
-        },
     }
 }
 
@@ -179,11 +174,11 @@ fn write_stdout(data: &[u8]) -> i32 {
 fn run(out: &mut Out, opts: Options) -> Result<u8, Fatal> {
     let mut n_units = opts.n_units;
     let files = if opts.files.is_empty() {
-        vec![std::ffi::OsString::from("-")]
+        vec![std::ffi::OsStr::new("-")]
     } else {
         opts.files
     };
-    let found_hyphen = files.iter().any(|f| f == "-");
+    let found_hyphen = files.iter().any(|&f| f == "-");
     // 名前で追従するには名前が必要
     if found_hyphen && opts.follow_mode == FollowMode::Name {
         out.error("cannot follow '-' by name")?;
