@@ -965,3 +965,24 @@ fn follow_name_with_retry_recreated_file() {
         assert_eq!(code, Some(0), "{mode:?}");
     }
 }
+
+/// 入力の既定の容量のパイプを広げる (`fsh_common::pipegrow`)。
+#[cfg(target_os = "linux")]
+#[test]
+fn input_pipe_grows() {
+    let input = b"0123456789abcde\n".repeat(100_000);
+    for (arg, skipped) in [
+        ("-n10", input.len() - 160),
+        ("-c100", input.len() - 100),
+        ("-n+3", 32),
+        ("-c+3", 2),
+    ] {
+        let mut cmd = Command::new(BIN);
+        cmd.arg(arg);
+        let Some((stdin, _, out)) = fsh_testutil::pipe_capacities(cmd, &input) else {
+            return;
+        };
+        assert_eq!(stdin, 256 << 10, "{arg}");
+        assert!(out == input[skipped..], "{arg}");
+    }
+}

@@ -15,6 +15,7 @@ use std::fs::File;
 use std::io::{Seek, SeekFrom};
 
 use fsh_common::bytes::count_byte;
+use fsh_common::pipegrow;
 use fsh_common::safeio::safe_read;
 use fsh_common::{io_error_message, IN_BUF_SIZE};
 
@@ -432,7 +433,7 @@ fn read_chunks(
     read_pos: &mut u64,
 ) -> Result<Option<(VecDeque<Chunk>, u64)>, Fatal> {
     if st.kind == Kind::Fifo {
-        sys::grow_pipe(file);
+        pipegrow::grow(file, pipegrow::GROWN_PIPE_SIZE);
     }
     let n = keep.n();
     // 大きさが当てにならないファイル (procfs 等) なら大きい場合もあるが、ブロックの数が増えるだけ
@@ -575,7 +576,7 @@ fn start_bytes(
     read_pos: &mut u64,
 ) -> Result<Start, Fatal> {
     if st.kind == Kind::Fifo {
-        sys::grow_pipe(file);
+        pipegrow::grow(file, pipegrow::GROWN_PIPE_SIZE);
     }
     let mut buf = out.take_buf(IN_BUF_SIZE);
     while n > 0 {
@@ -616,7 +617,7 @@ fn start_lines(
         return Ok(Start::Ok);
     }
     if st.kind == Kind::Fifo {
-        sys::grow_pipe(file);
+        pipegrow::grow(file, pipegrow::GROWN_PIPE_SIZE);
     }
     let mut buf = out.take_buf(IN_BUF_SIZE);
     loop {
