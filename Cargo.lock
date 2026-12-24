@@ -140,6 +140,7 @@ dependencies = [
  "digest 0.10.7",
  "fsh-common",
  "fsh-testutil",
+ "libc",
  "sha1",
  "sm3",
 ]
@@ -656,8 +657,6 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
- "libc",
- "windows-sys",
 ]
 
 [[package]]

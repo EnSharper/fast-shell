@@ -32,21 +32,38 @@ pub fn num_processors<F>(query: Query, getenv: F) -> u64
 where
     F: Fn(&str) -> Option<std::ffi::OsString>,
 {
-    let mut omp_env_limit = ULONG_MAX;
-    let mut query = query;
-    if query == Query::CurrentOverridable {
-        // OpenMP を使うプログラムと同じく、OpenMP の環境変数に従う
-        let omp_env_threads = parse_omp_threads(getenv("OMP_NUM_THREADS").as_deref());
-        omp_env_limit = parse_omp_threads(getenv("OMP_THREAD_LIMIT").as_deref());
-        if omp_env_limit == 0 {
-            omp_env_limit = ULONG_MAX;
-        }
-        if omp_env_threads != 0 {
-            return omp_env_threads.min(omp_env_limit);
-        }
-        query = Query::Current;
+    if query != Query::CurrentOverridable {
+        return num_processors_ignoring_omp(query);
     }
-    num_processors_ignoring_omp(query).min(omp_env_limit)
+    // OpenMP を使うプログラムと同じく、OpenMP の環境変数に従う
+    let omp = omp_threads(getenv);
+    omp.requested
+        .unwrap_or_else(|| num_processors_ignoring_omp(Query::Current))
+        .min(omp.limit)
+}
+
+/// OpenMP の環境変数によるスレッドの数の指定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OmpThreads {
+    /// `OMP_NUM_THREADS` の値 (1 以上)。未設定か不正なら `None`。
+    pub requested: Option<u64>,
+    /// `OMP_THREAD_LIMIT` の値 (1 以上)。未設定か不正なら [`ULONG_MAX`]。
+    pub limit: u64,
+}
+
+/// OpenMP の環境変数を [`num_processors`] と同じ規則で読む。
+///
+/// 使うスレッドの数の既定値を [`num_processors`] とは別の方法 (cgroup の制限を守るなど) で決める
+/// コマンドが、環境変数による上書きだけを揃えるのに使う。
+pub fn omp_threads<F>(getenv: F) -> OmpThreads
+where
+    F: Fn(&str) -> Option<std::ffi::OsString>,
+{
+    let positive = |name: &str| Some(parse_omp_threads(getenv(name).as_deref())).filter(|&n| n > 0);
+    OmpThreads {
+        requested: positive("OMP_NUM_THREADS"),
+        limit: positive("OMP_THREAD_LIMIT").unwrap_or(ULONG_MAX),
+    }
 }
 
 /// gnulib の `parse_omp_threads`: OpenMP の環境変数の値を解釈する。不正な値や未設定なら 0。
@@ -57,7 +74,7 @@ pub fn parse_omp_threads(threads: Option<&OsStr>) -> u64 {
     let Some(threads) = threads else {
         return 0;
     };
-    let bytes = fsh_common::osstr::to_bytes(threads);
+    let bytes = crate::osstr::to_bytes(threads);
     let mut s: &[u8] = &bytes;
     // gnulib は C の文字列として扱うため、NUL (Windows で起こりうる) で終わりとみなす
     if let Some(nul) = s.iter().position(|&c| c == 0) {

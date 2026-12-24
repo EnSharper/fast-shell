@@ -69,6 +69,36 @@ pub fn file_id(_file: &File) -> Option<FileId> {
     None
 }
 
+/// 標準エラーの出力先の識別子。取得できなければ `None`。
+///
+/// 複製して閉じると、書き込みの失敗を最初の `close` で 1 度だけ返すファイルシステム (NFS など) で、標準出力と
+/// 同じファイルに書いたときのエラーが失われるので、fd 2 をそのまま調べる。
+#[cfg(unix)]
+pub fn stderr_id() -> Option<FileId> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: fd 2 を借りて `fstat` するだけで、`ManuallyDrop` により閉じない。閉じていれば `EBADF` になる。
+    let file = std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(2) });
+    file_id(&file)
+}
+
+/// 標準エラーの出力先の識別子。取得できなければ `None`。
+#[cfg(windows)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "標準エラーのハンドルを借りて複製するだけで、`std::io` 経由では書き込まない"
+)]
+pub fn stderr_id() -> Option<FileId> {
+    use std::os::windows::io::AsHandle;
+    let handle = std::io::stderr().as_handle().try_clone_to_owned();
+    file_id(&File::from(handle.ok()?))
+}
+
+/// 識別子を取れないプラットフォームでは常に `None`。
+#[cfg(not(any(unix, windows)))]
+pub fn stderr_id() -> Option<FileId> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
