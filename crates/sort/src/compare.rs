@@ -11,6 +11,7 @@ use fsh_common::filevercmp::filevercmp;
 use fsh_common::md5::Md5;
 
 use crate::key::{key_bounds, Ignore, Key, Tab};
+use crate::version::version_prefix;
 
 /// 比較の設定。
 #[derive(Clone)]
@@ -413,8 +414,7 @@ impl Comparator {
 
     /// 1 つのキーを比べる (変換・無視の済んでいない生のキー)。
     fn compare_one_key(&self, key: &Key, ta: &[u8], tb: &[u8]) -> Ordering {
-        let special = key.is_numeric() || key.month || key.random || key.version;
-        if special {
+        if key.is_special() {
             if key.ignore != Ignore::None || key.translate {
                 let ca = transform(ta, key);
                 let cb = transform(tb, key);
@@ -473,10 +473,12 @@ impl Comparator {
         }
     }
 
-    /// キーで比べる (GNU の `keycompare`)。`first` は最初のキーの範囲 (計算済みの行だけ)。
-    pub fn keycompare(&self, a: &[u8], b: &[u8], first: KeyPos) -> Ordering {
-        for (n, key) in self.keys.iter().enumerate() {
-            let (pa, pb) = if n == 0 { first } else { (None, None) };
+    /// `from` 番目以降のキーで比べる (GNU の `keycompare`)。`first` は `from` 番目のキーの範囲
+    /// (計算済みの行だけ)。
+    fn keycompare(&self, a: &[u8], b: &[u8], from: usize, first: KeyPos) -> Ordering {
+        let mut pos = first;
+        for key in &self.keys[from..] {
+            let (pa, pb) = std::mem::take(&mut pos);
             let (ba, la) = pa.unwrap_or_else(|| key_bounds(a, key, self.tab));
             let (bb, lb) = pb.unwrap_or_else(|| key_bounds(b, key, self.tab));
             // 終了位置が開始位置より前なら空のキー
@@ -490,10 +492,11 @@ impl Comparator {
         Ordering::Equal
     }
 
-    /// 行を比べる (GNU の `compare`)。
-    pub fn compare(&self, a: &[u8], b: &[u8], first: KeyPos) -> Ordering {
+    /// `from` 番目より前のキーが等しい行を比べる (GNU の `compare`)。`first` は `from` 番目の
+    /// キーの範囲。
+    pub fn compare_from(&self, a: &[u8], b: &[u8], from: usize, first: KeyPos) -> Ordering {
         if !self.keys.is_empty() {
-            let diff = self.keycompare(a, b, first);
+            let diff = self.keycompare(a, b, from, first);
             if diff != Ordering::Equal || self.unique || self.stable {
                 return diff;
             }
@@ -507,7 +510,7 @@ impl Comparator {
     }
 }
 
-/// 行 a と行 b の最初のキーの範囲 (`(開始, 終了)`。`None` なら比べるときに求める)。
+/// 行 a と行 b のキーの範囲 (`(開始, 終了)`。`None` なら比べるときに求める)。
 pub type KeyPos = (Option<(usize, usize)>, Option<(usize, usize)>);
 
 /// `-d` / `-i` / `-f` を適用したキーの写し。
@@ -548,7 +551,7 @@ fn f80_magnitude_code(v: F80) -> u64 {
     }
 }
 
-/// 最初のキーの比較用の値。
+/// 数値などのキーの比較用の値。
 ///
 /// `code` は比較の順序を保つ (小さければキーも小さいか等しい)。`exact` な値同士は、
 /// `(code, rest)` の順序がキーの順序と一致し、どちらも等しければキーも必ず等しい。
@@ -699,77 +702,74 @@ pub fn human_prefix(s: &[u8]) -> Prefix {
     )
 }
 
-/// テキストのキー (`-d` / `-i` / `-f` を適用) の先頭 8 バイト (足りなければ 0 で埋める)。
-pub fn text_prefix(s: &[u8], key: Option<&Key>) -> u64 {
-    match key {
-        Some(k) if k.ignore != Ignore::None || k.translate => {
-            let mut v = 0u64;
-            let mut n = 0;
-            for &c in s {
-                if k.ignore.ignores(c) {
-                    continue;
-                }
-                let c = if k.translate {
-                    c.to_ascii_uppercase()
-                } else {
-                    c
-                };
-                v = v << 8 | u64::from(c);
-                n += 1;
-                if n == 8 {
-                    return v;
-                }
-            }
-            if n == 0 {
-                0
-            } else {
-                v << (8 * (8 - n))
-            }
-        }
-        _ => bytes_prefix(s),
+/// テキストのキーの続きがあることを表す `TextWord::class`。
+pub const TEXT_MORE: u8 = 9;
+
+/// テキストのキー (`-d` / `-i` / `-f` を適用) の先頭 8 バイトの値。`(word, class)` の順序が
+/// 先頭の比較の順序と一致し、`class` が等しく `TEXT_MORE` でなければ、キーも等しい。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextWord {
+    /// 先頭 8 バイトをビッグエンディアンで読んだ値 (足りなければ 0 で埋める)。
+    pub word: u64,
+    /// 値に入れたバイト数 (0〜8)。続きがあれば `TEXT_MORE`。
+    pub class: u8,
+    /// 読んだ部分の元のキーの中での長さ (無視した文字を含む)。
+    pub used: usize,
+}
+
+/// テキストのキー `s` の先頭の値を求める。
+#[inline]
+pub fn text_word(s: &[u8], key: &Key) -> TextWord {
+    if key.ignore != Ignore::None || key.translate {
+        return filtered_text_word(s, key);
+    }
+    let mut buf = [0u8; 8];
+    match s.first_chunk::<8>() {
+        Some(head) => buf = *head,
+        None => buf[..s.len()].copy_from_slice(s),
+    }
+    TextWord {
+        word: u64::from_be_bytes(buf),
+        class: s.len().min(usize::from(TEXT_MORE)) as u8,
+        used: s.len().min(8),
     }
 }
 
-/// `s` の先頭 8 バイトをビッグエンディアンで読んだ値 (足りなければ 0 で埋める)。
-#[inline]
-pub fn bytes_prefix(s: &[u8]) -> u64 {
-    if s.len() >= 8 {
-        u64::from_be_bytes(s[..8].try_into().unwrap_or([0; 8]))
-    } else {
-        let mut buf = [0u8; 8];
-        buf[..s.len()].copy_from_slice(s);
-        u64::from_be_bytes(buf)
+fn filtered_text_word(s: &[u8], key: &Key) -> TextWord {
+    let mut buf = [0u8; 8];
+    let mut n = 0;
+    for (i, &c) in s.iter().enumerate() {
+        if key.ignore.ignores(c) {
+            continue;
+        }
+        let Some(slot) = buf.get_mut(n) else {
+            return TextWord {
+                word: u64::from_be_bytes(buf),
+                class: TEXT_MORE,
+                used: i,
+            };
+        };
+        *slot = if key.translate {
+            c.to_ascii_uppercase()
+        } else {
+            c
+        };
+        n += 1;
+    }
+    TextWord {
+        word: u64::from_be_bytes(buf),
+        class: n as u8,
+        used: s.len(),
     }
 }
 
 impl Comparator {
-    /// 行全体の比較 (`compare_lines`) の順序を保つ 64 ビットの値。
-    #[inline]
-    pub fn line_prefix(&self, line: &[u8]) -> u64 {
-        let p = bytes_prefix(line);
-        if self.reverse {
-            !p
+    /// 数値などのキー (`Key::is_special`) の内容 `text` の比較用の値。
+    pub fn special_prefix(&self, key: &Key, text: &[u8]) -> Prefix {
+        let p = if key.ignore != Ignore::None || key.translate {
+            self.special_value(key, &transform(text, key))
         } else {
-            p
-        }
-    }
-
-    /// 行 `line` の最初のキー (キーが無ければ行全体) の比較用の値。
-    /// `bounds` は最初のキーの範囲。
-    pub fn prefix(&self, line: &[u8], bounds: (usize, usize)) -> Prefix {
-        let Some(key) = self.keys.first() else {
-            return Prefix::new(self.line_prefix(line), false);
-        };
-        let (b, l) = bounds;
-        let text = &line[b..l.max(b)];
-        let special = key.is_numeric() || key.month || key.random || key.version;
-        let p = if special && (key.ignore != Ignore::None || key.translate) {
-            let t = transform(text, key);
-            self.special_prefix(key, &t)
-        } else if special {
-            self.special_prefix(key, text)
-        } else {
-            Prefix::new(text_prefix(text, Some(key)), false)
+            self.special_value(key, text)
         };
         if key.reverse {
             p.reversed()
@@ -778,7 +778,7 @@ impl Comparator {
         }
     }
 
-    fn special_prefix(&self, key: &Key, text: &[u8]) -> Prefix {
+    fn special_value(&self, key: &Key, text: &[u8]) -> Prefix {
         if key.numeric {
             numeric_prefix(text)
         } else if key.general_numeric {
@@ -794,8 +794,7 @@ impl Comparator {
                 false,
             )
         } else {
-            // -V は先頭で決められないので、常に比べ直す
-            Prefix::new(0, false)
+            Prefix::new(version_prefix(text), false)
         }
     }
 }
@@ -1022,7 +1021,8 @@ mod tests {
         for a in vals {
             for b in vals {
                 let (x, y) = (a.as_bytes(), b.as_bytes());
-                let (pa, pb) = (cmp.prefix(x, (0, x.len())), cmp.prefix(y, (0, y.len())));
+                let key = &cmp.keys[0];
+                let (pa, pb) = (cmp.special_prefix(key, x), cmp.special_prefix(key, y));
                 assert!(pa.exact && pb.exact, "{a} {b}");
                 assert_eq!(
                     pa.code.cmp(&pb.code),
