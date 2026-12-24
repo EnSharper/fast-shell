@@ -70,7 +70,7 @@ hyperfine による GNU coreutils 9.4 との比較 (Linux x86-64、4 コアの V
 
 ## GNU との差異
 
-- **パイプの容量** (Linux): 大きな転送が続くと、入力のパイプの容量を 256 KiB に広げる (GNU は変更しない。
+- **パイプの容量** (Linux): 大きな転送が続くと、入力と出力のパイプの容量を 256 KiB に広げる (GNU は変更しない。
   条件と影響は [ルートの README](../../README.md#パイプの容量の変更-linux) を参照)。
   256 MiB の文章の `cat | paste -s | wc -c` は 168〜172 ms から 131 ms、
   `cat | paste - - | wc -c` は 331〜332 ms から 318 ms になる。
