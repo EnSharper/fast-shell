@@ -73,6 +73,16 @@ impl Expander {
     }
 }
 
+/// 空行が続くとみなしてまとめて進める単位。
+const BLANK_LINES: &[u8] = b"\n\n\n\n\n\n\n\n";
+
+/// `data[pos..]` から続く空行を [`BLANK_LINES`] の単位で読み飛ばした位置。
+#[inline(never)]
+fn skip_blank_lines(data: &[u8], pos: usize) -> usize {
+    let blanks = data[pos..].chunks_exact(BLANK_LINES.len());
+    pos + BLANK_LINES.len() * blanks.take_while(|c| *c == BLANK_LINES).count()
+}
+
 impl Filter for Expander {
     fn process(&mut self, data: &[u8], out: &mut Out) -> Result<(), Stop> {
         // `data[emitted..pos]` は未出力で、入力のまま書き出す部分
@@ -98,6 +108,9 @@ impl Filter for Expander {
                 if self.column < 1 << 63 && data.get(next) == Some(&b'\n') {
                     while data.get(next) == Some(&b'\n') {
                         pos = next + 1;
+                        if data[pos..].starts_with(BLANK_LINES) {
+                            pos = skip_blank_lines(data, pos);
+                        }
                         next = special.find_from(data, pos).unwrap_or(data.len());
                     }
                     self.new_line();
