@@ -127,11 +127,29 @@ impl State {
             if column <= width {
                 self.column = column;
                 self.pos += 1;
+                // 文章の中の 1 つずつのタブが遅くならないよう、8 つ以上続くときだけまとめる
+                if c == b'\t' && self.buf[self.pos..self.end].starts_with(&[b'\t'; 8]) {
+                    self.tab_run(width);
+                }
                 continue;
             }
             self.step(c, opts, out)?;
         }
         Ok(())
+    }
+
+    /// タブの直後 (桁はタブ位置) で、続くタブを幅に収まる分だけまとめて進める。
+    #[inline(never)]
+    fn tab_run(&mut self, width: usize) {
+        debug_assert_eq!(self.column % TAB_WIDTH, 0);
+        let fit = width.saturating_sub(self.column) / TAB_WIDTH;
+        let rest = &self.buf[self.pos..self.end];
+        let mut n = 0;
+        while n < fit && rest.get(n) == Some(&b'\t') {
+            n += 1;
+        }
+        self.pos += n;
+        self.column += n * TAB_WIDTH;
     }
 
     /// 改行以外の 1 バイト `c` (`buf[pos]`) を行に加える (GNU の `rescan` 以降)。

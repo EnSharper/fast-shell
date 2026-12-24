@@ -211,3 +211,43 @@ fn large_transfers_grow_the_pipes() {
     let got = fsh_testutil::pipe_capacities(cmd(), small).map(|g| (g.0, g.1));
     assert_eq!(got.unwrap_or((64 << 10, 64 << 10)), (64 << 10, 64 << 10));
 }
+
+/// 続くタブの桁の数え方 (まとめて進める) を、1 バイトずつ数えた結果と比べる。
+#[test]
+fn tab_runs() {
+    let mut input = Vec::new();
+    for n in [1usize, 2, 3, 9, 10, 11, 64, 200] {
+        for before in [
+            "", "a", "abcdefg", "abcdefgh", "abc\x08", "\x08", "\t\x08", "ab\r",
+        ] {
+            input.extend_from_slice(before.as_bytes());
+            input.resize(input.len() + n, b'\t');
+            input.extend_from_slice(b"x\n");
+        }
+    }
+    input.resize(input.len() + 200_000, b'\t');
+    for width in [1usize, 7, 8, 9, 16, 23, 80] {
+        let mut expected = Vec::new();
+        let (mut column, mut empty) = (0, true);
+        for &b in &input {
+            let step = |column: usize| match b {
+                b'\t' => column + 8 - column % 8,
+                b'\x08' => column.saturating_sub(1),
+                b'\r' => 0,
+                _ => column + 1,
+            };
+            if b == b'\n' {
+                (column, empty) = (0, true);
+            } else {
+                if step(column) > width && !empty {
+                    expected.push(b'\n');
+                    column = 0;
+                }
+                (column, empty) = (step(column), false);
+            }
+            expected.push(b);
+        }
+        let args = ["-w", &width.to_string()];
+        assert!(fold(&args, &input) == expected, "width={width}");
+    }
+}
