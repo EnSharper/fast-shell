@@ -802,3 +802,21 @@ fn data_arrives_while_waiting_for_input() {
         cmd
     });
 }
+
+/// 標準エラーを閉じるときのエラーを終了コードに反映する。
+#[test]
+fn stderr_close_error() {
+    let dir = fsh_testutil::fresh_dir(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("stderr_close_error"),
+    );
+    std::fs::write(dir.join("f"), "").unwrap();
+    let Some(mut cmd) = fsh_testutil::close_failure_command(BIN, &[], &dir, "f") else {
+        return;
+    };
+    let f = std::fs::File::options()
+        .write(true)
+        .open(dir.join("f"))
+        .unwrap();
+    let out = cmd.stderr(f).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}

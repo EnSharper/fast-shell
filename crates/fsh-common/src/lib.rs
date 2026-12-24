@@ -31,6 +31,7 @@ pub mod fts;
 pub mod getopt;
 pub mod human;
 pub mod ids;
+pub mod infile;
 pub mod locale;
 pub mod mapread;
 pub mod mbchar;
@@ -72,6 +73,7 @@ pub mod xstrtod;
 pub mod xstrtol;
 pub mod yesno;
 
+pub use infile::InFile;
 pub use outfile::OutFile;
 
 /// 標準出力用のバッファサイズ (64 KiB)。
@@ -226,26 +228,16 @@ pub fn is_broken_pipe(err: &io::Error) -> bool {
     err.kind() == io::ErrorKind::BrokenPipe
 }
 
-/// 標準入力を `File` として取得する (ファイル記述子/ハンドルを複製する)。
+/// 標準入力を取得する (Unix では fd 0 をそのまま使い、Windows ではハンドルを複製する。[`InFile`])。
 ///
 /// `std::io::Stdin` を経由せずに読むことで内部バッファのコピーを避け、
 /// `metadata` (通常ファイルかどうか・サイズ) や `seek` も使えるようにする。
-/// 複製した記述子はファイル位置を元と共有する。
-#[expect(
-    clippy::disallowed_methods,
-    reason = "標準入力の記述子を借りて複製するだけで、`std::io` 経由では読み書きしない"
-)]
-pub fn stdin_file() -> io::Result<File> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsFd;
-        Ok(File::from(io::stdin().as_fd().try_clone_to_owned()?))
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsHandle;
-        Ok(File::from(io::stdin().as_handle().try_clone_to_owned()?))
-    }
+///
+/// # Errors
+///
+/// Windows でハンドルを複製できない場合。Unix では失敗しない。
+pub fn stdin_file() -> io::Result<InFile> {
+    InFile::stdin()
 }
 
 /// 標準出力を取得する (Unix では fd 1 をそのまま使い、Windows ではハンドルを複製する。[`OutFile`])。
@@ -334,11 +326,11 @@ pub fn check_written(file: &File) -> io::Result<()> {
 /// 開けなかった場合 (存在しない・権限が無い等) に、`File::open` (`-` では標準入力の
 /// 複製) のエラーを返す。Windows でディレクトリを開けなかった場合はエラーにせず
 /// `Ok(None)` を返す。
-pub fn open_input(name: &OsStr) -> io::Result<Option<File>> {
+pub fn open_input(name: &OsStr) -> io::Result<Option<InFile>> {
     let opened = if name == "-" {
         stdin_file()
     } else {
-        File::open(name)
+        File::open(name).map(InFile::from)
     };
     match opened {
         Ok(file) => Ok(Some(file)),

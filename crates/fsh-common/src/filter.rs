@@ -95,7 +95,7 @@ pub fn run(
         let regular = file
             .as_ref()
             .is_some_and(|f| matches!(regular_file_metadata(f), Ok(Some(_))));
-        let mut input = file.as_ref().map(InputPipe::new);
+        let mut input = file.as_deref().map(InputPipe::new);
         let error = loop {
             if !regular {
                 out.flush()?;

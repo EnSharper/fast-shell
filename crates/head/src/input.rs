@@ -5,11 +5,12 @@ use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 
 use fsh_common::safeio::{full_read, safe_read};
+use fsh_common::InFile;
 
 /// 入力ファイル (標準入力を含む)。
 pub struct Input {
     /// `None` は Windows で開けなかったディレクトリ (読むと `Is a directory` になる)。
-    file: Option<File>,
+    file: Option<InFile>,
     /// 一度調べた [`Input::info`] の結果。
     info: Cell<Option<Info>>,
 }
@@ -26,7 +27,7 @@ pub struct Info {
 }
 
 impl Input {
-    pub fn new(file: File) -> Self {
+    pub fn new(file: InFile) -> Self {
         Input {
             file: Some(file),
             info: Cell::new(None),
@@ -43,7 +44,7 @@ impl Input {
 
     /// カーネル内コピーに使うファイル。
     pub fn file(&self) -> Option<&File> {
-        self.file.as_ref()
+        self.file.as_deref()
     }
 
     /// 割り込み (EINTR) なら読み直す `read`。
@@ -80,7 +81,7 @@ impl Input {
     }
 
     fn read_at(&mut self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-        let Some(file) = self.file.as_mut() else {
+        let Some(file) = self.file.as_deref_mut() else {
             return Err(fsh_common::is_a_directory());
         };
         #[cfg(unix)]
@@ -130,7 +131,7 @@ impl Input {
     }
 
     fn query_info(&self) -> io::Result<Info> {
-        let Some(file) = self.file.as_ref() else {
+        let Some(file) = self.file.as_deref() else {
             return Ok(Info {
                 regular: false,
                 size: 0,

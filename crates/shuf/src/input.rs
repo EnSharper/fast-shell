@@ -7,6 +7,7 @@ use std::io::{self, Read, Seek};
 use fsh_common::osstr;
 use fsh_common::pipegrow::InputPipe;
 use fsh_common::safeio::safe_read;
+use fsh_common::InFile;
 
 use crate::rng::{Rand, RandError};
 
@@ -59,7 +60,7 @@ impl Lines {
     ///
     /// 読み込み (読み込み用のバッファの確保を含む) に失敗した場合は [`ReadError::Io`]、
     /// 読めた後に行の位置の配列を確保できなかった場合は [`ReadError::NoMemory`]。
-    pub fn read(file: Option<File>, eol: u8) -> Result<Self, ReadError> {
+    pub fn read(file: Option<InFile>, eol: u8) -> Result<Self, ReadError> {
         let Some(mut file) = file else {
             return Err(ReadError::Io(fsh_common::is_a_directory()));
         };
@@ -187,7 +188,7 @@ fn read_error(e: &io::Error) -> RandError {
 /// 確かめる前にもう 1 回乱数を引く (入力がちょうど `k` 行でも引く) ため、同じにする。
 /// 選んだ行は、置き換えた結果の位置の順に並べて返す。
 pub fn reservoir<R: Rand>(
-    file: Option<File>,
+    file: Option<InFile>,
     eol: u8,
     k: usize,
     rng: &mut R,

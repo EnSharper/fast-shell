@@ -405,3 +405,32 @@ fn blank_and_short_lines() {
         }
     }
 }
+
+/// 標準入力と同じファイルに書いて、`close` で初めて分かるエラーを見落とさない。
+#[test]
+fn stdin_close_error() {
+    let dir = fsh_testutil::fresh_dir(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("stdin_close_error"),
+    );
+    std::fs::write(dir.join("f"), "").unwrap();
+    // (標準出力も同じファイルか, メッセージ)
+    for (same, message) in [(false, "-"), (true, "write error")] {
+        let Some(mut cmd) = fsh_testutil::close_failure_command(BIN, &["-c1"], &dir, "f") else {
+            return;
+        };
+        let f = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(dir.join("f"))
+            .unwrap();
+        if same {
+            cmd.stdout(f.try_clone().unwrap());
+        }
+        let out = cmd.stdin(f).output().unwrap();
+        assert_eq!(
+            fsh_testutil::stderr_of(&out),
+            format!("cut: {message}: Input/output error\n")
+        );
+        assert_eq!(out.status.code(), Some(1));
+    }
+}

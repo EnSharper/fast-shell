@@ -8,13 +8,14 @@ use std::fs::File;
 use std::io;
 
 use fsh_common::safeio::safe_read;
+use fsh_common::InFile;
 
 /// `getc` が返す EOF。
 pub const EOF: i32 = -1;
 
 /// バッファ付きの入力。
 pub struct Reader {
-    file: Option<File>,
+    file: Option<InFile>,
     buf: Box<[u8]>,
     pos: usize,
     len: usize,
@@ -28,7 +29,7 @@ pub struct Reader {
 
 impl Reader {
     /// `file` (`None` は読むとエラーになる Windows のディレクトリ) から読む。
-    pub fn new(file: Option<File>) -> Self {
+    pub fn new(file: Option<InFile>) -> Self {
         let interactive = match &file {
             Some(f) => !matches!(fsh_common::regular_file_metadata(f), Ok(Some(_))),
             None => false,
@@ -53,7 +54,7 @@ impl Reader {
 
     /// 開いているファイル。
     pub fn file(&self) -> Option<&File> {
-        self.file.as_ref()
+        self.file.as_deref()
     }
 
     /// 1 バイト読む。EOF か読み込みエラーなら [`EOF`]。

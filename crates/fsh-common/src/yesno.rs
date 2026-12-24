@@ -13,7 +13,7 @@
 //! (GNU の `atexit (close_stdin)`)。標準入力を読むのはこの [`Input`] だけにする (読み過ぎた分を
 //! 他の読み手は見られないため)。
 
-use std::fs::File;
+use crate::InFile;
 use std::io::{Seek, SeekFrom};
 
 use crate::safeio::safe_read;
@@ -25,7 +25,7 @@ const BUF_SIZE: usize = 4096;
 #[derive(Debug, Default)]
 pub struct Input {
     /// 標準入力の複製 (最初に読むときに作る)。
-    file: Option<File>,
+    file: Option<InFile>,
     buf: Vec<u8>,
     /// `buf` の中の未使用の部分の先頭。
     pos: usize,

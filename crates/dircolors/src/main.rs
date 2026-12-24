@@ -20,13 +20,12 @@ mod db;
 mod parse;
 
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io;
 
 use args::{Command, Mode, Syntax};
 use fsh_common::quote::{shell_quote, Style};
 use fsh_common::safeio::safe_read;
-use fsh_common::{io_error_message, locale, osstr, stdfds};
+use fsh_common::{io_error_message, locale, osstr, stdfds, InFile};
 
 pub(crate) const PROG: &str = "dircolors";
 
@@ -191,7 +190,7 @@ fn parse_file(name: &OsStr, display: &str, parser: &mut parse::Parser<'_>) {
 
 /// `file` を読み、改行で区切った行 (改行を除く) を順に `parser` に渡す。
 /// 最後の改行の後ろに残ったものも 1 行として渡す (GNU の `getline` と同じ)。
-fn read_lines(mut file: File, parser: &mut parse::Parser<'_>) -> io::Result<()> {
+fn read_lines(mut file: InFile, parser: &mut parse::Parser<'_>) -> io::Result<()> {
     let mut buf = vec![0u8; fsh_common::IN_BUF_SIZE];
     // `buf[..len]` に読んだデータ、`buf[..start]` は処理済み
     let mut len = 0;

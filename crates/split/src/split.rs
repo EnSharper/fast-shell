@@ -14,6 +14,7 @@ use fsh_common::osstr;
 use fsh_common::process::{Command, Stdio};
 use fsh_common::quote::{shell_quote, Style};
 use fsh_common::safeio::safe_read;
+use fsh_common::InFile;
 
 use crate::args::Options;
 use crate::names::{NameError, NameGen};
@@ -62,7 +63,7 @@ enum RrState {
 pub struct Splitter<'a> {
     opts: &'a Options,
     utf8: bool,
-    input: File,
+    input: InFile,
     in_id: Option<FileId>,
     /// エラーメッセージ用の入力名 (`quotef (infile)`)。
     infile_q: String,
@@ -88,7 +89,7 @@ impl<'a> Splitter<'a> {
     pub fn new(
         opts: &'a Options,
         utf8: bool,
-        input: File,
+        input: InFile,
         stdout: Stream,
         bufsize: usize,
         regular_input: bool,
@@ -501,7 +502,7 @@ impl<'a> Splitter<'a> {
                 copied += n as u64;
             }
         }
-        self.input = tmp;
+        self.input = tmp.into();
         Ok(copied)
     }
 

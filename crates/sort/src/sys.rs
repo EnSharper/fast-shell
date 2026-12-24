@@ -215,7 +215,7 @@ pub use fsh_common::fileid::{file_id, FileId};
 /// 名前で指定したファイルの識別子 (`-` は標準入力)。取得できなければ `None`。
 pub fn file_id_of(name: &std::ffi::OsStr) -> Option<FileId> {
     if name == "-" {
-        return file_id(&fsh_common::stdin_file().ok()?);
+        return fsh_common::stdin_file().ok().and_then(|f| file_id(&f));
     }
     #[cfg(unix)]
     {

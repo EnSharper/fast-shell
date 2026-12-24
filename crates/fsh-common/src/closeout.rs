@@ -21,12 +21,17 @@
 //! [`crate::report_error`] など) で行い、失敗を記録する。`std::io::stderr()` は `EBADF` を成功として
 //! 扱うため直接使わない (`clippy.toml` で禁止している)。
 //!
-//! GNU は標準エラーの `close` の失敗も `exit_failure` にするが、本実装は標準エラーを閉じないので、
-//! 書き込みが成功して `close` で初めて分かる失敗は反映しない。
+//! Unix では、標準エラーに書いていれば終了時に閉じ、`close` で初めて分かる失敗も `exit_failure` にする。
+//!
+//! # 標準入力
+//!
+//! 標準入力も書き込みができるファイルを指すことがあり (`cmd <>file >&0`)、`close` のエラーは 1 つの
+//! 記述子を閉じたときだけ返ることがある。使った標準入力は [`crate::InFile`] が閉じずに残し、GNU が終了前に
+//! 閉じるコマンドでは、終了時に閉じて失敗を報告する。
 //!
 //! 終了時の反映は次のとおり。
 //!
-//! - 初めて失敗を記録したとき (標準出力の確認を登録していればそのとき) に `atexit` でフックを登録し、
+//! - 初めて失敗を記録したとき (Unix では初めて標準エラーに書いたとき。標準出力の確認を登録していればそのとき) に `atexit` でフックを登録し、
 //!   フックが `_exit (exit_failure)` で終了する。
 //!   `main` から戻る経路 (`ExitCode`・C の `main`) は、どのプラットフォームでも C ランタイムの `exit`
 //!   を通るので、コマンド側の変更は要らない。
@@ -59,6 +64,14 @@ static STDOUT_PROG: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new
 
 /// 標準出力への書き込みの失敗を表示したか。
 static STDOUT_REPORTED: AtomicBool = AtomicBool::new(false);
+
+/// 標準エラーに書いたか。
+#[cfg(unix)]
+static STDERR_WRITTEN: AtomicBool = AtomicBool::new(false);
+
+/// 標準入力を使ったか (GNU の `have_read_stdin`)。
+#[cfg(unix)]
+static STDIN_USED: AtomicBool = AtomicBool::new(false);
 
 /// 終了時に標準出力を閉じないか ([`ignore_stdout`])。
 static STDOUT_IGNORED: AtomicBool = AtomicBool::new(false);
@@ -198,12 +211,89 @@ fn close_stdout() {
     unsafe { sys::_exit(exit_failure()) }
 }
 
-/// 終了時のフック (gnulib の `close_stdout`)。標準出力を閉じるのに失敗したか、標準エラーへの書き込みに
+/// 標準入力を使ったことを記録するか、取り消す ([`crate::InFile`])。
+#[cfg(unix)]
+pub(crate) fn set_stdin_used(used: bool) {
+    STDIN_USED.store(used, Ordering::Relaxed);
+}
+
+/// GNU 9.4 の `prog` が、使った標準入力を終了時に閉じて失敗を報告するなら、そのメッセージと、標準出力を
+/// 書き終えてから閉じるか。
+///
+/// GNU は標準入力を先に閉じるが、出力を stdio のバッファに残しているコマンドでは、その書き込みの失敗は
+/// 標準出力を閉じるときに分かる。
+#[cfg(unix)]
+fn stdin_close_message(prog: &str) -> Option<(&'static str, bool)> {
+    Some(match prog {
+        "cat" => ("closing standard input", true),
+        "cksum" | "sum" | "md5sum" | "b2sum" | "sha1sum" | "sha224sum" | "sha256sum"
+        | "sha384sum" | "sha512sum" | "tee" => ("standard input", true),
+        "sort" => ("close failed: -", true),
+        "split" | "wc" => ("-", true),
+        "base32" | "base64" | "basenc" | "fmt" => ("closing standard input", false),
+        "date" | "od" | "pr" | "tr" | "tsort" => ("standard input", false),
+        "comm" | "cut" | "dircolors" | "expand" | "fold" | "head" | "join" | "nl" | "paste"
+        | "tac" | "tail" | "unexpand" => ("-", false),
+        "csplit" | "shuf" => ("read error", false),
+        "du" | "uniq" => ("error reading '-'", false),
+        "cp" | "install" | "ln" | "mv" | "rm" => ("error closing file", false),
+        _ => return None,
+    })
+}
+
+/// 使った標準入力を、GNU が閉じるコマンドなら閉じる。失敗したら表示して偽を返す。
+#[cfg(unix)]
+fn close_stdin(before_stdout: bool) -> bool {
+    if !STDIN_USED.load(Ordering::Relaxed) {
+        return true;
+    }
+    let Some(prog) = STDOUT_PROG.get() else {
+        return true;
+    };
+    let Some((message, first)) = stdin_close_message(prog) else {
+        return true;
+    };
+    // SAFETY: プロセスの終了時で、この後に標準入力を使う処理は無い (`InFile` は fd 0 を借りるだけで
+    // drop では閉じない)。
+    if first != before_stdout || unsafe { libc::close(0) } == 0 {
+        return true;
+    }
+    let e = io::Error::last_os_error();
+    if e.raw_os_error() == Some(libc::EBADF) {
+        return true;
+    }
+    if !STDOUT_REPORTED.load(Ordering::Relaxed) {
+        crate::report_error(
+            prog,
+            format_args!("{message}: {}", crate::io_error_message(&e)),
+        );
+    }
+    false
+}
+
+/// 標準エラーに書いていれば閉じる。`close` が失敗したら偽を返す (gnulib の `close_stdout` の後半)。
+#[cfg(unix)]
+fn close_stderr() -> bool {
+    !STDERR_WRITTEN.load(Ordering::Relaxed)
+        // SAFETY: プロセスの終了時で、この後に標準エラーを使う処理は無い ([`raw_write`] は fd 2 を借りる
+        // だけで閉じない)。
+        || unsafe { libc::close(2) } == 0
+        || io::Error::last_os_error().raw_os_error() == Some(libc::EBADF)
+}
+
+/// 終了時のフック (gnulib の `close_stdout`)。標準入出力を閉じるのに失敗したか、標準エラーへの書き込みに
 /// 失敗していれば `exit_failure` で終了する。
 extern "C" fn on_exit() {
     #[cfg(unix)]
-    close_stdout();
-    if stderr_failed() {
+    let closed = {
+        let mut ok = close_stdin(true);
+        close_stdout();
+        ok &= close_stdin(false);
+        ok & close_stderr()
+    };
+    #[cfg(not(unix))]
+    let closed = true;
+    if !closed || stderr_failed() {
         // SAFETY: `_exit` はプロセスを直ちに終了するだけで、メモリの安全性に関わる前提は無い。
         // fast-shell は `std::io::stdout()` を使わず、標準出力のバッファは各コマンドが `main` から
         // 戻る前 (または [`exit`] の前) に書き出す。`atexit` で他の後始末を登録しないので、`_exit` で
@@ -237,7 +327,9 @@ pub fn record_stderr_failure() {
 /// Windows のコンソールは非 UTF-8 のバイト列を書けないため、Windows では不正な部分を U+FFFD に
 /// 置き換える。
 pub fn write_stderr(data: &[u8]) {
-    if !write_recording(data, raw_write, &FAILED) {
+    let ok = write_recording(data, raw_write, &FAILED);
+    // Unix では、書けていても終了時に閉じて確かめる
+    if !ok || cfg!(unix) {
         register_hook();
     }
 }
@@ -271,6 +363,7 @@ fn raw_write(data: &[u8]) -> io::Result<()> {
     // SAFETY: fd 2 を借りるだけで、`ManuallyDrop` により閉じない。fd 2 が閉じていれば書き込みが
     // `EBADF` で失敗する (起動時に閉じていた場合は `stdfds` が読み込み専用で埋めている)。
     let mut f = ManuallyDrop::new(unsafe { File::from_raw_fd(2) });
+    STDERR_WRITTEN.store(true, Ordering::Relaxed);
     f.write_all(data)
 }
 

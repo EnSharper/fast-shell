@@ -240,9 +240,7 @@ fn run(opts: &Options, utf8: bool) -> bool {
         active: 0,
         ok: true,
     };
-    // SAFETY: `run` はプロセスで 1 回だけ呼ばれ、標準入力の `File` を作るのはここだけ。
-    // `run` の中では `std::io::stdin` を使わない。
-    let input = match unsafe { sys::stdin_file() } {
+    let input = match fsh_common::stdin_file() {
         Ok(f) => f,
         Err(e) => {
             fsh_common::report_error(PROG, format!("read error: {}", io_error_message(&e)));

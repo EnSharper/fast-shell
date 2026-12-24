@@ -13,7 +13,6 @@ mod output;
 pub use mode::Mode;
 
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io;
 
 use algo::{Algo, Hasher};
@@ -21,7 +20,7 @@ use args::{ArgError, Command, Options};
 use fsh_common::mapread::{for_each_chunk, Mapping};
 use fsh_common::out::LineOut;
 use fsh_common::quote::{shell_quote_os, Style};
-use fsh_common::{io_error_message, locale, IN_BUF_SIZE};
+use fsh_common::{io_error_message, locale, InFile, IN_BUF_SIZE};
 
 /// `mode` のコマンドとして動き、終了コードを返す。
 pub fn main(mode: Mode) -> i32 {
@@ -117,7 +116,7 @@ impl Digester {
         let file = if name == "-" {
             fsh_common::stdin_file()
         } else {
-            File::open(name)
+            InFile::open(name)
         };
         let mut file = match file {
             Ok(f) => f,

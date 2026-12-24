@@ -11,6 +11,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use fsh_common::io_error_message;
+use fsh_common::InFile;
 
 use crate::args::FollowMode;
 use crate::output::{Fatal, Limit, Out};
@@ -40,7 +41,7 @@ pub struct FileSpec {
     /// 表示用の名前 (`-` なら `standard input`)。
     pub pretty: &'static OsStr,
     /// 開いているファイル (GNU の `fd`。閉じていれば `None`)。
-    pub file: Option<File>,
+    pub file: Option<InFile>,
     /// `file` を開き直したり閉じたりするたびに増える番号 (記述子が変わったかの判定用)。
     pub generation: u64,
     pub size: u64,
@@ -114,7 +115,7 @@ impl FileSpec {
     }
 
     /// 開いたファイルを記録する (GNU の `record_open_fd`)。
-    fn record_open(&mut self, file: File, size: u64, st: &Stat, blocking: i8) {
+    fn record_open(&mut self, file: InFile, size: u64, st: &Stat, blocking: i8) {
         self.file = Some(file);
         self.generation += 1;
         self.size = size;
@@ -134,12 +135,12 @@ pub fn errno_of(err: &io::Error) -> i32 {
     err.raw_os_error().unwrap_or(i32::MAX)
 }
 
-/// 標準入力を開く (記述子を複製する。ファイル位置は共有する)。
-fn open_input(f: &FileSpec, nonblocking: bool) -> io::Result<File> {
+/// 入力を開く (標準入力は fd 0 をそのまま使い、閉じない)。
+fn open_input(f: &FileSpec, nonblocking: bool) -> io::Result<InFile> {
     if f.is_stdin() {
         fsh_common::stdin_file()
     } else {
-        sys::open(f.path(), nonblocking)
+        sys::open(f.path(), nonblocking).map(InFile::from)
     }
 }
 
@@ -277,7 +278,7 @@ pub fn recheck(out: &mut Out, f: &mut FileSpec, blocking: bool, fl: &Follow) -> 
     f.tailable = !(fl.reopen && opened.is_err() && !directory);
 
     let mut ok = true;
-    let mut new: Option<(File, Stat)> = None;
+    let mut new: Option<(InFile, Stat)> = None;
     if !fl.disable_inotify && sys::is_symlink(f.path()) {
         // 通常のファイルがシンボリックリンクに変わった場合 (inotify ではリンクを扱わない)
         ok = false;

@@ -16,14 +16,13 @@
 compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・Apple・Windows だけ");
 
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
 use std::io::{self, Write};
 
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::mapread::{for_each_chunk, Mapping};
 use fsh_common::out::LineOut;
 use fsh_common::quote::{shell_quote_os, Style};
-use fsh_common::{io_error_message, locale, IN_BUF_SIZE};
+use fsh_common::{io_error_message, locale, InFile, IN_BUF_SIZE};
 use fsh_common::{osstr, sum};
 
 const PROG: &str = "sum";
@@ -214,7 +213,7 @@ fn sum_file(name: &OsStr, sysv: bool, buf: &mut [u8]) -> io::Result<(u16, u64)> 
     let mut file = if name == "-" {
         fsh_common::stdin_file()?
     } else {
-        File::open(name)?
+        InFile::open(name)?
     };
     if sysv {
         let mut s = 0u32;
