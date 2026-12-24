@@ -61,7 +61,7 @@ GNU coreutils 9.4 と [hyperfine](https://github.com/sharkdp/hyperfine) で比�
     違うので、パイプの速さで決まるケース (`cat`・`head -n -10`・`tee`) の比は表と一致しない。
 - **ロケール**: `LC_ALL=C`。ロケールで処理が変わる主なコマンド (`sort`・`wc`・`tr`・`uniq -i`・`ls -lR`) は
   `LC_ALL=C.UTF-8` も計測した (表の「C.UTF-8」)。
-- **データ** (`bench/gen-data.sh`・`bench/gen.py` で作る。約 3.6 GiB。乱数の種は固定。
+- **データ** (`bench/gen-data.sh`・`bench/gen.py` で作る。約 3.4 GiB。乱数の種は固定。
   前回と同じデータで、別の場所に作り直したものと内容が一致することを確かめた。`list0` だけは作るマシンの `/usr` の中身で
   変わるので、前回のものを使った。今回足したケース用に `blank.txt`・`short.txt`・`log.txt`・`files16k` などを足した):
   - テキスト: 1000 語の英単語風の語彙で 1 行 0〜15 語 (`text.txt` 256 MiB、`text-64m.txt` 64 MiB)、
@@ -533,7 +533,7 @@ root で実行する。`chroot`・`chown 0:0`・`chgrp 0`・`unshare` に root �
 
 ```bash
 cargo build --release --locked --workspace
-export BENCH_DATA=/path/to/data        # リポジトリの外。約 3.6 GiB
+export BENCH_DATA=/path/to/data        # リポジトリの外。約 3.4 GiB
 export GNU_SRC_BIN=/path/to/coreutils-9.4/src   # 上流の 9.4 をビルドした src/ (未設定なら kill 等を飛ばす)
 bench/gen-data.sh                      # データを作る
 bench/check.sh                         # 出力の一致を確かめる ($BENCH_DATA/results/check.tsv)
