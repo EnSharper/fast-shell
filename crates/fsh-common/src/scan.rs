@@ -3,6 +3,8 @@
 //! - [`find`] / [`find_in`]: 1 種類のバイトの最初の位置。
 //! - [`find_set`] / [`find_set_in`]: バイトの集合 (定数の配列) のいずれかの最初の位置。
 //! - [`PairScanner`]: 2 種類のバイトの位置を前から順に返す (短いフィールドが続く場合向け)。
+//! - [`MaskFinder`]: [`find_set`] と同じ探索を、調べた結果を覚えて続ける (短い行が続く場合向け)。
+//! - [`RevScanner`]: 1 バイトか 2 バイトの並びの位置を後ろから順に返す。
 //!
 //! [`find`] 系は 16 バイトずつ SIMD (x86 / x86-64 は SSE2、AArch64 は NEON) で比較し、該当する
 //! 位置のビットマスクの最下位のビットから位置を求める。SIMD が無い環境 (SSE2 を無効にした
@@ -262,16 +264,17 @@ pub mod portable {
         super::scan_in(buf, start, len, STRIDE, |c: &[u8; CHUNK]| mask(c, set))
     }
 
-    /// 64 バイトのうち `a` か `b` のバイトの位置のビットを立てる ([`super::PairScanner`] で
-    /// SSE2 が無い環境で使う)。
+    /// 64 バイトのうち `set` のいずれかと等しいバイトの位置のビットを立てる
+    /// ([`super::PairScanner`] などで SSE2 が無い環境で使う)。
     #[inline(always)]
-    pub fn pair_mask64(block: &[u8; 64], a: u8, b: u8) -> u64 {
+    pub fn mask64<const N: usize>(block: &[u8; 64], set: [u8; N]) -> u64 {
         // 16 バイトずつ組み立てる (64 バイトを一度に組み立てるより速い)
         let mut m = 0u64;
         for (j, part) in block.chunks_exact(16).enumerate() {
             let mut bits = 0u16;
             for (i, &c) in part.iter().enumerate() {
-                bits |= u16::from((c == a) | (c == b)) << i;
+                let hit = set.iter().fold(false, |hit, &b| hit | (c == b));
+                bits |= u16::from(hit) << i;
             }
             m |= u64::from(bits) << (j * 16);
         }
@@ -279,7 +282,7 @@ pub mod portable {
     }
 }
 
-/// [`PairScanner`] のブロックの長さ。
+/// [`PairScanner`]・[`MaskFinder`]・[`RevScanner`] のブロックの長さ。
 const BLOCK: usize = 64;
 
 /// `a` か `b` の位置を前から順に返す。
@@ -344,34 +347,172 @@ impl<'a> PairScanner<'a> {
     #[inline(always)]
     fn block_mask(&self) -> u64 {
         match self.hay.get(self.base..self.base + BLOCK) {
-            Some(block) => pair_mask64(block.try_into().expect("ブロック"), self.a, self.b),
+            Some(block) => mask64(block.try_into().expect("ブロック"), [self.a, self.b]),
             None => pair_mask_scalar(&self.hay[self.base..], self.a, self.b),
         }
     }
 }
 
-/// `block` のうち `a` か `b` のバイトの位置のビットを立てる。
+/// [`find_set`] と同じ探索を、調べたブロックの結果を覚えて続ける。
+///
+/// 64 バイトごとに `set` のバイトの位置のビットマスクを作り、次の探索が同じブロックから
+/// 始まるなら作り直さない。短い行や短い単語が続く場合に、行ごとに [`find_set`] を呼ぶより速い。
+///
+/// 調べるデータは借用せずに呼び出しごとに渡す (データを持つ構造体の中に置ける)。覚えた結果を
+/// 使うので、**渡すデータの中身や長さを変えたら [`MaskFinder::reset`] を呼ぶこと**
+/// (呼ばないと古い位置を返す。メモリの安全性には関わらない)。
+#[derive(Debug, Clone)]
+pub struct MaskFinder<const N: usize> {
+    set: [u8; N],
+    /// 調べたブロックの先頭 ([`NO_BLOCK`] ならまだ無い)。
+    base: usize,
+    /// ブロックの中で `set` のバイトがある位置のビット。
+    mask: u64,
+}
+
+/// [`MaskFinder::base`] の、調べたブロックが無いことを表す値。スライスの長さは
+/// `isize::MAX` 以下なので、どの位置もこのブロックには入らない。
+const NO_BLOCK: usize = 1 << (usize::BITS - 1);
+
+impl<const N: usize> MaskFinder<N> {
+    /// `set` のいずれかのバイトを探す。
+    #[inline]
+    pub fn new(set: [u8; N]) -> Self {
+        MaskFinder {
+            set,
+            base: NO_BLOCK,
+            mask: 0,
+        }
+    }
+
+    /// 覚えた結果を捨てる (渡すデータが変わったときに呼ぶ)。
+    #[inline]
+    pub fn reset(&mut self) {
+        self.base = NO_BLOCK;
+    }
+
+    /// `hay` の `pos` 以降で最初に現れる位置 (`hay` の先頭からの距離)。
+    #[inline(always)]
+    pub fn find_from(&mut self, hay: &[u8], pos: usize) -> Option<usize> {
+        let mut skip = pos.wrapping_sub(self.base);
+        if skip >= BLOCK {
+            if pos >= hay.len() {
+                return None;
+            }
+            skip = pos % BLOCK;
+            self.load(hay, pos - skip);
+        }
+        let mut m = self.mask & (u64::MAX << skip);
+        while m == 0 {
+            let next = self.base + BLOCK;
+            if next >= hay.len() {
+                return None;
+            }
+            self.load(hay, next);
+            m = self.mask;
+        }
+        Some(self.base + m.trailing_zeros() as usize)
+    }
+
+    /// `base` から始まるブロックを調べる。
+    #[inline(always)]
+    fn load(&mut self, hay: &[u8], base: usize) {
+        self.base = base;
+        self.mask = match hay.get(base..base + BLOCK) {
+            Some(block) => mask64(block.try_into().expect("ブロック"), self.set),
+            None => mask_tail(&hay[base..], self.set),
+        };
+    }
+}
+
+/// 64 バイト未満の末尾の部分のマスク ([`mask64`] と同じ)。
+#[inline(never)]
+fn mask_tail<const N: usize>(part: &[u8], set: [u8; N]) -> u64 {
+    let mut block = [0; BLOCK];
+    block[..part.len()].copy_from_slice(part);
+    mask64(&block, set) & ((1 << part.len()) - 1)
+}
+
+/// `a` (`b` があれば `a` の直後に `b` が続くところ) の位置を後ろから順に返す。
+///
+/// [`PairScanner`] と同じく 64 バイトごとのビットマスクから取り出すので、短い行が続く場合に
+/// 1 つずつ `memrchr` で探すより速い。
+#[derive(Debug, Clone)]
+pub struct RevScanner<'a> {
+    hay: &'a [u8],
+    a: u8,
+    b: Option<u8>,
+    /// 調べているブロックの先頭 (これより前はまだ調べていない)。
+    base: usize,
+    /// ブロック内でまだ返していない位置のビット。
+    mask: u64,
+}
+
+impl<'a> RevScanner<'a> {
+    /// `hay` の末尾から探す。
+    #[inline]
+    pub fn new(hay: &'a [u8], a: u8, b: Option<u8>) -> Self {
+        // `b` を探すときは、`a` の位置の 1 つ後ろも `hay` の中でなければならない
+        let len = hay.len().saturating_sub(usize::from(b.is_some()));
+        let base = len - len % BLOCK;
+        let mut mask = mask_tail(&hay[base..len], [a]);
+        if let Some(b) = b {
+            mask &= mask_tail(&hay[(base + 1).min(hay.len())..], [b]);
+        }
+        RevScanner {
+            hay,
+            a,
+            b,
+            base,
+            mask,
+        }
+    }
+}
+
+impl Iterator for RevScanner<'_> {
+    type Item = usize;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<usize> {
+        while self.mask == 0 {
+            self.base = self.base.checked_sub(BLOCK)?;
+            // ブロックの後ろに 1 バイト以上ある (`new` を参照) か、`b` が無い
+            let block = |at: usize| -> &[u8; BLOCK] {
+                self.hay[at..at + BLOCK].try_into().expect("ブロック")
+            };
+            self.mask = mask64(block(self.base), [self.a]);
+            if let Some(b) = self.b {
+                self.mask &= mask64(block(self.base + 1), [b]);
+            }
+        }
+        let i = (BLOCK - 1) - self.mask.leading_zeros() as usize;
+        self.mask ^= 1 << i;
+        Some(self.base + i)
+    }
+}
+
+/// `block` のうち `set` のいずれかと等しいバイトの位置のビットを立てる。
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
     target_feature = "sse2"
 ))]
 #[inline(always)]
-fn pair_mask64(block: &[u8; BLOCK], a: u8, b: u8) -> u64 {
+fn mask64<const N: usize>(block: &[u8; BLOCK], set: [u8; N]) -> u64 {
     let mut m = 0u64;
     for (j, chunk) in block.chunks_exact(imp::CHUNK).enumerate() {
-        m |= imp::mask(chunk.try_into().expect("CHUNK バイト"), [a, b]) << (j * imp::CHUNK);
+        m |= imp::mask(chunk.try_into().expect("CHUNK バイト"), set) << (j * imp::CHUNK);
     }
     m
 }
 
-/// `block` のうち `a` か `b` のバイトの位置のビットを立てる。
+/// `block` のうち `set` のいずれかと等しいバイトの位置のビットを立てる。
 #[cfg(not(all(
     any(target_arch = "x86", target_arch = "x86_64"),
     target_feature = "sse2"
 )))]
 #[inline(always)]
-fn pair_mask64(block: &[u8; BLOCK], a: u8, b: u8) -> u64 {
-    portable::pair_mask64(block, a, b)
+fn mask64<const N: usize>(block: &[u8; BLOCK], set: [u8; N]) -> u64 {
+    portable::mask64(block, set)
 }
 
 /// 64 バイト未満の末尾の部分のマスク。
@@ -590,8 +731,70 @@ mod tests {
                     [a, b, b'q', 0x7f, 0x80, 0xff][(rng(&mut state) % 6) as usize]
                 });
                 let want = pair_mask_scalar(&block, a, b);
-                assert_eq!(portable::pair_mask64(&block, a, b), want);
-                assert_eq!(pair_mask64(&block, a, b), want);
+                assert_eq!(portable::mask64(&block, [a, b]), want);
+                assert_eq!(mask64(&block, [a, b]), want);
+            }
+        }
+    }
+
+    /// `MaskFinder` を、前に進む・戻る・データを変える場合を含めて素朴な探索と比べる。
+    fn check_finder<const N: usize>(state: &mut u64, set: [u8; N]) {
+        let mut finder = MaskFinder::new(set);
+        for len in [0, 1, 63, 64, 65, 127, 128, 200, 1000] {
+            for sparse in [2, 100] {
+                let hay: Vec<u8> = (0..len)
+                    .map(|_| match rng(state) as usize % (N * sparse) {
+                        k if k < N => set[k],
+                        k => [b'q', 0, 0x7f, 0x80, 0xff][k % 5],
+                    })
+                    .collect();
+                let want = |pos: usize| naive(&hay[pos..], &set).map(|i| pos + i);
+                finder.reset();
+                for pos in 0..=len {
+                    assert_eq!(
+                        finder.find_from(&hay, pos),
+                        want(pos),
+                        "len {len} pos {pos}"
+                    );
+                }
+                for _ in 0..200 {
+                    let pos = rng(state) as usize % (len + 1);
+                    assert_eq!(
+                        finder.find_from(&hay, pos),
+                        want(pos),
+                        "len {len} pos {pos}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mask_finder_matches_naive() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        check_finder(&mut state, *b"\n");
+        check_finder(&mut state, *b"\t\x08\n");
+        check_finder(&mut state, [0xfe, b'\t', b'\n', b'\r']);
+    }
+
+    #[test]
+    fn rev_scanner_matches_naive() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        for len in (0..200).chain([1000]) {
+            for (a, b) in PAIRS {
+                let hay: Vec<u8> = (0..len)
+                    .map(|_| [a, b, a, b, b'q', 0][(rng(&mut state) % 6) as usize])
+                    .collect();
+                let single: Vec<usize> = (0..len).rev().filter(|&i| hay[i] == a).collect();
+                let pair: Vec<usize> = single
+                    .iter()
+                    .copied()
+                    .filter(|&i| hay.get(i + 1) == Some(&b))
+                    .collect();
+                let got: Vec<usize> = RevScanner::new(&hay, a, None).collect();
+                assert_eq!(got, single, "len {len}");
+                let got: Vec<usize> = RevScanner::new(&hay, a, Some(b)).collect();
+                assert_eq!(got, pair, "len {len}");
             }
         }
     }
