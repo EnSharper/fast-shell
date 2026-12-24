@@ -8,6 +8,8 @@ use fsh_common::io_error_message;
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::safeio::safe_read;
 
+use crate::word::be_word;
+
 /// 処理を中断する理由。
 #[derive(Debug)]
 pub enum Failure {
@@ -115,6 +117,29 @@ impl Read for Input {
     }
 }
 
+/// `head` の中の最初の `c` の位置。短い行の区切りを、`memchr` を呼ばずに探すのに使う。
+#[inline(always)]
+fn find_in_head(c: u8, head: &[u8; 8]) -> Option<usize> {
+    const LOW: u64 = u64::from_ne_bytes([0x01; 8]);
+    const HIGH: u64 = u64::from_ne_bytes([0x80; 8]);
+    // `c` のバイトが 0 になる。最初の 0 のバイトの位置は正しく求まる (それより後ろの
+    // バイトは、桁の借りで誤ることがある)
+    let x = u64::from_le_bytes(*head) ^ (LOW * u64::from(c));
+    let found = x.wrapping_sub(LOW) & !x & HIGH;
+    (found != 0).then(|| found.trailing_zeros() as usize / 8)
+}
+
+/// [`line_code`] に入る行の先頭のバイト数。
+pub const CODE_BYTES: usize = 7;
+/// 行に続きがあることを表す、[`line_code`] の最下位のバイトの値。
+pub const CODE_MORE: u64 = CODE_BYTES as u64 + 1;
+
+/// 行の先頭の 7 バイト (足りなければ 0 で埋める) と、行の長さ (最大 [`CODE_MORE`])。
+/// 値が異なれば行の順序も同じで、等しくて続きが無ければ行も等しい。
+pub fn line_code(line: &[u8]) -> u64 {
+    be_word(line) & !0xff | (line.len() as u64).min(CODE_MORE)
+}
+
 /// 行ごとに読む (マージと `-c` で使う)。
 pub struct LineReader {
     reader: Box<dyn Read + Send>,
@@ -150,9 +175,36 @@ impl LineReader {
     #[inline]
     pub fn next_buffered(&mut self) -> Option<(usize, usize)> {
         let start = self.pos;
-        let len = memchr::memchr(self.eol, &self.buf[start..self.filled])?;
+        let rest = &self.buf[start..self.filled];
+        let short = rest
+            .first_chunk::<8>()
+            .and_then(|head| find_in_head(self.eol, head));
+        let len = match short {
+            Some(len) => len,
+            None => memchr::memchr(self.eol, rest)?,
+        };
         self.pos = start + len + 1;
         Some((start, start + len))
+    }
+
+    /// [`LineReader::next_buffered`] と同じ。行の [`line_code`] も返す。
+    ///
+    /// バッファの残りが 8 バイトより少ないときも `None` を返す。
+    #[inline]
+    pub fn next_coded(&mut self) -> Option<((usize, usize), u64)> {
+        let start = self.pos;
+        let rest = &self.buf[start..self.filled];
+        let head = rest.first_chunk::<8>()?;
+        let word = u64::from_be_bytes(*head);
+        let (len, code) = match find_in_head(self.eol, head) {
+            Some(len) => (len, word & !(!0 >> (8 * len)) | len as u64),
+            None => (
+                8 + memchr::memchr(self.eol, &rest[8..])?,
+                word & !0xff | CODE_MORE,
+            ),
+        };
+        self.pos = start + len + 1;
+        Some(((start, start + len), code))
     }
 
     /// 次の行の範囲 (行末の区切りを含まない) を返す。範囲は次の呼び出しまで有効。

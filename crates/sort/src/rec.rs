@@ -9,6 +9,7 @@ use std::cmp::Ordering;
 
 use crate::compare::{text_word, Comparator, TEXT_MORE};
 use crate::key::{key_bounds, Key};
+use crate::word::be_words;
 
 /// 並べ替える行。
 #[derive(Clone, Copy, Debug, Default)]
@@ -140,14 +141,9 @@ fn inversion(reverse: bool) -> u64 {
 /// `s` の先頭 15 バイト (足りなければ 0 で埋める) と残りの長さを 2 つの値にする。
 #[inline]
 fn line_words(s: &[u8]) -> (u64, u64) {
-    let mut buf = [0u8; 16];
-    match s.first_chunk::<16>() {
-        Some(head) => buf = *head,
-        None => buf[..s.len()].copy_from_slice(s),
-    }
-    let v = u128::from_be_bytes(buf);
+    let (first, second) = be_words(s);
     let more = s.len().min(LINE_BYTES + 1) as u64;
-    ((v >> 64) as u64, v as u64 & !0xff | more)
+    (first, second & !0xff | more)
 }
 
 impl Comparator {

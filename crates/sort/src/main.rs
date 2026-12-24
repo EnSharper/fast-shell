@@ -27,6 +27,7 @@ mod refine;
 mod sys;
 mod tempfile;
 mod version;
+mod word;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};

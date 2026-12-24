@@ -12,6 +12,7 @@ use fsh_common::md5::Md5;
 
 use crate::key::{key_bounds, Ignore, Key, Tab};
 use crate::version::version_prefix;
+use crate::word::be_word;
 
 /// 比較の設定。
 #[derive(Clone)]
@@ -32,7 +33,7 @@ pub struct Comparator {
 
 /// `diff` の符号を `reversed` なら反転する (GNU の `diff_reversed`)。
 #[inline]
-fn diff_reversed(diff: Ordering, reversed: bool) -> Ordering {
+pub fn diff_reversed(diff: Ordering, reversed: bool) -> Ordering {
     if reversed {
         diff.reverse()
     } else {
@@ -723,13 +724,8 @@ pub fn text_word(s: &[u8], key: &Key) -> TextWord {
     if key.ignore != Ignore::None || key.translate {
         return filtered_text_word(s, key);
     }
-    let mut buf = [0u8; 8];
-    match s.first_chunk::<8>() {
-        Some(head) => buf = *head,
-        None => buf[..s.len()].copy_from_slice(s),
-    }
     TextWord {
-        word: u64::from_be_bytes(buf),
+        word: be_word(s),
         class: s.len().min(usize::from(TEXT_MORE)) as u8,
         used: s.len().min(8),
     }
