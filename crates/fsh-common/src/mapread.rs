@@ -77,6 +77,7 @@
 use std::fs::File;
 use std::io;
 
+use crate::pipegrow::PipeGrow;
 use crate::safeio::safe_read;
 
 /// 写像で読んでよいか。
@@ -127,6 +128,8 @@ where
     let mut carry = 0;
     let mut bytes = 0u64;
     let mut try_map = mapped::SUPPORTED && mapping == Mapping::Allowed;
+    // パイプから大きな読み込みが続いたら、容量を広げる
+    let mut grow = PipeGrow::default();
     loop {
         let space = buf.len() - carry;
         let n = match safe_read(file, &mut buf[carry..]) {
@@ -136,6 +139,7 @@ where
                 return (bytes, Err(e));
             }
         };
+        grow.after_read(file, n);
         bytes += n as u64;
         let avail = carry + n;
         let used = f(state, &buf[..avail], n == 0);

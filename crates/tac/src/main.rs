@@ -26,6 +26,7 @@ use std::io::{IsTerminal, Seek, SeekFrom};
 
 use args::{Command, Options};
 use engine::{Separator, Tac};
+use fsh_common::pipegrow::InputPipe;
 use fsh_common::quote::{shell_quote, Style};
 use fsh_common::regex::{Regex, Syntax};
 use fsh_common::{io_error_message, locale, osstr};
@@ -211,7 +212,7 @@ fn tac_nonseekable(
     out: &mut Output,
     utf8: bool,
 ) -> Result<bool, Fatal> {
-    match input::copy_to_temp(file, input::MEM_LIMIT) {
+    match input::copy_to_temp(&mut InputPipe::new(file), input::MEM_LIMIT) {
         Ok((Spilled::Memory(mut cursor), size)) => tac.tac_seekable(&mut cursor, name, size, out),
         Ok((Spilled::Temp(mut temp, path), size)) => {
             let temp_name = osstr::to_bytes(path.as_os_str()).into_owned();

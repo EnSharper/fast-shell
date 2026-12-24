@@ -285,7 +285,7 @@ fn large_transfers_grow_the_pipes() {
     let Some((stdin, stdout, out)) = fsh_testutil::pipe_capacities(cmd(), &input) else {
         return;
     };
-    assert_eq!((stdin, stdout), (64 << 10, 256 << 10));
+    assert_eq!((stdin, stdout), (256 << 10, 256 << 10));
     assert!(out.len() >= input.len());
     // 小さい入力では変えない
     let small = &input[..10_000];

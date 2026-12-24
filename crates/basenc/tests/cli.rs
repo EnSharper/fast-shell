@@ -246,3 +246,20 @@ fn help_and_version() {
     );
     fsh_testutil::assert_version(BIN, &["--version"], "basenc");
 }
+
+/// 大きな入力が続いたら、既定の容量のパイプを広げる (`fsh_common::pipegrow`)。小さい入力では変えない。
+#[cfg(target_os = "linux")]
+#[test]
+fn large_input_grows_the_pipe() {
+    let input = b"0123456789abcdef\n".repeat(300_000);
+    for args in [["--base64", "-w0"], ["--base64", "-di"]] {
+        for (input, expected) in [(&input[..], 256 << 10), (&input[..17_000], 64 << 10)] {
+            let mut cmd = Command::new(BIN);
+            cmd.args(args).env("LC_ALL", "C");
+            let Some((stdin, _, _)) = fsh_testutil::pipe_capacities(cmd, input) else {
+                return;
+            };
+            assert_eq!(stdin, expected, "{args:?} {}", input.len());
+        }
+    }
+}
