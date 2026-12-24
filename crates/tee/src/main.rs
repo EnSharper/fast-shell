@@ -25,7 +25,6 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 
 use args::{Command, Options, OutputError};
-use fsh_common::pipegrow::PipeGrow;
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::OutFile;
 use fsh_common::{io_error_message, is_broken_pipe, locale, IN_BUF_SIZE};
@@ -105,9 +104,6 @@ struct Output {
     file: Option<OutFile>,
     /// エラーメッセージに使う名前 (`None` は標準出力)。
     name: Option<OsString>,
-    /// 大きな書き込みが続いたら、出力のパイプの容量を広げる (`file` には `&File` で書くため、
-    /// [`OutFile`] の `write` による拡大は働かない)。
-    grow: PipeGrow,
     /// パイプで、壊れたことを poll で検出できるか (`*-nopipe` のときだけ使う)。
     pollable: bool,
 }
@@ -168,10 +164,9 @@ impl Tee {
     fn write_outputs(&mut self, from: usize, data: &[u8]) -> Result<(), Exit> {
         for i in from..self.outputs.len() {
             let out = &mut self.outputs[i];
-            let Some(file) = out.file.as_ref() else {
+            let Some(file) = out.file.as_mut() else {
                 continue;
             };
-            out.grow.before_write(file, data.len());
             if let Err(e) = write_all_wait(file, data) {
                 self.fail_output(i, &e)?;
             }
@@ -258,12 +253,13 @@ fn run(opts: &Options, utf8: bool) -> bool {
     let pipe_check = mode.is_nopipe() && sys::input_pollable(&input);
 
     match fsh_common::stdout_file() {
-        Ok(f) => {
+        Ok(mut f) => {
+            // GNU の書き込みの単位 (BUFSIZ)
+            f.set_message_size(8192);
             tee.outputs.push(Output {
                 pollable: pipe_check && sys::is_pipe(&f),
                 file: Some(f),
                 name: None,
-                grow: PipeGrow::default(),
             });
             tee.active += 1;
         }
@@ -280,7 +276,6 @@ fn run(opts: &Options, utf8: bool) -> bool {
                     pollable: pipe_check && sys::is_pipe(&f),
                     file: Some(f.into()),
                     name: Some(name.clone()),
-                    grow: PipeGrow::default(),
                 });
                 tee.active += 1;
             }
@@ -350,7 +345,7 @@ fn copy(tee: &mut Tee, mut input: &File, pipe_check: bool) -> Result<(), Exit> {
 
 /// すべて書き込む。非ブロッキングの出力先で EAGAIN になったら、書き込めるまで待って続ける
 /// (GNU の `fwrite_wait`)。
-fn write_all_wait(mut file: &File, mut data: &[u8]) -> io::Result<()> {
+fn write_all_wait(file: &mut OutFile, mut data: &[u8]) -> io::Result<()> {
     while !data.is_empty() {
         match file.write(data) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),

@@ -4,7 +4,7 @@
 //! 元を消す) からも [`remove_for_move`] で使う。
 //!
 //! 走査 (GNU の fts) は [`fsh_common::fts`] で GNU と同じく `FTS_PHYSICAL | FTS_NOSTAT` と
-//! post-order で行い、各項目の処理 ([`Rm::visit`]。GNU の remove.c の `rm_fts`・`prompt`・
+//! post-order で行い、各項目の処理 (`Rm::visit`。GNU の remove.c の `rm_fts`・`prompt`・
 //! `excise`) はプラットフォームに依存しない。ファイルごとの操作 ([`EntryOps`]) は `sys` にある
 //! (Unix ではディレクトリの記述子からの相対名で `unlinkat` 等、Windows では `std::fs`)。
 
@@ -157,7 +157,7 @@ fn close_stdin(mut rm: Rm<'_>) -> bool {
 
 /// 削除の表示の出力先 (`-v` の表示と、エラーメッセージ)。
 ///
-/// rm では標準出力 ([`StdoutSink`])。mv では、コピーの表示 (`copied 'A' -> 'B'`) と同じ
+/// rm では標準出力 (`StdoutSink`)。mv では、コピーの表示 (`copied 'A' -> 'B'`) と同じ
 /// バッファに書き、表示の順序を保つ。
 pub trait Sink {
     /// `-v` の表示をするか。

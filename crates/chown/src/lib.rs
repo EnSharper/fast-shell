@@ -3,9 +3,9 @@
 //! GNU と同じく 2 つのコマンドの本体を共有する (GNU の `chown-core.c` に当たる)。`chgrp` は
 //! 別のクレート (`crates/chgrp`) から [`run`] を [`Mode::Chgrp`] で呼ぶ。
 //!
-//! 1 つのファイルの処理 ([`Chown::visit`]。GNU の `change_file_owner`) はプラットフォームに
+//! 1 つのファイルの処理 (`Chown::visit`。GNU の `change_file_owner`) はプラットフォームに
 //! 依存しない。ディレクトリの走査 (GNU の fts) は [`fsh_common::fts`] で行い、ファイルごとの
-//! 所有者の変更 ([`EntryOps`]) と名前の解決は `sys` にある (Unix ではディレクトリの記述子を
+//! 所有者の変更 (`EntryOps`) と名前の解決は `sys` にある (Unix ではディレクトリの記述子を
 //! 使った `fchownat`、Windows では失敗させる)。
 
 mod args;

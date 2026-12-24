@@ -125,6 +125,9 @@ fn write_stdout(data: &[u8]) -> Result<(), Fatal> {
     Ok(())
 }
 
+/// GNU の入出力の単位 (`io_blksize` の最小値)。
+const GNU_BUF_SIZE: usize = 128 * 1024;
+
 /// 出力先 (標準出力) の情報。
 struct Output {
     file: OutFile,
@@ -140,7 +143,8 @@ impl Output {
         if let Some(e) = fsh_common::stdfds::closed_error(1) {
             return Err(e);
         }
-        let file = fsh_common::stdout_file()?;
+        let mut file = fsh_common::stdout_file()?;
+        file.set_message_size(GNU_BUF_SIZE);
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -286,7 +290,7 @@ fn copy_plain(input: &mut File, out: &mut OutFile, buf: &mut Vec<u8>) -> Result<
 /// 入力を整形して出力する。読み込むたびに書き出す (対話的な入力でもすぐに表示される)。
 fn copy_formatted(
     input: &mut File,
-    out: &mut File,
+    out: &mut OutFile,
     buf: &mut Vec<u8>,
     formatter: &mut format::Formatter,
 ) -> Result<(), CopyError> {

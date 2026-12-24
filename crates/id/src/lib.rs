@@ -1,6 +1,6 @@
 //! `id` / `groups`: ユーザーとグループの情報を表示する (GNU coreutils 互換)。
 //!
-//! GNU と同じく、グループの一覧の表示 ([`print_group_list`]。GNU の `group-list.c`) を 2 つの
+//! GNU と同じく、グループの一覧の表示 (`print_group_list`。GNU の `group-list.c`) を 2 つの
 //! コマンドで共有する。`groups` は別のクレート (`crates/groups`) から [`run_groups`] を呼ぶ。
 //!
 //! ユーザー・グループのデータベースとプロセスの ID は `sys` にある (Unix は `getpwnam_r` 等、
