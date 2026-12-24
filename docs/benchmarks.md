@@ -78,13 +78,10 @@ GNU coreutils 9.4 と [hyperfine](https://github.com/sharkdp/hyperfine) で比�
   - 数値・その他: `factor` 用の 1〜200 万と 64 ビットの乱数 2 万個、`numfmt` 用の 200 万個 (と GNU の
     `--to=si` で変換したもの)、小数 200 万個 (`dec.txt`。整数部 1〜9 桁・小数部 1〜6 桁)、`tsort` 用の DAG (要素 20 万・関係 100 万)、`date -f` 用の 10 万行、
     `dircolors` 用の 200 万行、10 万件の wtmp (`who`・`users`・`uptime` 用)。
-  - 短い行・ログ: 空行 1678 万行 (`blank.txt`)、0〜6 文字の行 1000 万行 (`short.txt`。`short-sorted.txt` はそれを
-    GNU の `sort` で並べ替えたもの)、時刻・ホスト・サービス・レベルと 3〜10 語のログのような行 100 万行 (`log.txt` 94 MiB)。
   - 短い行・ログ: 空行約 1678 万行 (`blank.txt`)、0〜6 文字の行 1000 万行 (`short.txt`。`short-sorted.txt` はそれを
     GNU の `sort` で並べ替えたもの)、時刻・ホスト・サービス・レベルと 3〜10 語のログのような行 100 万行 (`log.txt` 94 MiB)。
   - ディレクトリ: `tree` (100 ディレクトリ × 200 ファイル。1 割に 100 バイトの中身)、`lsdir` (30,000 項目の
     平らなディレクトリ)、`lnsrc` (空のファイル 5000 個)、`many` (2000 バイトのファイル 1000 個)、
-    `files16k` (16 KiB のファイル 4000 個)、
     `files16k` (16 KiB のファイル 4000 個)、
     `list0` (`find /usr -print0`。readlink・realpath・pathchk 用)。
 - **出力の一致**: 計測の前に `bench/check.sh` で、すべてのケースの標準出力・終了コード (と、ファイルを作る
@@ -535,6 +532,9 @@ GNU より数 % 遅い可能性がある。ほかに、繰り返し GNU より�
   - `cat` (18 倍)・`tee` (20 倍): `splice` でカーネルの中でパイプに書く。読み手の時間がほとんどかからない hyperfine の
     パイプへの値で、`cat text.txt | wc -c` では 3.26 倍。
   - `seq` の小数 36 倍、`od` 18〜35 倍、`head -n -10` 23 倍、`sort -g` の小数 21 倍、`tr -d` 12 倍、複数のキーの `sort` 8.7 倍。
+- **v0.1.0-alpha.2 より遅いもの**: パイプへ `splice` で流す `cat`・`tee`・`head -n -10`・`tail -n` と、fast-shell の `head` で読む
+  `yes | head -c 2G` は、広げるパイプの容量を下げた (意図した変更) ため遅くなった。どれも GNU の 2 倍以上速い
+  (「v0.1.0-alpha.2 より遅いケース」を参照)。
 - **並列の計算と CPU 時間**: `sort` と、合計 8 MiB 以上の複数のファイルの `sha256sum`・`md5sum`・`b2sum` などは、複数の
   CPU で並列に計算する。経過時間は短くなるが、CPU 時間の合計は 1 スレッドの場合より増える。同時に動く他の処理があれば、
   経過時間の差は表より小さくなる。
