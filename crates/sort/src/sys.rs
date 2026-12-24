@@ -1,5 +1,9 @@
 //! メモリの量・資源の上限・プロセッサの数・ロケールなど、OS に問い合わせる処理。
 
+use std::ffi::OsString;
+
+use fsh_common::nproc::{num_processors, Query};
+
 /// 物理メモリの総量 (バイト。gnulib の `physmem_total`)。
 pub fn physmem_total() -> f64 {
     #[cfg(unix)]
@@ -151,20 +155,14 @@ pub fn default_sort_size(min_sort_size: u64) -> u64 {
 /// 32 ビットのターゲットでの既定のメモリの上限。
 const MAX_SORT_SIZE_32BIT: f64 = (512u64 << 20) as f64;
 
-/// 既定のスレッド数に使うプロセッサの数 (gnulib の `num_processors (NPROC_CURRENT_OVERRIDABLE)`)。
-pub fn num_processors() -> u64 {
-    let parse = |name: &str| -> Option<u64> {
-        let v = std::env::var(name).ok()?;
-        let v = v.trim_start_matches([' ', '\t', '\n']);
-        let end = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
-        v[..end].parse::<u64>().ok().filter(|&n| n > 0)
-    };
-    let available = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
-    let mut n = parse("OMP_NUM_THREADS").unwrap_or(available);
-    if let Some(limit) = parse("OMP_THREAD_LIMIT") {
-        n = n.min(limit);
-    }
-    n
+/// 既定のスレッド数の上限 (GNU の `DEFAULT_MAX_THREADS`)。
+const DEFAULT_MAX_THREADS: u64 = 8;
+
+/// `--parallel` を指定しないときのスレッド数 (GNU の `main` と同じ)。
+///
+/// `getenv` は環境変数を読む関数 (テストで差し替えるため)。
+pub fn default_threads(getenv: impl Fn(&str) -> Option<OsString>) -> u64 {
+    num_processors(Query::CurrentOverridable, getenv).min(DEFAULT_MAX_THREADS)
 }
 
 /// ロケールを設定し、`LC_COLLATE` のロケール名を返す (`setlocale (LC_ALL, "")` と
@@ -299,7 +297,7 @@ fn page_size() -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::advise_huge_pages;
+    use super::{advise_huge_pages, default_threads, DEFAULT_MAX_THREADS};
 
     #[test]
     fn advise_huge_pages_accepts_any_vec() {
@@ -321,5 +319,34 @@ mod tests {
         let recs: Vec<u64> = vec![7; 1 << 19];
         advise_huge_pages(&recs);
         assert!(recs.iter().all(|&r| r == 7));
+    }
+
+    #[test]
+    fn default_threads_follow_openmp_variables() {
+        let threads = |num: &str, limit: &str| {
+            default_threads(|name| match name {
+                "OMP_NUM_THREADS" => Some(num.into()),
+                "OMP_THREAD_LIMIT" => Some(limit.into()),
+                _ => None,
+            })
+        };
+        let default = default_threads(|_| None);
+        assert!((1..=DEFAULT_MAX_THREADS).contains(&default));
+        // 不正な値と 0 は、指定しないのと同じ
+        for invalid in ["", "0", "1x", "1 2", "+1", "-1", ",1"] {
+            assert_eq!(threads(invalid, ""), default, "{invalid:?}");
+            assert_eq!(threads("5", invalid), 5, "{invalid:?}");
+        }
+        for (num, limit, expected) in [
+            ("4,2", "", 4),
+            (" \t3 ", "", 3),
+            ("100", "", DEFAULT_MAX_THREADS),
+            ("99999999999999999999999", "", DEFAULT_MAX_THREADS),
+            ("5", "2", 2),
+            ("100", " 7 ,1", 7),
+            ("", "1", 1),
+        ] {
+            assert_eq!(threads(num, limit), expected, "{num:?} {limit:?}");
+        }
     }
 }
