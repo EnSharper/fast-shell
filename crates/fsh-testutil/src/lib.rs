@@ -624,6 +624,37 @@ pub fn assert_socket_inputs(cmd: impl Fn() -> Command, expected: impl Fn(&str) -
         check("reset", input.into(), &mut nothing, b"", error);
     }
 
+    // 受け取ったデータがある場合の切断。データを読む前に切断するとデータも失われるので、読まれるまで待つ
+    let (mut input, mut peer) = tcp_pair();
+    peer.write_all(b"data\n").expect("write");
+    let command_input = input.try_clone().expect("dup");
+    let mut peer = Some(peer);
+    let mut reset = || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let mut unread: libc::c_int = 0;
+            // SAFETY: 有効な記述子と、結果を書き込める変数を渡す。
+            let r = unsafe { libc::ioctl(input.as_raw_fd(), libc::FIONREAD, &mut unread) };
+            assert_eq!(r, 0, "FIONREAD");
+            if unread == 0 || std::time::Instant::now() > deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        input.write_all(b"unread").expect("write");
+        let peer = peer.take().expect("called once");
+        peer.peek(&mut [0]).expect("peek");
+        drop(peer);
+    };
+    let error = Some("Connection reset by peer");
+    check(
+        "reset after data",
+        command_input.into(),
+        &mut reset,
+        b"data\n",
+        error,
+    );
+
     // 読み手が遅く、パイプの空きが小さいときに受け取るメッセージ
     let mut fds = [0; 2];
     // SAFETY: 長さ 2 の配列を渡す。
