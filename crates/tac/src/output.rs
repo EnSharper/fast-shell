@@ -21,6 +21,9 @@ const GNU_WRITESIZE: u64 = 8192;
 /// 本実装の出力バッファの大きさ (`GNU_WRITESIZE` の倍数)。
 const BUF_SIZE: usize = 256 * 1024;
 
+/// 短いレコードを写す単位 ([`Output::write_range`])。
+const SMALL: usize = 32;
+
 /// 処理を打ち切るエラー。
 #[derive(Debug)]
 pub enum Fatal {
@@ -33,11 +36,11 @@ pub enum Fatal {
 /// 標準出力。
 pub struct Output {
     file: OutFile,
-    /// 出力バッファ (`BUF_SIZE` バイト)。先頭の `len` バイトが未出力のデータ。
+    /// 出力バッファ (`BUF_SIZE` バイトと、余分に写す分の余白 `SMALL` バイト)。先頭の `len` バイトが未出力のデータ。
     buf: Box<[u8]>,
     len: usize,
-    /// これまでに受け取ったバイト数。
-    total: u64,
+    /// 書き出した (か書き込みエラーの後に捨てた) バイト数。`len` は含めない。
+    done: u64,
     /// 書き込みで起きたエラー。設定後の出力は数えるだけにする。
     failed: Option<io::Error>,
 }
@@ -46,23 +49,29 @@ impl Output {
     pub fn new(file: OutFile) -> Self {
         Output {
             file,
-            buf: vec![0; BUF_SIZE].into_boxed_slice(),
+            buf: vec![0; BUF_SIZE + SMALL].into_boxed_slice(),
             len: 0,
-            total: 0,
+            done: 0,
             failed: None,
         }
+    }
+
+    /// これまでに受け取ったバイト数。
+    fn total(&self) -> u64 {
+        self.done + self.len as u64
     }
 
     /// `data` を出力する。
     #[inline]
     pub fn write(&mut self, data: &[u8]) -> Result<(), Fatal> {
-        self.total += data.len() as u64;
         if self.failed.is_some() {
+            self.done += data.len() as u64;
             return Ok(());
         }
         if data.len() > BUF_SIZE - self.len {
             self.flush_buf(self.len)?;
             if data.len() >= BUF_SIZE {
+                self.done += data.len() as u64;
                 let result = self.file.write_all(data);
                 return self.handle(result);
             }
@@ -71,6 +80,23 @@ impl Output {
         copy_bytes(&mut self.buf[self.len..end], data);
         self.len = end;
         Ok(())
+    }
+
+    /// `src[start..end]` を出力する。短ければ `src` の `end` より後ろも含めて固定長で写し
+    /// (出力したことにはならない)、可変長の `memcpy` の呼び出しを避ける。
+    #[inline(always)]
+    pub fn write_range(&mut self, src: &[u8], start: usize, end: usize) -> Result<(), Fatal> {
+        let n = end - start;
+        if n <= SMALL
+            && src.len() - start >= SMALL
+            && n <= BUF_SIZE - self.len
+            && self.failed.is_none()
+        {
+            self.buf[self.len..self.len + SMALL].copy_from_slice(&src[start..start + SMALL]);
+            self.len += n;
+            return Ok(());
+        }
+        self.write(&src[start..end])
     }
 
     /// エラーメッセージを `tac: MSG` の形で表示する。
@@ -88,12 +114,11 @@ impl Output {
         if self.failed.is_some() {
             return Ok(());
         }
-        let pending = self.len as u64;
-        let written_by_gnu = self.total - self.total % GNU_WRITESIZE;
-        let done = self.total - pending;
-        if written_by_gnu > done {
-            // `written_by_gnu - done <= pending` なので usize に収まる
-            self.flush_buf((written_by_gnu - done) as usize)?;
+        let total = self.total();
+        let written_by_gnu = total - total % GNU_WRITESIZE;
+        if written_by_gnu > self.done {
+            // `written_by_gnu - self.done <= self.len` なので usize に収まる
+            self.flush_buf((written_by_gnu - self.done) as usize)?;
         }
         Ok(())
     }
@@ -108,7 +133,9 @@ impl Output {
         }
         match self.failed.take() {
             None => Ok(()),
-            Some(e) if gnu_reports_errno(self.total, stdio_block_size(&self.file)) => Err(Some(e)),
+            Some(e) if gnu_reports_errno(self.total(), stdio_block_size(&self.file)) => {
+                Err(Some(e))
+            }
             Some(_) => Err(None),
         }
     }
@@ -121,6 +148,7 @@ impl Output {
         let result = self.file.write_all(&self.buf[..n]);
         self.buf.copy_within(n..self.len, 0);
         self.len -= n;
+        self.done += n as u64;
         self.handle(result)
     }
 
@@ -131,6 +159,7 @@ impl Output {
             Err(e) => {
                 self.failed = Some(e);
                 // バッファは確保したままにする (失敗した直後の `write` がこの後で写すため)
+                self.done += self.len as u64;
                 self.len = 0;
                 Ok(())
             }
