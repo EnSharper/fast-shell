@@ -46,7 +46,8 @@ pub struct Formatter {
     /// 1 回の `process` で書く最大量をあらかじめ確保し、書き込みごとの伸長を避ける。
     buf: Vec<u8>,
     pos: usize,
-    /// 改行以外のバイトの表示 (`-v` / `-T` の変換表)。各 4 バイトのうち先頭の `vis_len` バイトを使う。
+    /// バイトごとの表示。各 4 バイトのうち先頭の `vis_len` バイトを使う。
+    /// 改行の欄は行番号や空行の状態に関わらない場合 (`process_with` の `PLAIN`) だけ使う。
     vis: [[u8; 4]; 256],
     vis_len: [u8; 256],
 }
@@ -60,6 +61,10 @@ impl Formatter {
         } else {
             Class::Newline
         };
+        let (mut vis, mut vis_len) = ([[0; 4]; 256], [0; 256]);
+        for b in 0..=u8::MAX {
+            (vis[usize::from(b)], vis_len[usize::from(b)]) = visible(b, cfg);
+        }
         Formatter {
             cfg,
             scan,
@@ -68,8 +73,8 @@ impl Formatter {
             line_num: LineNumber::new(),
             buf: Vec::new(),
             pos: 0,
-            vis: std::array::from_fn(|b| visible(b as u8, cfg).0),
-            vis_len: std::array::from_fn(|b| visible(b as u8, cfg).1),
+            vis,
+            vis_len,
         }
     }
 
@@ -127,20 +132,29 @@ impl Formatter {
         for part in chunk.chunks(PART_SIZE) {
             self.reserve(part.len() * MAX_EXPANSION + COPY_SLACK);
             // 種類ごとに特殊化したループにする
-            match self.scan {
-                Class::Newline => self.process_with(part, Class::Newline),
-                Class::NewlineTab => self.process_with(part, Class::NewlineTab),
-                Class::NonPrintable => self.process_with(part, Class::NonPrintable),
+            let plain = !self.cfg.number && !self.cfg.squeeze_blank;
+            match (self.scan, plain) {
+                (Class::Newline, false) => self.process_with::<false>(part, Class::Newline),
+                (Class::Newline, true) => self.process_with::<true>(part, Class::Newline),
+                (Class::NewlineTab, false) => self.process_with::<false>(part, Class::NewlineTab),
+                (Class::NewlineTab, true) => self.process_with::<true>(part, Class::NewlineTab),
+                (Class::NonPrintable, false) => {
+                    self.process_with::<false>(part, Class::NonPrintable);
+                }
+                (Class::NonPrintable, true) => {
+                    self.process_with::<true>(part, Class::NonPrintable);
+                }
             }
         }
     }
 
-    /// `class` は特別な処理が要るバイトの種類 (改行は必ず含む)。
+    /// `class` は特別な処理が要るバイトの種類 (改行は必ず含む)。`PLAIN` は、行番号
+    /// (`-n`・`-b`) も空行の圧縮 (`-s`) も無く、行頭や空行の状態が要らない場合に真にする。
     ///
     /// 64 バイトごとに特別なバイトの位置をビットマスクにし (SIMD)、
     /// 立っているビットだけを順に処理する。その間の部分はまとめてコピーする。
     #[inline(always)]
-    fn process_with(&mut self, chunk: &[u8], class: Class) {
+    fn process_with<const PLAIN: bool>(&mut self, chunk: &[u8], class: Class) {
         let n = chunk.len();
         // 次に処理するバイトの位置 (これより前は出力済み)
         let mut cur = 0;
@@ -149,19 +163,36 @@ impl Formatter {
             let block_end = (base + 64).min(n);
             let block = &chunk[base..block_end];
             let mut mask = class.mask(block);
-            // -v で変換が要るバイトが多く改行を含まないブロック (バイナリ等) は、
-            // ビットを 1 つずつ処理せず全バイトを変換表で出力する
-            if class == Class::NonPrintable
-                && mask.count_ones() >= DENSE_THRESHOLD
-                && !block.contains(&b'\n')
+            // 空行が続くところの、全体が改行のブロック (行番号を付けない場合)。
+            // `cur < base` なら、前のブロックに空行の後の未出力の中身がある
+            if !PLAIN
+                && mask == u64::MAX
+                && cur == base
+                && self.newlines == 2
+                && (self.cfg.squeeze_blank || !self.cfg.number || self.cfg.number_nonblank)
+                && block.iter().all(|&b| b == b'\n')
+            {
+                if !self.cfg.squeeze_blank {
+                    if self.cfg.show_ends {
+                        self.put_block(block);
+                    } else {
+                        self.put(block);
+                    }
+                }
+                cur = block_end;
+                base = block_end;
+                continue;
+            }
+            // 特別なバイトが多いブロック (バイナリや短い行) は、ビットを 1 つずつ処理せず
+            // 全バイトを変換表で出力する
+            if mask.count_ones() >= DENSE_THRESHOLD
+                && self.is_tabular::<PLAIN>(chunk, base, block, class)
             {
                 if cur < base {
-                    self.put_content(chunk, cur, base);
+                    self.put_content::<PLAIN>(chunk, cur, base);
                 }
-                self.start_content();
-                for &b in block {
-                    self.put_visible(b);
-                }
+                self.start_content::<PLAIN>();
+                self.put_block(block);
                 cur = block_end;
                 base = block_end;
                 continue;
@@ -170,21 +201,21 @@ impl Formatter {
                 let p = base + mask.trailing_zeros() as usize;
                 mask &= mask - 1;
                 if cur < p {
-                    self.put_content(chunk, cur, p);
+                    self.put_content::<PLAIN>(chunk, cur, p);
                 }
                 let b = chunk[p];
-                if b == b'\n' {
-                    self.put_newline(chunk, p);
+                if b == b'\n' && !(PLAIN && class == Class::NonPrintable) {
+                    self.put_newline::<PLAIN>(chunk, p);
                 } else {
-                    self.start_content();
-                    self.put_special(b);
+                    self.start_content::<PLAIN>();
+                    self.put_visible(b);
                 }
                 cur = p + 1;
             }
             base = block_end;
         }
         if cur < n {
-            self.put_content(chunk, cur, n);
+            self.put_content::<PLAIN>(chunk, cur, n);
         }
         // -E で区切りの直前の CR は、次が改行かどうか分かるまで保留する
         // (CR はそのままコピーされているので、出力の最後の 1 バイトを取り消す)
@@ -194,14 +225,47 @@ impl Formatter {
         }
     }
 
+    /// `chunk[base..]` の先頭の `block` の全バイトを変換表だけで出力できるか。
+    ///
+    /// 改行は `PLAIN` のときだけ表で出力できる。`-E` (`-v` 無し) では、改行の直前の CR が
+    /// `^M` になるので、CR があれば (直前のバイトも含む) 使わない。
+    #[inline(always)]
+    fn is_tabular<const PLAIN: bool>(
+        &self,
+        chunk: &[u8],
+        base: usize,
+        block: &[u8],
+        class: Class,
+    ) -> bool {
+        if !PLAIN {
+            return class == Class::NonPrintable && !block.contains(&b'\n');
+        }
+        class == Class::NonPrintable
+            || !self.cfg.show_ends
+            || !(self.pending_cr || base > 0 && chunk[base - 1] == b'\r' || block.contains(&b'\r'))
+    }
+
+    /// 64 バイト以下の `block` の全バイトを変換表で出力する。
+    #[inline(always)]
+    fn put_block(&mut self, block: &[u8]) {
+        // 出力の位置をローカル変数で進める (バイトごとにメモリへ書き戻さない)
+        let out = &mut self.buf[self.pos..self.pos + 4 * 64];
+        let mut len = 0;
+        for &b in block {
+            out[len..len + 4].copy_from_slice(&self.vis[usize::from(b)]);
+            len += usize::from(self.vis_len[usize::from(b)]);
+        }
+        self.pos += len;
+    }
+
     /// 行の中身 (改行以外) を出力する前の処理。行頭なら行番号を出力する。
     #[inline(always)]
-    fn start_content(&mut self) {
+    fn start_content<const PLAIN: bool>(&mut self) {
         if self.pending_cr {
             self.put_byte(b'\r');
             self.pending_cr = false;
         }
-        if self.newlines >= 0 {
+        if !PLAIN && self.newlines >= 0 {
             if self.cfg.number {
                 self.put_line_number();
             }
@@ -211,8 +275,8 @@ impl Formatter {
 
     /// 特別な処理が要らない `chunk[start..end]` (空でない) をそのまま出力する。
     #[inline(always)]
-    fn put_content(&mut self, chunk: &[u8], start: usize, end: usize) {
-        self.start_content();
+    fn put_content<const PLAIN: bool>(&mut self, chunk: &[u8], start: usize, end: usize) {
+        self.start_content::<PLAIN>();
         let len = end - start;
         if len <= COPY_SLACK && start + COPY_SLACK <= chunk.len() {
             // 短い区間は固定長でコピーする (可変長の memcpy より速い)。
@@ -227,10 +291,12 @@ impl Formatter {
 
     /// `chunk[i]` の改行を処理する。
     #[inline(always)]
-    fn put_newline(&mut self, chunk: &[u8], i: usize) {
+    fn put_newline<const PLAIN: bool>(&mut self, chunk: &[u8], i: usize) {
         let cfg = self.cfg;
-        self.newlines += 1;
-        if self.newlines > 0 {
+        if !PLAIN {
+            self.newlines += 1;
+        }
+        if !PLAIN && self.newlines > 0 {
             // 空行
             if self.newlines >= 2 {
                 self.newlines = 2;
@@ -257,13 +323,7 @@ impl Formatter {
         self.put_byte(b'\n');
     }
 
-    /// 改行以外で特別な処理が要るバイトを出力する。
-    #[inline(always)]
-    fn put_special(&mut self, b: u8) {
-        self.put_visible(b);
-    }
-
-    /// 改行以外のバイトを変換表に従って出力する (固定長の 4 バイトを書き、表示の長さだけ進める)。
+    /// 1 バイトを変換表に従って出力する (固定長の 4 バイトを書き、表示の長さだけ進める)。
     #[inline(always)]
     fn put_visible(&mut self, b: u8) {
         self.buf[self.pos..self.pos + 4].copy_from_slice(&self.vis[usize::from(b)]);
@@ -271,11 +331,19 @@ impl Formatter {
     }
 }
 
-/// 改行以外のバイト `b` の表示 (4 バイトに詰めたものと長さ)。
+/// バイト `b` の表示 (4 バイトに詰めたものと長さ)。
 ///
+/// 改行は `-E` なら `$` を付ける (直前の CR や行番号は考えない)。
 /// `-v` なら `^X`, `M-X`, `M-^X`, `^?` の表記にする (タブは `-T` のときだけ `^I`)。
 /// `-v` 無しならタブ (`-T`) 以外はそのまま。
 fn visible(b: u8, cfg: Config) -> ([u8; 4], u8) {
+    if b == b'\n' {
+        return if cfg.show_ends {
+            (*b"$\n\0\0", 2)
+        } else {
+            (*b"\n\0\0\0", 1)
+        };
+    }
     if b == b'\t' {
         return if cfg.show_tabs {
             (*b"^I\0\0", 2)
@@ -591,6 +659,42 @@ mod tests {
                 reference(cfg, &chunks),
                 "case={case} cfg={cfg:?}"
             );
+        }
+    }
+
+    /// 空行・短い行・CR・タブが 64 バイトのブロックの境目をまたいで続く入力を、
+    /// すべての設定で確認する。
+    #[test]
+    fn matches_reference_on_runs() {
+        const UNITS: &[&[u8]] = &[
+            b"\n", b"\n", b"a\n", b"\r\n", b"a", b"\r", b"\t", b"\x01", b"text ",
+        ];
+        const COUNTS: &[usize] = &[1, 1, 2, 7, 31, 63, 64, 65, 130, 200];
+        let mut rng = Lcg(2);
+        for round in 0..20 {
+            let mut input = Vec::new();
+            for _ in 0..30 {
+                let unit = UNITS[(rng.next() % UNITS.len() as u64) as usize];
+                let count = COUNTS[(rng.next() % COUNTS.len() as u64) as usize];
+                input.extend_from_slice(&unit.repeat(count));
+            }
+            let split = (rng.next() % input.len() as u64) as usize;
+            let chunks = [&input[..split], &input[split..]];
+            for bits in 0..64 {
+                let cfg = Config {
+                    number: bits & 3 != 0,
+                    number_nonblank: bits & 2 != 0,
+                    squeeze_blank: bits & 4 != 0,
+                    show_ends: bits & 8 != 0,
+                    show_nonprinting: bits & 16 != 0,
+                    show_tabs: bits & 32 != 0,
+                };
+                assert_eq!(
+                    format(cfg, &chunks),
+                    reference(cfg, &chunks),
+                    "round={round} cfg={cfg:?}"
+                );
+            }
         }
     }
 

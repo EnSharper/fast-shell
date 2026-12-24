@@ -152,3 +152,54 @@ impl Reader {
         self.err = None;
     }
 }
+
+/// 一度にまとめる行の長さの上限。
+const SHORT: usize = 32;
+
+/// [`copy_buffered_pairs`] でまとめて書く大きさ。
+const PAIRS_BUF: usize = 4096;
+
+/// 2 つの入力の対応する行を並べて `out` に書く。短い行が続く間だけ進め、どちらかの行が
+/// 長いか読み込み済みでなければ、その組の手前で終わる (残りは
+/// [`Reader::copy_buffered_line`] で書く)。`ends` はそれぞれの行の後ろに書くバイト。
+///
+/// 短い行では、行ごとに `out` の状態を読み書きする時間が大半を占めるため、手元のバッファに
+/// ローカル変数だけで組み立てる。
+#[inline(never)]
+pub fn copy_buffered_pairs(
+    a: &mut Reader,
+    b: &mut Reader,
+    ends: [u8; 2],
+    out: &mut Out,
+) -> io::Result<()> {
+    let (da, db) = (&a.buf[..a.end], &b.buf[..b.end]);
+    let (mut la, mut lb) = (a.lines.clone(), b.lines.clone());
+    let (mut pa, mut pb) = (a.pos, b.pos);
+    let mut buf = [0u8; PAIRS_BUF];
+    let mut len = 0;
+    while let (Some(ea), Some(eb)) = (la.find_from(da, pa), lb.find_from(db, pb)) {
+        let (na, nb) = (ea - pa, eb - pb);
+        if na > SHORT || nb > SHORT {
+            break;
+        }
+        // 行の長さによらず固定長で写し、行の長さだけ進める
+        let (Some(sa), Some(sb)) = (da.get(pa..pa + SHORT), db.get(pb..pb + SHORT)) else {
+            break;
+        };
+        if len > PAIRS_BUF - 2 * (SHORT + 1) {
+            out.write(&buf[..len])?;
+            len = 0;
+        }
+        buf[len..len + SHORT].copy_from_slice(sa);
+        buf[len + na] = ends[0];
+        len += na + 1;
+        buf[len..len + SHORT].copy_from_slice(sb);
+        buf[len + nb] = ends[1];
+        len += nb + 1;
+        (pa, pb) = (ea + 1, eb + 1);
+    }
+    out.write(&buf[..len])?;
+    (a.pos, a.lines) = (pa, la);
+    (b.pos, b.lines) = (pb, lb);
+    Ok(())
+}

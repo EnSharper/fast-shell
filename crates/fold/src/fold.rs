@@ -130,8 +130,26 @@ impl State {
                 continue;
             }
             self.step(c, opts, out)?;
+            // タブだけが続く場合。文章の中のタブが遅くならないよう、折り返した後だけ調べる
+            if c == b'\t' && !opts.count_bytes {
+                self.tab_run(width);
+            }
         }
         Ok(())
+    }
+
+    /// タブの直後 (桁はタブ位置) で、続くタブを幅に収まる分だけまとめて進める。
+    #[inline(never)]
+    fn tab_run(&mut self, width: usize) {
+        debug_assert_eq!(self.column % TAB_WIDTH, 0);
+        let fit = width.saturating_sub(self.column) / TAB_WIDTH;
+        let rest = &self.buf[self.pos..self.end];
+        let mut n = 0;
+        while n < fit && rest.get(n) == Some(&b'\t') {
+            n += 1;
+        }
+        self.pos += n;
+        self.column += n * TAB_WIDTH;
     }
 
     /// 改行以外の 1 バイト `c` (`buf[pos]`) を行に加える (GNU の `rescan` 以降)。

@@ -336,3 +336,29 @@ fn large_input_grows_the_pipe() {
         }
     }
 }
+
+/// 2 つの入力の、空行・短い行・長い行が混ざった並び (短い行の組はまとめて並べる)。
+#[test]
+fn two_files_with_short_and_long_lines() {
+    let dir = workdir("two-files-short-long");
+    // 長さの違う行を違う周期で並べ、行数も変える
+    let lines = |count: usize, lens: &[usize], c: &str| -> Vec<String> {
+        (0..count).map(|i| c.repeat(lens[i % lens.len()])).collect()
+    };
+    let a = lines(40_000, &[0, 0, 1, 5, 31, 32, 33, 0, 100], "a");
+    let b = lines(30_001, &[0, 1, 32, 0, 0, 3, 33], "b");
+    std::fs::write(dir.join("a"), a.join("\n")).expect("書き込み");
+    std::fs::write(dir.join("b"), b.join("\n") + "\n").expect("書き込み");
+    let expected = |a: &[String], b: &[String], delim: &str| -> String {
+        (0..a.len().max(b.len()))
+            .map(|i| {
+                let get = |v: &[String]| v.get(i).cloned().unwrap_or_default();
+                format!("{}{delim}{}\n", get(a), get(b))
+            })
+            .collect()
+    };
+    assert!(ok(&dir, &["a", "b"], b"") == expected(&a, &b, "\t").as_bytes());
+    assert!(ok(&dir, &["b", "a"], b"") == expected(&b, &a, "\t").as_bytes());
+    assert!(ok(&dir, &["-d", ",", "a", "a"], b"") == expected(&a, &a, ",").as_bytes());
+    assert!(ok(&dir, &["-d", "\\0", "a", "b"], b"") == expected(&a, &b, "").as_bytes());
+}

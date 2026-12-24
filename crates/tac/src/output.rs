@@ -36,7 +36,8 @@ pub enum Fatal {
 /// 標準出力。
 pub struct Output {
     file: OutFile,
-    /// 出力バッファ (`BUF_SIZE` バイトと、余分に写す分の余白 `SMALL` バイト)。先頭の `len` バイトが未出力のデータ。
+    /// 出力バッファ (`BUF_SIZE` バイトと、余分に写す分の余白 `SMALL` バイト)。
+    /// 先頭の `len` バイトが未出力のデータ。
     buf: Box<[u8]>,
     len: usize,
     /// 書き出した (か書き込みエラーの後に捨てた) バイト数。`len` は含めない。

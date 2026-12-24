@@ -251,3 +251,29 @@ fn flush_matches_gnu() {
         assert!(fmt(args, &data) == want, "{input} {args:?} {expected}");
     }
 }
+
+/// 段落の間の空行はそのまま出力する (続く空行はまとめて処理する)。
+#[test]
+fn blank_line_runs() {
+    for n in [0usize, 1, 2, 7, 8, 9, 15, 16, 17, 63, 64, 65, 70_000] {
+        let blank = "\n".repeat(n);
+        let input = format!("{blank}a\nb\n\n{blank}  c\n\n{blank}");
+        let expected = format!("{blank}a b\n\n{blank}  c\n\n{blank}");
+        assert_eq!(fmt(&[], input.as_bytes()), expected.as_bytes(), "n={n}");
+        // 空白だけの接頭辞に合わない行と、文字のある接頭辞
+        let input = format!("{blank}a\n  b\n  c\n\n{blank}");
+        let expected = format!("{blank}a\n  b c\n\n{blank}");
+        assert_eq!(
+            fmt(&["-p", "  "], input.as_bytes()),
+            expected.as_bytes(),
+            "n={n}"
+        );
+        let input = format!("{blank}#a\n#b\n\n{blank}c\n");
+        let expected = format!("{blank}#a b\n\n{blank}c\n");
+        assert_eq!(
+            fmt(&["-p", "#"], input.as_bytes()),
+            expected.as_bytes(),
+            "n={n}"
+        );
+    }
+}

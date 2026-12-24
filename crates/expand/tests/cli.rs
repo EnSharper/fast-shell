@@ -262,3 +262,14 @@ fn large_transfers_grow_the_pipes() {
     let got = fsh_testutil::pipe_capacities(cmd(), small).map(|g| (g.0, g.1));
     assert_eq!(got.unwrap_or((64 << 10, 64 << 10)), (64 << 10, 64 << 10));
 }
+
+/// 続く空行 (まとめて読み飛ばす) の後でも、桁とタブ位置は行頭から数える。
+#[test]
+fn blank_line_runs() {
+    for n in [0usize, 1, 2, 7, 8, 9, 15, 16, 17, 63, 64, 65, 70_000] {
+        let blank = "\n".repeat(n);
+        let input = format!("{blank}a\tb\n{blank}\tc\n{blank}abc\n{blank}\t");
+        let expected = format!("{blank}a       b\n{blank}        c\n{blank}abc\n{blank}        ");
+        assert_eq!(expand(&[], input.as_bytes()), expected.as_bytes(), "n={n}");
+    }
+}
