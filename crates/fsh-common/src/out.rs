@@ -127,6 +127,32 @@ impl Out {
         self.write(&src[start..end])
     }
 
+    /// `src[start..end]` に続けて 1 バイト `b` を書く ([`Out::write_range`] と [`Out::push`] を
+    /// 続けて呼ぶのと同じ)。短い行に区切りを付けて書く場合に、空きの確認を 1 回にする。
+    ///
+    /// # Panics
+    ///
+    /// [`Out::write_range`] と同じ。
+    #[inline(always)]
+    pub fn write_range_push(
+        &mut self,
+        src: &[u8],
+        start: usize,
+        end: usize,
+        b: u8,
+    ) -> io::Result<()> {
+        let n = end - start;
+        if n <= SMALL && src.len() - start >= SMALL && n < OUT_BUF_SIZE - self.len {
+            self.buf[self.len..self.len + SMALL]
+                .copy_from_slice(as_uninit(&src[start..start + SMALL]));
+            self.buf[self.len + n] = MaybeUninit::new(b);
+            self.len += n + 1;
+            return Ok(());
+        }
+        self.write(&src[start..end])?;
+        self.push(b)
+    }
+
     #[cold]
     fn write_slow(&mut self, data: &[u8]) -> io::Result<()> {
         self.flush()?;
@@ -396,6 +422,9 @@ mod tests {
                 let (s, e) = (i % 70, i % 70 + i % 31);
                 out.write_range(&src, s, e).unwrap();
                 expected.extend_from_slice(&src[s..e]);
+                out.write_range_push(&src, s, e, b'|').unwrap();
+                expected.extend_from_slice(&src[s..e]);
+                expected.push(b'|');
                 out.spaces((i % 40) as u64).unwrap();
                 expected.resize(expected.len() + i % 40, b' ');
                 out.push2(*b"\t\t", i % 3).unwrap();

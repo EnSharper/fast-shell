@@ -225,6 +225,101 @@ fn usage_errors() {
     fsh_testutil::assert_version(env!("CARGO_BIN_EXE_paste"), &["--version"], "paste");
 }
 
+/// 短い行・長い行・空の行を混ぜた `n` 行 (改行でつないだときに行の数が変わらないように、
+/// 最後の行は空にしない)。
+fn mixed_lines(n: usize, seed: usize) -> Vec<Vec<u8>> {
+    (0..n)
+        .map(|i| {
+            let k = i * 7 + seed;
+            let len = match k % 11 {
+                _ if i + 1 == n => 1,
+                0 => 100,
+                1 => 31 + k % 3,
+                r => r % 4,
+            };
+            vec![b'a' + (k % 26) as u8; len]
+        })
+        .collect()
+}
+
+/// `columns` を、間に `ends` の区切り (`None` は無し) を入れて並べた結果。
+fn expected(columns: &[&[Vec<u8>]], ends: &[Option<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for row in 0..columns.iter().map(|c| c.len()).max().unwrap() {
+        for (column, end) in columns.iter().zip(ends.iter().chain([&None])) {
+            out.extend_from_slice(column.get(row).map_or(&[], Vec::as_slice));
+            out.extend(end);
+        }
+        out.push(b'\n');
+    }
+    out
+}
+
+#[test]
+fn many_lines_of_various_lengths() {
+    let dir = workdir("many");
+    // 読み込みのバッファ (256 KiB) を超える量にする
+    let (a, b) = (mixed_lines(60_000, 0), mixed_lines(59_000, 5));
+    std::fs::write(dir.join("big1"), a.join(&b'\n')).unwrap();
+    std::fs::write(dir.join("big2"), b.join(&b'\n')).unwrap();
+    let stdin = a.join(&b'\n');
+    for (delims, first) in [("\t", Some(b'\t')), ("\\0", None)] {
+        assert!(
+            ok(&dir, &["-d", delims, "big1", "big2"], b"") == expected(&[&a, &b], &[first]),
+            "{delims:?}"
+        );
+    }
+    // 同じ入力から 3 行ずつ
+    let columns: [Vec<Vec<u8>>; 3] =
+        std::array::from_fn(|k| a.iter().skip(k).step_by(3).cloned().collect());
+    let columns = [&columns[0][..], &columns[1], &columns[2]];
+    for (delims, ends) in [
+        ("ab", [Some(b'a'), Some(b'b')]),
+        ("a\\0", [Some(b'a'), None]),
+        ("\\n,", [Some(b'\n'), Some(b',')]),
+    ] {
+        assert!(
+            ok(&dir, &["-d", delims, "-", "-", "-"], &stdin) == expected(&columns, &ends),
+            "{delims:?}"
+        );
+    }
+    // 1 行につなげる
+    for (delims, list) in [
+        ("ab", [Some(b'a'), Some(b'b')]),
+        ("a\\0", [Some(b'a'), None]),
+    ] {
+        let mut want = Vec::new();
+        for (i, line) in a.iter().enumerate() {
+            want.extend_from_slice(line);
+            want.extend(if i + 1 == a.len() {
+                Some(b'\n')
+            } else {
+                list[i % 2]
+            });
+        }
+        assert!(
+            ok(&dir, &["-s", "-d", delims, "big1"], b"") == want,
+            "{delims:?}"
+        );
+    }
+}
+
+#[test]
+fn single_input_with_incomplete_last_row() {
+    let dir = workdir("single-input");
+    for (stdin, want) in [
+        (&b""[..], &b""[..]),
+        (b"1", b"1,,\n"),
+        (b"1\n", b"1,,\n"),
+        (b"1\n2", b"1,2,\n"),
+        (b"1\n2\n3", b"1,2,3\n"),
+        (b"1\n2\n3\n", b"1,2,3\n"),
+        (b"\n\n\n\n", b",,\n,,\n"),
+    ] {
+        assert_eq!(ok(&dir, &["-d", ",", "-", "-", "-"], stdin), want);
+    }
+}
+
 /// 大きな入力が続いたら、既定の容量のパイプを広げる (`fsh_common::pipegrow`)。小さい入力では変えない。
 #[cfg(target_os = "linux")]
 #[test]

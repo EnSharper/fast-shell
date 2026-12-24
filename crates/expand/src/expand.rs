@@ -1,7 +1,7 @@
 //! タブを空白に変換する (GNU の `expand`)。
 //!
 //! GNU は 1 バイトずつ `getc` で読み、桁を数えながら `putchar` で書く。本実装は桁の数え方が
-//! 特別なバイト (タブ・バックスペース・改行) を SIMD で探し ([`scan::find_set`])、その間の
+//! 特別なバイト (タブ・バックスペース・改行) を SIMD で探し ([`MaskFinder`])、その間の
 //! バイトは桁をまとめて進めてそのまま書き出す。`-i` で行の最初の空白以外のバイトより後ろは
 //! 変換しないため、次の改行までをまとめて書き出す。
 //!
@@ -10,7 +10,7 @@
 
 use fsh_common::filter::{Filter, Stop};
 use fsh_common::out::Out;
-use fsh_common::scan;
+use fsh_common::scan::{self, MaskFinder};
 use fsh_common::tabstops::TabStops;
 
 const TOO_LONG: &str = "input line is too long";
@@ -78,6 +78,7 @@ impl Filter for Expander {
         // `data[emitted..pos]` は未出力で、入力のまま書き出す部分
         let mut emitted = 0;
         let mut pos = 0;
+        let mut special = MaskFinder::new(*b"\t\x08\n");
         while pos < data.len() {
             if !self.convert {
                 // 変換しない部分: 次の改行まで読み飛ばす
@@ -91,7 +92,17 @@ impl Filter for Expander {
                 continue;
             }
             let run = if self.entire_line {
-                scan::find_set(&data[pos..], b"\t\x08\n").unwrap_or(data.len() - pos)
+                let mut next = special.find_from(data, pos).unwrap_or(data.len());
+                // 改行まで特別なバイトが無い行をまとめて進める (読み込んだ長さは `isize::MAX`
+                // 以下なので、この条件なら桁はあふれない。あふれは下で調べる)
+                if self.column < 1 << 63 && data.get(next) == Some(&b'\n') {
+                    while data.get(next) == Some(&b'\n') {
+                        pos = next + 1;
+                        next = special.find_from(data, pos).unwrap_or(data.len());
+                    }
+                    self.new_line();
+                }
+                next - pos
             } else {
                 // `-i`: 行の先頭の空白の並び
                 usize::from(data[pos] == b' ')

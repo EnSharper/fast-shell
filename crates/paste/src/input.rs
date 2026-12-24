@@ -7,7 +7,7 @@ use std::io;
 use fsh_common::out::Out;
 use fsh_common::pipegrow::PipeGrow;
 use fsh_common::safeio::safe_read;
-use fsh_common::scan;
+use fsh_common::scan::MaskFinder;
 
 /// バッファ付きの入力。
 pub struct Reader {
@@ -22,6 +22,8 @@ pub struct Reader {
     buf_size: usize,
     pos: usize,
     end: usize,
+    /// 行の区切りを探す (`buf[..end]` を読み直したら `reset` する)。
+    lines: MaskFinder<1>,
     /// 入力の終わり (かエラー) に達した。
     eof: bool,
     /// 読み込みエラー (GNU の `ferror`)。
@@ -30,12 +32,12 @@ pub struct Reader {
 
 /// `name` (`-` は標準入力) を開く。Windows ではディレクトリを開くとアクセス拒否になるため、
 /// Unix (開けるが読むと EISDIR) と同じく読み込みエラーになる入力にする。
-pub fn open(name: &OsStr, buf_size: usize) -> io::Result<Reader> {
-    fsh_common::open_input(name).map(|file| Reader::new(file, buf_size))
+pub fn open(name: &OsStr, buf_size: usize, line_delim: u8) -> io::Result<Reader> {
+    fsh_common::open_input(name).map(|file| Reader::new(file, buf_size, line_delim))
 }
 
 impl Reader {
-    fn new(file: Option<File>, buf_size: usize) -> Self {
+    fn new(file: Option<File>, buf_size: usize, line_delim: u8) -> Self {
         let regular = file
             .as_ref()
             .is_some_and(|f| matches!(fsh_common::regular_file_metadata(f), Ok(Some(_))));
@@ -47,6 +49,7 @@ impl Reader {
             buf_size,
             pos: 0,
             end: 0,
+            lines: MaskFinder::new([line_delim]),
             eof: false,
             err: None,
         }
@@ -75,6 +78,7 @@ impl Reader {
         }
         self.pos = 0;
         self.end = 0;
+        self.lines.reset();
         let result = match self.file.as_mut() {
             None => Err(fsh_common::is_a_directory()),
             Some(file) => {
@@ -104,24 +108,37 @@ impl Reader {
         self.pos = self.end;
     }
 
-    /// 行の区切り `delim` の直前までを `out` に書き、区切りを読み飛ばす。
-    /// 区切りが無ければ入力の終わり (かエラー) まで書く。
-    #[inline]
-    pub fn copy_line(&mut self, out: &mut Out, delim: u8) -> io::Result<()> {
-        loop {
-            let data = &self.buf[self.pos..self.end];
-            // 読み込んだデータの後ろもバッファの中なら読む (短い行で 1 バイトずつ調べないため)
-            if let Some(i) = scan::find_in(delim, &self.buf, self.pos, data.len()) {
-                out.write(&data[..i])?;
-                self.pos += i + 1;
-                return Ok(());
-            }
-            out.write(data)?;
+    /// 行の区切りの直前までを `out` に書き、区切りを読み飛ばす。区切りが無ければ入力の終わり
+    /// (かエラー) まで書く。続けて `then` があれば書く。
+    #[inline(always)]
+    pub fn copy_line(&mut self, out: &mut Out, then: Option<u8>) -> io::Result<()> {
+        while !self.copy_buffered_line(out, then)? {
+            out.write(&self.buf[self.pos..self.end])?;
             self.pos = self.end;
             if !self.fill(out)? {
-                return Ok(());
+                return match then {
+                    Some(b) => out.push(b),
+                    None => Ok(()),
+                };
             }
         }
+        Ok(())
+    }
+
+    /// 行の区切りまで読み込み済みなら [`Reader::copy_line`] と同じことをして真を返す。
+    /// 読み込み済みでなければ何もせずに偽を返す。
+    #[inline(always)]
+    pub fn copy_buffered_line(&mut self, out: &mut Out, then: Option<u8>) -> io::Result<bool> {
+        let start = self.pos;
+        let Some(i) = self.lines.find_from(&self.buf[..self.end], start) else {
+            return Ok(false);
+        };
+        self.pos = i + 1;
+        match then {
+            Some(b) => out.write_range_push(&self.buf, start, i, b)?,
+            None => out.write_range(&self.buf, start, i)?,
+        }
+        Ok(true)
     }
 
     /// 読み込みエラーを取り出す。
