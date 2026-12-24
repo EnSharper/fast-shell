@@ -19,6 +19,7 @@ use std::io;
 use crate::args::{Options, TAB_WIDTH};
 use fsh_common::ctype::is_blank;
 use fsh_common::out::Out;
+use fsh_common::pipegrow::InputPipe;
 use fsh_common::safeio::safe_read;
 use fsh_common::scan;
 
@@ -161,7 +162,7 @@ impl State {
 
 /// 1 ファイルを折り返して出力する。書き込みエラーは `Err` で返す。
 pub fn fold_file(name: &OsStr, opts: &Options, out: &mut Out) -> io::Result<Outcome> {
-    let mut file = match fsh_common::open_input(name) {
+    let file = match fsh_common::open_input(name) {
         Ok(f) => f,
         Err(e) => return Ok(Outcome::Open(e)),
     };
@@ -177,12 +178,13 @@ pub fn fold_file(name: &OsStr, opts: &Options, out: &mut Out) -> io::Result<Outc
         pos: 0,
         column: 0,
     };
+    let mut input = file.as_ref().map(InputPipe::new);
     let error = loop {
         st.make_room(out)?;
         if !regular {
             out.flush()?;
         }
-        let result = match file.as_mut() {
+        let result = match input.as_mut() {
             None => Err(fsh_common::is_a_directory()),
             Some(f) => safe_read(f, &mut st.buf[st.end..]),
         };

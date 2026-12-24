@@ -324,6 +324,49 @@ pub fn assert_write_error_status(bin: &str, args: &[&str], prog: &str, code: i32
     );
 }
 
+/// `cmd` を、既定の容量のパイプ 2 本 (標準入力と標準出力) でつないで動かす。
+///
+/// `input` を標準入力に流し、終わった後の (入力のパイプの容量, 出力のパイプの容量, 出力) を返す。
+/// 作ったパイプの容量が 64 KiB でない環境 (ページの大きさが違う・利用者ごとの上限に達している) では、
+/// 調べずに `None` を返す。
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn pipe_capacities(mut cmd: Command, input: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+    use std::io::{Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let pipe = || {
+        let mut fds = [0; 2];
+        // SAFETY: `fds` は 2 要素の配列。成功したら 2 つの記述子の所有権を得る。
+        unsafe {
+            assert_eq!(libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            (fs::File::from_raw_fd(fds[0]), fs::File::from_raw_fd(fds[1]))
+        }
+    };
+    let capacity = |f: &fs::File| {
+        // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
+        let n = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETPIPE_SZ) };
+        usize::try_from(n).unwrap()
+    };
+    let ((in_r, mut in_w), (mut out_r, out_w)) = (pipe(), pipe());
+    if (capacity(&in_r), capacity(&out_r)) != (64 << 10, 64 << 10) {
+        return None;
+    }
+    let mut child = cmd
+        .stdin(in_r.try_clone().unwrap())
+        .stdout(out_w)
+        .spawn()
+        .unwrap();
+    // 書き込み側を持つ Command を捨てる (残ると出力が終端にならない)
+    drop(cmd);
+    let mut output = Vec::new();
+    std::thread::scope(|s| {
+        s.spawn(move || in_w.write_all(input).unwrap());
+        out_r.read_to_end(&mut output).unwrap();
+    });
+    assert!(child.wait().unwrap().success());
+    Some((capacity(&in_r), capacity(&out_r), output))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

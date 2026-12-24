@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 use std::time::Instant;
 
 use fsh_common::io_error_message;
+use fsh_common::pipegrow;
 use fsh_common::quote::{shell_quote, Style};
 
 use crate::args::{conv, flag, Settings, StatusLevel};
@@ -663,9 +664,9 @@ impl Dd {
 
         // 読み手が読み進めていることが分かってから広げる (量が少なければ呼ばず、読み手が最初から
         // 止まっている場合に書けた数も GNU と同じになる)
-        if self.grow_pipe && self.w_bytes >= sys::GROWN_PIPE_SIZE {
+        if self.grow_pipe && self.w_bytes >= sys::GROWN_PIPE_SIZE as i64 {
             self.grow_pipe = false;
-            sys::grow_output_pipe(self.file(Which::Output));
+            pipegrow::grow(self.file(Which::Output), sys::GROWN_PIPE_SIZE);
         }
 
         let mut total = 0;
@@ -1415,7 +1416,7 @@ impl Dd {
     ) -> Result<Option<i32>, Exit> {
         let ibs = self.ibs;
         let swab = self.conversions & conv::SWAB != 0;
-        self.grow_pipe = self.obs as u64 >= sys::DEFAULT_PIPE_SIZE;
+        self.grow_pipe = self.obs >= pipegrow::DEFAULT_PIPE_SIZE;
         loop {
             self.maybe_progress();
 

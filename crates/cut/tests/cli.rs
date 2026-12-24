@@ -331,6 +331,28 @@ fn write_error() {
     );
 }
 
+/// 大きな入出力が続いたら、既定の容量のパイプを広げる (`fsh_common::pipegrow`)。
+#[cfg(target_os = "linux")]
+#[test]
+fn large_transfers_grow_the_pipes() {
+    let cmd = || {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["-b", "1-"]).env("LC_ALL", "C");
+        cmd
+    };
+    let input = b"0123456789abcdefghijklmnopqrstuvwxyz\n".repeat(200_000);
+    let Some((stdin, stdout, out)) = fsh_testutil::pipe_capacities(cmd(), &input) else {
+        return;
+    };
+    // 出力は 64 KiB 以下ずつ書くので広げない
+    assert_eq!((stdin, stdout), (256 << 10, 64 << 10));
+    assert!(out.len() >= input.len());
+    // 小さい入力では変えない
+    let small = &input[..10_000];
+    let got = fsh_testutil::pipe_capacities(cmd(), small).map(|g| (g.0, g.1));
+    assert_eq!(got.unwrap_or((64 << 10, 64 << 10)), (64 << 10, 64 << 10));
+}
+
 /// 1 行 (`head` の行の後の、改行の無い 100 MiB) を溜めるメモリが足りなければ、それまでの出力を書き出して
 /// `memory exhausted` で終わる (GNU の `xalloc_die`)。
 #[cfg(target_os = "linux")]
