@@ -245,7 +245,7 @@ def gen_decimal(d, rng):
 
 
 def gen_short(d, rng):
-    # blank.txt: 空行 1600 万行。short.txt: 0〜6 文字の英小文字の行 1000 万行
+    # blank.txt: 空行約 1678 万行 (16 Mi)。short.txt: 0〜6 文字の英小文字の行 1000 万行
     write(os.path.join(d, "blank.txt"), "\n" * (16 * MiB))
     pool = ["".join(rng.choices(LETTERS, k=rng.randint(0, 6))) for _ in range(200000)]
     block = "\n".join(rng.choices(pool, k=1000000)) + "\n"
