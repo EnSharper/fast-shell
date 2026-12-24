@@ -117,7 +117,24 @@ impl<'a> Bytes<'a> {
     fn chunk(&mut self, data: &[u8], out: &mut Out) {
         let mut sc = PairScanner::new(data, self.line_delim, self.line_delim);
         let mut start = 0;
+        // 選択する最初の位置。これより短い行は改行だけを出力する
+        let first = self.ranges[0].lo;
+        let blank_run = [self.line_delim; 8];
         while let Some(p) = sc.next_pos() {
+            // `idx` が 0 なら行頭で、ほかの状態も初期値になっている
+            if self.idx == 0 && ((p - start) as u64) < first {
+                if data[p..].starts_with(&blank_run) {
+                    // 空行が続く部分はまとめて出力する
+                    let blanks = data[p..].chunks_exact(8).take_while(|c| **c == blank_run);
+                    start = p + 8 * blanks.count();
+                    out.put(&data[p..start]);
+                    sc.seek(start);
+                } else {
+                    out.byte(self.line_delim);
+                    start = p + 1;
+                }
+                continue;
+            }
             self.segment(&data[start..p], out);
             out.byte(self.line_delim);
             self.idx = 0;

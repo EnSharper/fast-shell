@@ -382,3 +382,26 @@ fn memory_exhausted() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "head\n");
     assert_eq!(out.status.code(), Some(1));
 }
+
+/// 空行と、選択する位置より短い行が続く入力 (空行はまとめて出力する)。
+#[test]
+fn blank_and_short_lines() {
+    for n in [0usize, 1, 2, 7, 8, 9, 15, 16, 17, 63, 64, 65, 70_000] {
+        for delim in [b'\n', b'\0'] {
+            let mut input = Vec::new();
+            let mut expected = Vec::new();
+            for (line, cut) in [("abcdef", "bcef"), ("a", ""), ("ab", "b"), ("abcd", "bc")] {
+                input.extend_from_slice(line.as_bytes());
+                expected.extend_from_slice(cut.as_bytes());
+                input.resize(input.len() + n + 1, delim);
+                expected.resize(expected.len() + n + 1, delim);
+            }
+            let args: &[&str] = if delim == 0 {
+                &["-z", "-b", "2-3,5-"]
+            } else {
+                &["-b", "2-3,5-"]
+            };
+            assert_eq!(cut(args, &input), expected, "n={n} delim={delim}");
+        }
+    }
+}
