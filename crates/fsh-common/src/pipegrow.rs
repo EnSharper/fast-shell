@@ -6,6 +6,8 @@
 //! - 出力: [`crate::OutFile`] の `write` が [`PipeGrow::before_write`] を呼ぶので、64 KiB を超える単位で
 //!   書くコマンドは何もしなくてよい。
 //! - 入力: `File` を [`InputPipe`] で包んで読む (対象のコマンドはルートの README を参照)。
+//!   包めない場合 (`safe_read` で読む場合など) は、読むたびに [`PipeGrow::after_read`] を直接呼ぶ。
+//!   [`crate::mapread::for_each_chunk`] は中で呼ぶので、呼び出し側では何もしなくてよい (二重に数えない)。
 //!
 //! 広げるのは既定の容量のままのパイプだけで、次のものは変えない。
 //!
