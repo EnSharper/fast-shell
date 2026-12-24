@@ -387,7 +387,7 @@ fn memory_exhausted() {
 #[test]
 fn blank_and_short_lines() {
     for n in [0usize, 1, 2, 7, 8, 9, 15, 16, 17, 63, 64, 65, 70_000] {
-        for delim in [b'\n', b'\0'] {
+        for delim in *b"\n\0" {
             let mut input = Vec::new();
             let mut expected = Vec::new();
             for (line, cut) in [("abcdef", "bcef"), ("a", ""), ("ab", "b"), ("abcd", "bc")] {
