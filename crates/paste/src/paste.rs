@@ -117,6 +117,10 @@ pub fn parallel(opts: &Options, out: &mut Out, utf8: bool) -> Result<bool, Fatal
             // 閉じたファイルが無い間は、読み込み済みの行をまとめて並べる
             first = match (&mut readers[..], &ends) {
                 ([reader], Some(ends)) => single_input(reader, ends, line_delim, out)?,
+                ([a, b], Some(ends)) if nfiles == 2 => {
+                    input::copy_buffered_pairs(a, b, [ends[0], ends[1]], out)?;
+                    buffered_lines(&mut readers, &slots, &thens, out)?
+                }
                 _ => buffered_lines(&mut readers, &slots, &thens, out)?,
             };
         }
