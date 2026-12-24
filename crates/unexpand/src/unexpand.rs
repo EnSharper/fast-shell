@@ -3,7 +3,7 @@
 //! GNU は 1 バイトずつ `getc` で読み、空白 (空白とタブ) を溜めておき、タブ位置に達したら
 //! タブに置き換えて書く。本実装は同じ結果になるように、次の単位でまとめて処理する。
 //!
-//! - 空白・タブ・バックスペース・改行以外のバイトの並びは SIMD で探して ([`scan::find_set`])
+//! - 空白・タブ・バックスペース・改行以外のバイトの並びは SIMD で探して ([`MaskFinder`])
 //!   桁をまとめて進め、そのまま書き出す。
 //! - 空白の並びはタブ位置ごとに処理する。溜める空白は (C・UTF-8 ロケールでは空白とタブ
 //!   以外に空白が無く、タブは溜めないため) 空白だけなので、個数だけを数える。
@@ -15,7 +15,7 @@
 
 use fsh_common::filter::{Filter, Stop};
 use fsh_common::out::Out;
-use fsh_common::scan;
+use fsh_common::scan::{self, MaskFinder};
 use fsh_common::tabstops::TabStops;
 
 const TOO_LONG: &str = "input line is too long";
@@ -167,6 +167,7 @@ impl Filter for Unexpander {
 
     fn process(&mut self, data: &[u8], out: &mut Out) -> Result<(), Stop> {
         let mut pos = 0;
+        let mut special = MaskFinder::new(*b" \t\x08\n");
         while pos < data.len() {
             if !self.convert {
                 // 変換しない部分: 次の改行までそのまま書き出す
@@ -181,7 +182,19 @@ impl Filter for Unexpander {
                 pos = end;
                 continue;
             }
-            let mut run = scan::find_set(&data[pos..], b" \t\x08\n").unwrap_or(data.len() - pos);
+            let mut next = special.find_from(data, pos).unwrap_or(data.len());
+            // 改行まで空白もバックスペースも無い行は、桁を数えずにまとめて書き出す (読み込んだ
+            // 長さは `isize::MAX` 以下なので、この条件なら桁はあふれない)
+            if data.get(next) == Some(&b'\n') && self.pending == 0 && self.column < 1 << 63 {
+                let start = pos;
+                while data.get(next) == Some(&b'\n') {
+                    pos = next + 1;
+                    next = special.find_from(data, pos).unwrap_or(data.len());
+                }
+                out.write_range(data, start, pos)?;
+                self.new_line();
+            }
+            let mut run = next - pos;
             if run > 0 {
                 // 1 桁のバイトの並び。行の先頭の空白だけを変換する場合は、最初の 1 バイトで
                 // 変換をやめる (残りは上でまとめて書き出す)
@@ -204,7 +217,8 @@ impl Filter for Unexpander {
                 pos += run;
                 continue;
             }
-            match data[pos] {
+            let Some(&c) = data.get(pos) else { break };
+            match c {
                 b' ' => {
                     let k = data[pos..].iter().take_while(|&&c| c == b' ').count();
                     self.spaces(k as u64, out)?;
