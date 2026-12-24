@@ -484,7 +484,7 @@ fn run(o: Options, utf8: bool, loc: &sys::LocaleInfo) -> Result<i32, Failure> {
         hard_collate,
         random_state: random,
     };
-    let temps = TempFactory::new(temp_dirs, compress_program, utf8, sys::max_open_temps());
+    let temps = TempFactory::new(temp_dirs, compress_program, utf8);
     let threads = if nthreads == 0 {
         sys::default_threads(|name| std::env::var_os(name))
     } else {
