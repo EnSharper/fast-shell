@@ -244,6 +244,38 @@ def gen_decimal(d, rng):
     write(os.path.join(d, "dec.txt"), "".join(out))
 
 
+def gen_short(d, rng):
+    # blank.txt: 空行 1600 万行。short.txt: 0〜6 文字の英小文字の行 1000 万行
+    write(os.path.join(d, "blank.txt"), "\n" * (16 * MiB))
+    pool = ["".join(rng.choices(LETTERS, k=rng.randint(0, 6))) for _ in range(200000)]
+    block = "\n".join(rng.choices(pool, k=1000000)) + "\n"
+    repeat_to(os.path.join(d, "short.txt"), block, 10)
+
+
+def gen_log(d, rng, words):
+    # log.txt: ログのような行 100 万行 (時刻・ホスト・サービス・レベル・3〜10 語)。時刻は順不同
+    hosts = ["host%02d.example" % i for i in range(20)]
+    services = ["web", "db", "cache", "auth", "queue", "cron"]
+    levels = ["INFO"] * 8 + ["WARN", "ERROR"]
+    out = []
+    for _ in range(1000000):
+        t = rng.randrange(86400000)
+        out.append("2026-12-01T%02d:%02d:%02d.%03dZ %s %s[%d] %s %s\n" % (
+            t // 3600000, t // 60000 % 60, t // 1000 % 60, t % 1000,
+            rng.choice(hosts), rng.choice(services), rng.randrange(1000, 1100),
+            rng.choice(levels), " ".join(rng.choices(words, k=rng.randint(3, 10)))))
+    write(os.path.join(d, "log.txt"), "".join(out))
+
+
+def gen_files16k(d, rng):
+    # files16k: 16 KiB のファイル 4000 個 (計 62.5 MiB。ハッシュの並列の計算用)
+    base = os.path.join(d, "files16k")
+    os.makedirs(base, exist_ok=True)
+    for i in range(4000):
+        with open(os.path.join(base, "f%04d" % i), "wb") as f:
+            f.write(rng.randbytes(16384))
+
+
 SEED = 20261208
 
 
@@ -263,6 +295,9 @@ def main():
         ("trees", lambda rng: gen_trees(d, rng)),
         ("utmp", lambda rng: gen_utmp(d, rng)),
         ("decimal", lambda rng: gen_decimal(d, rng)),
+        ("short", lambda rng: gen_short(d, rng)),
+        ("log", lambda rng: gen_log(d, rng, words)),
+        ("files16k", lambda rng: gen_files16k(d, rng)),
     ]
     only = sys.argv[2:]
     unknown = set(only) - {name for name, _ in steps}

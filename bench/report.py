@@ -80,6 +80,8 @@ def case_text(r):
     for o in r["opts"]:
         if o.startswith("in="):
             notes.append("入力 `%s`" % o[3:])
+        elif o.startswith("env="):
+            notes.append("`%s`" % o[4:])
     if "tmpfs" in r["opts"]:
         notes.append("tmpfs")
     if "N" in r["opts"]:
