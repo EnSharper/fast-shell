@@ -238,7 +238,11 @@ fn report(e: &spec::Error) -> Result<bool, Fatal> {
 /// 標準入力を読み、処理して標準出力に書き出す。読み込むたびに書き出す。
 fn filter_stdin(mut filter: Filter) -> Result<bool, Fatal> {
     let (input, mut out) = match (fsh_common::stdin_file(), fsh_common::stdout_file()) {
-        (Ok(i), Ok(o)) => (i, o),
+        (Ok(i), Ok(mut o)) => {
+            // GNU の書き込みの単位 (BUFSIZ)
+            o.set_message_size(8192);
+            (i, o)
+        }
         (Err(e), _) => {
             fsh_common::report_error(PROG, format!("read error: {}", io_error_message(&e)));
             return Ok(false);

@@ -17,6 +17,9 @@ use crate::pipegrow::PipeGrow;
 /// 出力がパイプで、64 KiB を超える書き込みが続いたら、容量を広げる ([`crate::pipegrow`]。`write` で書いた
 /// 分だけを数える)。
 ///
+/// 出力がデータグラムなどメッセージ単位のソケットで、1 回の書き込みが大きすぎる (`EMSGSIZE`) 場合は、GNU と
+/// 同じく送れるよう、小さい単位に分けて送り直す ([`OutFile::set_message_size`])。
+///
 /// 開いたファイルと Windows の標準出力 (ハンドルの複製) は、`File` と同じく drop で閉じる。
 /// 書き込んだファイルは [`OutFile::close`] で閉じてエラーを確かめること。
 #[derive(Debug)]
@@ -26,7 +29,12 @@ pub struct OutFile {
     owned: bool,
     /// 大きな書き込みが続いたら、出力のパイプの容量を広げる。
     grow: PipeGrow,
+    /// `EMSGSIZE` になったときに分ける単位。
+    message_size: usize,
 }
+
+/// glibc の stdio がソケットに書き出す単位 (ソケットの `st_blksize`)。
+const STDIO_MESSAGE_SIZE: usize = 4096;
 
 impl OutFile {
     /// 標準出力。
@@ -41,6 +49,7 @@ impl OutFile {
             file,
             owned: false,
             grow: PipeGrow::default(),
+            message_size: STDIO_MESSAGE_SIZE,
         })
     }
 
@@ -53,6 +62,20 @@ impl OutFile {
     pub(crate) fn stdout() -> io::Result<Self> {
         use std::os::windows::io::AsHandle;
         Ok(File::from(io::stdout().as_handle().try_clone_to_owned()?).into())
+    }
+
+    /// メッセージ単位のソケットへの大きすぎる書き込みを分ける単位を、そのコマンドの GNU の書き込みの単位に
+    /// 合わせる。既定は stdio の 4096 バイト。
+    ///
+    /// 分けるのは `EMSGSIZE` になった書き込みだけで、1 回で送れる大きさなら分けない (メッセージの区切りは
+    /// GNU と異なり得る)。`size` でも大きすぎるなら、GNU と同じく `EMSGSIZE` のエラーになる。
+    ///
+    /// # Panics
+    ///
+    /// `size` が 0 の場合。
+    pub fn set_message_size(&mut self, size: usize) {
+        assert!(size > 0);
+        self.message_size = size;
     }
 
     /// `File` にする。標準出力でも、返した `File` を drop すると閉じる (Unix では fd 1 そのもの)。
@@ -80,6 +103,51 @@ impl OutFile {
     }
 }
 
+impl OutFile {
+    /// `buf` を [`OutFile::set_message_size`] の単位に分けて送り、送れた長さを返す。分けられない大きさなら
+    /// `too_long` を返す。
+    ///
+    /// 途中まで送った後でも、呼び出し側がやり直すエラー (`EINTR`・`EAGAIN`) 以外は返す。UDP の
+    /// `ECONNREFUSED` のように、次の書き込みでは起きないエラーがあるため。
+    #[cold]
+    fn write_messages(&mut self, buf: &[u8], too_long: io::Error) -> io::Result<usize> {
+        if buf.len() <= self.message_size {
+            return Err(too_long);
+        }
+        let mut sent = 0;
+        for message in buf.chunks(self.message_size) {
+            match self.file.write(message) {
+                Ok(n) => sent += n,
+                Err(e)
+                    if sent > 0
+                        && matches!(
+                            e.kind(),
+                            io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                        ) =>
+                {
+                    break
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(sent)
+    }
+}
+
+/// メッセージ単位のソケットに、1 つのメッセージで送れる大きさを超えて書いたときのエラーか。
+#[inline]
+fn is_message_too_long(e: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        e.raw_os_error() == Some(libc::EMSGSIZE)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = e;
+        false
+    }
+}
+
 impl Drop for OutFile {
     fn drop(&mut self) {
         if self.owned {
@@ -95,6 +163,7 @@ impl From<File> for OutFile {
             file: ManuallyDrop::new(file),
             owned: true,
             grow: PipeGrow::default(),
+            message_size: STDIO_MESSAGE_SIZE,
         }
     }
 }
@@ -117,7 +186,10 @@ impl Write for OutFile {
     #[inline]
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.grow.before_write(&self.file, buf.len());
-        self.file.write(buf)
+        match self.file.write(buf) {
+            Err(e) if is_message_too_long(&e) => self.write_messages(buf, e),
+            r => r,
+        }
     }
 
     fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
@@ -126,5 +198,68 @@ impl Write for OutFile {
 
     fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
+    }
+}
+
+// UDP で 1 度に送れる大きさは OS で異なる
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::net::UdpSocket;
+    use std::os::fd::OwnedFd;
+
+    /// 大きすぎるメッセージだけを分けて送る。
+    #[test]
+    fn long_messages_are_split() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender.connect(receiver.local_addr().unwrap()).unwrap();
+        let mut out = OutFile::from(File::from(OwnedFd::from(sender)));
+        // UDP で送れるのは 64 KiB 弱まで
+        let data: Vec<u8> = (0..70_000u32).map(|i| (i % 251) as u8).collect();
+        let mut buf = vec![0; 1 << 17];
+        let mut receive = |total: usize| {
+            let mut got = Vec::new();
+            let mut sizes = Vec::new();
+            while got.len() < total {
+                let n = receiver.recv(&mut buf).unwrap();
+                sizes.push(n);
+                got.extend_from_slice(&buf[..n]);
+            }
+            assert!(got == data[..total]);
+            sizes
+        };
+
+        // 1 回で送れれば分けない
+        out.write_all(&data[..5000]).unwrap();
+        assert_eq!(receive(5000), [5000]);
+        out.write_all(&data).unwrap();
+        let sizes = receive(data.len());
+        assert_eq!(sizes[..17], [4096; 17]);
+        assert_eq!(sizes[17..], [70_000 - 17 * 4096]);
+        out.set_message_size(30_000);
+        out.write_all(&data).unwrap();
+        assert_eq!(receive(data.len()), [30_000, 30_000, 10_000]);
+        // 分ける単位でも大きすぎればエラー
+        out.set_message_size(69_000);
+        let e = out.write_all(&data).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::EMSGSIZE));
+    }
+
+    /// 分けて送る途中の、1 度しか返らないエラーを見落とさない。
+    #[test]
+    fn error_after_a_message_is_reported() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender.connect(receiver.local_addr().unwrap()).unwrap();
+        drop(receiver);
+        let mut out = OutFile::from(File::from(OwnedFd::from(sender)));
+        // 1 つ目は送れて、2 つ目で相手がいないと分かる
+        out.set_message_size(40_000);
+        let e = out.write_all(&[0; 70_000]).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused);
     }
 }

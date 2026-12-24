@@ -431,3 +431,13 @@ fn decimal_long_separator() {
         assert_eq!(seq(&full), expected.join(&sep) + "\n", "{args:?}");
     }
 }
+
+/// 1 つのメッセージで送れない大きさの出力は、GNU と同じ単位に分けてソケットへ送る。
+#[cfg(target_os = "linux")]
+#[test]
+fn long_messages() {
+    let expected: String = (1..=60_000).map(|i| format!("{i}\n")).collect();
+    let mut cmd = Command::new(BIN);
+    cmd.arg("60000");
+    fsh_testutil::assert_long_messages(&mut cmd, 30_000, expected.as_bytes(), 8192);
+}

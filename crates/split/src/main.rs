@@ -143,7 +143,11 @@ fn stdout_buffering(file: &File) -> (usize, bool) {
 
 fn run(opts: &Options, utf8: bool) -> i32 {
     let stdout = match fsh_common::stdout_file() {
-        Ok(f) => f,
+        Ok(mut f) => {
+            // GNU の書き込みの単位 (`io_blksize` の最小値)
+            f.set_message_size(128 * 1024);
+            f
+        }
         Err(e) => {
             fsh_common::report_error(PROG, format!("standard output: {}", io_error_message(&e)));
             return 1;

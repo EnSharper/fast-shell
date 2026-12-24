@@ -308,3 +308,22 @@ fn data_arrives_while_waiting_for_input() {
 fn socket_inputs() {
     fsh_testutil::assert_socket_inputs(|| Command::new(BIN), |e| (format!("cat: -: {e}\n"), 1));
 }
+
+/// 1 つのメッセージで送れない大きさの出力は、GNU と同じ単位に分けてソケットへ送る。
+#[cfg(target_os = "linux")]
+#[test]
+fn long_messages() {
+    let dir = fsh_testutil::fresh_dir(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("long_messages"),
+    );
+    let path = dir.join("f");
+    let data = b"0123456\n".repeat(50_000);
+    std::fs::write(&path, &data).expect("write");
+    let mut cmd = Command::new(BIN);
+    cmd.arg(&path);
+    fsh_testutil::assert_long_messages(&mut cmd, 80_000, &data, 128 * 1024);
+    let mut cmd = Command::new(BIN);
+    cmd.arg("-E").arg(&path);
+    let expected = b"0123456$\n".repeat(50_000);
+    fsh_testutil::assert_long_messages(&mut cmd, 80_000, &expected, 128 * 1024);
+}
