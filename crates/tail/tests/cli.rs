@@ -1007,7 +1007,10 @@ fn long_messages() {
     let data = b"0123456\n".repeat(50_000);
     std::fs::write(&path, &data).expect("write");
     let mut cmd = Command::new(BIN);
-    cmd.args(["-c", "+1"])
-        .stdin(std::fs::File::open(&path).expect("open"));
-    fsh_testutil::assert_long_messages(&mut cmd, 30000, &data, 8192);
+    cmd.args(["-c", "+1"]);
+    // 1 つ目は、上限が 4 KiB と 8 KiB の間になる大きさ
+    for send_buffer in [3000, 30_000] {
+        cmd.stdin(std::fs::File::open(&path).expect("open"));
+        fsh_testutil::assert_long_messages(&mut cmd, send_buffer, &data, 4096);
+    }
 }

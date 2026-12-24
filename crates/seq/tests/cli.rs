@@ -439,5 +439,8 @@ fn long_messages() {
     let expected: String = (1..=60_000).map(|i| format!("{i}\n")).collect();
     let mut cmd = Command::new(BIN);
     cmd.arg("60000");
-    fsh_testutil::assert_long_messages(&mut cmd, 30_000, expected.as_bytes(), 8192);
+    // 1 つ目は、上限が 4 KiB と 8 KiB の間になる大きさ
+    for send_buffer in [3000, 30_000] {
+        fsh_testutil::assert_long_messages(&mut cmd, send_buffer, expected.as_bytes(), 4096);
+    }
 }

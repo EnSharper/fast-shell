@@ -131,11 +131,7 @@ fn start() -> i32 {
     }
 
     let stdout = match fsh_common::stdout_file() {
-        Ok(mut f) => {
-            // GNU の書き込みの単位 (BUFSIZ)
-            f.set_message_size(8192);
-            f
-        }
+        Ok(f) => f,
         Err(e) => {
             fsh_common::report_error(PROG, format!("standard output: {}", io_error_message(&e)));
             return 1;

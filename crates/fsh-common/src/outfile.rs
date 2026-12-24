@@ -117,7 +117,13 @@ impl OutFile {
         let mut sent = 0;
         for message in buf.chunks(self.message_size) {
             match self.file.write(message) {
-                Ok(n) => sent += n,
+                Ok(n) => {
+                    sent += n;
+                    if n < message.len() {
+                        // 続きは呼び出し側が書く (次のメッセージに進むと、間のデータが欠ける)
+                        break;
+                    }
+                }
                 Err(e)
                     if sent > 0
                         && matches!(
