@@ -340,6 +340,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 ## リリース
 
 1. `Cargo.toml` の `[workspace.package] version` を上げ (`cargo update --workspace` で `Cargo.lock` も更新)、`main` にマージする。
+   `.github/workflows/release.yml` のリリースノートの「前の版からの速度の変化」と「既知の差異」も、その版の内容に直す。
 2. GitHub Actions の Release ワークフローを手動実行 (workflow_dispatch) して、全ターゲットのアーカイブの作成と
    起動スクリプトの確認が通ることを試す (成果物は artifacts に置かれ、Release は作られない)。
 3. `v<version>` のタグを push すると、Release ワークフローが全ターゲットのアーカイブと `SHA256SUMS` を作り、
