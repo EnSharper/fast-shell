@@ -1000,3 +1000,68 @@ fn beyond_unicode() {
         assert_eq!(end(b"\\W", bad), None, "{bad:x?}");
     }
 }
+
+/// [`Regex::search_backward`] は、各開始位置を後ろから Pike VM で照合した結果と同じ
+/// (固定の文字列・必ず含まれる文字列・DFA による近道の確認)。
+#[test]
+fn search_backward_shortcuts() {
+    let patterns = [
+        "a",
+        "ab",
+        "aab",
+        "b\n",
+        "a*b",
+        "a.*b",
+        "a.*ab",
+        "ab.*",
+        "[ab]ab*",
+        "a+ab",
+        "ab\\|b",
+        "a*",
+        "\\(ab\\)*",
+        "\\(ab\\)*\nab",
+        "^ab",
+        "ab$",
+        "^ab$",
+        "^$",
+        "a^",
+        "\\bab",
+        "ab\\b",
+        "\\`ab",
+        "ab\\'",
+        "é",
+        "aé",
+        "[é]b",
+        ".b",
+        "[^a]b",
+        "x.*ab",
+    ];
+    let atoms = ["a", "b", "ab", "\n", "é", "x", "\u{3042}"];
+    let mut seed = 1u32;
+    for pat in patterns {
+        for utf8 in [false, true] {
+            let re = Regex::new(pat.as_bytes(), E, utf8).unwrap();
+            for _ in 0..200 {
+                let mut hay = String::new();
+                for _ in 0..12 {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    // 最後の 1 つは何も加えない
+                    hay.push_str(atoms.get((seed >> 16) as usize % 8).unwrap_or(&""));
+                }
+                let hay = hay.as_bytes();
+                let expected = (0..hay.len()).rev().find_map(|s| {
+                    if re.mode == Mode::Utf8Chars && !is_char_boundary(hay, s) {
+                        return None;
+                    }
+                    let end = re.pike.borrow_mut().run(&re, hay, s)?;
+                    Some((s, end))
+                });
+                assert_eq!(
+                    re.search_backward(hay),
+                    Ok(expected),
+                    "{pat:?} {utf8} {hay:?}"
+                );
+            }
+        }
+    }
+}
