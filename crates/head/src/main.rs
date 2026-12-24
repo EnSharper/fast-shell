@@ -79,7 +79,7 @@ pub extern "C" fn main(
 fn start() -> i32 {
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let utf8 = locale::ctype_is_utf8();
-    let cmd = match args::parse(std::env::args_os().skip(1), posixly_correct, utf8) {
+    let cmd = match args::parse(fsh_common::argv::args_os().skip(1), posixly_correct, utf8) {
         Ok(cmd) => cmd,
         Err(ArgError::Usage(e)) => {
             fsh_common::getopt::report_usage_error(PROG, &e);
@@ -117,8 +117,10 @@ fn start() -> i32 {
         }
         Err(Fatal::Exit(msg)) => {
             // GNU の error() は表示の前に stdout のバッファ (ヘッダ) を書き出す
-            out.report_error(msg);
-            return 1;
+            return match out.report_error(msg) {
+                Ok(()) => 1,
+                Err(_) => 0,
+            };
         }
     };
     // GNU の close_stdout と同じく、終了時に書き込みエラーを報告する
@@ -139,17 +141,19 @@ fn start() -> i32 {
 
 /// コマンド本体。全入力を正常に処理できたら `Ok(true)`。
 fn run(opts: &Options, out: &mut Output, utf8: bool) -> Result<bool, Fatal> {
-    let stdin_only = [OsStr::new("-").to_owned()];
+    let stdin_only = [OsStr::new("-")];
     let files = if opts.files.is_empty() {
         &stdin_only[..]
     } else {
         &opts.files[..]
     };
     let print_headers = opts.print_headers();
-    let mut first_header = true;
+    // 端末には、GNU の stdio と同じくすぐに書き出す
+    let may_hold = !out.is_terminal();
+    let mut header = Vec::new();
     let mut ok = true;
 
-    for name in files {
+    for &name in files {
         let is_stdin = name == "-";
         let display = if is_stdin {
             b"standard input"[..].into()
@@ -165,22 +169,26 @@ fn run(opts: &Options, out: &mut Output, utf8: bool) -> Result<bool, Fatal> {
                     "cannot open {} for reading: {}",
                     shell_quote(&display, Style::Always, utf8),
                     io_error_message(&e)
-                ));
+                ))?;
                 ok = false;
                 continue;
             }
         };
         if print_headers {
-            let mut header = Vec::with_capacity(display.len() + 10);
-            if !first_header {
-                header.push(b'\n');
-            }
-            header.extend_from_slice(b"==> ");
+            // 2 つ目以降は前に空行を入れる
+            let start: &[u8] = if header.is_empty() {
+                b"==> "
+            } else {
+                b"\n==> "
+            };
+            header.clear();
+            header.extend_from_slice(start);
             header.extend_from_slice(&display);
             header.extend_from_slice(b" <==\n");
-            out.buffer(&header);
-            first_header = false;
+            out.header(&header)?;
         }
+        // 読み込みで待つ可能性がある入力の前には、それまでの出力を書き出しておく
+        out.set_hold(may_hold && !input.may_block())?;
         let ctx = head::Ctx {
             name: &display,
             utf8,

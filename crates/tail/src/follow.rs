@@ -4,7 +4,7 @@
 //! Linux では先に inotify を試し ([`crate::inotify`])、使えない場合にこちらへ切り替える
 //! (GNU と同じ)。
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, SeekFrom};
 use std::path::Path;
@@ -36,9 +36,9 @@ pub struct Follow {
 /// 1 つの入力の状態 (GNU の `struct File_spec`)。
 pub struct FileSpec {
     /// 指定された名前 (`-` は標準入力)。
-    pub name: OsString,
+    pub name: &'static OsStr,
     /// 表示用の名前 (`-` なら `standard input`)。
-    pub pretty: OsString,
+    pub pretty: &'static OsStr,
     /// 開いているファイル (GNU の `fd`。閉じていれば `None`)。
     pub file: Option<File>,
     /// `file` を開き直したり閉じたりするたびに増える番号 (記述子が変わったかの判定用)。
@@ -67,11 +67,11 @@ pub struct FileSpec {
 }
 
 impl FileSpec {
-    pub fn new(name: OsString) -> Self {
+    pub fn new(name: &'static OsStr) -> Self {
         let pretty = if name == "-" {
-            OsString::from("standard input")
+            OsStr::new("standard input")
         } else {
-            name.clone()
+            name
         };
         FileSpec {
             name,
@@ -104,7 +104,7 @@ impl FileSpec {
     }
 
     pub fn path(&self) -> &Path {
-        Path::new(&self.name)
+        Path::new(self.name)
     }
 
     /// ファイルを閉じる。
@@ -152,7 +152,7 @@ fn is_directory_open_error(err: &io::Error, f: &FileSpec) -> bool {
 }
 
 /// ファイルがネットワーク上にあるか (GNU の `fremote`)。調べられなければ表示して真とする。
-pub fn fremote(out: &mut Out, file: &File, pretty: &OsString) -> Result<bool, Fatal> {
+pub fn fremote(out: &mut Out, file: &File, pretty: &OsStr) -> Result<bool, Fatal> {
     let (remote, err) = sys::is_remote(file);
     if let Some(e) = err {
         let msg = format!(
@@ -189,7 +189,7 @@ pub fn tail_file(
             }
             let msg = format!(
                 "cannot open {} for reading: {}",
-                out.quoteaf(&f.pretty),
+                out.quoteaf(f.pretty),
                 io_error_message(&e)
             );
             out.error(msg)?;
@@ -197,9 +197,9 @@ pub fn tail_file(
         }
     };
     if fl.print_headers {
-        out.header(&f.pretty)?;
+        out.header(f.pretty)?;
     }
-    let (mut ok, read_pos) = tail::tail(out, &mut file, &f.pretty, n_units, p)?;
+    let (mut ok, read_pos) = tail::tail(out, &mut file, f.pretty, n_units, p)?;
     if !fl.forever {
         return Ok(ok);
     }
@@ -208,7 +208,7 @@ pub fn tail_file(
         Err(e) => {
             ok = false;
             f.errnum = errno_of(&e);
-            out.read_error(&f.pretty, &e)?;
+            out.read_error(f.pretty, &e)?;
         }
         Ok(st) if !st.kind.is_tailable() => {
             ok = false;
@@ -217,7 +217,7 @@ pub fn tail_file(
             f.ignore = !fl.reopen;
             let msg = format!(
                 "{}: cannot follow end of this type of file{}",
-                out.quotef(&f.pretty),
+                out.quotef(f.pretty),
                 if f.ignore {
                     "; giving up on this name"
                 } else {
@@ -230,7 +230,7 @@ pub fn tail_file(
             // 大きさには fstat の値ではなく読んだ位置を使う (GNU と同じく競合を避ける)
             f.record_open(file, read_pos, &st, if is_stdin { -1 } else { 1 });
             let file = f.file.as_ref().expect("記録した");
-            f.remote = fremote(out, file, &f.pretty)?;
+            f.remote = fremote(out, file, f.pretty)?;
             return Ok(true);
         }
         Ok(_) => {}
@@ -243,9 +243,9 @@ pub fn tail_file(
 /// Windows でディレクトリを指定された場合 (Unix で読み込みが `EISDIR` になるのと同じ結果にする)。
 fn tail_directory(out: &mut Out, f: &mut FileSpec, fl: &Follow) -> Result<bool, Fatal> {
     if fl.print_headers {
-        out.header(&f.pretty)?;
+        out.header(f.pretty)?;
     }
-    let msg = format!("error reading {}: Is a directory", out.quoteaf(&f.pretty));
+    let msg = format!("error reading {}: Is a directory", out.quoteaf(f.pretty));
     out.error(msg)?;
     if fl.forever {
         f.errnum = -1;
@@ -253,7 +253,7 @@ fn tail_directory(out: &mut Out, f: &mut FileSpec, fl: &Follow) -> Result<bool, 
         f.ignore = !fl.reopen;
         let msg = format!(
             "{}: cannot follow end of this type of file{}",
-            out.quotef(&f.pretty),
+            out.quotef(f.pretty),
             if f.ignore {
                 "; giving up on this name"
             } else {
@@ -285,7 +285,7 @@ pub fn recheck(out: &mut Out, f: &mut FileSpec, blocking: bool, fl: &Follow) -> 
         f.ignore = true;
         let msg = format!(
             "{} has been replaced with an untailable symbolic link",
-            out.quoteaf(&f.pretty)
+            out.quoteaf(f.pretty)
         );
         out.error(msg)?;
     } else {
@@ -303,13 +303,13 @@ pub fn recheck(out: &mut Out, f: &mut FileSpec, blocking: bool, fl: &Follow) -> 
                     if was_tailable {
                         let msg = format!(
                             "{} has become inaccessible: {}",
-                            out.quoteaf(&f.pretty),
+                            out.quoteaf(f.pretty),
                             io_error_message(&e)
                         );
                         out.error(msg)?;
                     }
                 } else if prev_errnum != f.errnum {
-                    let msg = format!("{}: {}", out.quotef(&f.pretty), io_error_message(&e));
+                    let msg = format!("{}: {}", out.quotef(f.pretty), io_error_message(&e));
                     out.error(msg)?;
                 }
             }
@@ -317,13 +317,13 @@ pub fn recheck(out: &mut Out, f: &mut FileSpec, blocking: bool, fl: &Follow) -> 
                 if !st.kind.is_tailable() {
                     ok = untailable(out, f, was_tailable, prev_errnum, fl)?;
                 } else {
-                    f.remote = fremote(out, &file, &f.pretty)?;
+                    f.remote = fremote(out, &file, f.pretty)?;
                     if f.remote && !fl.disable_inotify {
                         ok = false;
                         f.errnum = -1;
                         let msg = format!(
                             "{} has been replaced with an untailable remote file",
-                            out.quoteaf(&f.pretty)
+                            out.quoteaf(f.pretty)
                         );
                         out.error(msg)?;
                         f.ignore = true;
@@ -342,13 +342,13 @@ pub fn recheck(out: &mut Out, f: &mut FileSpec, blocking: bool, fl: &Follow) -> 
         f.close();
     } else if prev_errnum != 0 && !sys::is_enoent(prev_errnum) {
         new_file = true;
-        out.error(format!("{} has become accessible", out.quoteaf(&f.pretty)))?;
+        out.error(format!("{} has become accessible", out.quoteaf(f.pretty)))?;
     } else if f.file.is_none() {
         // 前回は無かったので、inode が同じでも新しいファイルとして扱う
         new_file = true;
         out.error(format!(
             "{} has appeared;  following new file",
-            out.quoteaf(&f.pretty)
+            out.quoteaf(f.pretty)
         ))?;
     } else if new
         .as_ref()
@@ -358,7 +358,7 @@ pub fn recheck(out: &mut Out, f: &mut FileSpec, blocking: bool, fl: &Follow) -> 
         new_file = true;
         out.error(format!(
             "{} has been replaced;  following new file",
-            out.quoteaf(&f.pretty)
+            out.quoteaf(f.pretty)
         ))?;
         f.close();
     }
@@ -368,7 +368,7 @@ pub fn recheck(out: &mut Out, f: &mut FileSpec, blocking: bool, fl: &Follow) -> 
         f.record_open(file, 0, &st, if is_stdin { -1 } else { i8::from(blocking) });
         if st.is_regular() {
             let file = f.file.as_mut().expect("記録した");
-            xlseek(out, file, SeekFrom::Start(0), &f.pretty)?;
+            xlseek(out, file, SeekFrom::Start(0), f.pretty)?;
         }
     }
     Ok(())
@@ -389,7 +389,7 @@ fn untailable(
     if was_tailable || prev_errnum != f.errnum {
         let msg = format!(
             "{} has been replaced with an untailable file{}",
-            out.quoteaf(&f.pretty),
+            out.quoteaf(f.pretty),
             if f.ignore {
                 "; giving up on this name"
             } else {
@@ -472,7 +472,7 @@ pub fn tail_forever(out: &mut Out, specs: &mut [FileSpec], fl: &Follow) -> Resul
                     Err(e) => {
                         let msg = format!(
                             "{}: cannot change nonblocking mode: {}",
-                            out.quotef(&f.pretty),
+                            out.quotef(f.pretty),
                             io_error_message(&e)
                         );
                         out.error(msg)?;
@@ -489,7 +489,7 @@ pub fn tail_forever(out: &mut Out, specs: &mut [FileSpec], fl: &Follow) -> Resul
                     Err(e) => {
                         f.close();
                         f.errnum = errno_of(&e);
-                        let msg = format!("{}: {}", out.quotef(&f.pretty), io_error_message(&e));
+                        let msg = format!("{}: {}", out.quotef(f.pretty), io_error_message(&e));
                         out.error(msg)?;
                         continue;
                     }
@@ -521,14 +521,14 @@ pub fn tail_forever(out: &mut Out, specs: &mut [FileSpec], fl: &Follow) -> Resul
                 // 大きさが減っていれば切り詰められたとみなし、先頭から読み直す
                 // (切り詰めた後に元以上の大きさまで書かれた場合は検出できない。GNU と同じ)
                 if kind == Kind::Regular && st.size < f.size {
-                    out.error(format!("{}: file truncated", out.quotef(&f.pretty)))?;
+                    out.error(format!("{}: file truncated", out.quotef(f.pretty)))?;
                     let file = f.file.as_mut().expect("開いている");
-                    xlseek(out, file, SeekFrom::Start(0), &f.pretty)?;
+                    xlseek(out, file, SeekFrom::Start(0), f.pretty)?;
                     f.size = 0;
                 }
                 if i != last {
                     if fl.print_headers {
-                        out.header(&f.pretty)?;
+                        out.header(f.pretty)?;
                     }
                     last = i;
                 }
@@ -548,9 +548,9 @@ pub fn tail_forever(out: &mut Out, specs: &mut [FileSpec], fl: &Follow) -> Resul
             } else {
                 Limit::ToEof
             };
-            let pretty = f.pretty.clone();
+            let pretty = f.pretty;
             let file = f.file.as_mut().expect("開いている");
-            let bytes_read = out.dump(file, limit, &pretty, None)?;
+            let bytes_read = out.dump(file, limit, pretty, None)?;
             if read_unchanged && bytes_read > 0 {
                 f.n_unchanged_stats = 0;
             }
