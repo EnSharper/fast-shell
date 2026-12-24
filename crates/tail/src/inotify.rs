@@ -119,18 +119,18 @@ fn check_fspec(
         }
     };
     if f.kind == sys::Kind::Regular && st.size < f.size {
-        out.error(format!("{}: file truncated", out.quotef(&f.pretty)))?;
+        out.error(format!("{}: file truncated", out.quotef(f.pretty)))?;
         let file = f.file.as_mut().expect("開いている");
-        crate::tail::xlseek(out, file, std::io::SeekFrom::Start(0), &f.pretty)?;
+        crate::tail::xlseek(out, file, std::io::SeekFrom::Start(0), f.pretty)?;
         f.size = 0;
     } else if f.kind == sys::Kind::Regular && st.size == f.size && f.mtime == st.mtime {
         return Ok(());
     }
     let want_header = fl.print_headers && i != *prev;
-    let pretty = f.pretty.clone();
+    let pretty = f.pretty;
     let file = f.file.as_mut().expect("開いている");
-    let header = want_header.then_some(pretty.as_os_str());
-    let bytes_read = out.dump(file, Limit::ToEof, &pretty, header)?;
+    let header = want_header.then_some(pretty);
+    let bytes_read = out.dump(file, Limit::ToEof, pretty, header)?;
     f.size += bytes_read;
     if bytes_read > 0 {
         *prev = i;
@@ -185,7 +185,7 @@ pub fn tail_forever_inotify(
                 if e.raw_os_error() != Some(libc::ENOSPC) {
                     let msg = format!(
                         "cannot watch parent directory of {}: {}",
-                        out.quoteaf(&f.name),
+                        out.quoteaf(f.name),
                         io_error_message(&e)
                     );
                     out.error(msg)?;
@@ -210,7 +210,7 @@ pub fn tail_forever_inotify(
             } else if e.raw_os_error() != Some(f.errnum) {
                 let msg = format!(
                     "cannot watch {}: {}",
-                    out.quoteaf(&f.name),
+                    out.quoteaf(f.name),
                     io_error_message(&e)
                 );
                 out.error(msg)?;
@@ -246,7 +246,7 @@ pub fn tail_forever_inotify(
             let f = &specs[i];
             if let Ok(st) = sys::stat_path(f.path()) {
                 if f.dev != st.dev || f.ino != st.ino {
-                    out.error(format!("{} was replaced", out.quoteaf(&f.pretty)))?;
+                    out.error(format!("{} was replaced", out.quoteaf(f.pretty)))?;
                     return Ok(());
                 }
             }
@@ -327,7 +327,7 @@ pub fn tail_forever_inotify(
                     // 壊れたシンボリックリンク等では ENOENT になる
                     let msg = format!(
                         "cannot watch {}: {}",
-                        out.quoteaf(&specs[j].name),
+                        out.quoteaf(specs[j].name),
                         io_error_message(&e)
                     );
                     out.error(msg)?;

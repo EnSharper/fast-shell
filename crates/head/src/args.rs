@@ -5,7 +5,7 @@
 //! - `getopt` の短いオプションには GNU と同じく数字も含め、旧形式以外の位置に現れた
 //!   数字のオプション (`head -n 3 -5`) は `invalid trailing option -- 5` のエラーにする。
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 
 use fsh_common::getopt::{Arg, HasArg, LongOpt, Parser, ShortOpt, UsageError};
 use fsh_common::osstr;
@@ -39,7 +39,7 @@ pub struct Options {
     pub line_end: u8,
     /// 通常ファイルでもパイプと同じ方式で処理する (`---presume-input-pipe`。GNU のテスト用)。
     pub presume_input_pipe: bool,
-    pub files: Vec<OsString>,
+    pub files: Vec<&'static OsStr>,
 }
 
 impl Default for Options {
@@ -151,7 +151,7 @@ const LONG_OPTS: [LongOpt<Opt>; 9] = [
 /// `utf8` は数値のエラーメッセージの引用符 ('…' / ‘…’) を決める。
 pub fn parse<I>(args: I, posixly_correct: bool, utf8: bool) -> Result<Command, ArgError>
 where
-    I: IntoIterator<Item = OsString>,
+    I: IntoIterator<Item = &'static OsStr>,
 {
     let mut args = args.into_iter().peekable();
     let mut opts = Options::default();
@@ -176,7 +176,7 @@ where
             Opt::Bytes | Opt::Lines => {
                 let count_lines = opt == Opt::Lines;
                 let value = value.unwrap_or_default();
-                let value = osstr::to_bytes(&value);
+                let value = osstr::to_bytes(value);
                 opts.count_lines = count_lines;
                 // 先頭の 1 文字だけが '-' かどうかを見る (GNU と同じ)
                 let (elide, number) = match value.split_first() {
@@ -277,25 +277,25 @@ fn show_byte(c: u8) -> String {
 mod tests {
     use super::*;
 
-    fn run(args: &[&str]) -> Result<Command, ArgError> {
-        parse(args.iter().map(OsString::from), false, false)
+    fn run(args: &[&'static str]) -> Result<Command, ArgError> {
+        parse(args.iter().copied().map(OsStr::new), false, false)
     }
 
-    fn opts(args: &[&str]) -> Options {
+    fn opts(args: &[&'static str]) -> Options {
         match run(args) {
             Ok(Command::Run(o)) => o,
             other => panic!("unexpected: {other:?}"),
         }
     }
 
-    fn usage(args: &[&str]) -> String {
+    fn usage(args: &[&'static str]) -> String {
         match run(args) {
             Err(ArgError::Usage(UsageError(msg))) => msg,
             other => panic!("unexpected: {other:?}"),
         }
     }
 
-    fn fatal(args: &[&str]) -> String {
+    fn fatal(args: &[&'static str]) -> String {
         match run(args) {
             Err(ArgError::Fatal(msg)) => msg,
             other => panic!("unexpected: {other:?}"),
@@ -396,7 +396,7 @@ mod tests {
             fatal(&["-n", "x", "-c", "y"]),
             "invalid number of lines: 'x'"
         );
-        match parse(["-n", "x"].map(OsString::from), false, true) {
+        match parse(["-n", "x"].map(OsStr::new), false, true) {
             Err(ArgError::Fatal(msg)) => assert_eq!(msg, "invalid number of lines: ‘x’"),
             other => panic!("unexpected: {other:?}"),
         }
@@ -417,7 +417,7 @@ mod tests {
 
     #[test]
     fn posixly_correct_stops_at_first_operand() {
-        match parse(["a", "-n", "3"].map(OsString::from), true, false) {
+        match parse(["a", "-n", "3"].map(OsStr::new), true, false) {
             Ok(Command::Run(o)) => {
                 assert_eq!(o.n_units, 10);
                 assert_eq!(o.files, ["a", "-n", "3"]);
