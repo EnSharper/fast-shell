@@ -517,21 +517,12 @@ mod terminal {
         expect_while_waiting(&mut child, master, "==> a <==\r\n2\r\n3");
     }
 
-    /// ソケットからパイプへコピーする間も溜めない。
+    /// 端末・ソケット・パイプからコピーする場合、次の入力を待つ間も、書いたデータを読み手が読める。
+    #[cfg(target_os = "linux")]
     #[test]
-    fn socket_data_reaches_reader_while_waiting() {
-        let dir = workdir!("socket-copy");
-        let (input, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
-        let mut child = command(&dir, &["-c+1", "-"])
-            .stdin(OwnedFd::from(input))
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        peer.write_all(b"one\n").unwrap();
-        // 次のデータを待ち始めてから読む
-        std::thread::sleep(Duration::from_millis(50));
-        let stdout = child.stdout.take().unwrap();
-        expect_while_waiting(&mut child, stdout, "one\n");
+    fn data_arrives_while_waiting_for_input() {
+        let dir = workdir!("wait-copy");
+        fsh_testutil::assert_data_arrives_while_waiting(|| command(&dir, &["-c+1", "-"]));
     }
 
     /// 入力の終わりまでコピーする間も、読んだ分をすぐに書き出す (パイプ・端末から、
