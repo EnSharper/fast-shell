@@ -143,7 +143,8 @@ NFS やクォータのあるファイルシステムでは、`write` が成功�
 
 - **対象**: 64 KiB を超える書き込みが 2 回になったら出力のパイプを、64 KiB 以上の読み込みが 2 回になったら
   入力のパイプを、256 KiB に広げる (`fsh_common::pipegrow`)。出力は `fsh_common::OutFile` で書くすべての
-  コマンド、入力は `cut`・`expand`・`fold`・`nl`・`tr`・`uniq` と、`expand` と同じ処理で
+  コマンド、入力は `basenc` (`base32`・`base64`)・`cksum` (`md5sum` などの `*sum`)・`cut`・`expand`・
+  `fold`・`nl`・`paste`・`shuf`・`sum`・`tac`・`tr`・`uniq`・`wc` と、`expand` と同じ処理で
   読む `unexpand` (効果は誤差の範囲)。
   `cat`・`tee`・`head` などの `splice` によるコピーは最初から 256 KiB に、`dd` は `splice` では 256 KiB に、
   通常の書き込みでは 128 KiB に ([理由](crates/dd/README.md#高速化の方法))、`tail` は入力を

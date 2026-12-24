@@ -9,11 +9,11 @@ mod decode;
 mod encode;
 mod simd;
 
-use std::fs::File;
 use std::io;
 
 use args::{ArgError, Command, Encoding, Options};
 use fsh_common::out::Out;
+use fsh_common::pipegrow::InputPipe;
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::safeio::full_read;
 use fsh_common::{io_error_message, is_a_directory, is_broken_pipe, locale, open_input};
@@ -176,7 +176,9 @@ pub fn main(program: Program) -> i32 {
             return 1;
         }
     };
-    let mut input = Input { file: input };
+    let mut input = Input {
+        file: input.as_ref().map(InputPipe::new),
+    };
     let result = if opts.decode {
         do_decode(&opts, &mut input, &mut out)
     } else {
@@ -196,11 +198,11 @@ pub fn main(program: Program) -> i32 {
 }
 
 /// 入力。Windows で開けなかったディレクトリは `None` (読むと `Is a directory`)。
-struct Input {
-    file: Option<File>,
+struct Input<'a> {
+    file: Option<InputPipe<'a>>,
 }
 
-impl Input {
+impl Input<'_> {
     /// `buf` がいっぱいになるか入力が終わるまで読む (GNU の `fread`)。
     /// 読めたバイト数と、読み込みエラー (あれば) を返す。
     fn read_full(&mut self, buf: &mut [u8]) -> (usize, Option<io::Error>) {
@@ -216,7 +218,7 @@ fn read_error(e: &io::Error) -> Stop {
 }
 
 /// 符号化 (GNU の `do_encode`)。
-fn do_encode(opts: &Options, input: &mut Input, out: &mut Out) -> Result<(), Stop> {
+fn do_encode(opts: &Options, input: &mut Input<'_>, out: &mut Out) -> Result<(), Stop> {
     let encoding = opts.encoding;
     let mut buf = vec![0u8; ENC_CHUNK];
     let mut encoder = Encoder::new(encoding, opts.wrap);
@@ -280,7 +282,7 @@ impl Encoder {
 }
 
 /// 復号 (GNU の `do_decode`)。
-fn do_decode(opts: &Options, input: &mut Input, out: &mut Out) -> Result<(), Stop> {
+fn do_decode(opts: &Options, input: &mut Input<'_>, out: &mut Out) -> Result<(), Stop> {
     // -i で取り除くバイトは復号器が読み飛ばす
     let mut decoder = decode::decoder(opts.encoding, opts.ignore_garbage);
     // base64url では '+' か '/' を含むブロックを (復号せずに) 拒否する
