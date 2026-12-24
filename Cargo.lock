@@ -981,7 +981,6 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "fsh-common",
  "fsh-testutil",
- "memchr",
 ]
 
 [[package]]

@@ -15,7 +15,7 @@ use std::cmp::Ordering;
 use std::io::{self, Read, Write};
 
 use fsh_common::safeio::safe_read;
-use fsh_common::scan::find;
+use fsh_common::scan::MaskFinder;
 use fsh_common::{is_broken_pipe, IN_BUF_SIZE};
 
 use crate::args::CheckOrder;
@@ -81,6 +81,8 @@ struct Reader<R> {
     end: usize,
     /// `pos..scanned` に区切りが無いことを確認済み。
     scanned: usize,
+    /// 区切りを探す (`buf[..end]` が変わったら `reset` する)。
+    lines: MaskFinder<1>,
     eof: bool,
     /// 通常ファイル以外 (パイプ・端末)。読み込みを待つ前に出力を書き出す。
     interactive: bool,
@@ -112,6 +114,94 @@ struct Out<W: Write> {
     failed: Option<io::Error>,
 }
 
+impl<W: Write> Out<W> {
+    /// 溜めている範囲を書き出す。
+    fn flush_span<R>(&mut self, readers: &[Reader<R>]) -> io::Result<()> {
+        if let Some((r, s, e)) = self.span.take() {
+            self.w.write_all(&readers[r].buf[s..e])?;
+        }
+        Ok(())
+    }
+
+    /// 入力バッファ `r` の `start..end` (区切りを含む 1 行) を、前置き `prefix` を付けて書く。
+    #[inline(always)]
+    fn line<R>(
+        &mut self,
+        readers: &[Reader<R>],
+        prefix: &[u8],
+        (r, start, end): (usize, usize, usize),
+    ) -> io::Result<()> {
+        if prefix.is_empty() {
+            // 前置きの無い行は、バッファ内で連続していればまとめて出力する
+            match &mut self.span {
+                Some((sr, _, se)) if *sr == r && *se == start => *se = end,
+                _ => {
+                    self.flush_span(readers)?;
+                    self.span = Some((r, start, end));
+                }
+            }
+            return Ok(());
+        }
+        self.flush_span(readers)?;
+        self.w.write_all(prefix)?;
+        self.w.write_all(&readers[r].buf[start..end])
+    }
+}
+
+/// [`Comm::run_buffered`] での 1 つの入力の状態。行は入力バッファ内の (開始, 長さ) で表す。
+struct Cursor<'a> {
+    /// 読み込み済みのデータ。
+    buf: &'a [u8],
+    lines: MaskFinder<1>,
+    /// 次の行の開始位置。
+    pos: usize,
+    cur: (usize, usize),
+    prev: (usize, usize),
+    prev2: (usize, usize),
+    /// 進めた行の数。
+    advanced: u64,
+}
+
+impl<'a> Cursor<'a> {
+    /// 現在の行が入力バッファの中になければ `None`。
+    fn new<R>(readers: &'a [Reader<R>], f: &FileState) -> Option<Self> {
+        let Line::Buf { start, len } = f.cur else {
+            return None;
+        };
+        let rd = &readers[f.reader];
+        Some(Cursor {
+            buf: &rd.buf[..rd.end],
+            lines: rd.lines.clone(),
+            pos: rd.pos,
+            cur: (start, len),
+            prev: (0, 0),
+            prev2: (0, 0),
+            advanced: 0,
+        })
+    }
+
+    fn content(&self, (start, len): (usize, usize)) -> &'a [u8] {
+        &self.buf[start..start + len]
+    }
+
+    /// 次の行。読み込みが要るなら `None`。
+    #[inline(always)]
+    fn peek(&mut self) -> Option<(usize, usize)> {
+        let stop = self.lines.find_from(self.buf, self.pos)?;
+        Some((self.pos, stop - self.pos))
+    }
+
+    /// [`Cursor::peek`] で得た行に進む。
+    #[inline(always)]
+    fn advance(&mut self, next: (usize, usize)) {
+        self.prev2 = self.prev;
+        self.prev = self.cur;
+        self.cur = next;
+        self.pos = next.0 + next.1 + 1;
+        self.advanced += 1;
+    }
+}
+
 /// 突き合わせの状態。
 pub struct Comm<R, W: Write> {
     cfg: Config,
@@ -120,8 +210,8 @@ pub struct Comm<R, W: Write> {
     out: Out<W>,
     /// 対にならない行があった (GNU の `seen_unpairable`)。
     seen_unpairable: bool,
-    /// 列 2・列 3 の前に付ける区切り。
-    prefix: [Vec<u8>; 2],
+    /// 各列の行の前に付ける区切り。出力しない列は `None`。
+    columns: [Option<Vec<u8>>; 3],
     summary: Summary,
     /// 入力バッファの初期サイズ。
     buf_size: usize,
@@ -176,6 +266,11 @@ impl<R: Read, W: Write> Comm<R, W> {
         if cfg.only_file_2 {
             prefix3.extend_from_slice(sep);
         }
+        let columns = [
+            cfg.only_file_1.then(Vec::new),
+            cfg.only_file_2.then_some(prefix2),
+            cfg.both.then_some(prefix3),
+        ];
         Comm {
             cfg,
             readers: Vec::with_capacity(2),
@@ -186,7 +281,7 @@ impl<R: Read, W: Write> Comm<R, W> {
                 failed: None,
             },
             seen_unpairable: false,
-            prefix: [prefix2, prefix3],
+            columns,
             summary: Summary::default(),
             buf_size: IN_BUF_SIZE,
         }
@@ -200,6 +295,7 @@ impl<R: Read, W: Write> Comm<R, W> {
             pos: 0,
             end: 0,
             scanned: 0,
+            lines: MaskFinder::new([self.cfg.delim]),
             eof: false,
             interactive,
         });
@@ -225,10 +321,7 @@ impl<R: Read, W: Write> Comm<R, W> {
     }
 
     fn flush_span(&mut self) -> io::Result<()> {
-        if let Some((r, s, e)) = self.out.span.take() {
-            self.out.w.write_all(&self.readers[r].buf[s..e])?;
-        }
-        Ok(())
+        self.out.flush_span(&self.readers)
     }
 
     /// 入力 `i` の次の行を読む。
@@ -237,9 +330,8 @@ impl<R: Read, W: Write> Comm<R, W> {
         let delim = self.cfg.delim;
         loop {
             let rd = &mut self.readers[r];
-            if let Some(k) = find(delim, &rd.buf[rd.scanned..rd.end]) {
+            if let Some(stop) = rd.lines.find_from(&rd.buf[..rd.end], rd.scanned) {
                 let start = rd.pos;
-                let stop = rd.scanned + k;
                 rd.pos = stop + 1;
                 rd.scanned = rd.pos;
                 return Ok(Line::Buf {
@@ -255,6 +347,7 @@ impl<R: Read, W: Write> Comm<R, W> {
                 // 区切りで終わらない最後の行には区切りを補う (空けておいた 1 バイトに書く)
                 let start = rd.pos;
                 let len = rd.end - start;
+                rd.lines.reset();
                 rd.buf[rd.end] = delim;
                 rd.end += 1;
                 rd.pos = rd.end;
@@ -309,6 +402,7 @@ impl<R: Read, W: Write> Comm<R, W> {
             }
         }
         let rd = &mut self.readers[r];
+        rd.lines.reset();
         let limit = rd.buf.len() - 1;
         match safe_read(&mut rd.src, &mut rd.buf[rd.end..limit]) {
             Ok(0) => {
@@ -345,49 +439,36 @@ impl<R: Read, W: Write> Comm<R, W> {
 
     /// 入力 `i` の現在の行を列 `class` (1・2・3) に出力する (GNU の `writeline`)。
     fn write_line(&mut self, i: usize, class: usize) -> io::Result<()> {
-        // 前置き (`self.prefix` の添字。前置きが無ければ `None`)
-        let prefix = match class {
-            1 if self.cfg.only_file_1 => None,
-            2 if self.cfg.only_file_2 => Some(0),
-            3 if self.cfg.both => Some(1),
-            _ => return Ok(()),
-        }
-        .filter(|&k| !self.prefix[k].is_empty());
-        let r = self.files[i].reader;
-        if let (None, Line::Buf { start, len }) = (prefix, &self.files[i].cur) {
-            // 前置きの無い行は、バッファ内で連続していればまとめて出力する
-            let (start, end) = (*start, *start + *len + 1);
-            match &mut self.out.span {
-                Some((sr, _, se)) if *sr == r && *se == start => *se = end,
-                _ => {
-                    self.flush_span()?;
-                    self.out.span = Some((r, start, end));
-                }
-            }
+        let Some(prefix) = &self.columns[class - 1] else {
             return Ok(());
-        }
-        self.flush_span()?;
-        if let Some(k) = prefix {
-            self.out.w.write_all(&self.prefix[k])?;
-        }
+        };
+        let r = self.files[i].reader;
         match &self.files[i].cur {
-            Line::Buf { start, len } => self
-                .out
-                .w
-                .write_all(&self.readers[r].buf[*start..=*start + *len]),
-            Line::Own(v) => self.out.w.write_all(v),
+            Line::Buf { start, len } => {
+                let span = (r, *start, *start + *len + 1);
+                self.out.line(&self.readers, prefix, span)
+            }
+            Line::Own(v) => {
+                self.out.flush_span(&self.readers)?;
+                self.out.w.write_all(prefix)?;
+                self.out.w.write_all(v)
+            }
             Line::None => Ok(()),
         }
     }
 
     /// 並びの検査をするか (GNU の `check_order` の条件)。
     fn checks(&self, i: usize) -> bool {
-        !self.files[i].warned
-            && match self.cfg.check_order {
-                CheckOrder::Disabled => false,
-                CheckOrder::Enabled => true,
-                CheckOrder::Default => self.seen_unpairable,
-            }
+        !self.files[i].warned && self.checks_when(self.seen_unpairable)
+    }
+
+    /// 対にならない行の有無が `seen_unpairable` のとき、並びの検査をするか。
+    fn checks_when(&self, seen_unpairable: bool) -> bool {
+        match self.cfg.check_order {
+            CheckOrder::Disabled => false,
+            CheckOrder::Enabled => true,
+            CheckOrder::Default => seen_unpairable,
+        }
     }
 
     /// 並びの検査に直前の行を使う可能性があるか。
@@ -463,8 +544,98 @@ impl<R: Read, W: Write> Comm<R, W> {
         Ok(std::mem::take(&mut self.summary))
     }
 
+    /// 読み込みも並びの警告も要らない間、[`Comm::run_inner`] の本体と同じ突き合わせを進める。
+    ///
+    /// 行ごとに [`Line`] を入れ替えずに位置だけを進めるので、短い行ではこちらが速い。続きの
+    /// 行がバッファに無い場合と並びが崩れている場合は、その行の処理を始める前に戻る。
+    #[inline(never)]
+    fn run_buffered(&mut self) -> Result<(), Error> {
+        let [ra, rb] = [self.files[0].reader, self.files[1].reader];
+        if ra == rb {
+            return Ok(());
+        }
+        let (Some(mut a), Some(mut b)) = (
+            Cursor::new(&self.readers, &self.files[0]),
+            Cursor::new(&self.readers, &self.files[1]),
+        ) else {
+            return Ok(());
+        };
+        // 対にならない行が無い間・ある場合に、並びの検査をするか
+        let checks = [self.checks_when(false), self.checks_when(true)];
+        let (check_a, check_b) = (!self.files[0].warned, !self.files[1].warned);
+        let mut seen = self.seen_unpairable;
+        let mut totals = self.summary.totals;
+        loop {
+            let order = compare(a.content(a.cur), b.content(b.cur));
+            let check = checks[usize::from(seen || order != Ordering::Equal)];
+            let mut next_a = None;
+            if order != Ordering::Greater {
+                next_a = a.peek();
+                let Some(next) = next_a else { break };
+                if check
+                    && check_a
+                    && compare(a.content(a.cur), a.content(next)) == Ordering::Greater
+                {
+                    break;
+                }
+            }
+            let mut next_b = None;
+            if order != Ordering::Less {
+                next_b = b.peek();
+                let Some(next) = next_b else { break };
+                if check
+                    && check_b
+                    && compare(b.content(b.cur), b.content(next)) == Ordering::Greater
+                {
+                    break;
+                }
+            }
+            seen |= order != Ordering::Equal;
+            let (column, r, (start, len)) = match order {
+                Ordering::Less => (0, ra, a.cur),
+                Ordering::Greater => (1, rb, b.cur),
+                Ordering::Equal => (2, rb, b.cur),
+            };
+            totals[column] += 1;
+            if let Some(prefix) = &self.columns[column] {
+                self.out
+                    .line(&self.readers, prefix, (r, start, start + len + 1))
+                    .map_err(Error::Write)?;
+            }
+            if let Some(next) = next_a {
+                a.advance(next);
+            }
+            if let Some(next) = next_b {
+                b.advance(next);
+            }
+        }
+        self.seen_unpairable = seen;
+        self.summary.totals = totals;
+        let ends = [a, b].map(|c| (c.pos, c.cur, c.prev, c.prev2, c.advanced));
+        for (i, (pos, cur, prev, prev2, advanced)) in ends.into_iter().enumerate() {
+            if advanced == 0 {
+                continue;
+            }
+            let keep = self.keeps_history(i);
+            let f = &mut self.files[i];
+            let line = |(start, len)| Line::Buf { start, len };
+            f.cur = line(cur);
+            f.prev2 = match advanced {
+                _ if !keep => Line::None,
+                1 => std::mem::take(&mut f.prev),
+                _ => line(prev2),
+            };
+            f.prev = if keep { line(prev) } else { Line::None };
+            let rd = &mut self.readers[f.reader];
+            rd.pos = pos;
+            rd.scanned = pos;
+        }
+        Ok(())
+    }
+
     fn run_inner(&mut self) -> Result<(), Error> {
         loop {
+            self.run_buffered()?;
             let order = match (&self.files[0].cur, &self.files[1].cur) {
                 (Line::None, Line::None) => return Ok(()),
                 (Line::None, _) => Ordering::Greater,
@@ -795,6 +966,39 @@ mod tests {
         c.check_order = CheckOrder::Disabled;
         let (_, res) = run(&c, b"b\na\n", Some(b"c\n"), 1, 2);
         assert!(!res.unwrap().disorder);
+    }
+
+    /// 並びが崩れた入力でも、バッファの大きさ (`run_buffered` で進む範囲) によらず同じ結果に
+    /// なる。`chunk` と `buf` が最小のときは常に 1 行ずつ処理する。
+    #[test]
+    fn unsorted_inputs_do_not_depend_on_buffering() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut disorders = 0;
+        for round in 0..300 {
+            let mut a = sorted_input(&mut seed, 40, round % 3 == 0);
+            let mut b = sorted_input(&mut seed, 40, round % 3 == 0);
+            if round % 4 != 0 {
+                a.extend_from_slice(b"\nb\na");
+            }
+            if round % 5 != 0 {
+                b.extend_from_slice(b"\nc\nb\nb\n");
+            }
+            for check_order in [
+                CheckOrder::Default,
+                CheckOrder::Enabled,
+                CheckOrder::Disabled,
+            ] {
+                let mut c = cfg();
+                c.check_order = check_order;
+                c.both = round % 2 == 0;
+                let want = run(&c, &a, Some(&b), 1, 2);
+                disorders += usize::from(!matches!(&want.1, Ok(s) if !s.disorder));
+                for (chunk, buf) in [(7, 16), (1000, 64), (1 << 20, IN_BUF_SIZE)] {
+                    assert_eq!(run(&c, &a, Some(&b), chunk, buf), want, "{round} {buf}");
+                }
+            }
+        }
+        assert!(disorders > 100);
     }
 
     #[test]

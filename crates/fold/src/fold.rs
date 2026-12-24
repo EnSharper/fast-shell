@@ -5,7 +5,7 @@
 //! ことを利用して、改行を挿入する位置でだけ書き出す。
 //!
 //! - 桁の数え方が特別なバイト (`\b` `\t` `\n` `\r`。`-b` では `\n` だけ) を含まない区間は、
-//!   幅に収まる分だけまとめて読み飛ばす ([`scan::find_set_in`] / [`scan::find_in`])。
+//!   幅に収まる分だけまとめて読み飛ばす ([`MaskFinder`])。
 //! - 現在の行 (最後の改行より後ろ) は、読み込みバッファの先頭に移してから続きを読む
 //!   (`-s` で行の中の最後の空白を探せるようにするため)。改行が無く桁が幅を超えない行
 //!   (`\b` や `\r` が続く等) では、GNU と同じく行の長さだけバッファを大きくする。
@@ -21,7 +21,7 @@ use fsh_common::ctype::is_blank;
 use fsh_common::out::Out;
 use fsh_common::pipegrow::InputPipe;
 use fsh_common::safeio::safe_read;
-use fsh_common::scan;
+use fsh_common::scan::MaskFinder;
 
 /// 桁の数え方が特別なバイト (`\b` `\t` `\n` `\r`)。
 const SPECIAL: &[u8; 4] = b"\x08\t\n\r";
@@ -71,17 +71,34 @@ struct State {
 impl State {
     /// `buf[pos..end]` を折り返す。行を確定させた位置で改行を挿入して書き出す。
     fn process(&mut self, opts: &Options, out: &mut Out) -> io::Result<()> {
+        if opts.count_bytes {
+            self.process_with(MaskFinder::new(*b"\n"), opts, out)
+        } else {
+            self.process_with(MaskFinder::new(*SPECIAL), opts, out)
+        }
+    }
+
+    /// [`State::process`] の本体。`special` は桁の数え方が特別なバイトを探す。
+    fn process_with<const N: usize>(
+        &mut self,
+        mut special: MaskFinder<N>,
+        opts: &Options,
+        out: &mut Out,
+    ) -> io::Result<()> {
         let width = opts.width;
-        let count_bytes = opts.count_bytes;
+        // 次の特別なバイトの位置 (`pos` が追い越すまで探し直さない。長い行を折り返すたびに
+        // 行末まで探すと、行の長さの 2 乗の時間がかかる)
+        let mut next = special
+            .find_from(&self.buf[..self.end], self.pos)
+            .unwrap_or(self.end);
         while self.pos < self.end {
             // 幅に収まる普通のバイトの並びをまとめて読み飛ばす
-            let room = width.saturating_sub(self.column).min(self.end - self.pos);
-            let run = if count_bytes {
-                scan::find_in(b'\n', &self.buf, self.pos, room)
-            } else {
-                scan::find_set_in(&self.buf, self.pos, room, SPECIAL)
+            if next < self.pos {
+                next = special
+                    .find_from(&self.buf[..self.end], self.pos)
+                    .unwrap_or(self.end);
             }
-            .unwrap_or(room);
+            let run = width.saturating_sub(self.column).min(next - self.pos);
             self.pos += run;
             self.column += run;
             if self.pos == self.end {
@@ -89,9 +106,27 @@ impl State {
             }
             let c = self.buf[self.pos];
             if c == b'\n' {
-                self.pos += 1;
-                self.line = self.pos;
+                let mut pos = self.pos + 1;
+                next = special
+                    .find_from(&self.buf[..self.end], pos)
+                    .unwrap_or(self.end);
+                // 幅に収まり、改行まで特別なバイトが無い行をまとめて進める
+                while next < self.end && self.buf[next] == b'\n' && next - pos <= width {
+                    pos = next + 1;
+                    next = special
+                        .find_from(&self.buf[..self.end], pos)
+                        .unwrap_or(self.end);
+                }
+                self.pos = pos;
+                self.line = pos;
                 self.column = 0;
+                continue;
+            }
+            // 幅に収まる場合は `step` を呼ばずに済ませる (タブが続く場合など)
+            let column = adjust_column(self.column, c, opts.count_bytes);
+            if column <= width {
+                self.column = column;
+                self.pos += 1;
                 continue;
             }
             self.step(c, opts, out)?;
@@ -134,8 +169,7 @@ impl State {
 
     /// `buf[at]` の直前に改行を挿入し、そこから次の行を始める。
     fn break_at(&mut self, at: usize, out: &mut Out) -> io::Result<()> {
-        out.write(&self.buf[self.emitted..at])?;
-        out.push(b'\n')?;
+        out.write_range_push(&self.buf, self.emitted, at, b'\n')?;
         self.emitted = at;
         self.line = at;
         Ok(())
