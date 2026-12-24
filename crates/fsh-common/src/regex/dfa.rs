@@ -1,4 +1,4 @@
-//! 遅延構築の DFA (改行を含まない 1 行の照合用)。
+//! 遅延構築の DFA (1 行の照合と、開始位置を固定した照合用)。
 
 use std::collections::HashMap;
 use std::sync::Arc;
