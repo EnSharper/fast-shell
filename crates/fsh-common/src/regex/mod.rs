@@ -332,7 +332,8 @@ pub struct Regex {
     backtrack: RefCell<Backtrack>,
     /// 遅延構築の DFA (使える場合だけ。1 行の照合用)。
     dfa: Option<RefCell<Dfa>>,
-    /// 先頭に固定した最長一致の遅延構築の DFA (使える場合だけ。前向きの照合用)。
+    /// 先頭に固定した最長一致の遅延構築の DFA (使える場合だけ。前向きの照合と、後ろからの探索で
+    /// 開始位置ごとに照合するときに使う)。
     anchored_dfa: Option<RefCell<Dfa>>,
     /// `^` か `$` を含むか (`newline_anchor` が立っていると `anchored_dfa` を使えない)。
     has_line_look: bool,
