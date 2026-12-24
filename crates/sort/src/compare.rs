@@ -10,7 +10,7 @@ use fsh_common::f80::{self, Kind, F80};
 use fsh_common::filevercmp::filevercmp;
 use fsh_common::md5::Md5;
 
-use crate::key::{key_bounds, Ignore, Key, Tab};
+use crate::key::{Fields, Ignore, Key, Tab};
 use crate::version::version_prefix;
 use crate::word::be_word;
 
@@ -478,10 +478,11 @@ impl Comparator {
     /// (計算済みの行だけ)。
     fn keycompare(&self, a: &[u8], b: &[u8], from: usize, first: KeyPos) -> Ordering {
         let mut pos = first;
+        let (mut fa, mut fb) = (Fields::new(a, self.tab), Fields::new(b, self.tab));
         for key in &self.keys[from..] {
             let (pa, pb) = std::mem::take(&mut pos);
-            let (ba, la) = pa.unwrap_or_else(|| key_bounds(a, key, self.tab));
-            let (bb, lb) = pb.unwrap_or_else(|| key_bounds(b, key, self.tab));
+            let (ba, la) = pa.unwrap_or_else(|| fa.bounds(key));
+            let (bb, lb) = pb.unwrap_or_else(|| fb.bounds(key));
             // 終了位置が開始位置より前なら空のキー
             let ta = &a[ba..la.max(ba)];
             let tb = &b[bb..lb.max(bb)];

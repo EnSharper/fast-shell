@@ -198,113 +198,139 @@ impl Ignore {
 /// フィールドの区切り (`-t`)。`None` なら空白から非空白への境目で区切る。
 pub type Tab = Option<u8>;
 
+/// 行の中でフィールドの先頭を探す位置。
+///
+/// GNU の `begfield`・`limfield` は毎回行の先頭からフィールドを数える。前に数えた続きから
+/// 数えるので、キーを順に調べる間は行を 1 度走査するだけで済む。
+pub struct Fields<'l> {
+    line: &'l [u8],
+    tab: Tab,
+    /// `ptr` までに読み飛ばしたフィールドの数。
+    skipped: usize,
+    ptr: usize,
+}
+
+impl<'l> Fields<'l> {
+    /// `line` は行末の区切りを含まない。
+    #[inline]
+    pub fn new(line: &'l [u8], tab: Tab) -> Self {
+        Fields {
+            line,
+            tab,
+            skipped: 0,
+            ptr: 0,
+        }
+    }
+
+    /// 先頭の `n` 個のフィールドと、それぞれの直後の区切りを読み飛ばした位置 (`-t` が無ければ、
+    /// 区切りの空白は次のフィールドに含める)。
+    #[inline]
+    fn skip(&mut self, n: usize) -> usize {
+        if n < self.skipped {
+            (self.skipped, self.ptr) = (0, 0);
+        }
+        let (line, lim) = (self.line, self.line.len());
+        let mut ptr = self.ptr;
+        let mut left = n - self.skipped;
+        match self.tab {
+            Some(t) => {
+                while ptr < lim && left > 0 {
+                    left -= 1;
+                    ptr = memchr::memchr(t, &line[ptr..]).map_or(lim, |p| ptr + p + 1);
+                }
+            }
+            None => {
+                while ptr < lim && left > 0 {
+                    left -= 1;
+                    while ptr < lim && field_sep(line[ptr]) {
+                        ptr += 1;
+                    }
+                    while ptr < lim && !field_sep(line[ptr]) {
+                        ptr += 1;
+                    }
+                }
+            }
+        }
+        (self.skipped, self.ptr) = (n, ptr);
+        ptr
+    }
+
+    /// キーの開始位置 (GNU の `begfield`)。
+    #[inline]
+    fn begin(&mut self, key: &Key) -> usize {
+        let lim = self.line.len();
+        let mut ptr = self.skip(key.sword);
+        if key.skipsblanks {
+            while ptr < lim && field_sep(self.line[ptr]) {
+                ptr += 1;
+            }
+        }
+        lim.min(ptr.saturating_add(key.schar))
+    }
+
+    /// キーの終了位置 (直後の位置。GNU の `limfield`)。
+    #[inline]
+    fn end(&mut self, key: &Key) -> usize {
+        let lim = self.line.len();
+        if key.echar != 0 {
+            let mut ptr = self.skip(key.eword);
+            if key.skipeblanks {
+                while ptr < lim && field_sep(self.line[ptr]) {
+                    ptr += 1;
+                }
+            }
+            return lim.min(ptr.saturating_add(key.echar));
+        }
+        let Some(t) = self.tab else {
+            return self.skip(key.eword + 1);
+        };
+        // 区切りの手前まで。次のフィールドの先頭も分かる
+        let ptr = self.skip(key.eword);
+        let len = memchr::memchr(t, &self.line[ptr..]);
+        self.skipped = key.eword + 1;
+        self.ptr = len.map_or(lim, |n| ptr + n + 1);
+        len.map_or(lim, |n| ptr + n)
+    }
+
+    /// キーの範囲 `(開始, 終了)` を求める (終了が開始より前なら開始と同じにする前の値)。
+    ///
+    /// GNU の `fillbuf` が最初のキーについて行う計算と、`keycompare` が 2 番目以降のキーについて
+    /// 行う計算を合わせたもの。
+    #[inline]
+    pub fn bounds(&mut self, key: &Key) -> (usize, usize) {
+        let beg = (key.sword != usize::MAX).then(|| self.begin(key));
+        let lim = if key.eword == usize::MAX {
+            self.line.len()
+        } else {
+            self.end(key)
+        };
+        let beg = beg.unwrap_or_else(|| {
+            if !key.skipsblanks {
+                return 0;
+            }
+            // 最初のキーでは行末まで、2 番目以降のキーでは終了位置まで読み飛ばすが、
+            // 終了位置より後ろになった場合はどちらも空のキーになるので結果は同じ
+            let blanks = self.line[..lim].iter().take_while(|&&c| field_sep(c));
+            blanks.count()
+        });
+        (beg, lim)
+    }
+}
+
 /// 行 `line` (行末の区切りを含まない) の中で、キーの開始位置を返す (GNU の `begfield`)。
 pub fn begfield(line: &[u8], key: &Key, tab: Tab) -> usize {
-    let lim = line.len();
-    let mut ptr = 0;
-    let mut sword = key.sword;
-    match tab {
-        Some(t) => {
-            while ptr < lim && sword > 0 {
-                sword -= 1;
-                ptr = match memchr::memchr(t, &line[ptr..]) {
-                    Some(p) => ptr + p + 1,
-                    None => lim,
-                };
-            }
-        }
-        None => {
-            while ptr < lim && sword > 0 {
-                sword -= 1;
-                while ptr < lim && field_sep(line[ptr]) {
-                    ptr += 1;
-                }
-                while ptr < lim && !field_sep(line[ptr]) {
-                    ptr += 1;
-                }
-            }
-        }
-    }
-    if key.skipsblanks {
-        while ptr < lim && field_sep(line[ptr]) {
-            ptr += 1;
-        }
-    }
-    lim.min(ptr.saturating_add(key.schar))
+    Fields::new(line, tab).begin(key)
 }
 
 /// 行 `line` の中で、キーの終了位置 (直後の位置) を返す (GNU の `limfield`)。
 pub fn limfield(line: &[u8], key: &Key, tab: Tab) -> usize {
-    let lim = line.len();
-    let mut ptr = 0;
-    let mut eword = key.eword;
-    let echar = key.echar;
-    if echar == 0 {
-        eword = eword.wrapping_add(1);
-    }
-    match tab {
-        Some(t) => {
-            while ptr < lim && eword > 0 {
-                eword -= 1;
-                match memchr::memchr(t, &line[ptr..]) {
-                    Some(p) => {
-                        ptr += p;
-                        if eword > 0 || echar > 0 {
-                            ptr += 1;
-                        }
-                    }
-                    None => ptr = lim,
-                }
-            }
-        }
-        None => {
-            while ptr < lim && eword > 0 {
-                eword -= 1;
-                while ptr < lim && field_sep(line[ptr]) {
-                    ptr += 1;
-                }
-                while ptr < lim && !field_sep(line[ptr]) {
-                    ptr += 1;
-                }
-            }
-        }
-    }
-    if echar != 0 {
-        if key.skipeblanks {
-            while ptr < lim && field_sep(line[ptr]) {
-                ptr += 1;
-            }
-        }
-        ptr = lim.min(ptr.saturating_add(echar));
-    }
-    ptr
+    Fields::new(line, tab).end(key)
 }
 
-/// 行の中のキーの範囲 `(開始, 終了)` を求める (終了が開始より前なら開始と同じにする前の値)。
-///
-/// GNU の `fillbuf` が最初のキーについて行う計算と、`keycompare` が 2 番目以降のキーについて
-/// 行う計算を合わせたもの。
+/// 行の中の 1 つのキーの範囲 ([`Fields::bounds`])。
 #[inline]
 pub fn key_bounds(line: &[u8], key: &Key, tab: Tab) -> (usize, usize) {
-    let lim = if key.eword == usize::MAX {
-        line.len()
-    } else {
-        limfield(line, key, tab)
-    };
-    let beg = if key.sword != usize::MAX {
-        begfield(line, key, tab)
-    } else if key.skipsblanks {
-        // 最初のキーでは行末まで、2 番目以降のキーでは終了位置まで読み飛ばすが、
-        // 終了位置より後ろになった場合はどちらも空のキーになるので結果は同じ
-        let mut p = 0;
-        while p < lim && field_sep(line[p]) {
-            p += 1;
-        }
-        p
-    } else {
-        0
-    };
-    (beg, lim)
+    Fields::new(line, tab).bounds(key)
 }
 
 #[cfg(test)]
@@ -347,6 +373,49 @@ mod tests {
         let k = key(5, 0, 6, 0);
         assert_eq!(begfield(line, &k, Some(b',')), 6);
         assert_eq!(limfield(line, &k, Some(b',')), 6);
+    }
+
+    /// 続けて求めても、行の先頭から 1 つずつ求めても、キーの範囲は変わらない。
+    #[test]
+    fn bounds_do_not_depend_on_previous_keys() {
+        let lines: [&[u8]; 8] = [
+            b"",
+            b",",
+            b"a",
+            b"a,b,,c",
+            b"a,b,,c,",
+            b"  ab  cd ef",
+            b" , a b, ",
+            b"  ",
+        ];
+        let mut keys = Vec::new();
+        for i in 0..5 * 3 * 6 * 3 * 4 {
+            let last = i / 15 % 6;
+            keys.push(Key {
+                skipsblanks: i / 270 % 2 == 1,
+                skipeblanks: i / 540 == 1,
+                ..key(
+                    i % 5,
+                    i / 5 % 3,
+                    if last == 5 { usize::MAX } else { last },
+                    i / 90 % 3,
+                )
+            });
+        }
+        for line in lines {
+            for tab in [None, Some(b',')] {
+                for a in keys.iter().step_by(7) {
+                    let mut fields = Fields::new(line, tab);
+                    fields.bounds(a);
+                    let state = (fields.skipped, fields.ptr);
+                    for b in &keys {
+                        (fields.skipped, fields.ptr) = state;
+                        let want = key_bounds(line, b, tab);
+                        assert_eq!(fields.bounds(b), want, "{line:?} {tab:?} {a:?} {b:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
