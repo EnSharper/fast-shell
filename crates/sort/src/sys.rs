@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 
-use fsh_common::nproc::{num_processors, Query};
+use fsh_common::nproc::omp_threads;
 
 /// 物理メモリの総量 (バイト。gnulib の `physmem_total`)。
 pub fn physmem_total() -> f64 {
@@ -158,11 +158,18 @@ const MAX_SORT_SIZE_32BIT: f64 = (512u64 << 20) as f64;
 /// 既定のスレッド数の上限 (GNU の `DEFAULT_MAX_THREADS`)。
 const DEFAULT_MAX_THREADS: u64 = 8;
 
-/// `--parallel` を指定しないときのスレッド数 (GNU の `main` と同じ)。
+/// `--parallel` を指定しないときのスレッド数。
 ///
+/// 環境変数 (`OMP_NUM_THREADS`・`OMP_THREAD_LIMIT`) の扱いは GNU と同じ。`OMP_NUM_THREADS` の指定が
+/// 無ければ、使えるプロセッサの数を使う。GNU の `num_processors` と違い、CPU のアフィニティだけでなく
+/// cgroup の CPU 時間の制限も守る (制限より多いスレッドを動かすと、途中で止められて遅くなり得る)。
 /// `getenv` は環境変数を読む関数 (テストで差し替えるため)。
 pub fn default_threads(getenv: impl Fn(&str) -> Option<OsString>) -> u64 {
-    num_processors(Query::CurrentOverridable, getenv).min(DEFAULT_MAX_THREADS)
+    let omp = omp_threads(getenv);
+    omp.requested
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get() as u64))
+        .min(omp.limit)
+        .min(DEFAULT_MAX_THREADS)
 }
 
 /// ロケールを設定し、`LC_COLLATE` のロケール名を返す (`setlocale (LC_ALL, "")` と
