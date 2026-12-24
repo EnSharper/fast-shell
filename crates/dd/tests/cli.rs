@@ -693,16 +693,15 @@ fn output_pipe_capacity() {
 
     const DEFAULT: i32 = 64 * 1024;
     const GROWN: i32 = 128 * 1024;
+    if !fsh_testutil::pipes_can_grow(256 << 10) {
+        return;
+    }
     let dir = workdir!("pipe-capacity");
     let zero = "if=/dev/zero";
 
     let (before, after, len) = run(&dir, &[zero, "bs=64k", "count=16"], 0, 0);
     assert_eq!(len, 1 << 20);
-    if before != DEFAULT {
-        // ページが 4 KiB でない・ユーザーごとの上限に達している環境
-        assert_eq!(after, before);
-        return;
-    }
+    assert_eq!(before, DEFAULT);
     assert_eq!(after, GROWN);
     // 128 KiB を書いた後の書き込みで広げる
     assert_eq!(run(&dir, &[zero, "bs=64k", "count=2"], 0, 0).1, DEFAULT);
@@ -770,4 +769,36 @@ fn stdout_close_errors_are_reported() {
         "dd: closing output file 'standard output': Input/output error\n"
     );
     assert_eq!(out.code, Some(1));
+}
+
+/// `splice` で大きくコピーするとき、既定の容量のパイプを広げる (`fsh_common::pipegrow`)。
+#[cfg(target_os = "linux")]
+#[test]
+fn splice_grows_the_pipes() {
+    let dir = workdir!("splice-capacity");
+    let input = b"0123456789abcdef".repeat(100_000);
+    std::fs::write(dir.join("f"), &input).unwrap();
+    // 通常ファイルからのカーネル内コピーでは 256 KiB、通常の読み書きでは 128 KiB
+    for (args, expected) in [
+        (&["if=f", "bs=1M"][..], 256 << 10),
+        (&["if=f"], 256 << 10),
+        (&["if=f", "bs=1M", "conv=lcase"], 128 << 10),
+    ] {
+        let Some((_, stdout, out)) = fsh_testutil::pipe_capacities(command(&dir, args), b"") else {
+            return;
+        };
+        assert_eq!(stdout, expected, "{args:?}");
+        assert!(out == input, "{args:?}");
+    }
+}
+
+/// 端末・ソケット・パイプから読む場合、次の入力を待つ間も、書いたデータを読み手が読める。
+#[cfg(target_os = "linux")]
+#[test]
+fn data_arrives_while_waiting_for_input() {
+    fsh_testutil::assert_data_arrives_while_waiting(|| {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["bs=1M", "status=none"]);
+        cmd
+    });
 }

@@ -6,6 +6,8 @@
 //! - 出力: [`crate::OutFile`] の `write` が [`PipeGrow::before_write`] を呼ぶので、64 KiB を超える単位で
 //!   書くコマンドは何もしなくてよい。
 //! - 入力: `File` を [`InputPipe`] で包んで読む (対象のコマンドはルートの README を参照)。
+//!   包めない場合 (`safe_read` で読む場合など) は、読むたびに [`PipeGrow::after_read`] を直接呼ぶ。
+//!   [`crate::mapread::for_each_chunk`] は中で呼ぶので、呼び出し側では何もしなくてよい (二重に数えない)。
 //!
 //! 広げるのは既定の容量のままのパイプだけで、次のものは変えない。
 //!
@@ -149,10 +151,10 @@ mod tests {
 
     #[test]
     fn grows_after_two_large_transfers() {
-        let (r, w) = pipe(0, None);
-        if capacity(&w) != DEFAULT_PIPE_SIZE {
-            return; // 利用者ごとの上限に達しているか、ページの大きさが違う環境
+        if !fsh_testutil::pipes_can_grow(GROWN_PIPE_SIZE) {
+            return;
         }
+        let (r, w) = pipe(0, None);
         let mut g = PipeGrow::default();
         for _ in 0..9 {
             g.before_write(&w, DEFAULT_PIPE_SIZE);
@@ -177,6 +179,10 @@ mod tests {
 
     #[test]
     fn other_pipes_are_left_alone() {
+        // 広げられない環境では、変えないことを確かめられない (1 MiB のパイプも作る)
+        if !fsh_testutil::pipes_can_grow(1 << 20) {
+            return;
+        }
         for (flags, size) in [
             (0, Some(4096)),
             (0, Some(128 * 1024)),

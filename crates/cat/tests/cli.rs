@@ -281,3 +281,30 @@ fn stdout_close_errors_are_reported() {
     assert_eq!(out.stderr, "cat: write error: Input/output error\n");
     assert_eq!(out.code, Some(1));
 }
+
+/// `splice` で大きくコピーするとき、既定の容量のパイプを広げる (`fsh_common::pipegrow`)。
+#[cfg(target_os = "linux")]
+#[test]
+fn splice_grows_the_pipes() {
+    let input = b"0123456789abcdef".repeat(100_000);
+    let Some((stdin, stdout, out)) = fsh_testutil::pipe_capacities(Command::new(BIN), &input)
+    else {
+        return;
+    };
+    assert_eq!((stdin, stdout), (256 << 10, 256 << 10));
+    assert!(out == input);
+}
+
+/// 端末・ソケット・パイプから読む場合、次の入力を待つ間も、書いたデータを読み手が読める。
+#[cfg(target_os = "linux")]
+#[test]
+fn data_arrives_while_waiting_for_input() {
+    fsh_testutil::assert_data_arrives_while_waiting(|| Command::new(BIN));
+}
+
+/// ソケットの入力の終わりとエラーを、GNU と同じく read の結果で判断する。
+#[cfg(target_os = "linux")]
+#[test]
+fn socket_inputs() {
+    fsh_testutil::assert_socket_inputs(|| Command::new(BIN), |e| (format!("cat: -: {e}\n"), 1));
+}

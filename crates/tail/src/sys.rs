@@ -336,25 +336,6 @@ const LOCAL_FS_MAGICS: [u32; 104] = [
     0xABBA1974, 0x12FF7B4, 0x58465342, 0x12FD16D, 0x33, 0x2FC12FC1, 0x5A4F4653, 0x58295829,
 ];
 
-/// 入力のパイプの容量を広げる (書き手との切り替えを減らす)。失敗しても無視する。
-pub fn grow_pipe(file: &File) {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::AsRawFd;
-        const PIPE_SIZE: libc::c_int = 1 << 20;
-        let fd = file.as_raw_fd();
-        // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
-        unsafe {
-            let current = libc::fcntl(fd, libc::F_GETPIPE_SZ);
-            if (0..PIPE_SIZE).contains(&current) {
-                libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE);
-            }
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = file;
-}
-
 /// 位置を指定して読む (ファイル位置は変わらない、Windows では変わる)。
 /// 割り込みは読み直す。
 pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
