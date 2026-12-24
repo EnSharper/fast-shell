@@ -661,3 +661,43 @@ fn invalid_lines_between_numbers() {
         0,
     );
 }
+
+#[test]
+fn invalid_ignore_copies_text() {
+    let args = ["--invalid=ignore", "--to=si"];
+    // 変換できない行と変換できる行が交互に続く
+    let stdin = b"abc\n\n1000\nx\ty z\n+1\n-\n.\nab\0cd\n2000\n 3000\nlast".repeat(3);
+    let want = b"abc\n\n1.0K\nx y z\n+1\n-\n.\nab\n2.0K\n 3.0K\nlast".repeat(3);
+    check(&args, &stdin, &want, b"", 0);
+    // 接尾辞は変換できない行からも取り除かれる
+    check(
+        &["--invalid=ignore", "--suffix=c"],
+        b"abc\nab\n1c\n",
+        b"ab\nab\n1c\n",
+        b"",
+        0,
+    );
+    // 選んでいないフィールドと、区切りの指定
+    check(
+        &["--invalid=ignore", "--to=si", "--field=2"],
+        b"abc\na 1000\na b\n",
+        b"abc\na 1.0K\na b\n",
+        b"",
+        0,
+    );
+    check(
+        &["--invalid=ignore", "--to=si", "-d,", "--field=-"],
+        b"a b,1000,c\n",
+        b"a b,1.0K,c\n",
+        b"",
+        0,
+    );
+    // 変換できない行だけでも `--debug` の警告が出る
+    check(
+        &["--invalid=ignore", "--to=si", "--debug"],
+        b"abc\n",
+        b"abc\n",
+        b"numfmt: failed to convert some of the input numbers\n",
+        0,
+    );
+}

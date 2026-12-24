@@ -240,6 +240,13 @@ fn run(opts: &Options, out: &mut Out, utf8: bool) -> Result<bool, Stop> {
         while let Some(n) = conv.fast_line(reader.buffered(), out)? {
             reader.consume(n);
         }
+        let n = conv.text_lines(reader.buffered());
+        if n > 0 {
+            out.write(&reader.buffered()[..n])?;
+            reader.consume(n);
+            valid = false;
+            continue;
+        }
         let l = match reader.next_line(&mut input, out) {
             Ok(Some(l)) => l,
             Ok(None) => break,
