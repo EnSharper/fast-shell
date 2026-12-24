@@ -389,10 +389,10 @@ struct Split {
 impl Split {
     /// スレッド 1 つ当たりのバイト数の目安。合計が少ないときに多くのスレッドを使うと、縮む時間の割に
     /// CPU 時間が増える。
-    const PER_THREAD: u64 = 4 * 1024 * 1024;
+    const PER_THREAD: u64 = 8 * 1024 * 1024;
     /// 1 度に取るバイト数の目安と、数の上限。小さいファイルを 1 つずつ取ると、ロックの競合が増える。
     const PER_BATCH: u64 = 256 * 1024;
-    const MAX_BATCH: u64 = 16;
+    const MAX_BATCH: u64 = 32;
 
     /// `files` 個で合計 `bytes` バイトの計算を、`max_threads` 以下のスレッドに分ける。
     fn new(max_threads: usize, bytes: u64, files: usize) -> Split {
@@ -515,10 +515,7 @@ where
             let pool = &pool;
             let spawned = std::thread::Builder::new()
                 .stack_size(THREAD_STACK)
-                .spawn_scoped(scope, move || {
-                    unshare_descriptors();
-                    pool.work(&mut other);
-                });
+                .spawn_scoped(scope, move || pool.work(&mut other));
             if spawned.is_err() {
                 break;
             }
@@ -743,20 +740,6 @@ where
     }
 }
 
-/// 記述子の表を、他のスレッドと別にする。
-///
-/// Linux では、表を共有するスレッドがあると、開く・読む・閉じるたびに排他の処理が入り、小さいファイルが
-/// 多いと CPU 時間が 1 割前後増える。新しいスレッドが使うのは、自分で開いたファイルと、複製される標準出力・
-/// 標準エラーだけなので、分けても動作は変わらない。
-fn unshare_descriptors() {
-    // SAFETY: 呼び出したスレッドの記述子の表を複製するだけで、メモリーには触れない。開いている記述子は
-    // 同じ番号のまま使える。失敗したら (seccomp で禁じられている場合など) 共有したまま続ける。
-    #[cfg(target_os = "linux")]
-    unsafe {
-        libc::unshare(libc::CLONE_FILES);
-    }
-}
-
 /// 先に計算するために開く。FIFO などに置き換わっていても待たない。
 fn open_ahead(name: &OsStr) -> io::Result<File> {
     let mut options = File::options();
@@ -842,8 +825,8 @@ mod tests {
             (s.threads, s.batch)
         };
         assert_eq!(split(8, 8 * MIB, 2), (2, 1));
-        assert_eq!(split(8, 8 * MIB, 1600), (2, 16));
-        assert_eq!(split(8, 16 * MIB, 320), (4, 5));
+        assert_eq!(split(8, 8 * MIB, 1600), (2, 32));
+        assert_eq!(split(8, 32 * MIB, 640), (4, 5));
         assert_eq!(split(8, 1000 * MIB, 1000), (8, 1));
         assert_eq!(split(8, u64::MAX, 3), (3, 1));
         assert_eq!(split(128, u64::MAX, 1_000_000), (128, 1));
