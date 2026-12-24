@@ -1096,7 +1096,7 @@ mod tests {
         let matchers = [
             fastmap(|c| c.is_ascii_alphabetic()),
             fastmap(|c| !matches!(c, b' ' | b'\t' | b'\n')),
-            fastmap(|c| !matches!(c, b'a' | b'b' | b'c')),
+            fastmap(|c| !matches!(c, b'a'..=b'c')),
             fastmap(|c| c != b'.'),
         ];
         let alphabet = b"ab xY.\n\t\0-";
