@@ -22,8 +22,11 @@ mod debug;
 mod engine;
 mod input;
 mod key;
+mod rec;
+mod refine;
 mod sys;
 mod tempfile;
+mod version;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};

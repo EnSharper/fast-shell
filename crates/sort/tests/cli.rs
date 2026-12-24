@@ -1069,6 +1069,225 @@ fn stderr_write_failure_read_only() {
     assert_eq!(out.status.code(), Some(2));
 }
 
+/// 再現できる疑似乱数 (xorshift)。
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+/// `文字列,整数,文字列` の行。比較用の値の境目 (8・15 バイト) の前後の長さや、NUL、長い共通の
+/// 接頭辞、同じ行が多く混ざるようにする。
+fn field_lines(n: usize) -> Vec<Vec<u8>> {
+    let texts: [&[u8]; 12] = [
+        b"",
+        b"a",
+        b"abcdefgh",
+        b"abcdefgh\0",
+        b"abcdefghi",
+        b"ABCDEFGHIJKLMNO",
+        b"abcdefghijklmno",
+        b"abcdefghijklmno\0",
+        b"abcdefghijklmnop",
+        b"/usr/share/doc/package/examples/one",
+        b"/usr/share/doc/package/examples/two",
+        b"\xe3\x81\x82\xff",
+    ];
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    (0..n)
+        .map(|_| {
+            let (a, b) = (texts[rng.below(12)], texts[rng.below(12)]);
+            [a, format!(",{},", rng.below(30)).as_bytes(), b].concat()
+        })
+        .collect()
+}
+
+fn field(line: &[u8], k: usize) -> &[u8] {
+    line.split(|&c| c == b',').nth(k).unwrap()
+}
+
+fn number(line: &[u8]) -> u32 {
+    std::str::from_utf8(field(line, 1))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// 比較用の値が等しい行を、続きの値を読み込み直して並べ替えても、行を比べたときと同じ順序になる。
+#[test]
+fn equal_words_are_refined() {
+    type Cmp = fn(&[u8], &[u8]) -> std::cmp::Ordering;
+    let cases: [(&[&str], Cmp); 7] = [
+        (&[], |a, b| a.cmp(b)),
+        (&["-r"], |a, b| b.cmp(a)),
+        (&["-f"], |a, b| {
+            let f = |s: &[u8]| s.to_ascii_uppercase();
+            f(a).cmp(&f(b)).then(a.cmp(b))
+        }),
+        (&["-t,", "-k1,1", "-k2,2n"], |a, b| {
+            field(a, 0)
+                .cmp(field(b, 0))
+                .then(number(a).cmp(&number(b)))
+                .then(a.cmp(b))
+        }),
+        (&["-t,", "-k2,2nr", "-k3,3r"], |a, b| {
+            number(b)
+                .cmp(&number(a))
+                .then(field(b, 2).cmp(field(a, 2)))
+                .then(a.cmp(b))
+        }),
+        (&["-s", "-t,", "-k3,3", "-k2,2n"], |a, b| {
+            field(a, 2).cmp(field(b, 2)).then(number(a).cmp(&number(b)))
+        }),
+        (&["-u", "-t,", "-k1,1r"], |a, b| {
+            field(b, 0).cmp(field(a, 0))
+        }),
+    ];
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    // 並列に処理するのは 128 Ki 行以上の場合だけ
+    for (n, variants) in [
+        (3000, &["--parallel=1", "-S50K"][..]),
+        (140_000, &["--parallel=2", "--parallel=3", "--parallel=8"]),
+    ] {
+        let lines = field_lines(n);
+        let mut input = lines.join(&b'\n');
+        input.push(b'\n');
+        for (args, cmp) in &cases {
+            let mut want = lines.clone();
+            want.sort_by(|a, b| cmp(a, b));
+            if args.contains(&"-u") {
+                want.dedup_by(|b, a| cmp(a, b).is_eq());
+            }
+            let mut want = want.join(&b'\n');
+            want.push(b'\n');
+            for variant in variants {
+                let args = [&args[..], &[variant]].concat();
+                let out = sort_in(dir, &args, &input);
+                assert!(out.status.success(), "{args:?}");
+                assert!(out.stdout == want, "{args:?} ({n} 行)");
+            }
+        }
+    }
+}
+
+/// 1 行ずつしか分かれない入力 (分ける段数の上限を超える) と、すべて同じ長い行。
+#[test]
+fn degenerate_groups() {
+    let mut lines: Vec<Vec<u8>> = (0..1500).map(|i| vec![b'a'; i * 7 % 1500 + 1]).collect();
+    lines.extend(std::iter::repeat_n(vec![b'b'; 5000], 100));
+    let mut input = lines.join(&b'\n');
+    input.push(b'\n');
+    for (args, unique) in [(&[][..], false), (&["-s", "-k1"], false), (&["-u"], true)] {
+        let want = sorted_lines(&input, unique);
+        check(args, &input, 0, &want, b"");
+    }
+}
+
+/// `-n` の値がすべて等しく、正確でない大きな組 (行を比べて並列に並べ替える)。
+#[test]
+fn large_inexact_group() {
+    const N: usize = 70_000;
+    // 37 は N と互いに素なので、i * 37 % N は 0..N の並べ替えになる
+    let numbers = (0..N).map(|i| i * 37 % N / 2);
+    let line = |n: usize, i: usize| format!("1234567890123456789012{n:05} {i}\n");
+    let input: String = numbers
+        .clone()
+        .enumerate()
+        .map(|(i, n)| line(n, i))
+        .collect();
+    let mut order: Vec<(usize, usize)> = numbers.enumerate().map(|(i, n)| (n, i)).collect();
+    order.sort_unstable();
+    let stable: String = order.iter().map(|&(n, i)| line(n, i)).collect();
+    let unique: String = order.iter().step_by(2).map(|&(n, i)| line(n, i)).collect();
+    for parallel in ["--parallel=1", "--parallel=3", "--parallel=4"] {
+        for (arg, want) in [("-s", &stable), ("-u", &unique)] {
+            let args = [parallel, arg, "-k1,1n"];
+            check(&args, input.as_bytes(), 0, want.as_bytes(), b"");
+        }
+    }
+}
+
+/// 少しずつしか分かれない大きな組 (続きを読むのをやめて、行を比べて並べ替える) と、その逆順。
+#[test]
+fn slowly_splitting_groups() {
+    const N: usize = 40_000;
+    let line = |n: usize| "a".repeat(n) + "\n";
+    // 37 は N と互いに素
+    let lengths = || (0..N).map(|i| i * 37 % N / 200);
+    let shuffled: String = lengths().map(line).collect();
+    let sorted: String = (0..N).map(|n| line(n / 200)).collect();
+    let reversed: String = (0..N).rev().map(|n| line(n / 200)).collect();
+    let unique: String = (0..N / 200).map(line).collect();
+    for input in [&shuffled, &reversed] {
+        for args in [&["-s", "-k1,1"][..], &["--parallel=4"], &["--parallel=1"]] {
+            check(args, input.as_bytes(), 0, sorted.as_bytes(), b"");
+        }
+        check(&["-r"], input.as_bytes(), 0, reversed.as_bytes(), b"");
+        check(&["-u"], input.as_bytes(), 0, unique.as_bytes(), b"");
+    }
+}
+
+/// 逆順の入力でも、`-s` では等しいキーの行を入力の順に保つ。
+#[test]
+fn reversed_input_stays_stable() {
+    const N: usize = 200_000;
+    let line = |key: usize, i: usize| format!("{key:06} {i}\n");
+    let input: String = (0..N).map(|i| line((N - 1 - i) / 3, i)).collect();
+    let mut order: Vec<(usize, usize)> = (0..N).map(|i| ((N - 1 - i) / 3, i)).collect();
+    order.sort_unstable();
+    let want: String = order.iter().map(|&(key, i)| line(key, i)).collect();
+    for key in ["-k1,1", "-k1,1n", "-k1,1V"] {
+        check(&["-s", key], input.as_bytes(), 0, want.as_bytes(), b"");
+    }
+}
+
+/// 多くのキーで、キーごとに 1 行ずつしか分かれない入力 (段数の上限に達する)。
+#[test]
+fn many_keys() {
+    const N: usize = 200;
+    // i 行目は i 番目のキーだけが違う
+    let line = |i: usize| ",".repeat(i) + "x" + &",".repeat(N - i) + "\n";
+    let input: String = (0..N).map(line).collect();
+    let want: String = (0..N).rev().map(line).collect();
+    let keys: Vec<String> = (1..=N).map(|k| format!("-k{k},{k}")).collect();
+    let mut args = vec!["-s", "-t,"];
+    args.extend(keys.iter().map(String::as_str));
+    check(&args, input.as_bytes(), 0, want.as_bytes(), b"");
+}
+
+/// `-c` は、読み足すときに直前の行を写す。バッファ (1 MiB) の境目をまたぐ行も比べられる。
+#[test]
+fn check_across_buffers() {
+    let mut input = Vec::new();
+    for i in 0..60 {
+        input.extend_from_slice(format!("{i:03}").as_bytes());
+        input.resize(input.len() + 50_000, b'x');
+        input.push(b'\n');
+    }
+    check(&["-c"], &input, 0, b"", b"");
+    for i in [1, 20, 21, 41, 42, 59] {
+        // i + 1 行目の先頭を、直前の行より前になるようにする
+        let at = i * 50_004;
+        let mut bad = input.clone();
+        bad[at..at + 3].copy_from_slice(format!("{:03}", i - 1).as_bytes());
+        bad[at + 3] = b'a';
+        let line = &bad[at..at + 50_003];
+        let msg = [
+            format!("sort: -:{}: disorder: ", i + 1).as_bytes(),
+            line,
+            b"\n",
+        ]
+        .concat();
+        check(&["-c"], &bad, 1, b"", &msg);
+        check(&["-C"], &bad, 1, b"", b"");
+    }
+}
+
 /// 書き込みは成功し、`close` で初めて失敗が分かった場合も、GNU と同じく失敗として報告する。
 #[test]
 fn close_errors_are_reported() {
