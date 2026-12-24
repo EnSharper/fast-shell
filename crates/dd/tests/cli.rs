@@ -791,3 +791,14 @@ fn splice_grows_the_pipes() {
         assert!(out == input, "{args:?}");
     }
 }
+
+/// 端末・ソケット・パイプから読む場合、次の入力を待つ間も、書いたデータを読み手が読める。
+#[cfg(target_os = "linux")]
+#[test]
+fn data_arrives_while_waiting_for_input() {
+    fsh_testutil::assert_data_arrives_while_waiting(|| {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["bs=1M", "status=none"]);
+        cmd
+    });
+}

@@ -393,6 +393,95 @@ pub fn pipe_capacities(mut cmd: Command, input: &[u8]) -> Option<(usize, usize, 
     Some((pipe_capacity(&in_r), pipe_capacity(&out_r), output))
 }
 
+/// 端末・ソケット・パイプの標準入力から標準出力のパイプへ、次の入力を待つ間も書き込み済みの
+/// データが読み手に届くことを確かめる。`cmd` は、読めた分をすぐに標準出力へ書くコマンド。
+///
+/// パイプへの `splice` は、次の入力を待つ間もパイプをロックしたままにするので、入力の種類に
+/// よってはデータが届かなくなる。
+#[cfg(target_os = "linux")]
+pub fn assert_data_arrives_while_waiting(cmd: impl Fn() -> Command) {
+    use std::io::{Read, Write};
+    use std::os::fd::OwnedFd;
+    use std::time::Duration;
+
+    let (master, slave) = open_pty();
+    let (socket, peer) = std::os::unix::net::UnixStream::pair().expect("socketpair");
+    let (pipe_rd, pipe_wr) = new_pipe();
+    let inputs = [
+        ("terminal", OwnedFd::from(slave), master),
+        ("socket", socket.into(), OwnedFd::from(peer).into()),
+        ("pipe", pipe_rd.into(), pipe_wr),
+    ];
+    for (name, input, mut peer) in inputs {
+        let mut child = cmd()
+            .stdin(input)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        let mut stdout = child.stdout.take().expect("piped");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        // 届かない場合は read も戻らないので、別のスレッドで読んで時間を区切る
+        let reader = std::thread::spawn(move || {
+            while wait.recv().is_ok() {
+                let mut buf = [0; 4];
+                let got = stdout.read_exact(&mut buf).ok().map(|()| buf);
+                if tx.send(got).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut results = Vec::new();
+        for line in [b"one\n", b"two\n"] {
+            peer.write_all(line).expect("write input");
+            // コマンドが次の入力を待ち始めてから読む (早すぎても誤って失敗することは無い)
+            std::thread::sleep(Duration::from_millis(50));
+            go.send(()).expect("reader");
+            let got = rx.recv_timeout(Duration::from_secs(10));
+            let ok = got == Ok(Some(*line));
+            results.push(got);
+            if !ok {
+                break;
+            }
+        }
+        // 止めればロックが外れ、読み手も戻る
+        let _ = child.kill();
+        child.wait().expect("wait");
+        drop((go, rx));
+        reader.join().expect("reader");
+        assert_eq!(
+            results,
+            [Ok(Some(*b"one\n")), Ok(Some(*b"two\n"))],
+            "{name}"
+        );
+    }
+}
+
+/// 擬似端末を作り (マスター, スレーブ) を返す。
+#[cfg(target_os = "linux")]
+fn open_pty() -> (fs::File, fs::File) {
+    use std::os::fd::FromRawFd;
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: 記述子を書き込む先は有効で、名前・属性・大きさは NULL (指定しない) でよい。
+    let r = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(r, 0, "openpty");
+    // 並行するテストの子プロセスに渡らないようにする
+    for fd in [master, slave] {
+        // SAFETY: openpty が返した有効な記述子に対する fcntl。
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
+    // SAFETY: openpty が返した有効な記述子で、他に所有者はいない。
+    unsafe { (fs::File::from_raw_fd(master), fs::File::from_raw_fd(slave)) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

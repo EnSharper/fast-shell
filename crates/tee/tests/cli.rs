@@ -443,3 +443,20 @@ fn large_writes_grow_the_output_pipe() {
         }
     }
 }
+
+/// 端末・ソケット・パイプから読む場合、次の入力を待つ間も、書いたデータを読み手が読める。
+#[cfg(target_os = "linux")]
+#[test]
+fn data_arrives_while_waiting_for_input() {
+    fsh_testutil::assert_data_arrives_while_waiting(|| Command::new(BIN));
+    fsh_testutil::assert_data_arrives_while_waiting(|| {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["/dev/null"]);
+        cmd
+    });
+    fsh_testutil::assert_data_arrives_while_waiting(|| {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["-p"]);
+        cmd
+    });
+}
