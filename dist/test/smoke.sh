@@ -25,6 +25,33 @@ trap 'rm -rf "$tmp"' EXIT
 export FSH_OTHER="$tmp/other ver & \$(x) 'q'"
 cp -R "$root" "$FSH_OTHER"
 FSH_OTHER=$(CDPATH='' cd -P -- "$FSH_OTHER" && pwd -P)
+# ":" (PATH の区切り) を含むフォルダは断る。Git Bash では実際の名前にならないので試さない
+case $(uname -s) in
+    MINGW* | MSYS*) FSH_COLON= ;;
+    *)
+        FSH_COLON="$tmp/co:lon"
+        cp -R "$root" "$FSH_COLON"
+        ;;
+esac
+export FSH_COLON
+# bin の無いフォルダも断る
+FSH_NOBIN="$tmp/nobin"
+mkdir "$FSH_NOBIN"
+cp "$root/activate" "$FSH_NOBIN/"
+# (Windows 版には activate.fish が無い)
+if [ -e "$root/activate.fish" ]; then cp "$root/activate.fish" "$FSH_NOBIN/"; fi
+export FSH_NOBIN
+# 非 ASCII の文字と制御文字を含むフォルダ (zsh の %x は、これらを別の形で表示する)。
+# 制御文字は Windows の名前に使えず、Git Bash には zsh も無いので試さない
+case $(uname -s) in
+    MINGW* | MSYS*) FSH_NONASCII= ;;
+    *)
+        FSH_NONASCII="$tmp/日本 é"$'\e[31m'
+        cp -R "$root" "$FSH_NONASCII"
+        FSH_NONASCII=$(CDPATH='' cd -P -- "$FSH_NONASCII" && pwd -P)
+        ;;
+esac
+export FSH_NONASCII
 
 fail=0
 run() {
@@ -82,6 +109,22 @@ deactivate() { echo other; }
 fast-shell-deactivate
 [ "$(deactivate)" = other ] || die "deactivate was removed"
 [ "$PATH" = "$before_path" ] || die "PATH after fast-shell-deactivate=$PATH"
+# ":" を含むフォルダと bin の無いフォルダは断り、何も変えない (有効化済みならそのまま使える)
+for refused in "$FSH_NOBIN" ${FSH_COLON:+"$FSH_COLON"}; do
+    if . "$refused/activate" 2>/dev/null; then die "not refused: $refused"; fi
+    [ "$PATH" = "$before_path" ] || die "PATH after a refused folder=$PATH"
+    [ -z "${FAST_SHELL_HOME:-}" ] || die "FAST_SHELL_HOME is set by a refused folder"
+    ! command -v _fast_shell_path_without >/dev/null 2>&1 || die "a function remains after a refused folder"
+    . "$FSH_ROOT/activate"
+    if . "$refused/activate" 2>/dev/null; then die "not refused when enabled: $refused"; fi
+    [ "$PATH" = "$FSH_ROOT/bin:$before_path" ] || die "a refused folder changed the enabled PATH=$PATH"
+    [ "$FAST_SHELL_HOME" = "$FSH_ROOT" ] || die "a refused folder changed FAST_SHELL_HOME=$FAST_SHELL_HOME"
+    [ "$PS1" = "(fast-shell) orig> " ] || die "a refused folder changed PS1=$PS1"
+    fast-shell-deactivate
+    [ "$PATH" = "$before_path" ] || die "PATH after a refused folder and fast-shell-deactivate=$PATH"
+done
+# 非 ASCII の文字などを含むフォルダでも、ロケールに関わらず有効になる
+[ -z "$FSH_NONASCII" ] || LC_ALL=C __SHELL__ -c ". \"\$FSH_NONASCII/activate\" && [ \"\$FAST_SHELL_HOME\" = \"\$FSH_NONASCII\" ]" || die "non-ASCII folder in the C locale"
 # 実行した (source しなかった) 場合は失敗する
 if __SHELL__ "$FSH_ROOT/activate" 2>/dev/null; then die "executing activate succeeded"; fi
 '
@@ -134,6 +177,19 @@ test (deactivate) = other; or die "deactivate was overwritten"
 fast-shell-deactivate
 test (deactivate) = other; or die "deactivate was removed"
 test (string join : $PATH) = (string join : $before_path); or die "PATH after fast-shell-deactivate"
+for refused in $FSH_NOBIN $FSH_COLON
+    test -n "$refused"; or continue
+    source $refused/activate.fish 2>/dev/null; and die "not refused: $refused"
+    test (string join : $PATH) = (string join : $before_path); or die "PATH after a refused folder"
+    set -q FAST_SHELL_HOME; and die "FAST_SHELL_HOME is set by a refused folder"
+    source $FSH_ROOT/activate.fish
+    source $refused/activate.fish 2>/dev/null; and die "not refused when enabled: $refused"
+    test (string join : $PATH) = (string join : $FSH_ROOT/bin $before_path); or die "a refused folder changed the enabled PATH"
+    test "$FAST_SHELL_HOME" = $FSH_ROOT; or die "a refused folder changed FAST_SHELL_HOME"
+    test (fish_prompt) = "(fast-shell) orig> "; or die "a refused folder changed the prompt"
+    fast-shell-deactivate
+    test (string join : $PATH) = (string join : $before_path); or die "PATH after a refused folder and fast-shell-deactivate"
+end
 true
 '
 else

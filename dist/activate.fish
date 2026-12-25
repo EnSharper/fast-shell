@@ -8,24 +8,29 @@
 #
 # プロンプトを変えたくない場合は FAST_SHELL_DISABLE_PROMPT を空でない値にしてから読み込む。
 
-# 有効化済みなら先に無効にする (二重に有効にしても PATH に重複させない)。
-# 有効化済みのシェルから起動した子シェルでは、関数は無く PATH と FAST_SHELL_HOME だけが
-# 引き継がれているので、そのフォルダ (別のバージョンのこともある) の bin を PATH から取り除く。
-if functions -q fast-shell-deactivate
-    fast-shell-deactivate
-else if set -q FAST_SHELL_HOME
-    while set -l idx (contains -i -- "$FAST_SHELL_HOME/bin" $PATH)
-        set -e PATH[$idx]
-    end
-end
-
-# このスクリプトのあるフォルダ (シンボリックリンクは解決する)
+# このスクリプトのあるフォルダ (シンボリックリンクは解決する)。
+# 使えないフォルダなら、有効化済みの状態も含めて何も変えずに終わるよう、先に確かめる
 set -l _fast_shell_root (builtin realpath (dirname -- (status --current-filename)))
 # (最上位の return は fish 3.4 より前では効かないため、残りは else の中に書く)
 if test -z "$_fast_shell_root"; or not test -d "$_fast_shell_root/bin"
     echo "fast-shell: bin directory not found next to activate.fish" >&2
     false
+else if string match -q '*:*' -- "$_fast_shell_root"
+    # PATH は ":" で区切るので、":" を含むフォルダは入れられない (activate を参照)
+    echo "fast-shell: cannot be enabled in a folder whose path contains ':'" >&2
+    false
 else
+    # 有効化済みなら先に無効にする (二重に有効にしても PATH に重複させない)。
+    # 有効化済みのシェルから起動した子シェルでは、関数は無く PATH と FAST_SHELL_HOME だけが
+    # 引き継がれているので、そのフォルダ (別のバージョンのこともある) の bin を PATH から取り除く。
+    if functions -q fast-shell-deactivate
+        fast-shell-deactivate
+    else if set -q FAST_SHELL_HOME
+        while set -l idx (contains -i -- "$FAST_SHELL_HOME/bin" $PATH)
+            set -e PATH[$idx]
+        end
+    end
+
     # 元に戻す。引数 nondestructive (Python venv の activate.fish が既存の deactivate を呼ぶときの形) の
     # 場合は何もしない (venv と同時に使うため)。
     function fast-shell-deactivate --description "Disable fast-shell in this shell"

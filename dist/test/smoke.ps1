@@ -94,4 +94,59 @@ if ((prompt) -ne 'orig> ') { Fail "prompt after deactivate with FAST_SHELL_DISAB
 if ($env:PATH -ne $beforePath) { Fail "PATH after deactivate with FAST_SHELL_DISABLE_PROMPT: $env:PATH" }
 Remove-Item -Path Env:FAST_SHELL_DISABLE_PROMPT
 
+# A folder whose path contains the separator of PATH and one without bin are refused, and
+# nothing is changed (fast-shell stays enabled if it is).
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('fsh-smoke-' + [guid]::NewGuid())
+$refused = Join-Path $tmp "sep$([System.IO.Path]::PathSeparator)x"
+New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+Copy-Item -Recurse -LiteralPath $Root -Destination $refused
+$noBin = Join-Path $tmp 'nobin'
+New-Item -ItemType Directory -Path $noBin | Out-Null
+Copy-Item -LiteralPath (Join-Path $Root 'fast-shell.ps1') -Destination $noBin
+foreach ($case in @(@($refused, 'cannot be enabled'), @($noBin, 'bin folder not found'))) {
+    $message = ''
+    try { . (Join-Path $case[0] 'fast-shell.ps1') } catch { $message = "$_" }
+    if ($message -notmatch $case[1]) { Fail "not refused: $($case[0]): $message" }
+    if ($env:PATH -ne $beforePath) { Fail "PATH after a refused folder: $env:PATH" }
+    if ($env:FAST_SHELL_HOME) { Fail 'FAST_SHELL_HOME is set by a refused folder' }
+    if (Test-Path -Path Variable:fsh_*) { Fail 'variables remain after a refused folder' }
+
+    . (Join-Path $Root 'fast-shell.ps1')
+    $enabledPath = $env:PATH
+    $message = ''
+    try { . (Join-Path $case[0] 'fast-shell.ps1') } catch { $message = "$_" }
+    if ($message -notmatch $case[1]) { Fail "not refused when enabled: $($case[0]): $message" }
+    if ($env:PATH -ne $enabledPath -or $env:FAST_SHELL_HOME -ne $Root) { Fail 'a refused folder changed the enabled state' }
+    fast-shell-deactivate
+    if ($env:PATH -ne $beforePath) { Fail "PATH after a refused folder and fast-shell-deactivate: $env:PATH" }
+}
+
+# Run without dot-sourcing (as from Explorer) in a folder with a curly quote, which
+# PowerShell treats as a single quote. The code added to the end of the copy runs in the
+# new interactive session after fast-shell is enabled, and ends that session.
+$quote = Join-Path $tmp "it$([char]0x2019)s"
+Copy-Item -Recurse -LiteralPath $Root -Destination $quote
+$env:FSH_OTHER = $quote
+$env:FSH_MARK = Join-Path $tmp 'mark.txt'
+Add-Content -LiteralPath (Join-Path $quote 'fast-shell.ps1') -Encoding Ascii -Value @(
+    ''
+    'Set-Content -LiteralPath $env:FSH_MARK -Value ($env:FAST_SHELL_HOME -ceq $env:FSH_OTHER)'
+    '[Environment]::Exit(0)'
+)
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = $exe
+$psi.Arguments = '-NoProfile -ExecutionPolicy Bypass -Command "& (Join-Path $env:FSH_OTHER fast-shell.ps1)"'
+$psi.UseShellExecute = $false
+$psi.RedirectStandardInput = $true
+$process = [System.Diagnostics.Process]::Start($psi)
+$process.StandardInput.Close()
+if (-not $process.WaitForExit(120000)) {
+    $process.Kill()
+    Fail 'running without dot-sourcing did not finish'
+}
+if (-not (Test-Path -LiteralPath $env:FSH_MARK) -or (Get-Content -LiteralPath $env:FSH_MARK) -ne 'True') {
+    Fail 'fast-shell was not enabled by running without dot-sourcing in a folder with a curly quote'
+}
+Remove-Item -Recurse -Force -LiteralPath $tmp
+
 Write-Host 'smoke.ps1: ok'

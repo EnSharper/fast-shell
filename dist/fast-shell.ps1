@@ -29,9 +29,27 @@ if ($MyInvocation.InvocationName -ne '.') {
     # Not dot-sourced: changes to aliases and the prompt would be lost when the
     # script ends, so open a nested interactive session instead.
     $fsh_exe = (Get-Process -Id $PID).Path
-    $fsh_script = $MyInvocation.MyCommand.Path.Replace("'", "''")
+    # (PowerShell also treats the curly quotes U+2018 - U+201B as single quotes.)
+    $fsh_script = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent(
+        $MyInvocation.MyCommand.Path)
     & $fsh_exe -NoExit -NoLogo -Command ". '$fsh_script'"
     exit $LASTEXITCODE
+}
+
+# Check the folder first, so that nothing is changed (even if fast-shell is already
+# enabled) when it cannot be used.
+$fsh_root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$fsh_bin = Join-Path $fsh_root 'bin'
+if (-not (Test-Path -LiteralPath $fsh_bin -PathType Container)) {
+    Remove-Variable -Name fsh_root, fsh_bin
+    Write-Error 'fast-shell: bin folder not found next to fast-shell.ps1'
+    return
+}
+if ($fsh_bin.Contains([string][System.IO.Path]::PathSeparator)) {
+    # PATH would be split there into unrelated (even relative) folders.
+    Remove-Variable -Name fsh_root, fsh_bin
+    Write-Error "fast-shell: cannot be enabled in a folder whose path contains '$([System.IO.Path]::PathSeparator)'"
+    return
 }
 
 # Already enabled: disable first so that PATH has no duplicate entries.
@@ -59,14 +77,8 @@ if ($env:FAST_SHELL_HOME) {
     _FastShellRemoveFromPath (Join-Path $env:FAST_SHELL_HOME 'bin')
 }
 
-$global:_FastShellRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$global:_FastShellBin = Join-Path $global:_FastShellRoot 'bin'
-if (-not (Test-Path -LiteralPath $global:_FastShellBin -PathType Container)) {
-    Write-Error "fast-shell: bin folder not found next to fast-shell.ps1"
-    Remove-Variable -Name _FastShellRoot, _FastShellBin -Scope Global
-    Remove-Item -Path Function:_FastShellRemoveFromPath, Function:_FastShellDefaultPrompt -Force
-    return
-}
+$global:_FastShellRoot = $fsh_root
+$global:_FastShellBin = $fsh_bin
 
 function global:fast-shell-deactivate {
     # "deactivate nondestructive" is how the activate script of Python venv
@@ -177,4 +189,4 @@ if (-not (Get-Command -Name deactivate -ErrorAction SilentlyContinue)) {
     function global:deactivate { fast-shell-deactivate @args }
 }
 
-Remove-Variable -Name fsh_names, fsh_name, fsh_alias, fsh_func -ErrorAction SilentlyContinue
+Remove-Variable -Name fsh_root, fsh_bin, fsh_names, fsh_name, fsh_alias, fsh_func -ErrorAction SilentlyContinue

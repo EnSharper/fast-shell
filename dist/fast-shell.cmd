@@ -22,21 +22,53 @@ if not "%~1"=="" goto :bad_option
 
 if not exist "%~dp0bin\" goto :no_bin
 
+rem Check the folder and PATH first, so that nothing is changed (even if fast-shell
+rem is already enabled) when it cannot be enabled. (exit /b also ends setlocal.)
+rem PATH would be split at ";" into unrelated (even relative) folders.
+setlocal DisableDelayedExpansion
+set "_fsh_home=%~dp0"
+if not "%_fsh_home:;=%"=="%_fsh_home%" goto :bad_folder
+rem cmd cannot handle a line longer than 8191 characters. An inherited PATH can be longer
+rem than that, and then "!PATH!" is not expanded to its value (check it alone first).
+rem Leave some room for the rest of the lines below.
+setlocal EnableDelayedExpansion
+set "_fsh_path="
+set "_fsh_path=!PATH!"
+if defined PATH if not defined _fsh_path goto :too_long
+rem (A "set" that fails keeps the old value, so clear it first.)
+set "_fsh_path="
+set "_fsh_path=!_fsh_home!bin;!PATH!"
+if not defined _fsh_path goto :too_long
+if not "!_fsh_path:~8000,1!"=="" goto :too_long
+endlocal & endlocal
+
 rem Already enabled (in this session or in a parent): disable first so that
 rem PATH does not get duplicate entries.
-if defined FAST_SHELL_HOME call :disable
+if not defined FAST_SHELL_HOME goto :not_enabled
+call :disable
+if errorlevel 1 exit /b 1
+:not_enabled
 
 set "FAST_SHELL_HOME=%~dp0"
 set "FAST_SHELL_HOME=%FAST_SHELL_HOME:~0,-1%"
-set "PATH=%FAST_SHELL_HOME%\bin;%PATH%"
+
+rem PATH and PROMPT may contain quotes, "&", "!" and "^". Expanding them with percent
+rem signs would let cmd run the text after a quote and "&", so expand them with
+rem delayed expansion, and carry them over endlocal in a "for" variable (it is
+rem expanded after endlocal, when delayed expansion is off again).
+setlocal EnableDelayedExpansion
+set "_fsh_path=!FAST_SHELL_HOME!\bin;!PATH!"
+for /f "delims=" %%V in (""!_fsh_path!"") do endlocal & set "PATH=%%~V"
 
 if defined FAST_SHELL_DISABLE_PROMPT goto :prompt_done
-set "FAST_SHELL_OLD_PROMPT=%PROMPT%"
-if not defined FAST_SHELL_OLD_PROMPT set "FAST_SHELL_OLD_PROMPT=$P$G"
-set "PROMPT=(fast-shell) %FAST_SHELL_OLD_PROMPT%"
+if not defined PROMPT set "PROMPT=$P$G"
+setlocal EnableDelayedExpansion
+for /f "delims=" %%V in (""!PROMPT!"") do endlocal & set "FAST_SHELL_OLD_PROMPT=%%~V" & set "PROMPT=(fast-shell) %%~V"
 :prompt_done
 
-doskey fast-shell-deactivate="%~f0" --deactivate >nul 2>&1
+rem System programs are run by full path, because cmd looks for commands in the
+rem current directory first.
+"%SystemRoot%\System32\doskey.exe" fast-shell-deactivate="%~f0" --deactivate >nul 2>&1
 
 rem Started by double-click (Explorer runs: cmd.exe /c ""...\fast-shell.cmd" ")?
 rem Then the settings would be lost when this script ends, so open an interactive cmd.
@@ -50,29 +82,38 @@ set "_FSH_NEW_WINDOW="
 title fast-shell
 echo fast-shell is enabled in this window: "%FAST_SHELL_HOME%\bin"
 echo Type "fast-shell-deactivate" to disable it, or "exit" to close the window.
-cmd /k
+"%SystemRoot%\System32\cmd.exe" /k
 exit /b
 
 :deactivate
 call :disable
-doskey fast-shell-deactivate= >nul 2>&1
+if errorlevel 1 exit /b 1
+"%SystemRoot%\System32\doskey.exe" fast-shell-deactivate= >nul 2>&1
 exit /b 0
 
 rem Remove "%FAST_SHELL_HOME%\bin;" from PATH and restore the prompt.
-rem (The folder must not contain "!", "%", "=" or "^": with delayed expansion
-rem cmd removes "^" from the folder name in the line below, and the others
-rem cannot be used in a substitution.)
+rem (If the folder contains "!", "=" or "^", PATH is not restored correctly: with
+rem delayed expansion cmd removes "^" from the folder name in the substitution
+rem below, and "!" and "=" cannot be used in it.)
 :disable
 if not defined FAST_SHELL_HOME goto :disable_prompt
 setlocal EnableDelayedExpansion
+set "_fsh_path="
+set "_fsh_path=!PATH!"
+if defined PATH if not defined _fsh_path goto :too_long
+rem (8000 characters as above, plus the ";" added at both ends.)
+set "_fsh_path="
 set "_fsh_path=;!PATH!;"
+if not defined _fsh_path goto :too_long
+if not "!_fsh_path:~8002,1!"=="" goto :too_long
 set "_fsh_path=!_fsh_path:;%FAST_SHELL_HOME%\bin;=;!"
 set "_fsh_path=!_fsh_path:~1,-1!"
-endlocal & set "PATH=%_fsh_path%"
+for /f "delims=" %%V in (""!_fsh_path!"") do endlocal & set "PATH=%%~V"
 set "FAST_SHELL_HOME="
 :disable_prompt
 if not defined FAST_SHELL_OLD_PROMPT exit /b 0
-set "PROMPT=%FAST_SHELL_OLD_PROMPT%"
+setlocal EnableDelayedExpansion
+for /f "delims=" %%V in (""!FAST_SHELL_OLD_PROMPT!"") do endlocal & set "PROMPT=%%~V"
 set "FAST_SHELL_OLD_PROMPT="
 exit /b 0
 
@@ -88,6 +129,14 @@ exit /b 0
 echo fast-shell: unknown option: %1 1>&2
 echo Usage: %~nx0 [--deactivate] 1>&2
 exit /b 2
+
+:too_long
+echo fast-shell: PATH is too long for cmd, so it was not changed 1>&2
+exit /b 1
+
+:bad_folder
+echo fast-shell: cannot be enabled in a folder whose path contains ";" 1>&2
+exit /b 1
 
 :no_bin
 echo fast-shell: bin folder not found next to %~nx0 1>&2
