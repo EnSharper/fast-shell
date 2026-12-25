@@ -259,6 +259,8 @@ fn run(opts: Options, utf8: bool) -> Result<bool, Fatal> {
                 Outcome::Done => Ok(()),
                 Outcome::BrokenPipe => return Err(Fatal::BrokenPipe),
                 Outcome::Fallback => copy_plain(&mut input, &mut out.file, &mut buf),
+                Outcome::ReadFailed(e) => Err(CopyError::Read(io::Error::from_raw_os_error(e))),
+                Outcome::WriteFailed(e) => Err(CopyError::Write(io::Error::from_raw_os_error(e))),
             }
         } else {
             copy_formatted(&mut input, &mut out.file, &mut buf, &mut formatter)

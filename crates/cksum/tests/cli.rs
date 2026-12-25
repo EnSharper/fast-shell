@@ -487,6 +487,46 @@ fn few_file_descriptors() {
     }
 }
 
+/// 使えるメモリーが少なくても、1 つずつなら処理できるときは、複数のスレッドでも異常終了しない。
+#[cfg(target_os = "linux")]
+#[test]
+fn little_memory() {
+    let dir = workdir!("memory");
+    std::fs::write(dir.join("big"), vec![1; 5_000_000]).unwrap();
+    std::fs::write(dir.join("small"), [2; 100]).unwrap();
+    // 先頭の計算が終わるまで、後ろの結果が溜まる
+    let mut names = vec!["big"; 4];
+    names.resize(12_000, "small");
+    let run = |limit: &str, threads: &str| {
+        Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("ulimit {limit}; exec \"$0\" \"$@\""))
+            .args([BIN, "-a", "md5"])
+            .args(&names)
+            .current_dir(&dir)
+            .env("LC_ALL", "C")
+            .env("OMP_NUM_THREADS", threads)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let expected = run("-v unlimited", "1");
+    assert_eq!(stderr_of(&expected), "");
+    // アドレス空間 (`-v`) と、書き込めるメモリー (`-d`) の上限
+    for limit in ["-v 8000", "-v 12000", "-v 24000", "-d 6000", "-d 8000"] {
+        // 起動できる下限は、ビルドの種類やシステムによって異なる
+        if !run(limit, "1").status.success() {
+            assert_ne!(limit, "-v 24000", "起動できるはずの上限");
+            continue;
+        }
+        for threads in ["4", "16"] {
+            let out = run(limit, threads);
+            assert_eq!(stderr_of(&out), "", "{limit} {threads}");
+            assert!(out.stdout == expected.stdout, "{limit} {threads}");
+        }
+    }
+}
+
 /// 書き込みに失敗しても、残りの処理とエラーの表示を続ける。
 #[cfg(target_os = "linux")]
 #[test]

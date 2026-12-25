@@ -24,9 +24,10 @@
 //!
 //! - 共有しうる出力が通常ファイルかブロックデバイスなら、[`Outcome::Fallback`] を返す。書く範囲を
 //!   先に `lseek` で確保する方法は、途中で終了したときに書いていない範囲が残るので使わない。
-//! - 共有しうる入力が通常ファイルかブロックデバイスなら、読む範囲を先に `lseek` で確保し
-//!   (`SEEK_CUR` は `read` と同じロックを取る)、位置を明示して転送する。途中で終了すると、確保した
-//!   範囲の残りは誰にも読まれないが、読んだデータを書き終える前に終了した場合と同じ。
+//! - 共有しうる入力が通常ファイルかブロックデバイスなら、出力がパイプの場合だけカーネル内でコピーする
+//!   ([`copy_shared_file_to_pipe`])。読む範囲を先に `lseek` で確保し (`SEEK_CUR` は `read` と同じロックを
+//!   取る)、位置を明示して転送する。それ以外の出力と [`copy_limited_interruptible`] では
+//!   [`Outcome::Fallback`] を返す。
 
 use std::fs::File;
 #[cfg(target_os = "linux")]
@@ -47,6 +48,12 @@ pub enum Outcome {
     Fallback,
     /// 出力先のパイプの読み手が終了した (EPIPE)。
     BrokenPipe,
+    /// 読み込みに失敗した (値は errno)。位置は失敗したところより後ろに進んでいて、改めて読んでも同じ
+    /// エラーにならないことがあるので、このエラーを報告すること。
+    ReadFailed(i32),
+    /// EPIPE 以外の理由で書き込みに失敗した (値は errno)。[`Outcome::ReadFailed`] と同じく、このエラーを
+    /// 報告すること。
+    WriteFailed(i32),
 }
 
 /// [`copy_limited_interruptible`] の結果。
@@ -242,6 +249,21 @@ fn transfer(
         }
         return (Interruptible::Finished(Outcome::Fallback), 0);
     }
+    // 位置を共有しうる入力 (モジュールの説明を参照)
+    if (in_type.is_file() || in_type.is_block_device())
+        && may_share_offset(input)
+        && !(range_when_shared && out_type.is_file())
+    {
+        // EAGAIN で止まると確保した範囲が残るので、O_NONBLOCK の出力では使わない
+        if !restart || !out_type.is_fifo() || !in_type.is_file() || is_nonblocking(output) {
+            return (Interruptible::Finished(Outcome::Fallback), 0);
+        }
+        if limit > pipegrow::DEFAULT_PIPE_SIZE as u64 {
+            pipegrow::grow(output, pipegrow::GROWN_PIPE_SIZE);
+        }
+        let (outcome, copied) = copy_shared_file_to_pipe(input, output, limit);
+        return (Interruptible::Finished(outcome), copied);
+    }
     let method = if in_type.is_file() && out_type.is_file() {
         Method::CopyFileRange
     } else if in_type.is_fifo() || (out_type.is_fifo() && never_waits(in_meta)) {
@@ -253,15 +275,6 @@ fn transfer(
     } else {
         return (Interruptible::Finished(Outcome::Fallback), 0);
     };
-
-    let mut reserved = (may_share_offset(input)
-        && !(range_when_shared && method == Method::CopyFileRange)
-        && (in_type.is_file() || in_type.is_block_device()))
-    .then(|| Reserved::new(input));
-    // 確保した範囲を転送し終える前に EAGAIN で戻ると、他の読み手が進めた位置を戻してしまう
-    if reserved.is_some() && is_nonblocking(output) {
-        return (Interruptible::Finished(Outcome::Fallback), 0);
-    }
 
     // パイプの既定の容量 (64 KiB) で足りる量なら広げない (fcntl の呼び出しを省く)
     if method == Method::Splice && limit > pipegrow::DEFAULT_PIPE_SIZE as u64 {
@@ -286,53 +299,30 @@ fn transfer(
         if remaining == 0 {
             return (Interruptible::Finished(Outcome::Done), copied);
         }
-        let mut len = usize::try_from(remaining).map_or(chunk, |r| r.min(chunk));
-        let mut offset;
-        let mut offset_ptr = std::ptr::null_mut();
-        if let Some(reserved) = &mut reserved {
-            let Some((start, reserved_len)) = reserved.range(remaining) else {
-                return (Interruptible::Finished(Outcome::Fallback), copied);
-            };
-            offset = start;
-            len = reserved_len;
-            offset_ptr = &raw mut offset;
-        }
-        // SAFETY: 2 つの記述子は呼び出し中に有効で、入力の位置には NULL か、書き込める変数
-        // `offset` へのポインタを渡す。
+        let len = usize::try_from(remaining).map_or(chunk, |r| r.min(chunk));
+        let null = std::ptr::null_mut();
+        // SAFETY: 2 つの記述子は呼び出し中に有効で、オフセットに NULL を渡すので
+        // ユーザー空間のメモリには触れない。
         let n = unsafe {
             match method {
-                Method::CopyFileRange => {
-                    libc::copy_file_range(fd_in, offset_ptr, fd_out, std::ptr::null_mut(), len, 0)
-                }
+                Method::CopyFileRange => libc::copy_file_range(fd_in, null, fd_out, null, len, 0),
                 Method::Splice => {
                     let n = spin.run(
                         || !restart && pending(),
-                        |flags| {
-                            libc::splice(
-                                fd_in,
-                                offset_ptr,
-                                fd_out,
-                                std::ptr::null_mut(),
-                                len,
-                                flags,
-                            )
-                        },
+                        |flags| libc::splice(fd_in, null, fd_out, null, len, flags),
                     );
                     match n {
                         Some(n) => n,
                         None => return (Interruptible::Interrupted, copied),
                     }
                 }
-                Method::Sendfile => libc::sendfile64(fd_out, fd_in, offset_ptr, len),
+                Method::Sendfile => libc::sendfile64(fd_out, fd_in, null, len),
             }
         };
         match n {
             // 正の値は len 以下 (32bit でも isize に収まる) なので u64 にそのまま変換できる
             n if n > 0 => {
                 copied += n as u64;
-                if let Some(reserved) = &mut reserved {
-                    reserved.advance(n as usize);
-                }
                 if !restart && pending() {
                     return (Interruptible::Interrupted, copied);
                 }
@@ -366,69 +356,166 @@ fn may_share_offset(file: &File) -> bool {
     file.as_raw_fd() <= libc::STDERR_FILENO
 }
 
-/// 位置を共有しうる入力から読む、先に確保した範囲。
+/// 位置を共有しうる通常ファイル `input` を、パイプ `output` へ最大 `limit` バイト `splice` でコピーする。
 ///
-/// 使い終わる前に破棄すると、残りの分だけ位置を戻す (入力の終わりより後ろを確保した場合など)。
+/// 256 KiB 以下の範囲を `lseek` で確保してから転送する。確保した範囲は自分だけのものなので、必ず
+/// 使い切る。途中で戻すと、後ろの範囲を確保した他の読み手がいる場合に、位置がずれて重複や欠けになる。
+///
+/// - `splice` が使えなければ、残りを `pread` と `write` で処理してから [`Outcome::Fallback`] を返す。
+/// - 出力の読み手がいなくなった場合 (EPIPE) や、読み書きのエラーでは戻さない。読んだデータを
+///   書けなかった場合と同じで、コマンドはどれもここでこの入力の処理を終える。途中で終了した場合も同じ。
+/// - 範囲の途中で入力の終わりになったときだけ、使わなかった分を戻す ([`give_back`])。
 #[cfg(target_os = "linux")]
-struct Reserved<'a> {
-    input: &'a File,
-    start: libc::loff_t,
+fn copy_shared_file_to_pipe(input: &File, output: &File, limit: u64) -> (Outcome, u64) {
+    use std::os::fd::AsRawFd;
+
+    let mut spin = PipeSpin::default();
+    let mut copied: u64 = 0;
+    while copied < limit {
+        let Some((mut offset, mut len)) = reserve(input, limit - copied) else {
+            // 入力の終わりかどうかは、呼び出し側が read で確かめる
+            return (Outcome::Fallback, copied);
+        };
+        while len > 0 {
+            // SAFETY: 2 つの記述子は呼び出し中に有効。入力の位置には書き込める変数 (呼び出しで
+            // 転送した分だけ進む) へのポインタを、出力には NULL を渡す。
+            let call = |flags| unsafe {
+                libc::splice(
+                    input.as_raw_fd(),
+                    &raw mut offset,
+                    output.as_raw_fd(),
+                    std::ptr::null_mut(),
+                    len,
+                    flags,
+                )
+            };
+            // 確保した範囲を使い切るため、途中では戻らない (`None` にはならない)
+            let Some(n) = spin.run(|| false, call) else {
+                continue;
+            };
+            if n > 0 {
+                // 正の値は len 以下
+                len -= n as usize;
+                copied += n as u64;
+                continue;
+            }
+            if n < 0 {
+                match std::io::Error::last_os_error().raw_os_error() {
+                    Some(libc::EINTR) => continue,
+                    Some(libc::EPIPE) => return (Outcome::BrokenPipe, copied),
+                    _ => {}
+                }
+                let (n, result) = copy_range(input, output, offset as u64, len);
+                len -= n;
+                copied += n as u64;
+                if let Err(outcome) = result {
+                    return (outcome, copied);
+                }
+            }
+            // 残りは入力の終わりより後ろ
+            if len > 0 {
+                give_back(input, len);
+            }
+            return (Outcome::Fallback, copied);
+        }
+    }
+    (Outcome::Done, copied)
+}
+
+/// 共有している位置を進めて、`limit` バイト以下の範囲を確保し、その先頭と長さを返す。
+///
+/// 位置を変えられないか、位置が入力の大きさに達していれば、何もせずに `None` を返す。
+#[cfg(target_os = "linux")]
+fn reserve(input: &File, limit: u64) -> Option<(libc::loff_t, usize)> {
+    use std::io::{Seek, SeekFrom};
+    // 途中で終了したときに、読まれずに飛ばされる最大の量になるので、read で読む量と同じにする
+    const CHUNK: u64 = crate::IN_BUF_SIZE as u64;
+
+    let mut input = input;
+    let pos = input.stream_position().ok()?;
+    let left = input.metadata().ok()?.len().saturating_sub(pos);
+    // 範囲の終わりを CHUNK の倍数に揃え、入力の大きさを超えないようにする
+    let len = (CHUNK - pos % CHUNK).min(left).min(limit);
+    if len == 0 {
+        return None;
+    }
+    // 調べた後に他の読み手が位置を進めていることがあるので、進めた後の位置から範囲を求める
+    let end = input.seek(SeekFrom::Current(len as i64)).ok()?;
+    Some(((end - len) as i64, len as usize))
+}
+
+/// 確保した範囲のうち、入力の終わりより後ろの `len` バイトを戻す。
+///
+/// 戻す分があるのは、確保する直前に他の読み手が位置を進めたか、入力が縮んだ場合だけ。このとき位置は入力の
+/// 終わり以降にあり、read で読む他の読み手は 0 バイトを読んで位置を変えない。確保する他の読み手は、
+/// 確保した分を同じように戻す。どちらも相対的に動かすので、順序によらず、全員が戻し終えると位置は
+/// ちょうど入力の終わりになる。
+///
+/// 自分が入力の終わりに達する前に入力が伸びた場合、伸びた分も確保した範囲に入っていれば自分が読むので、
+/// 位置は正しい。ずれるのは、入力の終わりを見てからここで戻すまでの間に、確保していた範囲を超えて入力が
+/// 伸び、しかも他の読み手がその先を読んだ場合だけ。
+#[cfg(target_os = "linux")]
+fn give_back(input: &File, len: usize) {
+    use std::io::{Seek, SeekFrom};
+    let mut input = input;
+    // 進めたときの lseek が成功しているので、戻す方も失敗しない
+    let _ = input.seek(SeekFrom::Current(-(len as i64)));
+}
+
+/// `input` の `offset` から `len` バイトを、`pread` と `write` でパイプ `output` へコピーする。
+///
+/// 戻り値はコピーしたバイト数 (`len` より少なければ入力の終わり) と、エラー。
+#[cfg(target_os = "linux")]
+fn copy_range(
+    input: &File,
+    output: &File,
+    offset: u64,
     len: usize,
+) -> (usize, Result<(), Outcome>) {
+    use std::io::{ErrorKind, Write};
+    use std::os::unix::fs::FileExt;
+
+    let errno = |e: &std::io::Error| e.raw_os_error().unwrap_or(libc::EIO);
+    let mut buf = vec![0; len];
+    let mut output = output;
+    let mut copied = 0;
+    while copied < len {
+        let mut data = match input.read_at(&mut buf[..len - copied], offset + copied as u64) {
+            Ok(0) => break,
+            Ok(n) => &buf[..n],
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return (copied, Err(Outcome::ReadFailed(errno(&e)))),
+        };
+        while !data.is_empty() {
+            match output.write(data) {
+                Ok(n) => {
+                    copied += n;
+                    data = &data[n..];
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                // 他のプロセスが後から O_NONBLOCK にした場合
+                Err(e) if e.kind() == ErrorKind::WouldBlock => wait_writable(output),
+                Err(e) if e.kind() == ErrorKind::BrokenPipe => {
+                    return (copied, Err(Outcome::BrokenPipe));
+                }
+                Err(e) => return (copied, Err(Outcome::WriteFailed(errno(&e)))),
+            }
+        }
+    }
+    (copied, Ok(()))
 }
 
+/// パイプに空きができる (か読み手がいなくなる) まで待つ。
 #[cfg(target_os = "linux")]
-impl<'a> Reserved<'a> {
-    /// 1 度に確保するバイト数。途中で終了したときに、読まれずに飛ばされる最大の量になるので、
-    /// read で読む量 ([`crate::IN_BUF_SIZE`]) と同じにする。
-    const CHUNK: usize = crate::IN_BUF_SIZE;
-
-    fn new(input: &'a File) -> Self {
-        Reserved {
-            input,
-            start: 0,
-            len: 0,
-        }
-    }
-
-    /// 次に転送する範囲 (位置と、`limit` 以下の長さ)。残っていなければ確保する。位置を変えられなければ `None`。
-    fn range(&mut self, limit: u64) -> Option<(libc::loff_t, usize)> {
-        if self.len == 0 {
-            // 確保した範囲の終わりを CHUNK の倍数に揃える (最初の位置は確保するまで分からない)
-            let chunk = Self::CHUNK - (self.start as u64 % Self::CHUNK as u64) as usize;
-            let len = usize::try_from(limit).map_or(chunk, |l| l.min(chunk));
-            // chunk は 256 KiB 以下なので i64 に収まる
-            let end = self.seek(len as i64)?;
-            self.start = end - len as i64;
-            self.len = len;
-        }
-        Some((self.start, self.len))
-    }
-
-    /// 範囲の先頭の `n` バイトを転送した。
-    fn advance(&mut self, n: usize) {
-        self.start += n as i64;
-        self.len -= n;
-    }
-
-    /// 位置を相対的に変え、新しい位置を返す。
-    fn seek(&self, by: i64) -> Option<i64> {
-        use std::io::{Seek, SeekFrom};
-        let mut input = self.input;
-        input
-            .seek(SeekFrom::Current(by))
-            .ok()
-            .and_then(|pos| i64::try_from(pos).ok())
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for Reserved<'_> {
-    fn drop(&mut self) {
-        if self.len > 0 {
-            // 確保したときの lseek が成功しているので、戻す方も失敗しない
-            let _ = self.seek(-(self.len as i64));
-        }
-    }
+fn wait_writable(pipe: &File) {
+    use std::os::fd::AsRawFd;
+    let mut fd = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: 要素数 1 の、書き込める pollfd を渡す。失敗しても呼び出し側が書き直すだけ。
+    unsafe { libc::poll(&raw mut fd, 1, -1) };
 }
 
 /// `O_NONBLOCK` が設定されているか。
@@ -659,6 +746,70 @@ mod tests {
             assert_eq!(copy_limited(&rd, &output, limit).1, 1);
             assert_eq!(capacity(&rd), expected, "pipe to file {size} {flags:#o}");
         }
+    }
+
+    /// 位置を共有しうる入力の範囲を確保してコピーし、使った分だけ位置を進める。
+    #[test]
+    fn shared_file_to_pipe() {
+        let data: Vec<u8> = (0..600_000u32).map(|i| (i % 241) as u8).collect();
+        for (start, limit, expected) in [
+            (0, u64::MAX, (Outcome::Fallback, 600_000)),
+            (5, 300_000, (Outcome::Done, 300_000)),
+            (599_990, 11, (Outcome::Fallback, 10)),
+            (600_000, 10, (Outcome::Fallback, 0)),
+            // 入力の終わりより後ろの位置は変えない
+            (700_000, 10, (Outcome::Fallback, 0)),
+        ] {
+            let mut input = temp_file("shared-in", &data);
+            input.seek(SeekFrom::Start(start)).unwrap();
+            let (mut rd, wr) = pipe();
+            let reader = std::thread::spawn(move || {
+                let mut got = Vec::new();
+                rd.read_to_end(&mut got).unwrap();
+                got
+            });
+            assert_eq!(copy_shared_file_to_pipe(&input, &wr, limit), expected);
+            assert_eq!(input.stream_position().unwrap(), start + expected.1);
+            drop(wr);
+            let got = reader.join().unwrap();
+            let start = data.len().min(start as usize);
+            assert!(got == data[start..start + expected.1 as usize]);
+        }
+    }
+
+    /// `splice` が使えない場合の `pread` と `write`。後から `O_NONBLOCK` になったパイプでも欠けない。
+    #[test]
+    fn copy_range_with_pread_and_write() {
+        use std::os::fd::AsRawFd;
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i % 239) as u8).collect();
+        let mut input = temp_file("range-in", &data);
+        let (mut rd, wr) = pipe();
+        // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
+        let r = unsafe { libc::fcntl(wr.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+        assert_eq!(r, 0);
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            let mut got = Vec::new();
+            rd.read_to_end(&mut got).unwrap();
+            got
+        });
+        // 入力の終わりで止まり、位置は変えない
+        assert_eq!(copy_range(&input, &wr, 100, 400_000), (299_900, Ok(())));
+        assert_eq!(input.stream_position().unwrap(), 0);
+        drop(wr);
+        assert!(reader.join().unwrap() == data[100..]);
+
+        let (rd, wr) = pipe();
+        drop(rd);
+        let broken = Err(Outcome::BrokenPipe);
+        assert_eq!(copy_range(&input, &wr, 0, 10), (0, broken));
+        // 書き込み用の記述子からは読めない
+        let read_error = Err(Outcome::ReadFailed(libc::EBADF));
+        let output = File::options().write(true).open("/dev/null").unwrap();
+        assert_eq!(copy_range(&output, &output, 0, 10), (0, read_error));
+        let write_error = Err(Outcome::WriteFailed(libc::EBADF));
+        let read_only = File::open("/dev/null").unwrap();
+        assert_eq!(copy_range(&input, &read_only, 0, 10), (0, write_error));
     }
 
     #[test]
