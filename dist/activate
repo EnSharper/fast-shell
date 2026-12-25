@@ -59,7 +59,10 @@ fi
 # このスクリプトのあるフォルダ (シンボリックリンクは解決する)
 if [ -n "${ZSH_VERSION:-}" ]; then
     # zsh の ${(%):-%x} は bash では構文エラーになるため eval で隠す
-    eval '_fast_shell_src=${(%):-%x}'
+    # %x は表示用の形で、制御文字や (C ロケールでは) 非 ASCII の文字が \M-C などに変わる。その名前の
+    # ファイルが無ければ $0 を使う (FUNCTION_ARGZERO が無効だと zsh 自身の名前なので使わない)
+    eval '_fast_shell_src=${(%):-%x}
+        if [[ ! -e $_fast_shell_src && -o functionargzero && -e $0 ]]; then _fast_shell_src=$0; fi'
 else
     _fast_shell_src=${BASH_SOURCE[0]}
 fi
@@ -71,6 +74,15 @@ if [ -z "$_fast_shell_root" ] || [ ! -d "$_fast_shell_root/bin" ]; then
     unset _fast_shell_root
     return 1
 fi
+# PATH は ":" で区切るので、":" を含むフォルダは入れられない (区切られた断片が別のフォルダになり、
+# 後ろの断片は作業ディレクトリからの相対パスとしてコマンドが探される)
+case $_fast_shell_root in
+    *:*)
+        echo "fast-shell: cannot be enabled in a folder whose path contains ':'" >&2
+        unset _fast_shell_root
+        return 1
+        ;;
+esac
 
 # 元に戻す。引数 nondestructive (Python venv の activate が既存の deactivate を呼ぶときの形) の
 # 場合は、関数の定義とプロンプトを残したまま何もしない (venv と同時に使うため)。

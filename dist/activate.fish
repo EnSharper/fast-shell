@@ -25,6 +25,10 @@ set -l _fast_shell_root (builtin realpath (dirname -- (status --current-filename
 if test -z "$_fast_shell_root"; or not test -d "$_fast_shell_root/bin"
     echo "fast-shell: bin directory not found next to activate.fish" >&2
     false
+else if string match -q '*:*' -- "$_fast_shell_root"
+    # PATH は ":" で区切るので、":" を含むフォルダは入れられない (activate を参照)
+    echo "fast-shell: cannot be enabled in a folder whose path contains ':'" >&2
+    false
 else
     # 元に戻す。引数 nondestructive (Python venv の activate.fish が既存の deactivate を呼ぶときの形) の
     # 場合は何もしない (venv と同時に使うため)。

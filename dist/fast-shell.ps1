@@ -29,7 +29,9 @@ if ($MyInvocation.InvocationName -ne '.') {
     # Not dot-sourced: changes to aliases and the prompt would be lost when the
     # script ends, so open a nested interactive session instead.
     $fsh_exe = (Get-Process -Id $PID).Path
-    $fsh_script = $MyInvocation.MyCommand.Path.Replace("'", "''")
+    # (PowerShell also treats the curly quotes U+2018 - U+201B as single quotes.)
+    $fsh_script = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent(
+        $MyInvocation.MyCommand.Path)
     & $fsh_exe -NoExit -NoLogo -Command ". '$fsh_script'"
     exit $LASTEXITCODE
 }
@@ -61,10 +63,17 @@ if ($env:FAST_SHELL_HOME) {
 
 $global:_FastShellRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $global:_FastShellBin = Join-Path $global:_FastShellRoot 'bin'
+$fsh_error = $null
 if (-not (Test-Path -LiteralPath $global:_FastShellBin -PathType Container)) {
-    Write-Error "fast-shell: bin folder not found next to fast-shell.ps1"
+    $fsh_error = 'fast-shell: bin folder not found next to fast-shell.ps1'
+} elseif ($global:_FastShellBin.Contains([string][System.IO.Path]::PathSeparator)) {
+    # PATH would be split there into unrelated (even relative) folders.
+    $fsh_error = "fast-shell: cannot be enabled in a folder whose path contains '$([System.IO.Path]::PathSeparator)'"
+}
+if ($fsh_error) {
     Remove-Variable -Name _FastShellRoot, _FastShellBin -Scope Global
     Remove-Item -Path Function:_FastShellRemoveFromPath, Function:_FastShellDefaultPrompt -Force
+    Write-Error $fsh_error
     return
 }
 
@@ -177,4 +186,4 @@ if (-not (Get-Command -Name deactivate -ErrorAction SilentlyContinue)) {
     function global:deactivate { fast-shell-deactivate @args }
 }
 
-Remove-Variable -Name fsh_names, fsh_name, fsh_alias, fsh_func -ErrorAction SilentlyContinue
+Remove-Variable -Name fsh_error, fsh_names, fsh_name, fsh_alias, fsh_func -ErrorAction SilentlyContinue

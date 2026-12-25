@@ -25,6 +25,26 @@ trap 'rm -rf "$tmp"' EXIT
 export FSH_OTHER="$tmp/other ver & \$(x) 'q'"
 cp -R "$root" "$FSH_OTHER"
 FSH_OTHER=$(CDPATH='' cd -P -- "$FSH_OTHER" && pwd -P)
+# ":" (PATH の区切り) を含むフォルダは断る。Git Bash では実際の名前にならないので試さない
+case $(uname -s) in
+    MINGW* | MSYS*) FSH_COLON= ;;
+    *)
+        FSH_COLON="$tmp/co:lon"
+        cp -R "$root" "$FSH_COLON"
+        ;;
+esac
+export FSH_COLON
+# 非 ASCII の文字と制御文字を含むフォルダ (zsh の %x は、これらを別の形で表示する)。
+# 制御文字は Windows の名前に使えず、Git Bash には zsh も無いので試さない
+case $(uname -s) in
+    MINGW* | MSYS*) FSH_NONASCII= ;;
+    *)
+        FSH_NONASCII="$tmp/日本 é"$'\e[31m'
+        cp -R "$root" "$FSH_NONASCII"
+        FSH_NONASCII=$(CDPATH='' cd -P -- "$FSH_NONASCII" && pwd -P)
+        ;;
+esac
+export FSH_NONASCII
 
 fail=0
 run() {
@@ -82,6 +102,14 @@ deactivate() { echo other; }
 fast-shell-deactivate
 [ "$(deactivate)" = other ] || die "deactivate was removed"
 [ "$PATH" = "$before_path" ] || die "PATH after fast-shell-deactivate=$PATH"
+# ":" を含むフォルダは断り、何も変えない
+if [ -n "$FSH_COLON" ]; then
+    if . "$FSH_COLON/activate" 2>/dev/null; then die "a folder with \":\" was not refused"; fi
+    [ "$PATH" = "$before_path" ] || die "PATH after a refused folder=$PATH"
+    [ -z "${FAST_SHELL_HOME:-}" ] || die "FAST_SHELL_HOME is set by a refused folder"
+fi
+# 非 ASCII の文字などを含むフォルダでも、ロケールに関わらず有効になる
+[ -z "$FSH_NONASCII" ] || LC_ALL=C __SHELL__ -c ". \"\$FSH_NONASCII/activate\" && [ \"\$FAST_SHELL_HOME\" = \"\$FSH_NONASCII\" ]" || die "non-ASCII folder in the C locale"
 # 実行した (source しなかった) 場合は失敗する
 if __SHELL__ "$FSH_ROOT/activate" 2>/dev/null; then die "executing activate succeeded"; fi
 '
@@ -134,6 +162,11 @@ test (deactivate) = other; or die "deactivate was overwritten"
 fast-shell-deactivate
 test (deactivate) = other; or die "deactivate was removed"
 test (string join : $PATH) = (string join : $before_path); or die "PATH after fast-shell-deactivate"
+if test -n "$FSH_COLON"
+    source $FSH_COLON/activate.fish 2>/dev/null; and die "a folder with \":\" was not refused"
+    test (string join : $PATH) = (string join : $before_path); or die "PATH after a refused folder"
+    set -q FAST_SHELL_HOME; and die "FAST_SHELL_HOME is set by a refused folder"
+end
 true
 '
 else

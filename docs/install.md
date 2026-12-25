@@ -63,6 +63,9 @@ Get-FileHash .\fast-shell-<version>-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 ```
 
 フォルダはどこに置いてもかまいません (例: `~/opt/fast-shell-<version>-<target>`、`%USERPROFILE%\fast-shell`)。
+ただし、`PATH` の区切りの文字 (Linux・macOS では `:`、Windows の cmd・PowerShell では `;`) をパスに含む場所では、
+エラーになり有効になりません (`PATH` がその文字で分かれ、別のフォルダを指してしまうため)。
+cmd で使う場合は、ほかにも避ける文字があります ([コマンドプロンプト (cmd)](#コマンドプロンプト-cmd) の注意点を参照)。
 以下では展開したフォルダを `<dir>` と書きます。
 
 ## Linux
@@ -124,8 +127,11 @@ cmd の注意点:
   fast-shell の `bin` を `PATH` の先頭に置くため、有効にしている間は fast-shell の方が優先されます
   (`PATH` は子プロセスにも引き継がれます)。Windows 版のオプション (`whoami /user`・`/groups`・`/priv`・`/all`
   等) が要るときは `C:\Windows\System32\whoami.exe` のようにフルパスで実行してください。
-- フォルダのパスに `!`・`%`・`=`・`^` を含む場所には置かないでください (cmd の制約で正しく動きません)。
-  空白や `&`・`(`・`)` を含むパス (`C:\Program Files (x86)\...` 等) は使えます。
+- cmd の制約があるため、フォルダのパスに次の文字を含む場所には置かないでください。
+  空白や `&`・`(`・`)`・`'` を含むパス (`C:\Program Files (x86)\...` 等) は使えます。
+  - `!`・`=`・`^`: 有効にはなりますが、無効にしたときに `PATH` が正しく元に戻りません
+    (別のフォルダの fast-shell を有効にし直したときも同じです)。その場合はウィンドウを閉じてください。
+  - `%`: 2 つの `%` に挟まれた部分が環境変数の名前と同じだと、その値に置き換わって起動できません。
 
 ### PowerShell (Windows PowerShell 5.1 / PowerShell 7)
 
