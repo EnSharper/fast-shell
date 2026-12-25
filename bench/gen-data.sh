@@ -10,7 +10,7 @@
 # short・log・files16k を足す前に作ったデータに STEP を指定するときは、この 3 つを先に作っておく
 # (short-sorted.txt を作るのに short.txt が要るため。例: gen-data.sh short log files16k)。
 #
-# データ (約 3.4 GiB) はリポジトリの外に置くこと (中なら止める)。計測と同じく root で作る
+# データ (約 4.1 GiB) はリポジトリの外に置くこと (中なら止める)。計測と同じく root で作る
 # (chcon で文脈を付けるため)。派生するデータ (base64 で符号化したもの等) は GNU 版 (/usr/bin) で作る。
 set -euo pipefail
 
