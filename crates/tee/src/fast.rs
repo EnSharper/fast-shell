@@ -2,16 +2,21 @@
 //!
 //! - 書き込み先が 1 つだけなら `fsh_common::fastcopy` (`splice` / `copy_file_range` /
 //!   `sendfile`) でコピーする。
-//! - 標準入力と標準出力がともにパイプなら、`tee(2)` で入力のパイプの内容を消費せずに
-//!   標準出力へ複製し、続けて同じ分をファイルへ書き込む。ファイルが 1 つなら `splice` で、
+//! - 標準入力と標準出力がともにパイプなら、入力の内容を `splice` で自分だけのパイプに移し、
+//!   `tee(2)` で標準出力へ複製してから、同じ分をファイルへ書き込む。ファイルが 1 つなら `splice` で、
 //!   2 つ以上なら `read` で読んでから `write` する。
+//!
+//! 自分だけのパイプに移すのは、入力のパイプを他のプロセスも読んでいる場合に、標準出力へ複製した
+//! データをファイルへ書く前に読まれてしまい、標準出力とファイルの内容が食い違うのを防ぐため。`tee(2)` は、
+//! 標準出力のパイプの空きを待った後に他の書き手が先に埋めた場合も 0 を返し、入力の終わりと
+//! 区別できない。自分だけのパイプなら残りの量が分かっているので、その場合は繰り返せばよい。
 //!
 //! どちらも使えない場合やエラーの場合は [`Fast::Fallback`] を返し、呼び出し側の
 //! read/write のループで残りを処理する (エラーは read/write で改めて発生させて報告する)。
 
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::FileTypeExt;
 
 use fsh_common::fastcopy::{self, Outcome};
@@ -28,8 +33,8 @@ pub enum Fast {
     Fallback,
 }
 
-/// 1 回の `tee(2)` で複製する最大のバイト数 (実際にはパイプの容量まで)。
-const TEE_LEN: usize = 1 << 20;
+/// 1 回の `splice` で入力から移す最大のバイト数 (実際にはパイプの容量まで)。
+const MOVE_LEN: usize = 1 << 20;
 
 /// 入力を可能な範囲でカーネル内でコピーする。
 pub fn copy(
@@ -48,8 +53,12 @@ pub fn copy(
     if !is_fifo(input) {
         return single(tee, input, pipe_check);
     }
-    pipegrow::grow(input, pipegrow::GROWN_PIPE_SIZE);
-    pipegrow::grow(first, pipegrow::GROWN_PIPE_SIZE);
+    let Ok((held, held_in)) = pipe() else {
+        return Ok(Fast::Fallback);
+    };
+    for pipe in [input, first, &held] {
+        pipegrow::grow(pipe, pipegrow::GROWN_PIPE_SIZE);
+    }
     // splice が使えなかったファイルには以後 read/write で書く
     let mut splice_ok = true;
     loop {
@@ -62,54 +71,116 @@ pub fn copy(
         if pipe_check && !tee.poll_input(input)? {
             continue;
         }
-        let Some(stdout) = tee.outputs[0].file.as_ref() else {
-            continue;
+        // SAFETY: 有効な 2 つの記述子に対する splice。オフセットは使わない (NULL)。
+        let n = unsafe {
+            libc::splice(
+                input.as_raw_fd(),
+                std::ptr::null_mut(),
+                held_in.as_raw_fd(),
+                std::ptr::null_mut(),
+                MOVE_LEN,
+                0,
+            )
         };
-        // SAFETY: 有効な 2 つの記述子に対する tee。ポインタは渡さない。
-        let n = unsafe { libc::tee(input.as_raw_fd(), stdout.as_raw_fd(), TEE_LEN, 0) };
         if n == 0 {
+            // パイプ同士の splice が 0 を返すのは入力の終わりだけ
             return Ok(Fast::Finished);
+        }
+        if n < 0 {
+            if io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return Ok(Fast::Fallback);
+        }
+        // 正の値は要求した長さ (1 MiB) 以下
+        if distribute(tee, &held, n as usize, buf, &mut splice_ok)? == Fast::Fallback {
+            return Ok(Fast::Fallback);
+        }
+    }
+}
+
+/// 自分だけのパイプ `held` にある `len` バイトをすべての出力先に書く。
+///
+/// 標準出力に `tee(2)` で複製できなければ、`held` の残りを read/write で書いてから
+/// [`Fast::Fallback`] を返す。
+fn distribute(
+    tee: &mut Tee,
+    held: &File,
+    len: usize,
+    buf: &mut Vec<u8>,
+    splice_ok: &mut bool,
+) -> Result<Fast, Exit> {
+    let mut remaining = len;
+    while remaining > 0 {
+        let n = match tee.outputs[0].file.as_ref() {
+            // SAFETY: 有効な 2 つの記述子に対する tee。ポインタは渡さない。
+            Some(stdout) => unsafe {
+                libc::tee(held.as_raw_fd(), stdout.as_raw_fd(), remaining, 0)
+            },
+            // 残りはファイルだけに書く
+            None => remaining as isize,
+        };
+        if n == 0 {
+            // 空きを待った後に、他の書き手が先に埋めた。`held` にはデータが残っているので、もう一度待つ
+            continue;
         }
         if n < 0 {
             let e = io::Error::last_os_error();
             match e.raw_os_error() {
-                Some(libc::EINTR) => continue,
-                // 入力はまだ消費していないので、残りの出力先には次の周回以降で書く
-                Some(libc::EPIPE) => {
-                    tee.fail_output(0, &e)?;
-                    continue;
+                Some(libc::EINTR) => {}
+                Some(libc::EPIPE) => tee.fail_output(0, &e)?,
+                _ => {
+                    write_held(tee, held, remaining, 0, buf)?;
+                    return Ok(Fast::Fallback);
                 }
-                _ => return Ok(Fast::Fallback),
             }
+            continue;
         }
-        // 正の値は要求した長さ (1 MiB) 以下
-        let mut remaining = n as usize;
-        if splice_ok {
+        // 正の値は要求した長さ以下
+        let copied = n as usize;
+        remaining -= copied;
+        let mut rest = copied;
+        if *splice_ok {
             let mut files = (1..tee.outputs.len()).filter(|&i| tee.outputs[i].file.is_some());
             if let (Some(i), None) = (files.next(), files.next()) {
                 let file = tee.outputs[i].file.as_ref().expect("active output");
-                remaining -= splice_exact(input, file, remaining, &mut splice_ok);
+                rest -= splice_exact(held, file, rest, splice_ok);
             }
         }
-        // 残りは読んでから書く
-        if remaining > 0 && buf.len() < IN_BUF_SIZE {
-            buf.resize(IN_BUF_SIZE, 0);
-        }
-        while remaining > 0 {
-            let len = remaining.min(buf.len());
-            let k = match (&*input).read(&mut buf[..len]) {
-                Ok(0) => return Ok(Fast::Finished),
-                Ok(k) => k,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => {
-                    tee.read_error(&e);
-                    return Ok(Fast::Finished);
-                }
-            };
-            tee.write_outputs(1, &buf[..k])?;
-            remaining -= k;
+        write_held(tee, held, rest, 1, buf)?;
+    }
+    Ok(Fast::Finished)
+}
+
+/// `held` から `len` バイトを読み、`from` 番目以降の出力先に書く。
+fn write_held(
+    tee: &mut Tee,
+    held: &File,
+    len: usize,
+    from: usize,
+    buf: &mut Vec<u8>,
+) -> Result<(), Exit> {
+    if len > 0 && buf.len() < IN_BUF_SIZE {
+        buf.resize(IN_BUF_SIZE, 0);
+    }
+    let mut remaining = len;
+    while remaining > 0 {
+        let len = remaining.min(buf.len());
+        let mut held = held;
+        match held.read(&mut buf[..len]) {
+            Ok(n) if n > 0 => {
+                tee.write_outputs(from, &buf[..n])?;
+                remaining -= n;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            // `len` バイトは必ず入っているので起きない
+            r => {
+                tee.read_error(&r.err().unwrap_or(io::ErrorKind::UnexpectedEof.into()));
+                return Ok(());
+            }
         }
     }
+    Ok(())
 }
 
 /// 書き込み先が 1 つなら `fastcopy` でコピーする。
@@ -133,7 +204,7 @@ fn single(tee: &mut Tee, input: &File, pipe_check: bool) -> Result<Fast, Exit> {
     }
 }
 
-/// 入力のパイプから `len` バイトを `output` へ splice で移す。移したバイト数を返す。
+/// パイプ `input` から `len` バイトを `output` へ splice で移す。移したバイト数を返す。
 /// 失敗したら `splice_ok` を偽にする (残りは呼び出し側が read/write で処理する)。
 fn splice_exact(input: &File, output: &File, len: usize, splice_ok: &mut bool) -> usize {
     let mut moved = 0;
@@ -161,6 +232,17 @@ fn splice_exact(input: &File, output: &File, len: usize, splice_ok: &mut bool) -
         break;
     }
     moved
+}
+
+/// パイプを作り、(読み取り側, 書き込み側) を返す。
+fn pipe() -> io::Result<(File, File)> {
+    let mut fds = [0; 2];
+    // SAFETY: 長さ 2 の配列を渡す。
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: pipe2 が返した有効な記述子で、他に所有者はいない。
+    Ok(unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) })
 }
 
 fn is_fifo(file: &File) -> bool {

@@ -380,7 +380,7 @@ pub fn pipes_can_grow(size: usize) -> bool {
 
 /// パイプを作り、(読み取り側, 書き込み側) を返す。
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn new_pipe() -> (fs::File, fs::File) {
+pub fn new_pipe() -> (fs::File, fs::File) {
     use std::os::fd::FromRawFd;
     let mut fds = [0; 2];
     // SAFETY: `fds` は 2 要素の配列。成功したら 2 つの記述子の所有権を得る。
@@ -490,6 +490,150 @@ pub fn assert_data_arrives_while_waiting(cmd: impl Fn() -> Command) {
             "{name}"
         );
     }
+}
+
+/// 位置を調べられる、名前の無い一時ファイル。
+#[cfg(target_os = "linux")]
+fn unnamed_file(data: &[u8]) -> fs::File {
+    use std::io::{Seek, Write};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "fsh-testutil-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .expect("create");
+    fs::remove_file(&path).expect("remove");
+    file.write_all(data).expect("write");
+    file.rewind().expect("seek");
+    file
+}
+
+/// 8 バイトごとに違う `len` バイトのデータ (欠け・重複・入れ替わりを見分けられる)。
+pub fn numbered(len: usize) -> Vec<u8> {
+    (0..len as u64 / 8).flat_map(u64::to_be_bytes).collect()
+}
+
+/// 複数の読み手が分けて読んだ `parts` を合わせると、[`numbered`] の `len` バイトのデータがちょうど
+/// 1 度ずつ含まれることを確かめる (どの読み手がどの部分を読んだかは問わない)。
+pub fn assert_numbered_once(parts: &[&[u8]], len: usize) {
+    let mut words: Vec<&[u8]> = parts.iter().flat_map(|part| part.chunks(8)).collect();
+    words.sort_unstable();
+    assert_eq!(parts.iter().map(|part| part.len()).sum::<usize>(), len);
+    assert!(words.concat() == numbered(len));
+}
+
+/// `f` が 100 ミリ秒の間変わらなくなるまで待ち、その値を返す。最初の値 `initial` のままなら待ち続ける。
+#[cfg(target_os = "linux")]
+pub fn wait_until_stable(initial: u64, mut f: impl FnMut() -> u64) -> u64 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut last = initial;
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let now = f();
+        if now == last && now != initial {
+            return now;
+        }
+        assert!(std::time::Instant::now() < deadline, "still {now}");
+        last = now;
+    }
+}
+
+/// 標準出力の通常ファイルの位置を他の書き手と共有していても (`(a | cmd; b) > log 2>&1` など)、
+/// 書いたデータが失われないことを確かめる。
+///
+/// `cmd` は、標準入力を標準出力にそのままコピーし、読めた分をすぐに書くコマンド。入力のパイプを待つ間に
+/// 書かれたデータを、`splice` は古い位置に書いて消してしまう。
+#[cfg(target_os = "linux")]
+pub fn assert_shared_output_keeps_data(cmd: impl Fn() -> Command) {
+    use std::io::{Seek, Write};
+    use std::os::unix::fs::FileExt;
+
+    let mut log = unnamed_file(b"");
+    let mut child = cmd()
+        .stdin(Stdio::piped())
+        .stdout(log.try_clone().expect("dup"))
+        .spawn()
+        .expect("spawn");
+    let mut stdin = child.stdin.take().expect("piped");
+    stdin.write_all(b"one\n").expect("write input");
+    let len = || log.metadata().expect("fstat").len();
+    // コマンドが書いて、次の入力を待ち始めるまで待つ (早すぎても誤って失敗することは無い)
+    assert_eq!(wait_until_stable(0, len), 4);
+    log.write_all(b"OTHER\n").expect("write log");
+    stdin.write_all(b"two\n").expect("write input");
+    drop(stdin);
+    assert!(child.wait().expect("wait").success());
+    let mut got = [0; 32];
+    let n = log.read_at(&mut got, 0).expect("read log");
+    assert_eq!(String::from_utf8_lossy(&got[..n]), "one\nOTHER\ntwo\n");
+    assert_eq!(log.stream_position().expect("lseek"), 14);
+}
+
+/// 標準出力の通常ファイルに、`cmd` が標準入力の通常ファイルをコピーする間に他の書き手が書いても、
+/// どちらのデータも失われないことを確かめる。
+///
+/// `copy_file_range` は、始めに読んだ位置から書き続けるので、その間に書かれたデータを消してしまう
+/// (GNU の `cat` も同じなので、`cat` では確かめない)。
+#[cfg(target_os = "linux")]
+pub fn assert_concurrent_writers_keep_data(cmd: impl Fn() -> Command) {
+    use std::io::Write;
+
+    let data = vec![b'a'; 8 << 20];
+    let mut log = unnamed_file(b"");
+    let mut child = cmd()
+        .stdin(unnamed_file(&data))
+        .stdout(log.try_clone().expect("dup"))
+        .spawn()
+        .expect("spawn");
+    let mut written = 0;
+    loop {
+        let done = child.try_wait().expect("wait");
+        log.write_all(b"b").expect("write log");
+        written += 1;
+        if let Some(status) = done {
+            assert!(status.success());
+            break;
+        }
+    }
+    assert_eq!(
+        log.metadata().expect("fstat").len(),
+        data.len() as u64 + written
+    );
+}
+
+/// 標準入力の通常ファイルの位置を他の読み手と共有していても (`{ cmd1 & cmd2; } < file` など)、
+/// どのデータもちょうど 1 度だけ読まれることを確かめる。
+///
+/// `cmd` は標準入力を標準出力にそのままコピーするコマンド。`splice` は、出力のパイプの空きを待つ前の
+/// 位置から読むので、待つ間に他の読み手が読んだデータを重ねて読んでしまう。
+#[cfg(target_os = "linux")]
+pub fn assert_shared_input_is_read_once(cmd: impl Fn() -> Command) {
+    use std::io::{Read, Seek};
+
+    let data = numbered(4 << 20);
+    let mut input = unnamed_file(&data);
+    let mut child = cmd()
+        .stdin(input.try_clone().expect("dup"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    // 出力のパイプがいっぱいになって待つまで進める
+    wait_until_stable(0, || input.stream_position().expect("lseek"));
+    let mut other = Vec::new();
+    input.read_to_end(&mut other).expect("read input");
+    let mut got = Vec::new();
+    let mut stdout = child.stdout.take().expect("piped");
+    stdout.read_to_end(&mut got).expect("read output");
+    assert!(child.wait().expect("wait").success());
+    assert!(!other.is_empty());
+    assert_numbered_once(&[&got, &other], data.len());
+    assert_eq!(input.stream_position().expect("lseek"), data.len() as u64);
 }
 
 /// 1 つのメッセージで送れない大きさの出力を、メッセージ単位のソケット (`SOCK_SEQPACKET`) へ、GNU の
