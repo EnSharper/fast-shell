@@ -5,9 +5,14 @@ on:
     branches: [main]
   pull_request:
 
+# 必要なのはリポジトリの読み取りだけ (リポジトリの既定の設定に関わらず、書き込みは許可しない)
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
+# アクションは SHA で固定する (Dependabot が更新する)。Rust の版は toolchain で指定する
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -24,10 +29,11 @@ jobs:
           git -c http.extraheader="AUTHORIZATION: basic ${AUTH}" fetch -q --depth=1 origin "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
           git log -1 --oneline
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -62,15 +68,17 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
           # rust-toolchain.toml (stable) より優先させるため、後続のステップすべてで MSRV を使う
           echo "RUSTUP_TOOLCHAIN=$v" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
       - name: Verify toolchain
+        env:
+          MSRV: ${{ steps.msrv.outputs.version }}
         run: |
           rustc --version
-          rustc --version | grep -Eq "^rustc ${{ steps.msrv.outputs.version }}[. ]"
+          rustc --version | grep -Eq "^rustc ${MSRV}[. ]"
       - run: rustup target add $TARGETS
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: msrv
       # check はリンクしないため、Windows・macOS 向けも Linux 上で確認できる
@@ -110,10 +118,11 @@ jobs:
           git -c http.extraheader="AUTHORIZATION: basic ${AUTH}" fetch -q --depth=1 origin "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
           git log -1 --oneline
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
       # glibc の Linux では GCC 11 でリンクする。GCC 12 以降の libgcc_eh.a は _dl_find_object (glibc 2.35) を
