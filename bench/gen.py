@@ -276,6 +276,71 @@ def gen_files16k(d, rng):
             f.write(rng.randbytes(16384))
 
 
+def gen_version(d, rng):
+    # ver.txt: 版の番号の付いた名前 40 万行 (sort -V 用)。verdir: 同じ形の名前の空のファイル 2 万個 (ls -v 用)
+    pkgs = ["lib%s" % w for w in ("alpha", "crypt", "curl", "image", "json", "net", "x11", "zip")]
+    exts = [".tar.gz", ".tar.xz", ".deb", ".rpm", ".zip", ""]
+
+    def name():
+        v = ".".join(str(rng.randrange(30)) for _ in range(rng.randint(2, 4)))
+        suffix = rng.choice(("", "", "", "~rc%d" % rng.randint(1, 9), "-%d" % rng.randint(1, 40)))
+        return "%s-%s%s%s" % (rng.choice(pkgs), v, suffix, rng.choice(exts))
+
+    write(os.path.join(d, "ver.txt"), "".join(name() + "\n" for _ in range(400000)))
+    base = os.path.join(d, "verdir")
+    os.makedirs(base, exist_ok=True)
+    names = set()
+    while len(names) < 20000:
+        names.add(name())
+    for n in sorted(names):
+        write(os.path.join(base, n), "")
+
+
+def gen_merge(d, rng, words):
+    # merge16・merge300: 並べ替え済みのファイル 16 個・300 個 (それぞれ計 100 万行。sort -m 用)
+    lines = [" ".join(rng.choices(words, k=rng.randint(1, 12))) + "\n" for _ in range(1000000)]
+    for n in (16, 300):
+        base = os.path.join(d, "merge%d" % n)
+        os.makedirs(base, exist_ok=True)
+        for i in range(n):
+            write(os.path.join(base, "m%03d" % i), "".join(sorted(lines[i::n])))
+
+
+def gen_japanese(d, rng):
+    # ja.txt: ひらがな・カタカナ・漢字・句読点の日本語風のテキスト 64 MiB (1 行 0〜60 文字、UTF-8)
+    kana = [chr(c) for c in range(0x3042, 0x3094)] * 3 + [chr(c) for c in range(0x30A2, 0x30F4)]
+    kanji = [chr(c) for c in rng.sample(range(0x4E00, 0x9FA0), 1000)]
+    pool = kana + kanji[:400] + ["、", "。"] * 10
+    out = []
+    total = 0
+    while total < 8 * MiB:
+        line = "".join(rng.choices(pool, k=rng.randint(0, 60))) + "\n"
+        out.append(line)
+        total += len(line.encode())
+    with open(os.path.join(d, "ja.txt"), "w", encoding="utf-8") as f:
+        for _ in range(8):
+            f.write("".join(out))
+
+
+def gen_blanks(d, rng, words):
+    # blanky.txt: 空行の多い入力 64 MiB (1〜4 語の行の後に、空行が 0〜60 行続く)
+    out = []
+    total = 0
+    while total < 8 * MiB:
+        s = " ".join(rng.choices(words, k=rng.randint(1, 4))) + "\n" * (1 + rng.randint(0, 60))
+        out.append(s)
+        total += len(s)
+    repeat_to(os.path.join(d, "blanky.txt"), "".join(out), 8)
+
+
+def gen_zeros(d, rng):
+    # holes.bin: 1 MiB ごとに 4 分の 3 が 0、4 分の 1 が乱数の 512 MiB (穴の無いファイル。dd conv=sparse 用)
+    data = rng.randbytes(MiB)
+    with open(os.path.join(d, "holes.bin"), "wb") as f:
+        for i in range(512):
+            f.write(data if i % 4 == 0 else bytes(MiB))
+
+
 SEED = 20261208
 
 
@@ -298,6 +363,11 @@ def main():
         ("short", lambda rng: gen_short(d, rng)),
         ("log", lambda rng: gen_log(d, rng, words)),
         ("files16k", lambda rng: gen_files16k(d, rng)),
+        ("version", lambda rng: gen_version(d, rng)),
+        ("merge", lambda rng: gen_merge(d, rng, words)),
+        ("japanese", lambda rng: gen_japanese(d, rng)),
+        ("blanks", lambda rng: gen_blanks(d, rng, words)),
+        ("zeros", lambda rng: gen_zeros(d, rng)),
     ]
     only = sys.argv[2:]
     unknown = set(only) - {name for name, _ in steps}

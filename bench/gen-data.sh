@@ -4,7 +4,7 @@
 #   BENCH_DATA=/path/to/data bench/gen-data.sh [STEP...]
 #
 # STEP (gen.py の text・sort・uniq・tsv・join・numbers・binary・trees・utmp・decimal・short・
-# log・files16k) を指定すると、gen.py はそのステップのデータだけを作り直す
+# log・files16k・version・merge・japanese・blanks・zeros) を指定すると、gen.py はそのステップのデータだけを作り直す
 # (乱数の列はステップごとに独立なので、全体を作ったときと同じになる)。
 # 派生するデータ (下の「derived」以降) は、STEP の指定によらず毎回すべて作り直す。
 # short・log・files16k を足す前に作ったデータに STEP を指定するときは、この 3 つを先に作っておく
