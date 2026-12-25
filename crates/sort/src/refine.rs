@@ -10,8 +10,10 @@ use std::sync::atomic::{self, AtomicBool, AtomicUsize};
 use std::sync::{Mutex, PoisonError};
 
 use crate::engine::{parallel_scope, Settings};
-use crate::key::key_bounds;
+use crate::key::{key_bounds, Ignore};
 use crate::rec::{Pos, Rec, DROPPED, PREFETCH};
+use crate::version::version_word;
+use fsh_common::filevercmp::{common_version_prefix, without_suffix};
 
 /// これ以下の行数の組は、値を読み込み直さずに行を比べて並べ替える。
 const SMALL: usize = 8;
@@ -43,6 +45,8 @@ struct Stage {
     stalls: usize,
     /// 続きや次のキーを読んだ段数の合計。
     depth: usize,
+    /// `-V` のキーのうち、すべての行で同じと分かっている先頭の長さ ([`Settings::load_version`])。
+    same: usize,
 }
 
 impl Stage {
@@ -73,6 +77,7 @@ struct Loaded {
     exact: bool,
     stalls: usize,
     depth: usize,
+    same: usize,
 }
 
 /// 並べ替えに使う値。`mask` で選んだビットだけの `aux` を `pfx` に続ける。
@@ -100,6 +105,9 @@ type Workspace<'a> = Option<&'a mut Vec<Rec>>;
 impl Settings<'_> {
     /// `recs` を並べ替える。`-u` では、同じキーの 2 行目以降の `start` を [`DROPPED`] にする。
     pub fn sort_recs(&self, data: &[u8], recs: &mut [Rec]) {
+        if recs.len() < 2 {
+            return;
+        }
         let mut tmp = Vec::new();
         let pos = self.cmp.first_pos();
         let exact = self.load(data, recs, pos, true);
@@ -108,6 +116,7 @@ impl Settings<'_> {
             exact,
             stalls: 0,
             depth: 0,
+            same: 0,
         };
         self.sort_loaded(data, recs, loaded, Some(&mut tmp));
     }
@@ -119,6 +128,7 @@ impl Settings<'_> {
             exact,
             stalls,
             depth,
+            same,
         } = loaded;
         // 正確でない値があれば、まず `pfx` だけで並べ替える
         let mask = if exact { self.cmp.aux_mask(pos) } else { 0 };
@@ -131,6 +141,7 @@ impl Settings<'_> {
             lines: recs.len(),
             stalls,
             depth,
+            same,
         };
         self.refine(data, recs, st, tmp);
     }
@@ -234,10 +245,23 @@ impl Settings<'_> {
                         exact: true,
                         stalls: st.stalls,
                         depth: st.depth,
+                        same: 0,
                     };
                     return self.sort_loaded(data, g, loaded, tmp);
                 }
                 if !self.same_keys(data, g, k) {
+                    if !st.gives_up(g.len()) {
+                        if let Some(same) = self.load_version(data, g, k, st.same, tmp.is_some()) {
+                            let loaded = Loaded {
+                                pos,
+                                exact: false,
+                                stalls: st.stalls + usize::from(st.is_stalled(g.len())),
+                                depth: st.depth + 1,
+                                same,
+                            };
+                            return self.sort_loaded(data, g, loaded, tmp);
+                        }
+                    }
                     return self.sort_by_lines(data, g, pos, tmp);
                 }
                 self.cmp.after_key(k)
@@ -265,6 +289,7 @@ impl Settings<'_> {
                     exact,
                     stalls,
                     depth: st.depth + 1,
+                    same: 0,
                 };
                 return self.sort_loaded(data, g, loaded, tmp);
             }
@@ -313,6 +338,50 @@ impl Settings<'_> {
         };
         let first = key(&g[0]);
         g[1..].iter().all(|r| key(r) == first)
+    }
+
+    /// `-V` のキーが `prev` バイトより長く共通していれば、その後ろの値を全行の `pfx` に読み込み、共通する
+    /// 長さを返す。
+    ///
+    /// 共通する部分は、拡張子に掛からず、数字の並びの途中で終わらない範囲にする。その範囲が同じ行の順序は
+    /// 続きだけで決まる (拡張子を除いた部分が同じ行の値は等しくなり、後で行を比べて並べ替える)。
+    fn load_version(
+        &self,
+        data: &[u8],
+        g: &mut [Rec],
+        k: usize,
+        prev: usize,
+        parallel: bool,
+    ) -> Option<usize> {
+        let key = &self.cmp.keys[k];
+        if !key.version || key.ignore != Ignore::None || key.translate {
+            return None;
+        }
+        let text = |r: &Rec| {
+            let line = r.line(data);
+            r.bounds().map(|(b, l)| without_suffix(&line[b..l]))
+        };
+        let first = text(&g[0])?;
+        // `.`・`..`・`.` で始まる名前は、先頭の値で分かれている
+        let common = AtomicUsize::new(first.len());
+        self.for_each_part(g, parallel, |part| {
+            let n = part.iter().fold(first.len(), |n, r| {
+                text(r).map_or(0, |t| common_version_prefix(&first[..n], t))
+            });
+            common.fetch_min(n, atomic::Ordering::Relaxed);
+        });
+        let same = common.into_inner();
+        if same <= prev {
+            return None;
+        }
+        let inv = if key.reverse { !0 } else { 0 };
+        self.for_each_part(g, parallel, |part| {
+            for r in part {
+                let t = text(r).unwrap_or_default();
+                r.pfx = version_word(&t[same..]) ^ inv;
+            }
+        });
+        Some(same)
     }
 
     /// 全行に `pos` の値を読み込み、すべての値が正確か (`Comparator::load`) を返す。
