@@ -499,7 +499,9 @@ fn little_memory() {
     names.resize(12_000, "small");
     let run = |limit: &str, threads: &str| {
         Command::new("/bin/sh")
-            .args(["-c", "ulimit -v $0; exec \"$@\"", limit, BIN, "-a", "md5"])
+            .arg("-c")
+            .arg(format!("ulimit {limit}; exec \"$0\" \"$@\""))
+            .args([BIN, "-a", "md5"])
             .args(&names)
             .current_dir(&dir)
             .env("LC_ALL", "C")
@@ -508,14 +510,16 @@ fn little_memory() {
             .output()
             .unwrap()
     };
-    let expected = run("unlimited", "1");
+    let expected = run("-v unlimited", "1");
     assert_eq!(stderr_of(&expected), "");
-    for limit in ["7000", "8000", "10000", "12000", "16000", "24000"] {
+    // アドレス空間 (`-v`) と、書き込めるメモリー (`-d`) の上限
+    for limit in ["-v 8000", "-v 12000", "-v 24000", "-d 6000", "-d 8000"] {
         // 起動できる下限は、ビルドの種類やシステムによって異なる
         if !run(limit, "1").status.success() {
+            assert_ne!(limit, "-v 24000", "起動できるはずの上限");
             continue;
         }
-        for threads in ["2", "4", "16"] {
+        for threads in ["4", "16"] {
             let out = run(limit, threads);
             assert_eq!(stderr_of(&out), "", "{limit} {threads}");
             assert!(out.stdout == expected.stdout, "{limit} {threads}");

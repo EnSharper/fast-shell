@@ -34,7 +34,7 @@
 //! 続け、ファイル記述子かメモリーが足りなくなったら、残りは 1 つずつ処理する。
 //!
 //! 小さい確保 (パスや 1 つの結果) に失敗するとプロセスが異常終了するので、使えるメモリーが少ないとき
-//! (`ulimit -v`) は、余裕を確かめながらスレッドを増やす ([`can_add_thread`])。
+//! (`ulimit -v`・`-d`) は、余裕を確かめながらスレッドを増やす ([`can_add_thread`])。
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -68,9 +68,13 @@ const LARGE: u64 = 1024 * 1024;
 /// スレッドのスタックの大きさ。計算は再帰せず、大きい配列も置かない。
 const THREAD_STACK: usize = 512 * 1024;
 
-/// スレッドを増やすときに残しておくメモリーの量。すべてのスレッドの小さい確保と、[`WINDOW`] 個の結果
-/// (最も長い 64 バイトで、管理領域を含めて 80 バイト) に使う。
+/// スレッドを増やすときに残しておくメモリーの量。[`WINDOW`] 個の結果 (最も長い 64 バイトで、管理領域を
+/// 含めて 80 バイト) などに使う。
 const HEADROOM: usize = 2 * 1024 * 1024;
+
+/// スレッド 1 つにつき、さらに残しておく量。glibc がスレッドごとの `malloc` の領域の初めに使う 132 KiB と、
+/// シグナル用のスタックなどの分。作ったばかりのスレッドは、まだ確保していないことがある。
+const THREAD_HEADROOM: usize = 256 * 1024;
 
 /// 1 つのファイルの計算の内容。
 pub(crate) struct Target<'a> {
@@ -518,14 +522,14 @@ where
         room: Condvar::new(),
         emit: Mutex::new(emit),
     };
-    share_malloc_arena();
+    share_malloc_arena_if_limited();
     std::thread::scope(|scope| {
-        for _ in 1..split.threads {
+        for n in 1..split.threads {
             // バッファの確保に失敗するとプロセスが終了してしまうので、スレッドを作る前に確かめる
             let Some(mut other) = digester.try_clone() else {
                 break;
             };
-            if !can_add_thread() {
+            if !can_add_thread(n) {
                 break;
             }
             let pool = &pool;
@@ -545,27 +549,65 @@ where
     (state.emitted, state.stopped)
 }
 
-/// スレッドを 1 つ増やしても、小さい確保のためのメモリーが残るか。
+/// `n` 個目のスレッドを増やしても、小さい確保のためのメモリーが残るか。
 ///
 /// 確保できるかを試すだけですぐに解放する (書き込まないので、実際のメモリーは使わない)。
-fn can_add_thread() -> bool {
+fn can_add_thread(n: usize) -> bool {
+    can_allocate(THREAD_STACK + HEADROOM + n * THREAD_HEADROOM)
+}
+
+/// `malloc` は使わない。glibc では、解放した分が呼び出したスレッドのヒープに残って、他のスレッドが使えなく
+/// なることがある。
+#[cfg(unix)]
+fn can_allocate(size: usize) -> bool {
+    // SAFETY: 新しい無名の写像を作るだけで、既存のメモリーには影響しない。
+    let p = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            size,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    if p == libc::MAP_FAILED {
+        return false;
+    }
+    // SAFETY: 直前に作った写像の全体で、参照は無い。
+    unsafe { libc::munmap(p, size) };
+    true
+}
+
+#[cfg(not(unix))]
+fn can_allocate(size: usize) -> bool {
     let mut probe = Vec::<u8>::new();
-    let ok = probe.try_reserve_exact(THREAD_STACK + HEADROOM).is_ok();
+    let ok = probe.try_reserve_exact(size).is_ok();
     // 使わない確保は、最適化で成功とみなされて消されうる
     std::hint::black_box(&probe);
     ok
 }
 
-/// すべてのスレッドが、`malloc` の同じ領域 (arena) を使うようにする。
+/// アドレス空間に上限 (`ulimit -v`) があれば、すべてのスレッドが `malloc` の同じ領域 (arena) を使うようにする。
 ///
 /// glibc は、スレッドごとの領域のためにアドレス空間を 64 MiB 以上予約する。予約できないと、そのスレッドの
-/// 確保は 16 バイトでも 1 回ごとに 1 ページの `mmap` になり、溜めた結果だけで `ulimit -v` の残りを使い切る。
-/// スレッドの確保は 1 ファイルに数回の小さいものだけなので、領域を共有しても遅くならない。
-fn share_malloc_arena() {
+/// 確保は 16 バイトでも 1 回ごとに 1 ページの `mmap` になり、溜めた結果だけで残りを使い切る。領域を共有すると
+/// 小さいファイルが多いときに数 % 遅くなるので、上限が無ければ変えない。予約は書き込めない写像なので、
+/// `RLIMIT_DATA` の量には数えられない。
+fn share_malloc_arena_if_limited() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    // SAFETY: `mallopt` は設定を変えるだけで、確保済みのメモリーには影響しない。失敗しても続けられる。
-    unsafe {
-        libc::mallopt(libc::M_ARENA_MAX, 1);
+    {
+        let mut limit = libc::rlimit {
+            rlim_cur: libc::RLIM_INFINITY,
+            rlim_max: libc::RLIM_INFINITY,
+        };
+        // SAFETY: `limit` は書き込める `rlimit`。
+        let r = unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut limit) };
+        if r == 0 && limit.rlim_cur != libc::RLIM_INFINITY {
+            // SAFETY: `mallopt` は設定を変えるだけで、確保済みのメモリーには影響しない。失敗しても
+            // 続けられる。
+            unsafe { libc::mallopt(libc::M_ARENA_MAX, 1) };
+        }
     }
 }
 
