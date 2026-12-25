@@ -28,7 +28,7 @@ use fsh_common::safeio::safe_read;
 use fsh_common::scan::mask64;
 use unicode_width::UnicodeWidthChar;
 
-use crate::classify::{classify, count_word_starts, popcnt_available, word_starts, CHUNK};
+use crate::classify::{classify, count_word_starts, popcnt_available, word_starts, Masks, CHUNK};
 #[cfg(target_arch = "x86_64")]
 use crate::utf8block::{scan_block, Utf8Block};
 
@@ -360,77 +360,10 @@ impl Scanner {
     /// UTF-8 ロケールで末尾が文字の途中で切れている場合、`eof` でなければその部分を
     /// 残す (次の読み込み分と合わせて再度渡す)。
     fn scan(&mut self, data: &[u8], eof: bool, popcnt: bool) -> usize {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        if popcnt {
-            // SAFETY: `popcnt` が真なのは、popcnt_available が cpuid で popcnt 命令が使えることを
-            // 確かめた場合だけ。
-            return unsafe { self.scan_popcnt(data, eof) };
-        }
-        let _ = popcnt;
-        self.scan_impl(data, eof)
-    }
-
-    /// [`Self::scan`] の popcnt 命令を使う版。
-    ///
-    /// # Safety
-    ///
-    /// popcnt 命令が使える CPU でだけ呼べる。
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    #[target_feature(enable = "popcnt")]
-    unsafe fn scan_popcnt(&mut self, data: &[u8], eof: bool) -> usize {
-        self.scan_impl(data, eof)
-    }
-
-    /// 塊の先頭から続く、表示できる ASCII・空白・タブ・改行・復帰を処理し、その長さを返す。
-    ///
-    /// 幅は 1 文字 1 桁なので、改行などの間のバイト数だけ桁を進めればよい。
-    #[inline(always)]
-    fn ascii_block(&mut self, block: &[u8; CHUNK]) -> usize {
-        let mut m = classify(block);
-        let mut stops = mask64(block, *b"\n\t\r");
-        let others = !(m.word | mask64(block, *b" ") | stops);
-        let len = others.trailing_zeros();
-        if others != 0 {
-            // 後ろのバイトを中立として扱うと、末尾の状態は処理する部分の末尾の状態になる
-            let prefix = (1u64 << len) - 1;
-            m.word &= prefix;
-            m.sep &= prefix;
-            stops &= prefix;
-        }
-        let mut in_word = u64::from(self.in_word);
-        self.counts.words += u64::from(word_starts(&m, &mut in_word));
-        self.in_word = in_word != 0;
-        let mut from = 0;
-        let mut rest = stops;
-        while rest != 0 {
-            let at = u64::from(rest.trailing_zeros());
-            self.line_pos += at - from;
-            match block[at as usize] {
-                b'\t' => self.line_pos += 8 - self.line_pos % 8,
-                b => {
-                    self.end_line();
-                    self.counts.lines += u64::from(b == b'\n');
-                }
-            }
-            from = at + 1;
-            rest &= rest - 1;
-        }
-        self.line_pos += u64::from(len) - from;
-        len as usize
-    }
-
-    /// [`Self::scan`] の本体。
-    #[inline(always)]
-    fn scan_impl(&mut self, data: &[u8], eof: bool) -> usize {
         let mut i = 0;
         if !self.utf8 {
             while let Some(block) = data[i..].first_chunk::<CHUNK>() {
-                let len = self.ascii_block(block);
-                i += len;
-                if len < CHUNK {
-                    self.ascii(data[i]);
-                    i += 1;
-                }
+                i += self.ascii_run(block, popcnt);
             }
             for &b in &data[i..] {
                 self.ascii(b);
@@ -442,12 +375,8 @@ impl Scanner {
             if b < 0x80 {
                 let block = data[i..].first_chunk::<CHUNK>();
                 if let Some(block) = block.filter(|block| starts_with_ascii_run(*block)) {
-                    let len = self.ascii_block(block);
-                    if len > 0 {
-                        self.counts.chars += len as u64;
-                        i += len;
-                        continue;
-                    }
+                    i += self.ascii_run(block, popcnt);
+                    continue;
                 }
                 self.counts.chars += 1;
                 self.ascii(b);
@@ -465,6 +394,96 @@ impl Scanner {
             }
         }
         i
+    }
+
+    /// `block` の先頭から、まとめて処理できる部分 ([`Self::ascii_block`]) を処理して長さを返す。C ロケールでは
+    /// 塊の全体、UTF-8 ロケールでは非 ASCII のバイトの手前まで。
+    ///
+    /// 非 ASCII の文字を 1 文字ずつ処理するループに展開すると、そのループが遅くなるので展開しない。
+    #[inline(never)]
+    fn ascii_run(&mut self, block: &[u8; CHUNK], popcnt: bool) -> usize {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if popcnt {
+            // SAFETY: `popcnt` が真なのは、popcnt_available が cpuid で popcnt 命令が使えることを
+            // 確かめた場合だけ。
+            return unsafe { self.ascii_run_popcnt(block) };
+        }
+        let _ = popcnt;
+        self.ascii_run_impl(block)
+    }
+
+    /// [`Self::ascii_run`] の popcnt 命令を使う版。
+    ///
+    /// # Safety
+    ///
+    /// popcnt 命令が使える CPU でだけ呼べる。
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[target_feature(enable = "popcnt")]
+    unsafe fn ascii_run_popcnt(&mut self, block: &[u8; CHUNK]) -> usize {
+        self.ascii_run_impl(block)
+    }
+
+    #[inline(always)]
+    fn ascii_run_impl(&mut self, block: &[u8; CHUNK]) -> usize {
+        let m = classify(block);
+        let len = if self.utf8 {
+            let len = m.high.trailing_zeros();
+            self.counts.chars += u64::from(len);
+            len as usize
+        } else {
+            CHUNK
+        };
+        if len > 0 {
+            self.ascii_block(block, m, len);
+        }
+        len
+    }
+
+    /// 塊の先頭の `len` (1 以上) バイトを、[`Self::ascii`] で 1 バイトずつ処理したのと同じように処理する。
+    /// `m` は塊の分類。
+    ///
+    /// 桁が進むのは、表示できる ASCII と空白で 1 桁ずつ (C ロケールの 0x80 以上のバイトと、その他の制御文字は
+    /// 進まない) なので、改行などの間は該当するバイトの数だけ桁を進めればよい。
+    #[inline(always)]
+    fn ascii_block(&mut self, block: &[u8; CHUNK], mut m: Masks, len: usize) {
+        // 後ろのバイトを中立として扱うと、末尾の状態は処理する部分の末尾の状態になる
+        let prefix = !0 >> (CHUNK - len);
+        m.word &= prefix;
+        m.sep &= prefix;
+        let mut in_word = u64::from(self.in_word);
+        self.counts.words += u64::from(word_starts(&m, &mut in_word));
+        self.in_word = in_word != 0;
+
+        let newlines = mask64(block, *b"\n") & prefix;
+        self.counts.lines += u64::from(newlines.count_ones());
+        // 改行の直後の改行 (空行) では、桁は 0 のまま変わらない
+        let mut stops = newlines & !(newlines << 1) | mask64(block, *b"\t\r\x0c") & prefix;
+        let mut columns = m.word | (mask64(block, *b" ") & prefix);
+        // 桁を進めない文字が無ければ (普通のテキスト)、数えずに位置の差で求める
+        let solid = columns | stops == prefix;
+        let mut from = 0;
+        while stops != 0 {
+            let at = stops.trailing_zeros();
+            let before = (1u64 << at) - 1;
+            self.line_pos += u64::from(if solid {
+                at - from
+            } else {
+                (columns & before).count_ones()
+            });
+            columns &= !before;
+            if block[at as usize] == b'\t' {
+                self.line_pos += 8 - self.line_pos % 8;
+            } else {
+                self.end_line();
+            }
+            from = at + 1;
+            stops &= stops - 1;
+        }
+        self.line_pos += u64::from(if solid {
+            len as u32 - from
+        } else {
+            columns.count_ones()
+        });
     }
 }
 
@@ -1042,7 +1061,7 @@ mod tests {
         ];
         let positions = [0, 1, 7, 8, 9, 55, 56, 62, 63, 64, 65, 71, 72, 127, 128, 129];
         for len in [63, 64, 65, 128, 200] {
-            for fill in *b"x \n\t" {
+            for fill in *b"x \n\t\x01\x80" {
                 for &at in positions.iter().filter(|&&at| at <= len) {
                     for a in specials {
                         for b in specials {
