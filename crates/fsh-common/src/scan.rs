@@ -497,7 +497,7 @@ impl Iterator for RevScanner<'_> {
     target_feature = "sse2"
 ))]
 #[inline(always)]
-fn mask64<const N: usize>(block: &[u8; BLOCK], set: [u8; N]) -> u64 {
+pub fn mask64<const N: usize>(block: &[u8; BLOCK], set: [u8; N]) -> u64 {
     let mut m = 0u64;
     for (j, chunk) in block.chunks_exact(imp::CHUNK).enumerate() {
         m |= imp::mask(chunk.try_into().expect("CHUNK バイト"), set) << (j * imp::CHUNK);
@@ -511,7 +511,7 @@ fn mask64<const N: usize>(block: &[u8; BLOCK], set: [u8; N]) -> u64 {
     target_feature = "sse2"
 )))]
 #[inline(always)]
-fn mask64<const N: usize>(block: &[u8; BLOCK], set: [u8; N]) -> u64 {
+pub fn mask64<const N: usize>(block: &[u8; BLOCK], set: [u8; N]) -> u64 {
     portable::mask64(block, set)
 }
 
