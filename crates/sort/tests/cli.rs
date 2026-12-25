@@ -1464,3 +1464,129 @@ fn stdin_close_error() {
         );
     }
 }
+
+/// `-V` で値が等しい行の組 (共通する先頭が長い) を、続きの値を読み込み直して並べ替える。
+#[test]
+fn version_groups_are_refined() {
+    const N: usize = 3000;
+    // 7 は N と互いに素なので、0..N を 1 度ずつ通る
+    let shuffled = || (0..N).map(|i| i * 7 % N);
+    let name = |i: usize| {
+        let (major, minor) = (i / 100, i % 100);
+        format!("/srv/packages/linux-image-unsigned-6.8.0-{major}.{minor}-generic_amd64.deb")
+    };
+    let input: String = shuffled().map(|i| name(i) + "\n").collect();
+    let want: Vec<String> = (0..N).map(|i| name(i) + "\n").collect();
+    let reversed: String = want.iter().rev().map(String::as_str).collect();
+    let want = want.concat();
+    check(&["-V"], input.as_bytes(), 0, want.as_bytes(), b"");
+    check(
+        &["-V", "--parallel=1"],
+        input.as_bytes(),
+        0,
+        want.as_bytes(),
+        b"",
+    );
+    check(
+        &["-V", "-S", "20K"],
+        input.as_bytes(),
+        0,
+        want.as_bytes(),
+        b"",
+    );
+    check(&["-rV"], input.as_bytes(), 0, reversed.as_bytes(), b"");
+    let twice = input.clone() + &input;
+    check(&["-uV"], twice.as_bytes(), 0, want.as_bytes(), b"");
+
+    // キーの値 (先頭の 0 は順序に影響しない) が等しい行は、`-s` なら入力の順
+    let key = |i: usize, id: usize| format!("{id} {}\n", name(i / 2).replace("-6.8", "-06.8"));
+    let input: String = shuffled().map(|i| key(i, i % 2)).collect();
+    let mut order: Vec<usize> = shuffled().collect();
+    order.sort_by_key(|i| i / 2);
+    let want: String = order.iter().map(|&i| key(i, i % 2)).collect();
+    check(&["-s", "-k2,2V"], input.as_bytes(), 0, want.as_bytes(), b"");
+    let want: String = (0..N).map(|i| key(i, i % 2)).collect();
+    check(&["-k2,2V"], input.as_bytes(), 0, want.as_bytes(), b"");
+}
+
+/// 共通する先頭が、拡張子・`~`・`.`・数字の並びの途中で終わる組 (期待値は GNU の出力)。
+#[test]
+fn version_groups_with_suffixes() {
+    let input = b"\
+/usr/share/doc/pkg-1.10.tar.gz
+/usr/share/doc/pkg-1.10.tar
+/usr/share/doc/pkg-1.10
+/usr/share/doc/pkg-1.10.tar.gz~
+/usr/share/doc/pkg-1.1
+/usr/share/doc/pkg-1.
+/usr/share/doc/pkg-1
+/usr/share/doc/pkg-1~
+/usr/share/doc/pkg-1~rc1
+/usr/share/doc/pkg-1.~1~
+/usr/share/doc/pkg-1.9
+/usr/share/doc/pkg-1.09
+/usr/share/doc/pkg-1.10a
+/usr/share/doc/pkg-1.10.1
+/usr/share/doc/pkg-1..c
+";
+    let want: &[u8] = b"\
+/usr/share/doc/pkg-1~
+/usr/share/doc/pkg-1~rc1
+/usr/share/doc/pkg-1
+/usr/share/doc/pkg-1.~1~
+/usr/share/doc/pkg-1.
+/usr/share/doc/pkg-1..c
+/usr/share/doc/pkg-1.1
+/usr/share/doc/pkg-1.09
+/usr/share/doc/pkg-1.9
+/usr/share/doc/pkg-1.10
+/usr/share/doc/pkg-1.10.tar
+/usr/share/doc/pkg-1.10.tar.gz~
+/usr/share/doc/pkg-1.10.tar.gz
+/usr/share/doc/pkg-1.10a
+/usr/share/doc/pkg-1.10.1
+";
+    check(&["-V"], input, 0, want, b"");
+}
+
+/// マージで行を集めて書く処理の境界 (32 バイトの固定長の写しと、集める大きさ 32 KiB)。
+#[test]
+fn merge_line_lengths() {
+    let dir = workdir!("merge_line_lengths");
+    let line = |c: u8, n: usize| vec![c; n];
+    let lengths = [
+        0, 1, 7, 8, 30, 31, 32, 33, 64, 32_700, 32_734, 32_735, 32_736, 32_767, 32_768, 32_769,
+        300_000,
+    ];
+    for (eol, flag) in [(b'\n', &["-m"][..]), (b'\0', &["-m", "-z"][..])] {
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        for c in b'a'..=b'd' {
+            lines.extend(lengths.iter().map(|&n| line(c, n)));
+        }
+        lines.sort();
+        let join = |lines: &mut dyn Iterator<Item = &Vec<u8>>| -> Vec<u8> {
+            let mut out = Vec::new();
+            for l in lines {
+                out.extend_from_slice(l);
+                out.push(eol);
+            }
+            out
+        };
+        let mut a = join(&mut lines.iter().step_by(2));
+        let b = join(&mut lines.iter().skip(1).step_by(2));
+        let want = join(&mut lines.iter());
+        a.pop(); // 最後の行に区切りが無くても補う
+        std::fs::write(dir.join("a"), &a).unwrap();
+        std::fs::write(dir.join("b"), &b).unwrap();
+        let args = |files: &[&'static str]| [flag, files].concat();
+        let out = sort_in(&dir, &args(&["a", "b"]), b"");
+        assert!(out.stdout == want && out.status.success());
+        // 標準入力 (パイプ) からも読む
+        let out = sort_in(&dir, &args(&["-", "b"]), &a);
+        assert!(out.stdout == want && out.status.success());
+        lines.dedup();
+        let want = join(&mut lines.iter());
+        let out = sort_in(&dir, &args(&["-u", "a", "b", "a"]), b"");
+        assert!(out.stdout == want && out.status.success());
+    }
+}
