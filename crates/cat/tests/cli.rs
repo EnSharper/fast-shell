@@ -356,3 +356,12 @@ fn stdin_close_error() {
         assert_eq!(out.status.code(), Some(1));
     }
 }
+
+/// 標準入出力の通常ファイルの位置を他のプロセスと共有していても、データが欠けたり重なったりしない。
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_file_offsets() {
+    let cmd = || Command::new(BIN);
+    fsh_testutil::assert_shared_output_keeps_data(cmd);
+    fsh_testutil::assert_shared_input_is_read_once(cmd);
+}

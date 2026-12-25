@@ -820,3 +820,76 @@ fn stderr_close_error() {
     let out = cmd.stderr(f).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
 }
+
+/// 標準入出力の通常ファイルの位置を他のプロセスと共有していても、データが欠けたり重なったりしない。
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_file_offsets() {
+    let cmd = || {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["bs=64k", "status=none"]);
+        cmd
+    };
+    fsh_testutil::assert_shared_output_keeps_data(cmd);
+    fsh_testutil::assert_concurrent_writers_keep_data(cmd);
+    fsh_testutil::assert_shared_input_is_read_once(cmd);
+}
+
+/// 他の読み手と入力の位置を共有したまま、出力の空きを待つ間に統計の表示を求められても、位置を壊さない。
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_input_with_signals() {
+    let cmd = || {
+        let mut cmd = Command::new(BIN);
+        cmd.arg("bs=64k").stderr(Stdio::null());
+        cmd
+    };
+    fsh_testutil::assert_shared_input_is_read_once_with(cmd, |child| {
+        for _ in 0..3 {
+            // SAFETY: まだ wait していない子プロセスにシグナルを送る。
+            let r = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGUSR1) };
+            assert_eq!(r, 0);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    });
+}
+
+/// 入力の位置を共有する 2 つの dd が、別のファイルシステム (`copy_file_range` が `EXDEV` になる) へ
+/// 書いても、どのデータもちょうど 1 度だけ読まれる。
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_input_to_another_file_system() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = workdir!("shared-input-xdev");
+    let input = dir.join("in");
+    let data = fsh_testutil::numbered(512 << 10);
+    std::fs::write(&input, &data).unwrap();
+    let shm = std::path::Path::new("/dev/shm");
+    let xdev = std::fs::metadata(shm)
+        .is_ok_and(|m| m.is_dir() && m.dev() != std::fs::metadata(&input).unwrap().dev());
+    if !xdev {
+        return;
+    }
+    let outputs = ["a", "b"].map(|name| shm.join(format!("fsh-dd-{}-{name}", std::process::id())));
+    // 起動が重なったときだけ起きるので繰り返す
+    for _ in 0..100 {
+        let stdin = std::fs::File::open(&input).unwrap();
+        let children = outputs.each_ref().map(|output| {
+            Command::new(BIN)
+                .args(["bs=64k", "status=none"])
+                .arg(format!("of={}", output.display()))
+                .stdin(stdin.try_clone().unwrap())
+                .spawn()
+                .unwrap()
+        });
+        for mut child in children {
+            assert!(child.wait().unwrap().success());
+        }
+        let got = outputs.each_ref().map(|output| {
+            let data = std::fs::read(output).unwrap();
+            std::fs::remove_file(output).unwrap();
+            data
+        });
+        fsh_testutil::assert_numbered_once(&[&got[0], &got[1]], data.len());
+    }
+}

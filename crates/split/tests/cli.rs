@@ -523,3 +523,16 @@ fn long_messages() {
     cmd.args(["-n", "1/2"]).arg(&path);
     fsh_testutil::assert_long_messages(&mut cmd, 80_000, &data[..400_000], 128 * 1024);
 }
+
+/// 標準入出力の通常ファイルの位置を他のプロセスと共有していても、データが欠けたり重なったりしない。
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_file_offsets() {
+    let cmd = || {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["-n", "1/1", "-"]);
+        cmd
+    };
+    fsh_testutil::assert_concurrent_writers_keep_data(cmd);
+    fsh_testutil::assert_shared_input_is_read_once(cmd);
+}

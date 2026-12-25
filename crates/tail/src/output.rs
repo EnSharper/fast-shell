@@ -320,6 +320,13 @@ impl Out {
                 fastcopy::Outcome::Done => return Ok(total),
                 fastcopy::Outcome::BrokenPipe => return Err(Fatal::BrokenPipe),
                 fastcopy::Outcome::Fallback => {}
+                fastcopy::Outcome::ReadFailed(e) => {
+                    self.read_error(pretty, &io::Error::from_raw_os_error(e))?;
+                    return Err(Fatal::Exit(1));
+                }
+                fastcopy::Outcome::WriteFailed(e) => {
+                    return Err(Fatal::Write(io::Error::from_raw_os_error(e)));
+                }
             }
         }
         let cap = if short {

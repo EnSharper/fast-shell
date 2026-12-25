@@ -486,3 +486,119 @@ fn long_messages() {
         .stdin(std::fs::File::open(&path).expect("open"));
     fsh_testutil::assert_long_messages(&mut cmd, 30000, &data, 8192);
 }
+
+/// 標準入出力の通常ファイルの位置を他のプロセスと共有していても、データが欠けたり重なったりしない。
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_file_offsets() {
+    let cmd = || Command::new(BIN);
+    fsh_testutil::assert_shared_output_keeps_data(cmd);
+    fsh_testutil::assert_concurrent_writers_keep_data(cmd);
+    fsh_testutil::assert_shared_input_is_read_once(cmd);
+}
+
+/// 標準出力のパイプに他の書き手がいても、入力を最後まで処理する。
+///
+/// `tee(2)` は、パイプの空きを待った後に他の書き手が先に埋めると 0 を返す。それを入力の終わりと
+/// 誤ると、残りを失う。
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_output_pipe() {
+    use std::io::Read;
+    let dir = workdir!("shared-output-pipe");
+    let data = fsh_testutil::numbered(8 << 20);
+    for _ in 0..4 {
+        let (mut out_r, out_w) = fsh_testutil::new_pipe();
+        let mut child = Command::new(BIN)
+            .arg("f")
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(out_w.try_clone().unwrap())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut total = 0;
+        std::thread::scope(|s| {
+            s.spawn(|| stdin.write_all(&data).map(|()| drop(stdin)));
+            s.spawn(|| {
+                let mut out_w = out_w;
+                out_w.write_all(&data).unwrap();
+            });
+            let mut buf = vec![0; 64 << 10];
+            loop {
+                match out_r.read(&mut buf).unwrap() {
+                    0 => break,
+                    n => total += n,
+                }
+            }
+        });
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+        assert_eq!(total, 2 * data.len());
+        assert!(read(dir.join("f")) == data);
+    }
+}
+
+/// 入力のパイプを他の読み手と共有していても、標準出力とファイルの内容は同じになる。
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_input_pipe() {
+    use std::fs::File;
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    fn unread(pipe: &File) -> u64 {
+        let mut n: libc::c_int = 0;
+        // SAFETY: 有効な記述子と、書き込める c_int を渡す。
+        assert_eq!(
+            unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD as _, &raw mut n) },
+            0
+        );
+        u64::try_from(n).unwrap()
+    }
+
+    let dir = workdir!("shared-input-pipe");
+    // 読み手が読まない FIFO をファイルの代わりにして、標準出力への複製とファイルへの書き込みの間で止める
+    let fifo = dir.join("fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let mut fifo_r = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    // SAFETY: 有効な記述子に対する、ポインタを伴わない fcntl。
+    assert_eq!(
+        unsafe { libc::fcntl(fifo_r.as_raw_fd(), libc::F_SETFL, 0) },
+        0
+    );
+
+    let data = fsh_testutil::numbered(200 << 10);
+    let (mut in_r, mut in_w) = fsh_testutil::new_pipe();
+    let mut child = Command::new(BIN)
+        .arg("fifo")
+        .current_dir(&dir)
+        .stdin(in_r.try_clone().unwrap())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // tee が 1 度に多く移すよう、続けて書く
+    in_w.write_all(&data).unwrap();
+    fsh_testutil::wait_until_stable(u64::MAX, || unread(&in_r));
+    drop(in_w);
+    let mut other = Vec::new();
+    in_r.read_to_end(&mut other).unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let (mut out, mut file) = (Vec::new(), Vec::new());
+    std::thread::scope(|s| {
+        s.spawn(|| stdout.read_to_end(&mut out).unwrap());
+        fifo_r.read_to_end(&mut file).unwrap();
+    });
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert_eq!(out.len(), file.len());
+    assert!(out == file);
+    fsh_testutil::assert_numbered_once(&[&out, &other], data.len());
+}
