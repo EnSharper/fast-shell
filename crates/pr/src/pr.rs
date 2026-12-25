@@ -1271,11 +1271,16 @@ impl Pr {
 
         let stored = self.cols[p].stored;
         let simple = self.simple_run_ok();
+        let high = self.high_run_ok();
         loop {
             if simple {
                 self.simple_run(fp, stored)?;
             }
             c = self.getc(fp)?;
+            // 0x80 以上のバイトの並び (日本語など) は、まとめて処理する
+            if c >= 0x80 && high && self.high_run(fp, c as u8, stored)? {
+                continue;
+            }
             match c {
                 NL => return Ok(true),
                 FF => {
@@ -1351,6 +1356,37 @@ impl Pr {
         Ok(())
     }
 
+    /// [`Pr::high_run`] を使えるか (0x80 以上のバイトをそのまま出力し、タブ文字でもない)。
+    #[inline(always)]
+    fn high_run_ok(&self) -> bool {
+        !(self.o.use_esc_sequence || self.o.use_cntrl_prefix || self.o.input_tab_char >= 0x80)
+    }
+
+    /// 0x80 以上のバイト (GNU と同じく幅 0) の並び (読み終えた `first` とその続き) を、`char_to_clump` と
+    /// `print_clump` を 1 バイトずつ呼んだのと同じ結果になるようにまとめて処理する。
+    ///
+    /// 行番号などで既に段の幅を超えていれば、幅 0 の文字でも切り詰めになるので、何もせずに偽を返す。
+    #[inline(never)]
+    fn high_run(&mut self, fp: usize, first: u8, stored: bool) -> Result<bool> {
+        if self.o.truncate_lines && self.input_position > self.chars_per_column {
+            return Ok(false);
+        }
+        if stored {
+            self.buff.push(first);
+        } else {
+            self.print_char(first)?;
+        }
+        let buf = self.readers[fp].as_ref().expect("reader").buffered();
+        let n = high_len(buf);
+        if stored {
+            self.buff.extend_from_slice(&buf[..n]);
+        } else {
+            self.out.write(&buf[..n])?;
+        }
+        self.reader(fp).consume(n);
+        Ok(true)
+    }
+
     /// GNU の `print_stored`。
     fn print_stored(&mut self, p: usize) -> Result<bool> {
         let line = self.cols[p].current_line;
@@ -1399,6 +1435,14 @@ impl Pr {
                             self.o.output_tab_char,
                             self.o.chars_per_output_tab,
                         )?;
+                        i += n;
+                        continue;
+                    }
+                    // 0x80 以上のバイトの並びは位置を変えないので、続きもまとめて出力する
+                    let n = high_len(&self.buff[i..last]);
+                    if n > 0 {
+                        self.print_char(self.buff[i])?;
+                        self.out.write(&self.buff[i + 1..i + n])?;
                         i += n;
                         continue;
                     }
@@ -1609,6 +1653,21 @@ fn simple_len(buf: &[u8], spaces: bool) -> usize {
     i
 }
 
+/// `buf` の先頭から続く 0x80 以上のバイトの数。
+#[inline(always)]
+fn high_len(buf: &[u8]) -> usize {
+    const HIGHS: u64 = 0x8080_8080_8080_8080;
+    let mut i = 0;
+    while let Some(chunk) = buf[i..].first_chunk::<8>() {
+        let ascii = !u64::from_le_bytes(*chunk) & HIGHS;
+        if ascii != 0 {
+            return i + (ascii.trailing_zeros() / 8) as usize;
+        }
+        i += 8;
+    }
+    i + buf[i..].iter().take_while(|&&b| b >= 0x80).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1629,6 +1688,17 @@ mod tests {
                     .unwrap_or(slice.len());
                 assert_eq!(simple_len(slice, spaces), expected);
             }
+        }
+        for start in 0..data.len() {
+            let slice = &data[start..];
+            let expected = slice.iter().take_while(|&&b| b >= 0x80).count();
+            assert_eq!(high_len(slice), expected);
+        }
+        for n in 0..20 {
+            let mut data = vec![0x80; n];
+            assert_eq!(high_len(&data), n);
+            data.push(0x7f);
+            assert_eq!(high_len(&data), n);
         }
         assert_eq!(simple_len(b"hello world\n", false), 5);
         assert_eq!(simple_len(b"hello world\n", true), 11);
