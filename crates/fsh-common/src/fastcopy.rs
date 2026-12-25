@@ -29,6 +29,8 @@
 //!   範囲の残りは誰にも読まれないが、読んだデータを書き終える前に終了した場合と同じ。
 
 use std::fs::File;
+#[cfg(target_os = "linux")]
+use std::fs::{FileType, Metadata};
 
 #[cfg(target_os = "linux")]
 use crate::pipegrow;
@@ -85,9 +87,23 @@ pub fn copy(input: &File, output: &File) -> Outcome {
 ///
 /// 同じ位置を使う他の書き手が同時に書くとデータが失われるが、GNU の `cat` も同じ方法でコピーするので、
 /// `cat` だけがこれを使う。
+///
+/// 入力のメタデータと出力の種類は、`cat` が入力と出力が同じファイルかを調べるときに得たものを受け取る
+/// (小さいファイルを多数コピーするときに、ファイルごとに調べ直さない)。
 #[cfg(target_os = "linux")]
-pub fn copy_like_gnu_cat(input: &File, output: &File) -> Outcome {
-    match transfer(input, output, u64::MAX, true, true, || false).0 {
+pub fn copy_like_gnu_cat(
+    (input, in_meta): (&File, &Metadata),
+    (output, out_type): (&File, FileType),
+) -> Outcome {
+    let result = transfer(
+        (input, in_meta),
+        (output, out_type),
+        u64::MAX,
+        true,
+        true,
+        || false,
+    );
+    match result.0 {
         Interruptible::Finished(outcome) => outcome,
         // restart = true では Interrupted を返さない
         Interruptible::Interrupted => unreachable!("EINTR is retried"),
@@ -113,7 +129,7 @@ pub fn copy_like_gnu_cat(input: &File, output: &File) -> Outcome {
 /// シグナルで割り込まれた (EINTR) 場合は再試行する。
 #[cfg(target_os = "linux")]
 pub fn copy_limited(input: &File, output: &File, limit: u64) -> (Outcome, u64) {
-    match transfer(input, output, limit, false, true, || false) {
+    match transfer_files(input, output, limit, true, || false) {
         (Interruptible::Finished(outcome), n) => (outcome, n),
         // restart = true では Interrupted を返さない
         (Interruptible::Interrupted, _) => unreachable!("EINTR is retried"),
@@ -162,7 +178,26 @@ pub fn copy_limited_interruptible(
     limit: u64,
     pending: impl Fn() -> bool,
 ) -> (Interruptible, u64) {
-    transfer(input, output, limit, false, false, pending)
+    transfer_files(input, output, limit, false, pending)
+}
+
+/// 入力と出力の種類を調べてから [`transfer`] を呼ぶ。`limit` が 0 なら調べない。
+#[cfg(target_os = "linux")]
+fn transfer_files(
+    input: &File,
+    output: &File,
+    limit: u64,
+    restart: bool,
+    pending: impl Fn() -> bool,
+) -> (Interruptible, u64) {
+    if limit == 0 {
+        return (Interruptible::Finished(Outcome::Done), 0);
+    }
+    let (Ok(in_meta), Ok(out_meta)) = (input.metadata(), output.metadata()) else {
+        return (Interruptible::Finished(Outcome::Fallback), 0);
+    };
+    let (input, output) = ((input, &in_meta), (output, out_meta.file_type()));
+    transfer(input, output, limit, false, restart, pending)
 }
 
 /// [`copy`] / [`copy_limited`] / [`copy_limited_interruptible`] の本体。
@@ -172,8 +207,8 @@ pub fn copy_limited_interruptible(
 /// 転送後の `pending()` が真のときに [`Interruptible::Interrupted`] を返す。
 #[cfg(target_os = "linux")]
 fn transfer(
-    input: &File,
-    output: &File,
+    (input, in_meta): (&File, &Metadata),
+    (output, out_type): (&File, FileType),
     limit: u64,
     range_when_shared: bool,
     restart: bool,
@@ -189,13 +224,7 @@ fn transfer(
         Sendfile,
     }
 
-    if limit == 0 {
-        return (Interruptible::Finished(Outcome::Done), 0);
-    }
-    let (Ok(in_meta), Ok(out_meta)) = (input.metadata(), output.metadata()) else {
-        return (Interruptible::Finished(Outcome::Fallback), 0);
-    };
-    let (in_type, out_type) = (in_meta.file_type(), out_meta.file_type());
+    let in_type = in_meta.file_type();
     // メッセージ単位のソケットは、送れない大きさになると送ったはずの分も失われることがあり、区切りも変わる
     if out_type.is_socket() && !is_stream_socket(output) {
         return (Interruptible::Finished(Outcome::Fallback), 0);
@@ -213,7 +242,7 @@ fn transfer(
     }
     let method = if in_type.is_file() && out_type.is_file() {
         Method::CopyFileRange
-    } else if in_type.is_fifo() || (out_type.is_fifo() && never_waits(&in_meta)) {
+    } else if in_type.is_fifo() || (out_type.is_fifo() && never_waits(in_meta)) {
         Method::Splice
     } else if out_type.is_fifo() {
         return (Interruptible::Finished(Outcome::Fallback), 0);
@@ -429,7 +458,7 @@ fn is_stream_socket(file: &File) -> bool {
 /// 通常ファイルでも、FUSE や応答の無い NFS では読み込みが長く待つことがあるが、新しいデータの到着を
 /// 待つわけではないので含める。
 #[cfg(target_os = "linux")]
-fn never_waits(meta: &std::fs::Metadata) -> bool {
+fn never_waits(meta: &Metadata) -> bool {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let file_type = meta.file_type();
     if file_type.is_char_device() {
@@ -443,12 +472,6 @@ fn never_waits(meta: &std::fs::Metadata) -> bool {
 /// Linux 以外ではカーネル内コピーを使わない。
 #[cfg(not(target_os = "linux"))]
 pub fn copy(_input: &File, _output: &File) -> Outcome {
-    Outcome::Fallback
-}
-
-/// Linux 以外ではカーネル内コピーを使わない。
-#[cfg(not(target_os = "linux"))]
-pub fn copy_like_gnu_cat(_input: &File, _output: &File) -> Outcome {
     Outcome::Fallback
 }
 
