@@ -28,10 +28,9 @@ pub fn filevercmp(a: &[u8], b: &[u8]) -> Ordering {
     } else if b[0] == b'.' {
         return Ordering::Greater;
     }
-    let ap = file_prefixlen(a);
-    let bp = file_prefixlen(b);
-    let one_pass_only = ap == a.len() && bp == b.len();
-    let result = verrevcmp(&a[..ap], &b[..bp]);
+    let (pa, pb) = (without_suffix(a), without_suffix(b));
+    let one_pass_only = pa.len() == a.len() && pb.len() == b.len();
+    let result = verrevcmp(pa, pb);
     if result != Ordering::Equal || one_pass_only {
         result
     } else {
@@ -39,24 +38,37 @@ pub fn filevercmp(a: &[u8], b: &[u8]) -> Ordering {
     }
 }
 
-/// 拡張子 (`(\.[A-Za-z~][A-Za-z0-9~]*)*$`) を除いた長さ (gnulib の `file_prefixlen`)。
-fn file_prefixlen(s: &[u8]) -> usize {
-    let n = s.len();
-    let mut prefixlen = 0;
-    let mut i = 0;
-    loop {
-        if i == n {
-            return prefixlen;
+/// 拡張子 (`(\.[A-Za-z~][A-Za-z0-9~]*)*$`) を除いた部分 (gnulib の `file_prefixlen`)。
+///
+/// gnulib は先頭から全体を読むが、後ろから拡張子を 1 つずつ除くと、読むのは拡張子の長さだけで済む。
+pub fn without_suffix(s: &[u8]) -> &[u8] {
+    let mut end = s.len();
+    // 先頭の文字は拡張子に含めない
+    while let Some(dot) = s[..end]
+        .iter()
+        .rposition(|&c| !(c.is_ascii_alphanumeric() || c == b'~'))
+    {
+        let starts = s[..end]
+            .get(dot + 1)
+            .is_some_and(|&c| c.is_ascii_alphabetic() || c == b'~');
+        if dot == 0 || s[dot] != b'.' || !starts {
+            break;
         }
-        i += 1;
-        prefixlen = i;
-        while i + 1 < n && s[i] == b'.' && (s[i + 1].is_ascii_alphabetic() || s[i + 1] == b'~') {
-            i += 2;
-            while i < n && (s[i].is_ascii_alphanumeric() || s[i] == b'~') {
-                i += 1;
-            }
-        }
+        end = dot;
     }
+    &s[..end]
+}
+
+/// `a` と `b` の先頭のうち、`verrevcmp` の結果に影響しない共通の部分の長さ (共通の部分の終わりが数字の
+/// 並びの途中なら、並びの先頭まで戻す)。
+pub fn common_version_prefix(a: &[u8], b: &[u8]) -> usize {
+    const N: usize = 8;
+    let (x, y) = (a.chunks_exact(N), b.chunks_exact(N));
+    let done = N * x.zip(y).take_while(|(x, y)| x == y).count();
+    let rest = a[done..].iter().zip(&b[done..]);
+    let same = done + rest.take_while(|(x, y)| x == y).count();
+    let digits = a[..same].iter().rev().take_while(|c| c.is_ascii_digit());
+    same - digits.count()
 }
 
 /// gnulib の `order`。
@@ -79,7 +91,8 @@ fn order(s: &[u8], pos: usize) -> i32 {
 /// gnulib の `verrevcmp`。
 fn verrevcmp(s1: &[u8], s2: &[u8]) -> Ordering {
     let (l1, l2) = (s1.len(), s2.len());
-    let (mut p1, mut p2) = (0, 0);
+    let start = common_version_prefix(s1, s2);
+    let (mut p1, mut p2) = (start, start);
     while p1 < l1 || p2 < l2 {
         let mut first_diff = 0i32;
         while (p1 < l1 && !s1[p1].is_ascii_digit()) || (p2 < l2 && !s2[p2].is_ascii_digit()) {
@@ -129,5 +142,118 @@ mod tests {
         assert_eq!(v("1.0~rc1", "1.0"), Ordering::Less);
         assert_eq!(v(".", ".."), Ordering::Less);
         assert_eq!(v("a.tar.gz", "a.tar"), Ordering::Greater);
+    }
+
+    /// 共通する先頭を飛ばさない `verrevcmp` (gnulib の C のコードをそのまま写したもの)。
+    fn plain_verrevcmp(a: &[u8], b: &[u8]) -> Ordering {
+        let digit = |s: &[u8], i: usize| s.get(i).is_some_and(u8::is_ascii_digit);
+        let (mut i, mut j) = (0, 0);
+        while i < a.len() || j < b.len() {
+            while (i < a.len() && !digit(a, i)) || (j < b.len() && !digit(b, j)) {
+                let (x, y) = (order(a, i), order(b, j));
+                if x != y {
+                    return x.cmp(&y);
+                }
+                i += 1;
+                j += 1;
+            }
+            let number = |s: &[u8], at: &mut usize| {
+                let from = *at;
+                while digit(s, *at) {
+                    *at += 1;
+                }
+                let zeros = s[from..*at].iter().take_while(|&&c| c == b'0').count();
+                s[from + zeros..*at].to_vec()
+            };
+            let (x, y) = (number(a, &mut i), number(b, &mut j));
+            let o = x.len().cmp(&y.len()).then_with(|| x.cmp(&y));
+            if o != Ordering::Equal {
+                return o;
+            }
+        }
+        Ordering::Equal
+    }
+
+    /// 共通する先頭の後ろに付ける部分。数字の並び・拡張子・`~`・`.` の途中で分かれる組ができる。
+    fn tails() -> Vec<Vec<u8>> {
+        let pieces: [&[u8]; 15] = [
+            b"", b"0", b"00", b"1", b"10", b"9", b"a", b"~", b".", b"-", b".c", b".1", b".~1~",
+            b"\0", b"\xff",
+        ];
+        let mut out = Vec::new();
+        for a in pieces {
+            for b in pieces {
+                out.push([a, b].concat());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn skipping_common_prefix_keeps_the_result() {
+        // 8 バイトずつ比べる境界の前後の長さで、数字・英字・拡張子の途中で終わる共通の先頭
+        let heads: [&[u8]; 11] = [
+            b"",
+            b"1",
+            b"abcdefg",
+            b"abcdefgh",
+            b"abcdef12",
+            b"abcdef120",
+            b"abc00000",
+            b"0000000000000000",
+            b"a.tar.g",
+            b"a-1.2.b~",
+            b"abcdefg.abcdefg.1",
+        ];
+        let tails = tails();
+        for head in heads {
+            for a in &tails {
+                for b in &tails {
+                    let (a, b) = ([head, a].concat(), [head, b].concat());
+                    assert_eq!(verrevcmp(&a, &b), plain_verrevcmp(&a, &b), "{a:?} {b:?}");
+                    let n = common_version_prefix(&a, &b);
+                    assert_eq!(a[..n], b[..n]);
+                    assert!(n == 0 || !a[n - 1].is_ascii_digit(), "{a:?} {b:?} {n}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn filevercmp_is_a_total_preorder() {
+        let tails = tails();
+        for head in ["", ".", "a.b", "x-1.2.3456"] {
+            let mut names: Vec<Vec<u8>> = tails
+                .iter()
+                .map(|t| [head.as_bytes(), t].concat())
+                .collect();
+            names.sort_by(|a, b| filevercmp(a, b));
+            // 隣だけでなくすべての組で順序が合えば、推移律と反対称性を満たす
+            for (i, a) in names.iter().enumerate() {
+                for b in &names[i..] {
+                    let o = filevercmp(a, b);
+                    assert_ne!(o, Ordering::Greater, "{a:?} {b:?}");
+                    assert_eq!(filevercmp(b, a), o.reverse(), "{a:?} {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn common_prefix_goes_back_to_the_start_of_digits() {
+        for (a, b, want) in [
+            ("", "", 0),
+            ("a", "", 0),
+            ("a12", "a12", 1),
+            ("a12", "a123", 1),
+            ("a12b", "a12c", 1),
+            ("a12bc", "a12bd", 4),
+            ("12345678", "12345679", 0),
+            ("abcdefgh1", "abcdefgh2", 8),
+            ("a.tar.gz", "a.tar.gz~", 8),
+        ] {
+            let got = common_version_prefix(a.as_bytes(), b.as_bytes());
+            assert_eq!(got, want, "{a} {b}");
+        }
     }
 }
