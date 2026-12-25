@@ -596,3 +596,65 @@ fn large_input_grows_the_pipe() {
         }
     }
 }
+
+/// 途中で読み込みエラーになると、GNU と同じく、行数だけか行数とバイト数なら 0、それ以外は途中までの数を
+/// 表示する。
+#[cfg(target_os = "linux")]
+#[test]
+fn counts_after_a_read_error() {
+    let dir = workdir!("read_error");
+    std::fs::write(dir.join("f"), "x y\nz\n").unwrap();
+    let run = |args: &[&str], locale: &str| {
+        // スレーブを閉じた擬似端末のマスターは、書かれた分を読み終わると EIO になる
+        let (master, mut slave) = fsh_testutil::open_pty();
+        slave.write_all("a b\nc é\n".as_bytes()).unwrap();
+        drop(slave);
+        let out = Command::new(BIN)
+            .args(args)
+            .current_dir(&dir)
+            .env("LC_ALL", locale)
+            .stdin(master)
+            .output()
+            .unwrap();
+        assert_eq!(
+            stderr_of(&out),
+            "wc: -: Input/output error\n",
+            "{args:?} {locale}"
+        );
+        assert_eq!(out.status.code(), Some(1));
+        stdout_of(&out)
+    };
+    // 端末の出力処理で、改行は 2 バイトになる
+    for (option, locale, expected) in [
+        ("-l", "C", "      0 -\n      2 f\n      2 total\n"),
+        (
+            "-lc",
+            "C.UTF-8",
+            "      0       0 -\n      2       6 f\n      2       6 total\n",
+        ),
+        // C ロケールの文字数はバイト数と同じ
+        (
+            "-lm",
+            "C",
+            "      0       0 -\n      2       6 f\n      2       6 total\n",
+        ),
+        (
+            "-lm",
+            "C.UTF-8",
+            "      2      10 -\n      2       6 f\n      4      16 total\n",
+        ),
+        ("-c", "C", "     11 -\n      6 f\n     17 total\n"),
+        (
+            "-lw",
+            "C.UTF-8",
+            "      2       4 -\n      2       3 f\n      4       7 total\n",
+        ),
+    ] {
+        assert_eq!(
+            run(&[option, "-", "f"], locale),
+            expected,
+            "{option} {locale}"
+        );
+    }
+    assert_eq!(run(&["-l", "--total=only", "-", "f"], "C"), "2\n");
+}
