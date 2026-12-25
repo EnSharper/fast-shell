@@ -573,9 +573,15 @@ fn prepare_threads(max: usize, digester: &Digester) -> Vec<Digester> {
 /// なることがある。
 #[cfg(unix)]
 fn can_allocate(size: usize) -> bool {
+    // i686 では、32 ビットの版の関数を使わない (fsh_common::time64 を参照)
+    #[cfg(not(target_os = "linux"))]
+    use libc::mmap;
+    #[cfg(target_os = "linux")]
+    use libc::mmap64 as mmap;
+
     // SAFETY: 新しい無名の写像を作るだけで、既存のメモリーには影響しない。
     let p = unsafe {
-        libc::mmap(
+        mmap(
             std::ptr::null_mut(),
             size,
             libc::PROT_READ | libc::PROT_WRITE,
