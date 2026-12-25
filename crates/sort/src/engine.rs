@@ -892,8 +892,19 @@ impl Settings<'_> {
         let mut out = Vec::with_capacity(MERGE_OUT);
         let merged = self.merge_lines(srcs, &mut out, sink);
         // 読み込みに失敗しても、それまでの行は書く
-        sink.block(&out, self)?;
+        self.write_lines(&mut out, sink)?;
         merged
+    }
+
+    /// `out` に集めた行を `sink` に書いて空にする。失敗しても空にするので、同じ行を 2 度は書かない。
+    fn write_lines(&self, out: &mut Vec<u8>, sink: &mut dyn Sink) -> Result<(), Failure> {
+        let written = if out.is_empty() {
+            Ok(())
+        } else {
+            sink.block(out, self)
+        };
+        out.clear();
+        written
     }
 
     /// 行を `out` に集める (いっぱいになれば `sink` に書く)。
@@ -909,13 +920,11 @@ impl Settings<'_> {
         let (start, end) = src.cur;
         let n = end - start;
         if self.debug || n >= MERGE_OUT {
-            sink.block(out, self)?;
-            out.clear();
+            self.write_lines(out, sink)?;
             return sink.line(src.line(), self);
         }
         if out.len() + n + SMALL > MERGE_OUT {
-            sink.block(out, self)?;
-            out.clear();
+            self.write_lines(out, sink)?;
         }
         match src.reader.buf().get(start..start + SMALL) {
             Some(chunk) if n < SMALL => {

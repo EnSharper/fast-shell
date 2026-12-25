@@ -142,3 +142,20 @@ fn closed_pipe_exits_quietly() {
     assert_eq!(out.status.code(), Some(0));
     assert!(out.stderr.is_empty());
 }
+
+#[test]
+fn many_arguments() {
+    let args: Vec<String> = (0..5000).map(|i| i.to_string()).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    assert_eq!(ok(&args), (args.join(" ") + "\n").as_bytes());
+}
+
+/// UTF-8 として正しくない引数も、そのままのバイト列で出力する。
+#[cfg(unix)]
+#[test]
+fn invalid_utf8_argument() {
+    use std::os::unix::ffi::OsStrExt;
+    let arg = std::ffi::OsStr::from_bytes(b"a\xffb");
+    let out = Command::new(BIN).arg(arg).arg("").output().unwrap();
+    assert_eq!(out.stdout, b"a\xffb \n");
+}

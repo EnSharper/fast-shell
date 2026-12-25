@@ -135,24 +135,24 @@ impl<'a> Bytes<'a> {
                 }
                 continue;
             }
-            self.segment(&data[start..p], out);
+            self.segment(data, start, p, out);
             out.byte(self.line_delim);
             self.idx = 0;
             self.rp = 0;
             self.printed = false;
             start = p + 1;
         }
-        self.segment(&data[start..], out);
+        self.segment(data, start, data.len(), out);
     }
 
-    /// 行の続き `seg` (位置 `idx + 1` から) のうち選択された部分を出力する。
+    /// 行の続き `data[from..to]` (位置 `idx + 1` から) のうち選択された部分を出力する。
     #[inline]
-    fn segment(&mut self, seg: &[u8], out: &mut Out) {
-        if seg.is_empty() {
+    fn segment(&mut self, data: &[u8], from: usize, to: usize, out: &mut Out) {
+        if from == to {
             return;
         }
         let start = self.idx;
-        let end = start + seg.len() as u64;
+        let end = start + (to - from) as u64;
         while self.ranges[self.rp].lo <= end {
             let r = self.ranges[self.rp];
             // 不変条件: r.hi > start (前の範囲は読み終えている)
@@ -164,7 +164,8 @@ impl<'a> Bytes<'a> {
                 }
                 self.printed = true;
             }
-            out.put(&seg[(s - start - 1) as usize..(e - start) as usize]);
+            let at = |pos: u64| from + (pos - start) as usize;
+            out.put_range(data, at(s - 1), at(e));
             if r.hi <= end {
                 self.rp += 1;
             } else {
@@ -269,15 +270,29 @@ impl<'a> Fields<'a> {
                 self.partial(&data[start..], out);
                 return;
             };
-            let piece = &data[start..p];
             let delimited = data[p] == self.delim;
             if self.cur.idx == 1 {
-                self.first_field(piece, delimited, out);
+                if p == start && !delimited && !self.in_line {
+                    // 空行が続く部分はまとめて出力する (`-s` では読み飛ばす)
+                    let n = 1 + data[p + 1..]
+                        .iter()
+                        .take_while(|&&b| b == self.line_delim)
+                        .count();
+                    start = p + n;
+                    if !self.suppress {
+                        out.put(&data[p..start]);
+                    }
+                    if n > 1 {
+                        sc.seek(start);
+                    }
+                    continue;
+                }
+                self.first_field(data, start, p, delimited, out);
             } else {
                 self.after_buffered_first = false;
                 if self.cur.selected(self.ranges) {
                     self.open_field(out);
-                    out.put(piece);
+                    out.put_range(data, start, p);
                 } else if delimited {
                     // 選択しないフィールドが続く間は区切りを数えるだけにする
                     let lo = self.ranges[self.cur.rp].lo;
@@ -308,11 +323,12 @@ impl<'a> Fields<'a> {
         }
     }
 
-    /// 区切りか行末の手前までの `piece` (この入力の中で終わる部分)。
-    fn first_field(&mut self, piece: &[u8], delimited: bool, out: &mut Out) {
+    /// 区切りか行末の手前までの `data[from..to]` (この入力の中で終わる部分)。
+    fn first_field(&mut self, data: &[u8], from: usize, to: usize, delimited: bool, out: &mut Out) {
+        let piece = &data[from..to];
         if !self.buffer_first {
             if self.first_selected {
-                out.put(piece);
+                out.put_range(data, from, to);
             }
             self.end_first(delimited, &[], out);
         } else if self.first.is_empty() {
@@ -836,6 +852,57 @@ mod tests {
                          bytes {byte_mode} delim {delim} line {line_delim} od {od:?} \
                          s {suppress} chunk {chunk}"
                     );
+                }
+            }
+        }
+    }
+
+    /// 短い部分を 32 バイト単位で写す処理の境界 (部分の長さと、入力の終わりまでの残り)。
+    #[test]
+    fn short_copies_match_gnu_reference() {
+        const LENGTHS: [usize; 11] = [0, 1, 7, 8, 9, 31, 32, 33, 34, 63, 65];
+        let text: Vec<u8> = (0..200).map(|i| b'a' + (i % 26) as u8).collect();
+        for (byte_mode, lists) in [
+            (false, ["1", "2", "1,3", "2-"]),
+            (true, ["1-32", "2-33,35-", "1,3,5-8", "31-34"]),
+        ] {
+            for list in lists {
+                let unit = if byte_mode {
+                    Unit::Position
+                } else {
+                    Unit::Field
+                };
+                let ranges = list::parse(list.as_bytes(), unit, false, false).unwrap();
+                let spec = || Spec {
+                    ranges: &ranges,
+                    line_delim: b'\n',
+                    delim: b':',
+                    output_delim: (!byte_mode).then_some(b":"),
+                    suppress: false,
+                };
+                for a in LENGTHS {
+                    for b in LENGTHS {
+                        for end in [&b""[..], b"\n", b"\n\n\n", b":x"] {
+                            // 2 番目の部分が入力の終わりに掛かる
+                            let data = [
+                                b"p:",
+                                &text[..a],
+                                b":",
+                                &text[..b],
+                                b"\n\n",
+                                &text[..a],
+                                end,
+                            ]
+                            .concat();
+                            let want = reference(&spec(), byte_mode, &data);
+                            // ちょうどの大きさの確保にして、後ろに余りを作らない
+                            let data = data.into_boxed_slice();
+                            for chunk in [data.len(), 40] {
+                                let got = actual(spec(), byte_mode, &data, chunk);
+                                assert_eq!(got, want, "{list} {a} {b} {end:?} {chunk}");
+                            }
+                        }
+                    }
                 }
             }
         }

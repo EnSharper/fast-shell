@@ -28,6 +28,7 @@
 
 - 起動処理を減らしている (`#![no_main]`。詳細は [true の README](../true/README.md) を参照)。
 - 出力はまとめて 1 回の `write` で書く。
+- 引数は OS から渡された領域を直接読み、複製しない (Linux の glibc など。`fsh_common::argv`)。
 
 ### 計測結果
 

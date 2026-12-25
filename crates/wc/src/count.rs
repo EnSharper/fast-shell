@@ -25,9 +25,10 @@ use fsh_common::mapread::{for_each_chunk, Mapping};
 use fsh_common::mbchar::{self, Decoded};
 use fsh_common::pipegrow::InputPipe;
 use fsh_common::safeio::safe_read;
+use fsh_common::scan::mask64;
 use unicode_width::UnicodeWidthChar;
 
-use crate::classify::{classify, count_word_starts, popcnt_available, word_starts, CHUNK};
+use crate::classify::{classify, count_word_starts, popcnt_available, word_starts, Masks, CHUNK};
 #[cfg(target_arch = "x86_64")]
 use crate::utf8block::{scan_block, Utf8Block};
 
@@ -358,17 +359,25 @@ impl Scanner {
     ///
     /// UTF-8 ロケールで末尾が文字の途中で切れている場合、`eof` でなければその部分を
     /// 残す (次の読み込み分と合わせて再度渡す)。
-    fn scan(&mut self, data: &[u8], eof: bool) -> usize {
+    fn scan(&mut self, data: &[u8], eof: bool, popcnt: bool) -> usize {
+        let mut i = 0;
         if !self.utf8 {
-            for &b in data {
+            while let Some(block) = data[i..].first_chunk::<CHUNK>() {
+                i += self.ascii_run(block, popcnt);
+            }
+            for &b in &data[i..] {
                 self.ascii(b);
             }
             return data.len();
         }
-        let mut i = 0;
         while i < data.len() {
             let b = data[i];
             if b < 0x80 {
+                let block = data[i..].first_chunk::<CHUNK>();
+                if let Some(block) = block.filter(|block| starts_with_ascii_run(*block)) {
+                    i += self.ascii_run(block, popcnt);
+                    continue;
+                }
                 self.counts.chars += 1;
                 self.ascii(b);
                 i += 1;
@@ -385,6 +394,96 @@ impl Scanner {
             }
         }
         i
+    }
+
+    /// `block` の先頭から、まとめて処理できる部分 ([`Self::ascii_block`]) を処理して長さを返す。C ロケールでは
+    /// 塊の全体、UTF-8 ロケールでは非 ASCII のバイトの手前まで。
+    ///
+    /// 非 ASCII の文字を 1 文字ずつ処理するループに展開すると、そのループが遅くなるので展開しない。
+    #[inline(never)]
+    fn ascii_run(&mut self, block: &[u8; CHUNK], popcnt: bool) -> usize {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if popcnt {
+            // SAFETY: `popcnt` が真なのは、popcnt_available が cpuid で popcnt 命令が使えることを
+            // 確かめた場合だけ。
+            return unsafe { self.ascii_run_popcnt(block) };
+        }
+        let _ = popcnt;
+        self.ascii_run_impl(block)
+    }
+
+    /// [`Self::ascii_run`] の popcnt 命令を使う版。
+    ///
+    /// # Safety
+    ///
+    /// popcnt 命令が使える CPU でだけ呼べる。
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[target_feature(enable = "popcnt")]
+    unsafe fn ascii_run_popcnt(&mut self, block: &[u8; CHUNK]) -> usize {
+        self.ascii_run_impl(block)
+    }
+
+    #[inline(always)]
+    fn ascii_run_impl(&mut self, block: &[u8; CHUNK]) -> usize {
+        let m = classify(block);
+        let len = if self.utf8 {
+            let len = m.high.trailing_zeros();
+            self.counts.chars += u64::from(len);
+            len as usize
+        } else {
+            CHUNK
+        };
+        if len > 0 {
+            self.ascii_block(block, m, len);
+        }
+        len
+    }
+
+    /// 塊の先頭の `len` (1 以上) バイトを、[`Self::ascii`] で 1 バイトずつ処理したのと同じように処理する。
+    /// `m` は塊の分類。
+    ///
+    /// 桁が進むのは、表示できる ASCII と空白で 1 桁ずつ (C ロケールの 0x80 以上のバイトと、その他の制御文字は
+    /// 進まない) なので、改行などの間は該当するバイトの数だけ桁を進めればよい。
+    #[inline(always)]
+    fn ascii_block(&mut self, block: &[u8; CHUNK], mut m: Masks, len: usize) {
+        // 後ろのバイトを中立として扱うと、末尾の状態は処理する部分の末尾の状態になる
+        let prefix = !0 >> (CHUNK - len);
+        m.word &= prefix;
+        m.sep &= prefix;
+        let mut in_word = u64::from(self.in_word);
+        self.counts.words += u64::from(word_starts(&m, &mut in_word));
+        self.in_word = in_word != 0;
+
+        let newlines = mask64(block, *b"\n") & prefix;
+        self.counts.lines += u64::from(newlines.count_ones());
+        // 改行の直後の改行 (空行) では、桁は 0 のまま変わらない
+        let mut stops = newlines & !(newlines << 1) | mask64(block, *b"\t\r\x0c") & prefix;
+        let mut columns = m.word | (mask64(block, *b" ") & prefix);
+        // 桁を進めない文字が無ければ (普通のテキスト)、数えずに位置の差で求める
+        let solid = columns | stops == prefix;
+        let mut from = 0;
+        while stops != 0 {
+            let at = stops.trailing_zeros();
+            let before = (1u64 << at) - 1;
+            self.line_pos += u64::from(if solid {
+                at - from
+            } else {
+                (columns & before).count_ones()
+            });
+            columns &= !before;
+            if block[at as usize] == b'\t' {
+                self.line_pos += 8 - self.line_pos % 8;
+            } else {
+                self.end_line();
+            }
+            from = at + 1;
+            stops &= stops - 1;
+        }
+        self.line_pos += u64::from(if solid {
+            len as u32 - from
+        } else {
+            columns.count_ones()
+        });
     }
 }
 
@@ -403,8 +502,13 @@ fn count_general(
         posixly_correct: cfg.posixly_correct,
         want_width: cfg.max_line_length,
     };
-    // 1 文字ずつの処理が律速なので、写像しても速くならない
-    let (bytes, result) = for_each_chunk(file, buf, Mapping::Never, &mut s, Scanner::scan);
+    // 計算が律速なので、写像しても速くならない
+    let mut seen = 0;
+    let (bytes, result) = for_each_chunk(file, buf, Mapping::Never, &mut s, |s, data, eof| {
+        let popcnt = popcnt_available(seen);
+        seen += data.len() as u64;
+        s.scan(data, eof, popcnt)
+    });
     s.end_line();
     *counts = s.counts;
     counts.bytes = bytes;
@@ -675,6 +779,7 @@ impl Utf8WordScanner {
         self.scan_impl(data, limit, eof)
     }
 
+    /// [`Self::scan`] の本体。
     #[inline(always)]
     fn scan_impl(&mut self, data: &[u8], limit: usize, eof: bool) -> usize {
         let limit = limit.min(data.len());
@@ -808,16 +913,20 @@ fn decode_utf8(data: &[u8], eof: bool) -> Decoded {
 mod tests {
     use super::*;
 
-    fn scan_all(data: &[u8], utf8: bool) -> Counts {
-        let mut s = Scanner {
+    fn scanner(utf8: bool) -> Scanner {
+        Scanner {
             counts: Counts::default(),
             in_word: false,
             line_pos: 0,
             utf8,
             posixly_correct: false,
             want_width: true,
-        };
-        let used = s.scan(data, true);
+        }
+    }
+
+    fn scan_all(data: &[u8], utf8: bool) -> Counts {
+        let mut s = scanner(utf8);
+        let used = s.scan(data, true, false);
         assert_eq!(used, data.len());
         s.end_line();
         s.counts
@@ -890,6 +999,118 @@ mod tests {
         assert_eq!(scan_all("\u{3000}".as_bytes(), true).max_line_length, 2);
     }
 
+    /// 塊にまとめない処理 (1 文字ずつ)。
+    fn scan_plain(data: &[u8], utf8: bool) -> Counts {
+        let mut s = scanner(utf8);
+        let mut i = 0;
+        while i < data.len() {
+            if data[i] < 0x80 || !utf8 {
+                s.counts.chars += u64::from(utf8);
+                s.ascii(data[i]);
+                i += 1;
+                continue;
+            }
+            match decode_utf8(&data[i..], true) {
+                Decoded::Char(cp, len) => {
+                    s.wide(cp);
+                    i += len;
+                }
+                Decoded::Invalid => i += 1,
+                Decoded::Incomplete => unreachable!("入力の終わりなので待たない"),
+            }
+        }
+        s.end_line();
+        s.counts
+    }
+
+    #[track_caller]
+    fn assert_same_as_plain(data: &[u8]) {
+        for utf8 in [false, true] {
+            let want = scan_plain(data, utf8);
+            for popcnt in [false, popcnt_available(u64::MAX)] {
+                // 読み込みの境目で分かれても同じ
+                for cut in [data.len(), data.len() / 2, 65.min(data.len())] {
+                    let mut s = scanner(utf8);
+                    let used = s.scan(&data[..cut], false, popcnt);
+                    s.scan(&data[used..], true, popcnt);
+                    s.end_line();
+                    assert_eq!(s.counts, want, "{data:?} utf8={utf8} cut={cut}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ascii_blocks_match_bytewise() {
+        // 64 バイトの塊の前後の位置に、特別な扱いの文字・不正な UTF-8 を 1 つか 2 つ置く
+        let specials: [&[u8]; 14] = [
+            b"\n",
+            b"\t",
+            b"\r",
+            b"\x0c",
+            b"\x0b",
+            b" ",
+            b"\0",
+            b"\x01",
+            b"\x7f",
+            b"\xff",
+            b"\xe6\x97",
+            "日".as_bytes(),
+            "\u{a0}".as_bytes(),
+            "e\u{301}".as_bytes(),
+        ];
+        let positions = [0, 1, 7, 8, 9, 55, 56, 62, 63, 64, 65, 71, 72, 127, 128, 129];
+        for len in [63, 64, 65, 128, 200] {
+            for fill in *b"x \n\t\x01\x80" {
+                for &at in positions.iter().filter(|&&at| at <= len) {
+                    for a in specials {
+                        for b in specials {
+                            let mut data = vec![fill; len];
+                            data.splice(at..at, [a, b"y", b].concat());
+                            assert_same_as_plain(&data);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn random_text_matches_bytewise() {
+        let pieces = [
+            "a",
+            "word",
+            " ",
+            "  ",
+            "\n",
+            "\t",
+            "\r",
+            "\x0c",
+            "\0",
+            "\x1b",
+            "日本語",
+            "é",
+            "longer-ascii-text",
+            "\u{3000}",
+        ];
+        let mut state = 1u32;
+        let mut next = |n: usize| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (state >> 16) as usize % n
+        };
+        for _ in 0..2000 {
+            let mut data = Vec::new();
+            let kinds = 1 + next(pieces.len());
+            for _ in 0..next(80) {
+                data.extend_from_slice(pieces[next(kinds)].as_bytes());
+                if next(200) == 0 {
+                    data.push(0x80 + next(128) as u8);
+                }
+            }
+            assert_same_as_plain(&data);
+        }
+    }
+
     #[test]
     fn posixly_correct_nbsp() {
         assert_eq!(classify_wide(0xa0, false), Wide::Space);
@@ -899,18 +1120,11 @@ mod tests {
 
     #[test]
     fn utf8_split_across_chunks() {
-        let mut s = Scanner {
-            counts: Counts::default(),
-            in_word: false,
-            line_pos: 0,
-            utf8: true,
-            posixly_correct: false,
-            want_width: true,
-        };
+        let mut s = scanner(true);
         let data = "x日".as_bytes();
         // "日" の途中で切る
-        assert_eq!(s.scan(&data[..2], false), 1);
-        assert_eq!(s.scan(&data[1..], true), 3);
+        assert_eq!(s.scan(&data[..2], false, false), 1);
+        assert_eq!(s.scan(&data[1..], true, false), 3);
         assert_eq!((s.counts.chars, s.counts.words), (2, 1));
     }
 
