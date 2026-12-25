@@ -602,3 +602,17 @@ fn shared_input_pipe() {
     assert!(out == file);
     fsh_testutil::assert_numbered_once(&[&out, &other], data.len());
 }
+
+/// 相手が止まっている間は、眠って CPU 時間を使わない。
+#[cfg(target_os = "linux")]
+#[test]
+fn sleeps_while_peer_stalls() {
+    for args in [&[][..], &["/dev/null"], &["/dev/null", "/dev/null"]] {
+        let command = || {
+            let mut cmd = Command::new(BIN);
+            cmd.args(args);
+            cmd
+        };
+        fsh_testutil::assert_sleeps_while_peer_stalls(command(), Some(command()));
+    }
+}

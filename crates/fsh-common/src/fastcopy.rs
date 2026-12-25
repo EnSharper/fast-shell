@@ -34,6 +34,8 @@ use std::fs::{FileType, Metadata};
 
 #[cfg(target_os = "linux")]
 use crate::pipegrow;
+#[cfg(target_os = "linux")]
+use crate::pipespin::PipeSpin;
 
 /// [`copy`] / [`copy_limited`] の結果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,6 +280,7 @@ fn transfer(
     let chunk = if restart { CHUNK } else { INTERRUPTIBLE_CHUNK };
     let (fd_in, fd_out) = (input.as_raw_fd(), output.as_raw_fd());
     let mut copied: u64 = 0;
+    let mut spin = PipeSpin::default();
     loop {
         let remaining = limit - copied;
         if remaining == 0 {
@@ -302,7 +305,23 @@ fn transfer(
                     libc::copy_file_range(fd_in, offset_ptr, fd_out, std::ptr::null_mut(), len, 0)
                 }
                 Method::Splice => {
-                    libc::splice(fd_in, offset_ptr, fd_out, std::ptr::null_mut(), len, 0)
+                    let n = spin.run(
+                        || !restart && pending(),
+                        |flags| {
+                            libc::splice(
+                                fd_in,
+                                offset_ptr,
+                                fd_out,
+                                std::ptr::null_mut(),
+                                len,
+                                flags,
+                            )
+                        },
+                    );
+                    match n {
+                        Some(n) => n,
+                        None => return (Interruptible::Interrupted, copied),
+                    }
                 }
                 Method::Sendfile => libc::sendfile64(fd_out, fd_in, offset_ptr, len),
             }

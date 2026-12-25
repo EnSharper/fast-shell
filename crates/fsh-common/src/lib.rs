@@ -44,6 +44,8 @@ pub mod out;
 pub mod outfile;
 pub mod perm;
 pub mod pipegrow;
+#[cfg(target_os = "linux")]
+pub mod pipespin;
 pub mod posixver;
 pub mod process;
 pub mod quote;

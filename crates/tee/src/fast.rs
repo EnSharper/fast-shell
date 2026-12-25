@@ -20,6 +20,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::FileTypeExt;
 
 use fsh_common::fastcopy::{self, Outcome};
+use fsh_common::pipespin::PipeSpin;
 use fsh_common::{pipegrow, IN_BUF_SIZE};
 
 use crate::{Exit, Tee};
@@ -35,6 +36,15 @@ pub enum Fast {
 
 /// 1 回の `splice` で入力から移す最大のバイト数 (実際にはパイプの容量まで)。
 const MOVE_LEN: usize = 1 << 20;
+
+/// パイプの相手を眠らずに短く待つための状態。速さが違うので相手ごとに持つ。
+#[derive(Default)]
+struct Spins {
+    /// 入力のパイプの書き手。
+    input: PipeSpin,
+    /// 標準出力のパイプの読み手。
+    stdout: PipeSpin,
+}
 
 /// 入力を可能な範囲でカーネル内でコピーする。
 pub fn copy(
@@ -61,6 +71,7 @@ pub fn copy(
     }
     // splice が使えなかったファイルには以後 read/write で書く
     let mut splice_ok = true;
+    let mut spins = Spins::default();
     loop {
         if tee.active <= 1 {
             return single(tee, input, pipe_check);
@@ -72,15 +83,18 @@ pub fn copy(
             continue;
         }
         // SAFETY: 有効な 2 つの記述子に対する splice。オフセットは使わない (NULL)。
-        let n = unsafe {
+        let splice = |flags| unsafe {
             libc::splice(
                 input.as_raw_fd(),
                 std::ptr::null_mut(),
                 held_in.as_raw_fd(),
                 std::ptr::null_mut(),
                 MOVE_LEN,
-                0,
+                flags,
             )
+        };
+        let Some(n) = spins.input.run(|| false, splice) else {
+            continue;
         };
         if n == 0 {
             // パイプ同士の splice が 0 を返すのは入力の終わりだけ
@@ -93,7 +107,15 @@ pub fn copy(
             return Ok(Fast::Fallback);
         }
         // 正の値は要求した長さ (1 MiB) 以下
-        if distribute(tee, &held, n as usize, buf, &mut splice_ok)? == Fast::Fallback {
+        if distribute(
+            tee,
+            &held,
+            n as usize,
+            buf,
+            &mut splice_ok,
+            &mut spins.stdout,
+        )? == Fast::Fallback
+        {
             return Ok(Fast::Fallback);
         }
     }
@@ -109,14 +131,20 @@ fn distribute(
     len: usize,
     buf: &mut Vec<u8>,
     splice_ok: &mut bool,
+    spin: &mut PipeSpin,
 ) -> Result<Fast, Exit> {
     let mut remaining = len;
     while remaining > 0 {
         let n = match tee.outputs[0].file.as_ref() {
-            // SAFETY: 有効な 2 つの記述子に対する tee。ポインタは渡さない。
-            Some(stdout) => unsafe {
-                libc::tee(held.as_raw_fd(), stdout.as_raw_fd(), remaining, 0)
-            },
+            Some(stdout) => {
+                let (held, stdout) = (held.as_raw_fd(), stdout.as_raw_fd());
+                // SAFETY: 有効な 2 つの記述子に対する tee。ポインタは渡さない。
+                let call = |flags| unsafe { libc::tee(held, stdout, remaining, flags) };
+                match spin.run(|| false, call) {
+                    Some(n) => n,
+                    None => continue,
+                }
+            }
             // 残りはファイルだけに書く
             None => remaining as isize,
         };

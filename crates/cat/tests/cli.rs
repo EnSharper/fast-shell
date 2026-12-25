@@ -365,3 +365,10 @@ fn shared_file_offsets() {
     fsh_testutil::assert_shared_output_keeps_data(cmd);
     fsh_testutil::assert_shared_input_is_read_once(cmd);
 }
+
+/// 相手が止まっている間は、眠って CPU 時間を使わない。
+#[cfg(target_os = "linux")]
+#[test]
+fn sleeps_while_peer_stalls() {
+    fsh_testutil::assert_sleeps_while_peer_stalls(Command::new(BIN), Some(Command::new(BIN)));
+}
