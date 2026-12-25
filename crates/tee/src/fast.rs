@@ -207,7 +207,7 @@ fn write_held(
                 remaining -= n;
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            // `len` バイトは必ず入っているので起きない
+            // `len` バイトは入っているので、ページの確認に失敗した場合など、まれにしか起きない
             r => {
                 tee.read_error(&r.err().unwrap_or(io::ErrorKind::UnexpectedEof.into()));
                 return Ok(false);
