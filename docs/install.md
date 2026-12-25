@@ -248,7 +248,7 @@ Rust (1.85 以降) があれば、ソースからビルドして `~/.cargo/bin` 
 コマンドごとに `crates/<コマンド>` を指定してインストールします (例は `cat`・`head`・`tail`・`wc`)。
 
 ```bash
-git clone -b v0.1.0-alpha.3 https://github.com/EnSharper/fast-shell && for c in cat head tail wc; do cargo install --locked --path fast-shell/crates/$c; done
+git clone -b v0.1.0-alpha.4 https://github.com/EnSharper/fast-shell && for c in cat head tail wc; do cargo install --locked --path fast-shell/crates/$c; done
 ```
 
 `stdbuf` は、実行ファイルと同じフォルダか、その `../libexec/fast-shell/` に共有ライブラリ `libstdbuf.so`
