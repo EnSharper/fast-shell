@@ -35,6 +35,8 @@ setlocal EnableDelayedExpansion
 set "_fsh_path="
 set "_fsh_path=!PATH!"
 if defined PATH if not defined _fsh_path goto :too_long
+rem (A "set" that fails keeps the old value, so clear it first.)
+set "_fsh_path="
 set "_fsh_path=!_fsh_home!bin;!PATH!"
 if not defined _fsh_path goto :too_long
 if not "!_fsh_path:~8000,1!"=="" goto :too_long
@@ -99,9 +101,11 @@ setlocal EnableDelayedExpansion
 set "_fsh_path="
 set "_fsh_path=!PATH!"
 if defined PATH if not defined _fsh_path goto :too_long
+rem (8000 characters as above, plus the ";" added at both ends.)
+set "_fsh_path="
 set "_fsh_path=;!PATH!;"
 if not defined _fsh_path goto :too_long
-if not "!_fsh_path:~8000,1!"=="" goto :too_long
+if not "!_fsh_path:~8002,1!"=="" goto :too_long
 set "_fsh_path=!_fsh_path:;%FAST_SHELL_HOME%\bin;=;!"
 set "_fsh_path=!_fsh_path:~1,-1!"
 for /f "delims=" %%V in (""!_fsh_path!"") do endlocal & set "PATH=%%~V"
