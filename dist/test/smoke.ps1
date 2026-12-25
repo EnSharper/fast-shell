@@ -94,16 +94,32 @@ if ((prompt) -ne 'orig> ') { Fail "prompt after deactivate with FAST_SHELL_DISAB
 if ($env:PATH -ne $beforePath) { Fail "PATH after deactivate with FAST_SHELL_DISABLE_PROMPT: $env:PATH" }
 Remove-Item -Path Env:FAST_SHELL_DISABLE_PROMPT
 
-# A folder whose path contains the separator of PATH is refused, and nothing is changed.
+# A folder whose path contains the separator of PATH and one without bin are refused, and
+# nothing is changed (fast-shell stays enabled if it is).
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('fsh-smoke-' + [guid]::NewGuid())
 $refused = Join-Path $tmp "sep$([System.IO.Path]::PathSeparator)x"
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 Copy-Item -Recurse -LiteralPath $Root -Destination $refused
-$message = ''
-try { . (Join-Path $refused 'fast-shell.ps1') } catch { $message = "$_" }
-if ($message -notmatch 'cannot be enabled') { Fail "folder with the PATH separator was not refused: $message" }
-if ($env:PATH -ne $beforePath) { Fail "PATH after a refused folder: $env:PATH" }
-if ($env:FAST_SHELL_HOME) { Fail 'FAST_SHELL_HOME is set by a refused folder' }
+$noBin = Join-Path $tmp 'nobin'
+New-Item -ItemType Directory -Path $noBin | Out-Null
+Copy-Item -LiteralPath (Join-Path $Root 'fast-shell.ps1') -Destination $noBin
+foreach ($case in @(@($refused, 'cannot be enabled'), @($noBin, 'bin folder not found'))) {
+    $message = ''
+    try { . (Join-Path $case[0] 'fast-shell.ps1') } catch { $message = "$_" }
+    if ($message -notmatch $case[1]) { Fail "not refused: $($case[0]): $message" }
+    if ($env:PATH -ne $beforePath) { Fail "PATH after a refused folder: $env:PATH" }
+    if ($env:FAST_SHELL_HOME) { Fail 'FAST_SHELL_HOME is set by a refused folder' }
+    if (Test-Path -Path Variable:fsh_*) { Fail 'variables remain after a refused folder' }
+
+    . (Join-Path $Root 'fast-shell.ps1')
+    $enabledPath = $env:PATH
+    $message = ''
+    try { . (Join-Path $case[0] 'fast-shell.ps1') } catch { $message = "$_" }
+    if ($message -notmatch $case[1]) { Fail "not refused when enabled: $($case[0]): $message" }
+    if ($env:PATH -ne $enabledPath -or $env:FAST_SHELL_HOME -ne $Root) { Fail 'a refused folder changed the enabled state' }
+    fast-shell-deactivate
+    if ($env:PATH -ne $beforePath) { Fail "PATH after a refused folder and fast-shell-deactivate: $env:PATH" }
+}
 
 # Run without dot-sourcing (as from Explorer) in a folder with a curly quote, which
 # PowerShell treats as a single quote. The code added to the end of the copy runs in the

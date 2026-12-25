@@ -30,33 +30,8 @@ else
     return 1 2>/dev/null || exit 1
 fi
 
-# 有効化済みなら先に無効にする (二重に有効にしても PATH に重複させない)
-if command -v fast-shell-deactivate >/dev/null 2>&1; then
-    fast-shell-deactivate
-fi
-
-# PATH から DIR を取り除いた値を表示する (区切りの ":" を両端に付けて比較する)
-_fast_shell_path_without() {
-    _fast_shell_p=":${PATH}:"
-    while :; do
-        case $_fast_shell_p in
-            *":$1:"*) _fast_shell_p=${_fast_shell_p%%":$1:"*}:${_fast_shell_p#*":$1:"} ;;
-            *) break ;;
-        esac
-    done
-    _fast_shell_p=${_fast_shell_p#:}
-    printf '%s\n' "${_fast_shell_p%:}"
-    unset _fast_shell_p
-}
-
-# 有効化済みのシェルから起動した子シェルでは、関数は無く PATH と FAST_SHELL_HOME だけが
-# 引き継がれているので、そのフォルダ (別のバージョンのこともある) の bin を PATH から取り除く
-if [ -n "${FAST_SHELL_HOME:-}" ]; then
-    PATH=$(_fast_shell_path_without "$FAST_SHELL_HOME/bin")
-    export PATH
-fi
-
-# このスクリプトのあるフォルダ (シンボリックリンクは解決する)
+# このスクリプトのあるフォルダ (シンボリックリンクは解決する)。
+# 使えないフォルダなら、有効化済みの状態も含めて何も変えずに終わるよう、先に確かめる
 if [ -n "${ZSH_VERSION:-}" ]; then
     # zsh の ${(%):-%x} は bash では構文エラーになるため eval で隠す
     # %x は表示用の形で、制御文字や (C ロケールでは) 非 ASCII の文字が \M-C などに変わる。その名前の
@@ -83,6 +58,32 @@ case $_fast_shell_root in
         return 1
         ;;
 esac
+
+# 有効化済みなら先に無効にする (二重に有効にしても PATH に重複させない)
+if command -v fast-shell-deactivate >/dev/null 2>&1; then
+    fast-shell-deactivate
+fi
+
+# PATH から DIR を取り除いた値を表示する (区切りの ":" を両端に付けて比較する)
+_fast_shell_path_without() {
+    _fast_shell_p=":${PATH}:"
+    while :; do
+        case $_fast_shell_p in
+            *":$1:"*) _fast_shell_p=${_fast_shell_p%%":$1:"*}:${_fast_shell_p#*":$1:"} ;;
+            *) break ;;
+        esac
+    done
+    _fast_shell_p=${_fast_shell_p#:}
+    printf '%s\n' "${_fast_shell_p%:}"
+    unset _fast_shell_p
+}
+
+# 有効化済みのシェルから起動した子シェルでは、関数は無く PATH と FAST_SHELL_HOME だけが
+# 引き継がれているので、そのフォルダ (別のバージョンのこともある) の bin を PATH から取り除く
+if [ -n "${FAST_SHELL_HOME:-}" ]; then
+    PATH=$(_fast_shell_path_without "$FAST_SHELL_HOME/bin")
+    export PATH
+fi
 
 # 元に戻す。引数 nondestructive (Python venv の activate が既存の deactivate を呼ぶときの形) の
 # 場合は、関数の定義とプロンプトを残したまま何もしない (venv と同時に使うため)。

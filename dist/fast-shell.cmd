@@ -22,14 +22,27 @@ if not "%~1"=="" goto :bad_option
 
 if not exist "%~dp0bin\" goto :no_bin
 
+rem Check the folder and PATH first, so that nothing is changed (even if fast-shell
+rem is already enabled) when it cannot be enabled. (exit /b also ends setlocal.)
 rem PATH would be split at ";" into unrelated (even relative) folders.
-set "_FSH_HOME=%~dp0"
-if not "%_FSH_HOME:;=%"=="%_FSH_HOME%" goto :bad_folder
-set "_FSH_HOME="
+setlocal DisableDelayedExpansion
+set "_fsh_home=%~dp0"
+if not "%_fsh_home:;=%"=="%_fsh_home%" goto :bad_folder
+rem cmd cannot handle a line longer than 8191 characters, and an inherited PATH can be
+rem longer than that. Leave some room for the rest of the lines below.
+setlocal EnableDelayedExpansion
+set "_fsh_path="
+set "_fsh_path=!_fsh_home!bin;!PATH!"
+if not defined _fsh_path goto :too_long
+if not "!_fsh_path:~8000,1!"=="" goto :too_long
+endlocal & endlocal
 
 rem Already enabled (in this session or in a parent): disable first so that
 rem PATH does not get duplicate entries.
-if defined FAST_SHELL_HOME call :disable
+if not defined FAST_SHELL_HOME goto :not_enabled
+call :disable
+if errorlevel 1 exit /b 1
+:not_enabled
 
 set "FAST_SHELL_HOME=%~dp0"
 set "FAST_SHELL_HOME=%FAST_SHELL_HOME:~0,-1%"
@@ -69,6 +82,7 @@ exit /b
 
 :deactivate
 call :disable
+if errorlevel 1 exit /b 1
 "%SystemRoot%\System32\doskey.exe" fast-shell-deactivate= >nul 2>&1
 exit /b 0
 
@@ -79,7 +93,10 @@ rem below, and "!" and "=" cannot be used in it.)
 :disable
 if not defined FAST_SHELL_HOME goto :disable_prompt
 setlocal EnableDelayedExpansion
+set "_fsh_path="
 set "_fsh_path=;!PATH!;"
+if not defined _fsh_path goto :too_long
+if not "!_fsh_path:~8000,1!"=="" goto :too_long
 set "_fsh_path=!_fsh_path:;%FAST_SHELL_HOME%\bin;=;!"
 set "_fsh_path=!_fsh_path:~1,-1!"
 for /f "delims=" %%V in (""!_fsh_path!"") do endlocal & set "PATH=%%~V"
@@ -104,8 +121,11 @@ echo fast-shell: unknown option: %1 1>&2
 echo Usage: %~nx0 [--deactivate] 1>&2
 exit /b 2
 
+:too_long
+echo fast-shell: PATH is too long for cmd, so it was not changed 1>&2
+exit /b 1
+
 :bad_folder
-set "_FSH_HOME="
 echo fast-shell: cannot be enabled in a folder whose path contains ";" 1>&2
 exit /b 1
 
