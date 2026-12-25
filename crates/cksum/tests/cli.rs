@@ -487,6 +487,42 @@ fn few_file_descriptors() {
     }
 }
 
+/// 使えるメモリーが少なくても、1 つずつなら処理できるときは、複数のスレッドでも異常終了しない。
+#[cfg(target_os = "linux")]
+#[test]
+fn little_memory() {
+    let dir = workdir!("memory");
+    std::fs::write(dir.join("big"), vec![1; 5_000_000]).unwrap();
+    std::fs::write(dir.join("small"), [2; 100]).unwrap();
+    // 先頭の計算が終わるまで、後ろの結果が溜まる
+    let mut names = vec!["big"; 4];
+    names.resize(12_000, "small");
+    let run = |limit: &str, threads: &str| {
+        Command::new("/bin/sh")
+            .args(["-c", "ulimit -v $0; exec \"$@\"", limit, BIN, "-a", "md5"])
+            .args(&names)
+            .current_dir(&dir)
+            .env("LC_ALL", "C")
+            .env("OMP_NUM_THREADS", threads)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let expected = run("unlimited", "1");
+    assert_eq!(stderr_of(&expected), "");
+    for limit in ["7000", "8000", "10000", "12000", "16000", "24000"] {
+        // 起動できる下限は、ビルドの種類やシステムによって異なる
+        if !run(limit, "1").status.success() {
+            continue;
+        }
+        for threads in ["2", "4", "16"] {
+            let out = run(limit, threads);
+            assert_eq!(stderr_of(&out), "", "{limit} {threads}");
+            assert!(out.stdout == expected.stdout, "{limit} {threads}");
+        }
+    }
+}
+
 /// 書き込みに失敗しても、残りの処理とエラーの表示を続ける。
 #[cfg(target_os = "linux")]
 #[test]

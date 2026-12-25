@@ -32,6 +32,9 @@
 //! 1 つ)。渡していない結果は [`WINDOW`] 個までで、そこまで進んだら順番の先頭を待つ。大きいファイルが
 //! 1 つあっても、その間に後ろの [`WINDOW`] 個までは計算できる。スレッドを作れなければ作れた分だけで
 //! 続け、ファイル記述子かメモリーが足りなくなったら、残りは 1 つずつ処理する。
+//!
+//! 小さい確保 (パスや 1 つの結果) に失敗するとプロセスが異常終了するので、使えるメモリーが少ないとき
+//! (`ulimit -v`) は、余裕を確かめながらスレッドを増やす ([`can_add_thread`])。
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -64,6 +67,10 @@ const LARGE: u64 = 1024 * 1024;
 
 /// スレッドのスタックの大きさ。計算は再帰せず、大きい配列も置かない。
 const THREAD_STACK: usize = 512 * 1024;
+
+/// スレッドを増やすときに残しておくメモリーの量。すべてのスレッドの小さい確保と、[`WINDOW`] 個の結果
+/// (最も長い 64 バイトで、管理領域を含めて 80 バイト) に使う。
+const HEADROOM: usize = 2 * 1024 * 1024;
 
 /// 1 つのファイルの計算の内容。
 pub(crate) struct Target<'a> {
@@ -481,6 +488,11 @@ where
     E: FnMut(usize, Option<Digested>) + Send,
 {
     let window = split.window.min(range.len());
+    let mut ring = Vec::new();
+    if ring.try_reserve_exact(window).is_err() {
+        return (range.start, Stopped::OutOfResources);
+    }
+    ring.resize_with(window, || Slot::Pending);
     let mut outputs = Vec::new();
     outputs.extend(
         fsh_common::stdout_file()
@@ -499,19 +511,23 @@ where
             emitted: range.start,
             end: range.end,
             stopped: Stopped::Finished,
-            ring: (0..window).map(|_| Slot::Pending).collect(),
+            ring,
             emitting: false,
             waiting: 0,
         }),
         room: Condvar::new(),
         emit: Mutex::new(emit),
     };
+    share_malloc_arena();
     std::thread::scope(|scope| {
         for _ in 1..split.threads {
             // バッファの確保に失敗するとプロセスが終了してしまうので、スレッドを作る前に確かめる
             let Some(mut other) = digester.try_clone() else {
                 break;
             };
+            if !can_add_thread() {
+                break;
+            }
             let pool = &pool;
             let spawned = std::thread::Builder::new()
                 .stack_size(THREAD_STACK)
@@ -527,6 +543,30 @@ where
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner);
     (state.emitted, state.stopped)
+}
+
+/// スレッドを 1 つ増やしても、小さい確保のためのメモリーが残るか。
+///
+/// 確保できるかを試すだけですぐに解放する (書き込まないので、実際のメモリーは使わない)。
+fn can_add_thread() -> bool {
+    let mut probe = Vec::<u8>::new();
+    let ok = probe.try_reserve_exact(THREAD_STACK + HEADROOM).is_ok();
+    // 使わない確保は、最適化で成功とみなされて消されうる
+    std::hint::black_box(&probe);
+    ok
+}
+
+/// すべてのスレッドが、`malloc` の同じ領域 (arena) を使うようにする。
+///
+/// glibc は、スレッドごとの領域のためにアドレス空間を 64 MiB 以上予約する。予約できないと、そのスレッドの
+/// 確保は 16 バイトでも 1 回ごとに 1 ページの `mmap` になり、溜めた結果だけで `ulimit -v` の残りを使い切る。
+/// スレッドの確保は 1 ファイルに数回の小さいものだけなので、領域を共有しても遅くならない。
+fn share_malloc_arena() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: `mallopt` は設定を変えるだけで、確保済みのメモリーには影響しない。失敗しても続けられる。
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 1);
+    }
 }
 
 impl State {

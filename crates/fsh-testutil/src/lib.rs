@@ -717,7 +717,7 @@ pub fn assert_socket_inputs(cmd: impl Fn() -> Command, expected: impl Fn(&str) -
 
 /// 擬似端末を作り (マスター, スレーブ) を返す。
 #[cfg(target_os = "linux")]
-fn open_pty() -> (fs::File, fs::File) {
+pub fn open_pty() -> (fs::File, fs::File) {
     use std::os::fd::FromRawFd;
     let (mut master, mut slave) = (-1, -1);
     // SAFETY: 記述子を書き込む先は有効で、名前・属性・大きさは NULL (指定しない) でよい。
