@@ -17,6 +17,7 @@ compile_error!("#![no_main] で引数を受け取れるのは glibc の Linux・
 
 use std::borrow::Cow;
 
+use fsh_common::argv;
 use fsh_common::ctype::hex_value;
 use fsh_common::osstr;
 
@@ -77,8 +78,7 @@ pub extern "C" fn main(
 fn run() -> i32 {
     // 他のコマンドと同じく SIGPIPE を無視し、読み手が終了したら EPIPE で静かに終了する
     fsh_common::signal::ignore_sigpipe();
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let args: Vec<Cow<'_, [u8]>> = args.iter().map(|a| osstr::to_bytes(a)).collect();
+    let args: Vec<Cow<'_, [u8]>> = argv::args_os().skip(1).map(osstr::to_bytes).collect();
     let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
     let out = match render(&args, posixly_correct) {
         Rendered::Help => Cow::Borrowed(HELP.as_bytes()),
