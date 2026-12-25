@@ -34,7 +34,7 @@
 //! 続け、ファイル記述子かメモリーが足りなくなったら、残りは 1 つずつ処理する。
 //!
 //! 小さい確保 (パスや 1 つの結果) に失敗するとプロセスが異常終了するので、使えるメモリーが少ないとき
-//! (`ulimit -v`・`-d`) は、余裕を確かめながらスレッドを増やす ([`can_add_thread`])。
+//! (`ulimit -v`・`-d`) は、余裕を確かめながらスレッドを増やす ([`prepare_threads`])。
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -523,15 +523,9 @@ where
         emit: Mutex::new(emit),
     };
     share_malloc_arena_if_limited();
+    let others = prepare_threads(split.threads - 1, digester);
     std::thread::scope(|scope| {
-        for n in 1..split.threads {
-            // バッファの確保に失敗するとプロセスが終了してしまうので、スレッドを作る前に確かめる
-            let Some(mut other) = digester.try_clone() else {
-                break;
-            };
-            if !can_add_thread(n) {
-                break;
-            }
+        for mut other in others {
             let pool = &pool;
             let spawned = std::thread::Builder::new()
                 .stack_size(THREAD_STACK)
@@ -549,13 +543,32 @@ where
     (state.emitted, state.stopped)
 }
 
-/// `n` 個目のスレッドを増やしても、小さい確保のためのメモリーが残るか。
+/// 増やすスレッドが使うものを、`max` 個まで、メモリーに余裕がある分だけ作る。
 ///
-/// 確保できるかを試すだけですぐに解放する (書き込まないので、実際のメモリーは使わない)。
-fn can_add_thread(n: usize) -> bool {
-    can_allocate(THREAD_STACK + HEADROOM + n * THREAD_HEADROOM)
+/// 余裕の確認 ([`can_allocate`]) は、その間だけ残りのメモリーをほとんど占めることがある。他のスレッドが動いて
+/// いると、その間の小さい確保に失敗して異常終了しうるので、スレッドを 1 つも作らないうちに、すべて済ませる。
+/// 競合はまれで、普通のテストでは見つからない。
+fn prepare_threads(max: usize, digester: &Digester) -> Vec<Digester> {
+    let mut others = Vec::new();
+    if others.try_reserve_exact(max).is_err() {
+        return others;
+    }
+    for n in 1..=max {
+        // バッファの確保に失敗するとプロセスが終了してしまうので、スレッドを作る前に確かめる
+        let Some(other) = digester.try_clone() else {
+            break;
+        };
+        // スタックは、まだ作っていない `n` 個のスレッドの分
+        if !can_allocate(HEADROOM + n * (THREAD_STACK + THREAD_HEADROOM)) {
+            break;
+        }
+        others.push(other);
+    }
+    others
 }
 
+/// `size` バイトを確保できるか。試すだけですぐに解放する (書き込まないので、実際のメモリーは使わない)。
+///
 /// `malloc` は使わない。glibc では、解放した分が呼び出したスレッドのヒープに残って、他のスレッドが使えなく
 /// なることがある。
 #[cfg(unix)]
