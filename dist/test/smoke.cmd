@@ -139,13 +139,19 @@ exit /b 0
 rem Run by the test of an inherited long PATH above.
 :long_path
 call "%ROOT%\fast-shell.cmd"
-if not errorlevel 1 exit /b 11
+if not errorlevel 1 goto :long_path_enabled
 if defined FAST_SHELL_HOME exit /b 12
 set "FAST_SHELL_HOME=%ROOT%"
 call "%ROOT%\fast-shell.cmd" --deactivate
 if not errorlevel 1 exit /b 13
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "if ($env:PATH -cne 'C:\fsh\bin;' * 1200) { exit 14 }" <nul
 exit /b
+:long_path_enabled
+setlocal EnableDelayedExpansion
+set "X="
+set "X=!PATH!"
+echo smoke.cmd: enabled with an inherited long PATH: "!X:~0,300!"
+exit /b 11
 
 :fail_root
 echo smoke.cmd: fast-shell.cmd not found in "%ROOT%"

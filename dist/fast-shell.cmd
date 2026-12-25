@@ -28,10 +28,13 @@ rem PATH would be split at ";" into unrelated (even relative) folders.
 setlocal DisableDelayedExpansion
 set "_fsh_home=%~dp0"
 if not "%_fsh_home:;=%"=="%_fsh_home%" goto :bad_folder
-rem cmd cannot handle a line longer than 8191 characters, and an inherited PATH can be
-rem longer than that. Leave some room for the rest of the lines below.
+rem cmd cannot handle a line longer than 8191 characters. An inherited PATH can be longer
+rem than that, and then "!PATH!" is not expanded to its value (check it alone first).
+rem Leave some room for the rest of the lines below.
 setlocal EnableDelayedExpansion
 set "_fsh_path="
+set "_fsh_path=!PATH!"
+if defined PATH if not defined _fsh_path goto :too_long
 set "_fsh_path=!_fsh_home!bin;!PATH!"
 if not defined _fsh_path goto :too_long
 if not "!_fsh_path:~8000,1!"=="" goto :too_long
@@ -94,6 +97,8 @@ rem below, and "!" and "=" cannot be used in it.)
 if not defined FAST_SHELL_HOME goto :disable_prompt
 setlocal EnableDelayedExpansion
 set "_fsh_path="
+set "_fsh_path=!PATH!"
+if defined PATH if not defined _fsh_path goto :too_long
 set "_fsh_path=;!PATH!;"
 if not defined _fsh_path goto :too_long
 if not "!_fsh_path:~8000,1!"=="" goto :too_long

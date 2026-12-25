@@ -37,7 +37,9 @@ export FSH_COLON
 # bin の無いフォルダも断る
 FSH_NOBIN="$tmp/nobin"
 mkdir "$FSH_NOBIN"
-cp "$root/activate" "$root/activate.fish" "$FSH_NOBIN/"
+cp "$root/activate" "$FSH_NOBIN/"
+# (Windows 版には activate.fish が無い)
+if [ -e "$root/activate.fish" ]; then cp "$root/activate.fish" "$FSH_NOBIN/"; fi
 export FSH_NOBIN
 # 非 ASCII の文字と制御文字を含むフォルダ (zsh の %x は、これらを別の形で表示する)。
 # 制御文字は Windows の名前に使えず、Git Bash には zsh も無いので試さない
