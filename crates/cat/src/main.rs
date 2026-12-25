@@ -20,11 +20,15 @@ mod format;
 mod mask;
 
 use std::ffi::OsStr;
-use std::fs::File;
+#[cfg(target_os = "linux")]
+use std::fs::FileType;
+use std::fs::{File, Metadata};
 use std::io::{self, Write};
 
 use args::{Command, Options};
-use fsh_common::fastcopy::{self, Outcome};
+#[cfg(target_os = "linux")]
+use fsh_common::fastcopy;
+use fsh_common::fastcopy::Outcome;
 use fsh_common::quote::{shell_quote_os, Style};
 use fsh_common::safeio::safe_read;
 use fsh_common::OutFile;
@@ -134,6 +138,9 @@ struct Output {
     /// 通常ファイルなら (デバイス, inode)。入力と同じファイルかの判定に使う。
     #[cfg(unix)]
     regular_id: Option<(u64, u64)>,
+    /// 出力先の種類。カーネル内コピーの方法を選ぶのに使う。
+    #[cfg(target_os = "linux")]
+    kind: FileType,
 }
 
 impl Output {
@@ -150,22 +157,33 @@ impl Output {
             use std::os::unix::fs::MetadataExt;
             let meta = file.metadata()?;
             let regular_id = meta.is_file().then(|| (meta.dev(), meta.ino()));
-            Ok(Output { file, regular_id })
+            Ok(Output {
+                file,
+                regular_id,
+                #[cfg(target_os = "linux")]
+                kind: meta.file_type(),
+            })
         }
         #[cfg(not(unix))]
         Ok(Output { file })
     }
 
+    /// 入力のメタデータが要るか (カーネル内コピーか、同じファイルかの判定に使う)。
+    fn needs_input_meta(&self, plain: bool) -> bool {
+        #[cfg(unix)]
+        let regular = self.regular_id.is_some();
+        #[cfg(not(unix))]
+        let regular = false;
+        regular || (plain && cfg!(target_os = "linux"))
+    }
+
     /// 入力が出力と同じ通常ファイルで、まだ読む部分が残っているか (GNU と同じ判定)。
     /// そのままコピーすると出力が際限なく伸び続けるため、エラーにする。
     #[cfg(unix)]
-    fn is_same_file(&self, input: &mut File) -> bool {
+    fn is_same_file(&self, input: &mut File, meta: &Metadata) -> bool {
         use std::io::Seek;
         use std::os::unix::fs::MetadataExt;
         let Some(id) = self.regular_id else {
-            return false;
-        };
-        let Ok(meta) = input.metadata() else {
             return false;
         };
         if (meta.dev(), meta.ino()) != id {
@@ -176,7 +194,7 @@ impl Output {
     }
 
     #[cfg(not(unix))]
-    fn is_same_file(&self, _input: &mut File) -> bool {
+    fn is_same_file(&self, _input: &mut File, _meta: &Metadata) -> bool {
         false
     }
 }
@@ -230,14 +248,22 @@ fn run(opts: Options, utf8: bool) -> Result<bool, Fatal> {
                 continue;
             }
         };
-        if out.is_same_file(&mut input) {
+        let meta = if out.needs_input_meta(plain) {
+            input.metadata().ok()
+        } else {
+            None
+        };
+        if meta
+            .as_ref()
+            .is_some_and(|m| out.is_same_file(&mut input, m))
+        {
             report("input file is output file".to_owned());
             ok = false;
             continue;
         }
 
         let result = if plain {
-            match fastcopy::copy_like_gnu_cat(&input, &out.file) {
+            match copy_in_kernel(&input, meta.as_ref(), &out) {
                 Outcome::Done => Ok(()),
                 Outcome::BrokenPipe => return Err(Fatal::BrokenPipe),
                 Outcome::Fallback => copy_plain(&mut input, &mut out.file, &mut buf),
@@ -260,6 +286,16 @@ fn run(opts: Options, utf8: bool) -> Result<bool, Fatal> {
     formatter.finish();
     out.file.write_all(formatter.output())?;
     Ok(ok)
+}
+
+/// カーネル内でコピーする (Linux だけ)。`meta` は `input` のもの。
+fn copy_in_kernel(input: &File, meta: Option<&Metadata>, out: &Output) -> Outcome {
+    #[cfg(target_os = "linux")]
+    if let Some(meta) = meta {
+        return fastcopy::copy_like_gnu_cat((input, meta), (&out.file, out.kind));
+    }
+    let _ = (input, meta, out);
+    Outcome::Fallback
 }
 
 /// 1 つの入力のコピー中のエラー。

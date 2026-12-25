@@ -94,3 +94,10 @@ fn write_error() {
         "yes: standard output: No space left on device\n"
     );
 }
+
+/// 相手が止まっている間は、眠って CPU 時間を使わない。
+#[cfg(target_os = "linux")]
+#[test]
+fn sleeps_while_peer_stalls() {
+    fsh_testutil::assert_sleeps_while_peer_stalls(Command::new(BIN), None);
+}

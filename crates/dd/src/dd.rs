@@ -132,7 +132,14 @@ fn lcm(a: u64, b: u64) -> Option<u64> {
 
 /// `buf` がすべて 0 か。
 fn is_nul(buf: &[u8]) -> bool {
-    buf.iter().all(|&c| c == 0)
+    // 先頭だけで分かることが多い。残りは、SIMD に最適化されるよう固定長ずつまとめて調べる
+    let (head, rest) = buf.split_at(buf.len().min(16));
+    let (blocks, tail) = rest.split_at(rest.len() / 256 * 256);
+    head.iter().all(|&c| c == 0)
+        && blocks
+            .chunks_exact(256)
+            .all(|b| b.iter().fold(0, |a, &c| a | c) == 0)
+        && tail.iter().all(|&c| c == 0)
 }
 
 impl Dd {
@@ -1693,6 +1700,19 @@ fn swap_pairs(buf: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_nul_checks_every_byte() {
+        for len in [0, 1, 15, 16, 17, 255, 256, 271, 272, 273, 528, 1000] {
+            let mut buf = vec![0; len];
+            assert!(is_nul(&buf), "{len}");
+            for i in 0..len {
+                buf[i] = 1 << (i % 8);
+                assert!(!is_nul(&buf), "{len} {i}");
+                buf[i] = 0;
+            }
+        }
+    }
 
     fn swab_all(chunks: &[&[u8]]) -> Vec<u8> {
         let mut saved = None;

@@ -144,21 +144,28 @@ fn output_forever(out: &mut OutFile, buf: &'static [u8]) -> io::Error {
 /// 途中まで渡した位置 (`buf` 内のオフセット) を `Ok` で返す。`EPIPE` は `Err` で返す。
 #[cfg(target_os = "linux")]
 fn vmsplice_forever(out: &OutFile, buf: &'static [u8]) -> io::Result<usize> {
+    use fsh_common::pipespin::PipeSpin;
     use std::os::fd::AsRawFd;
 
     let fd = out.as_raw_fd();
     let mut offset = 0;
+    let mut spin = PipeSpin::default();
     loop {
         let rest = &buf[offset..];
         let iov = libc::iovec {
             iov_base: rest.as_ptr().cast_mut().cast(),
             iov_len: rest.len(),
         };
-        // SAFETY: iov は有効なメモリ (`buf` の残り) を指し、要素数は 1。フラグを付けないので
+        // SAFETY: iov は有効なメモリ (`buf` の残り) を指し、要素数は 1。`SPLICE_F_GIFT` を付けないので
         // カーネルはページを書き換えない (読み手はページの内容を読むだけ)。
         // `buf` は 'static で、解放も書き換えもしないので、パイプに入ったページは
         // 読まれるまで同じ内容を保つ。
-        let n = unsafe { libc::vmsplice(fd, &iov, 1, 0) };
+        let n = spin.run(
+            rest.len(),
+            || false,
+            |flags| unsafe { libc::vmsplice(fd, &iov, 1, flags) },
+        );
+        let Some(n) = n else { continue };
         if n < 0 {
             let e = io::Error::last_os_error();
             match e.kind() {

@@ -492,6 +492,68 @@ pub fn assert_data_arrives_while_waiting(cmd: impl Fn() -> Command) {
     }
 }
 
+/// パイプの相手が止まっている間、眠って CPU 時間を使わないことを確かめる。
+///
+/// 出力のパイプの読み手が止まった場合は、`endless` (標準入力は `/dev/zero`) で確かめる。`copy` があれば、
+/// 入力のパイプの書き手が止まった場合も確かめる (標準入力を標準出力へ写すコマンド)。
+#[cfg(target_os = "linux")]
+pub fn assert_sleeps_while_peer_stalls(mut endless: Command, copy: Option<Command>) {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    /// 眠らずに短く待つ処理が始まるのに十分な量。
+    const LEN: usize = 8 << 20;
+
+    fn read(child: &mut std::process::Child) {
+        let mut buf = vec![0; LEN];
+        let stdout = child.stdout.as_mut().expect("piped");
+        stdout.read_exact(&mut buf).expect("read output");
+    }
+    fn check(mut child: std::process::Child, name: &str) {
+        // (状態、ユーザーとシステムの CPU 時間の合計)。名前に空白は無いので単純に分ける
+        let stat = |pid: u32| {
+            let text = fs::read_to_string(format!("/proc/{pid}/stat")).expect("stat");
+            let fields: Vec<&str> = text.split(' ').collect();
+            let time = |i: usize| fields[i].parse::<u64>().expect("time");
+            (fields[2].to_owned(), time(13) + time(14))
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        let before = stat(child.id());
+        std::thread::sleep(Duration::from_millis(500));
+        let after = stat(child.id());
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        // 眠らずに待ち続ければ 50 目盛り (1 目盛りは 10 ms) ほど進む
+        assert!(after.1 - before.1 <= 2, "{name}: {before:?} {after:?}");
+        assert_eq!(after.0, "S", "{name}");
+    }
+
+    let zero = fs::File::open("/dev/zero").expect("open");
+    let mut child = endless
+        .stdin(zero)
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    read(&mut child);
+    check(child, "reader");
+
+    if let Some(mut copy) = copy {
+        let mut child = copy
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        let mut stdin = child.stdin.take().expect("piped");
+        let writer = std::thread::spawn(move || {
+            stdin.write_all(&vec![0; LEN]).expect("write input");
+            stdin
+        });
+        read(&mut child);
+        // 書き込む側は開いたままにする
+        let _stdin = writer.join().expect("writer");
+        check(child, "writer");
+    }
+}
+
 /// 位置を調べられる、名前の無い一時ファイル。
 #[cfg(target_os = "linux")]
 fn unnamed_file(data: &[u8]) -> fs::File {
