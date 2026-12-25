@@ -42,6 +42,13 @@ const GATHER_LINES: usize = 32 * 1024;
 const GATHER_BYTES_PARALLEL: usize = 4 << 20;
 const GATHER_BYTES_SINGLE: usize = 256 << 10;
 
+/// マージの入力 1 つのバッファの大きさの上限。大きすぎると、読んだ内容がキャッシュから追い出されてから
+/// 使うことになる。
+const MERGE_BUF_MAX: usize = 256 << 10;
+
+/// マージした行を集めて書く大きさ。
+const MERGE_OUT: usize = 32 << 10;
+
 /// 並べ替えの設定。
 pub struct Settings<'a> {
     pub cmp: &'a Comparator,
@@ -763,7 +770,19 @@ impl Source {
     }
 
     /// 次の行に進む。終わりなら偽。
+    #[inline]
     fn advance(&mut self, set: &Settings<'_>) -> Result<bool, Failure> {
+        if let Some(r) = self.reader.next_buffered() {
+            self.cur = r;
+            self.rec = set.cmp.first_rec(self.line());
+            return Ok(true);
+        }
+        self.advance_slow(set)
+    }
+
+    /// 読み足して次の行に進む。
+    #[inline(never)]
+    fn advance_slow(&mut self, set: &Settings<'_>) -> Result<bool, Failure> {
         match self.reader.next_line() {
             Ok(Some(r)) => {
                 self.cur = r;
@@ -802,7 +821,7 @@ impl Settings<'_> {
         max: usize,
     ) -> Result<Vec<Source>, Failure> {
         let n = inputs.len().min(max);
-        let bufsize = (usable_budget(self.budget) / n.max(1)).clamp(64 << 10, 4 << 20);
+        let bufsize = (usable_budget(self.budget) / n.max(1)).clamp(64 << 10, MERGE_BUF_MAX);
         let mut srcs: Vec<Source> = Vec::with_capacity(n);
         let mut opened = 0;
         while opened < n {
@@ -869,7 +888,56 @@ impl Settings<'_> {
     }
 
     /// 開いた入力をマージして `sink` に書く (GNU の `mergefps`)。
-    fn merge_sources(&self, mut srcs: Vec<Source>, sink: &mut dyn Sink) -> Result<(), Failure> {
+    fn merge_sources(&self, srcs: Vec<Source>, sink: &mut dyn Sink) -> Result<(), Failure> {
+        let mut out = Vec::with_capacity(MERGE_OUT);
+        let merged = self.merge_lines(srcs, &mut out, sink);
+        // 読み込みに失敗しても、それまでの行は書く
+        sink.block(&out, self)?;
+        merged
+    }
+
+    /// 行を `out` に集める (いっぱいになれば `sink` に書く)。
+    #[inline]
+    fn put_line(
+        &self,
+        src: &Source,
+        out: &mut Vec<u8>,
+        sink: &mut dyn Sink,
+    ) -> Result<(), Failure> {
+        /// 短い行は、長さによらずこの長さを写す。
+        const SMALL: usize = 32;
+        let (start, end) = src.cur;
+        let n = end - start;
+        if self.debug || n >= MERGE_OUT {
+            sink.block(out, self)?;
+            out.clear();
+            return sink.line(src.line(), self);
+        }
+        if out.len() + n + SMALL > MERGE_OUT {
+            sink.block(out, self)?;
+            out.clear();
+        }
+        match src.reader.buf().get(start..start + SMALL) {
+            Some(chunk) if n < SMALL => {
+                let len = out.len();
+                out.extend_from_slice(chunk);
+                out[len + n] = self.eol;
+                out.truncate(len + n + 1);
+            }
+            _ => {
+                out.extend_from_slice(src.line());
+                out.push(self.eol);
+            }
+        }
+        Ok(())
+    }
+
+    fn merge_lines(
+        &self,
+        mut srcs: Vec<Source>,
+        out: &mut Vec<u8>,
+        sink: &mut dyn Sink,
+    ) -> Result<(), Failure> {
         // 入力の順序を保って並べる (等しい行は先の入力を先にする)
         let mut ord: Vec<usize> = (0..srcs.len()).collect();
         ord.sort_by(|&x, &y| self.src_cmp(&srcs[x], &srcs[y]).then(x.cmp(&y)));
@@ -887,14 +955,14 @@ impl Settings<'_> {
                         None => false,
                     };
                     if !dup {
-                        sink.line(line, self)?;
+                        self.put_line(src, out, sink)?;
                         let (text, rec) = saved.get_or_insert_with(|| (Vec::new(), Rec::default()));
                         text.clear();
                         text.extend_from_slice(line);
                         *rec = src.rec;
                     }
                 } else {
-                    sink.line(line, self)?;
+                    self.put_line(src, out, sink)?;
                 }
             }
             if !srcs[s].advance(self)? {

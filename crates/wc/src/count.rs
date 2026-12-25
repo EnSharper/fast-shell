@@ -69,8 +69,8 @@ pub struct Config {
 
 /// `file` の現在位置から終端までを読み、カウントする。
 ///
-/// 読み込みエラーが起きた場合も、それまでのカウントとエラーを返す (GNU と同様に
-/// 呼び出し側はエラーを表示したうえでカウントも出力する)。
+/// 読み込みエラーが起きた場合も、それまでのカウント (行数だけか行数とバイト数なら 0) とエラーを
+/// 返す (GNU と同様に呼び出し側はエラーを表示したうえでカウントも出力する)。
 pub fn count(file: &mut File, cfg: &Config, buf: &mut [u8]) -> (Counts, Option<io::Error>) {
     let mut counts = Counts::default();
     let needs_decode = cfg.words || cfg.max_line_length || (cfg.chars && cfg.utf8);
@@ -166,6 +166,10 @@ fn count_lines(file: &mut File, buf: &mut [u8], counts: &mut Counts) -> io::Resu
         },
     );
     counts.bytes = bytes;
+    if result.is_err() {
+        // GNU の `wc_lines` は、エラーのときに途中までの数を返さない (`-w` などでは途中までを数える)
+        *counts = Counts::default();
+    }
     result
 }
 

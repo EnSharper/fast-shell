@@ -1,5 +1,7 @@
 //! `-V` の比較用の値。
 
+use fsh_common::filevercmp::without_suffix;
+
 /// `verrevcmp` (gnulib) の文字の順位: `~` < 終わり・数字 < 英字 < その他。
 const RANK: [u8; 256] = {
     let mut rank = [END_RANK; 256];
@@ -27,25 +29,6 @@ const RANK: [u8; 256] = {
 
 /// 終わりと数字の順位。
 const END_RANK: u8 = 1;
-
-/// 拡張子 (`(\.[A-Za-z~][A-Za-z0-9~]*)*$`) を除いた部分 (gnulib の `file_prefixlen`)。
-fn without_suffix(s: &[u8]) -> &[u8] {
-    let mut end = s.len();
-    // 後ろから拡張子を 1 つずつ除く (先頭の文字は拡張子に含めない)
-    while let Some(dot) = s[..end]
-        .iter()
-        .rposition(|&c| !(c.is_ascii_alphanumeric() || c == b'~'))
-    {
-        let starts = s[..end]
-            .get(dot + 1)
-            .is_some_and(|&c| c.is_ascii_alphabetic() || c == b'~');
-        if dot == 0 || s[dot] != b'.' || !starts {
-            break;
-        }
-        end = dot;
-    }
-    &s[..end]
-}
 
 /// 上位のビットから詰める 64 ビットの値。
 struct Packer {
@@ -81,6 +64,14 @@ pub fn version_prefix(s: &[u8]) -> u64 {
     let _ = out
         .put(class, 3)
         .and_then(|()| pack_version(without_suffix(s), &mut out));
+    out.code
+}
+
+/// 拡張子を除いた部分の途中 (数字の並びの途中でない位置) から詰めた値。先頭からその位置までが同じ
+/// バイト列の行の間では、`filevercmp` の順序を保つ (小さければ前か等しい)。
+pub fn version_word(s: &[u8]) -> u64 {
+    let mut out = Packer { code: 0, left: 64 };
+    let _ = pack_version(s, &mut out);
     out.code
 }
 
@@ -169,6 +160,42 @@ mod tests {
             assert!(codes[i] <= codes[i + 1], "{w:?}");
             if filevercmp(&w[0], &w[1]) == Ordering::Equal {
                 assert_eq!(codes[i], codes[i + 1], "{w:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn word_after_common_prefix_is_monotone() {
+        use fsh_common::filevercmp::common_version_prefix;
+        // 末尾は、値の 64 ビットに入り切る長さの前後を含む (英字 1 文字と数字 1 桁の大きさは違う)
+        let mut tails: Vec<Vec<u8>> = Vec::new();
+        for n in 0..14 {
+            for unit in ["b", "7", "0", "b1", "-"] {
+                for end in ["", "a", "1", "2", "~", ".", ".c", ".1", "\0"] {
+                    tails.push([unit.repeat(n).as_bytes(), end.as_bytes()].concat());
+                }
+            }
+        }
+        for digits in [30, 31, 32, 33] {
+            tails.push(vec![b'9'; digits]);
+            tails.push([&vec![b'9'; digits - 1][..], b"8"].concat());
+        }
+        for head in ["x-", "lib1.2.", "a.b"] {
+            let mut names: Vec<Vec<u8>> = tails
+                .iter()
+                .map(|t| [head.as_bytes(), t].concat())
+                .collect();
+            names.sort_by(|a, b| filevercmp(a, b));
+            for (i, a) in names.iter().enumerate().step_by(3) {
+                for b in &names[i..] {
+                    let (x, y) = (without_suffix(a), without_suffix(b));
+                    let same = common_version_prefix(x, y);
+                    let (x, y) = (version_word(&x[same..]), version_word(&y[same..]));
+                    assert!(x <= y, "{a:?} {b:?}");
+                    if filevercmp(a, b) == Ordering::Equal {
+                        assert_eq!(x, y, "{a:?} {b:?}");
+                    }
+                }
             }
         }
     }
