@@ -168,6 +168,15 @@ impl Output {
         Ok(Output { file })
     }
 
+    /// 入力のメタデータが要るか (カーネル内コピーか、同じファイルかの判定に使う)。
+    fn needs_input_meta(&self, plain: bool) -> bool {
+        #[cfg(unix)]
+        let regular = self.regular_id.is_some();
+        #[cfg(not(unix))]
+        let regular = false;
+        regular || (plain && cfg!(target_os = "linux"))
+    }
+
     /// 入力が出力と同じ通常ファイルで、まだ読む部分が残っているか (GNU と同じ判定)。
     /// そのままコピーすると出力が際限なく伸び続けるため、エラーにする。
     #[cfg(unix)]
@@ -239,8 +248,7 @@ fn run(opts: Options, utf8: bool) -> Result<bool, Fatal> {
                 continue;
             }
         };
-        // 使うのは Unix だけ
-        let meta = if cfg!(unix) {
+        let meta = if out.needs_input_meta(plain) {
             input.metadata().ok()
         } else {
             None

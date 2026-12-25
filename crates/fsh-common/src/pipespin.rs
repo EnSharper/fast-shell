@@ -25,8 +25,8 @@ const PAUSE: Duration = Duration::from_micros(4);
 /// これだけ転送してから使い始める。
 const START: u64 = 1 << 20;
 
-/// 待っても転送がこれより少なければ、待たずに眠って相手がまとめて進むのを待つ方がよいとみなす。
-const SMALL: isize = 64 * 1024;
+/// 待っても転送がこれ (要求した長さがこれより短ければその長さ) より少なければ、待たずに眠って相手がまとめて進むのを待つ方がよいとみなす。
+const SMALL: usize = 64 * 1024;
 
 /// 待たずに眠る回数の最大。
 const MAX_SKIP: u32 = 255;
@@ -46,33 +46,36 @@ impl PipeSpin {
     /// `call` を、必要なら眠らずに待ってから呼び、その結果を返す。
     ///
     /// `call` は、`splice` などのシステムコールに引数のフラグを付けて 1 回呼び、戻り値をそのまま返すこと。
-    /// `errno` は最後の `call` のものになる。
+    /// `len` は `call` が転送しようとする長さ。`errno` は最後の `call` のものになる。
     ///
-    /// 待つのをやめて眠る前に `interrupted` を呼び、真なら眠らずに `None` を返す。シグナルを `EINTR` で
-    /// 知る呼び出し側が、待つ間に届いたシグナルを見落として眠るのを防ぐ。
+    /// 眠りうる呼び出し (フラグが 0) の直前に `interrupted` を呼び、真なら呼び出さずに `None` を返す。
+    /// シグナルを `EINTR` で知る呼び出し側が、それまでに届いたシグナルを見落として眠るのを防ぐ。
     #[inline]
     pub fn run(
         &mut self,
+        len: usize,
         interrupted: impl Fn() -> bool,
         mut call: impl FnMut(libc::c_uint) -> isize,
     ) -> Option<isize> {
-        let n = if self.copied < START {
-            call(0)
+        let polled = if self.copied < START {
+            None
         } else if self.skip > 0 {
             self.skip -= 1;
-            call(0)
+            None
         } else {
-            self.spin(interrupted, call)?
+            self.poll(len, &mut call)
+        };
+        let n = match polled {
+            Some(n) => n,
+            None if interrupted() => return None,
+            None => call(0),
         };
         self.copied = self.copied.saturating_add(u64::try_from(n).unwrap_or(0));
         Some(n)
     }
 
-    fn spin(
-        &mut self,
-        interrupted: impl Fn() -> bool,
-        mut call: impl FnMut(libc::c_uint) -> isize,
-    ) -> Option<isize> {
+    /// 眠らずに待ちながら試す。時間内に進まなければ `None` を返す。
+    fn poll(&mut self, len: usize, mut call: impl FnMut(libc::c_uint) -> isize) -> Option<isize> {
         let n = call(libc::SPLICE_F_NONBLOCK);
         if !would_block(n) {
             return Some(n);
@@ -85,7 +88,8 @@ impl PipeSpin {
             }
             let n = call(libc::SPLICE_F_NONBLOCK);
             if !would_block(n) {
-                if 0 < n && n < SMALL {
+                // 要求した分をすべて転送できたなら、少なくても相手は遅くない
+                if usize::try_from(n).is_ok_and(|n| 0 < n && n < SMALL.min(len)) {
                     self.back_off();
                 } else {
                     self.last_skip = 0;
@@ -95,10 +99,7 @@ impl PipeSpin {
             next = start.elapsed() + PAUSE;
         }
         self.back_off();
-        if interrupted() {
-            return None;
-        }
-        Some(call(0))
+        None
     }
 
     /// 次に待つまでの回数を増やす。
@@ -128,6 +129,7 @@ mod tests {
     fn started() -> PipeSpin {
         let mut spin = PipeSpin::default();
         let first = spin.run(
+            SMALL,
             || false,
             |flags| if flags == 0 { START as isize } else { -9 },
         );
@@ -140,16 +142,17 @@ mod tests {
         let polls = Cell::new(0);
         for _ in 0..calls {
             let n = spin.run(
+                SMALL,
                 || false,
                 |flags| {
                     if flags == 0 {
-                        return SMALL;
+                        return SMALL as isize;
                     }
                     polls.set(polls.get() + 1);
                     eagain()
                 },
             );
-            assert_eq!(n, Some(SMALL));
+            assert_eq!(n, Some(SMALL as isize));
         }
         polls.get()
     }
@@ -157,7 +160,7 @@ mod tests {
     #[test]
     fn small_transfers_do_not_poll() {
         let mut spin = PipeSpin::default();
-        assert_eq!(stalled(&mut spin, (START / SMALL as u64) as usize), 0);
+        assert_eq!(stalled(&mut spin, START as usize / SMALL), 0);
         assert!(stalled(&mut spin, 1) >= 2);
     }
 
@@ -167,6 +170,7 @@ mod tests {
         for _ in 0..1000 {
             let tries = Cell::new(0);
             let n = spin.run(
+                SMALL,
                 || false,
                 |flags| {
                     assert_eq!(flags, libc::SPLICE_F_NONBLOCK);
@@ -174,11 +178,11 @@ mod tests {
                     if tries.get() == 1 {
                         eagain()
                     } else {
-                        SMALL
+                        SMALL as isize
                     }
                 },
             );
-            assert_eq!((n, tries.get()), (Some(SMALL), 2));
+            assert_eq!((n, tries.get()), (Some(SMALL as isize), 2));
         }
     }
 
@@ -204,6 +208,7 @@ mod tests {
         for i in 0..100 {
             let mut polled = false;
             spin.run(
+                SMALL,
                 || false,
                 |flags| {
                     if flags == 0 {
@@ -220,25 +225,59 @@ mod tests {
         assert!(slept > 90, "{slept}");
     }
 
+    /// 要求した長さが短いだけなら、待つ頻度を下げない。
+    #[test]
+    fn short_requests_do_not_back_off() {
+        let mut spin = started();
+        for _ in 0..100 {
+            let mut polled = false;
+            let n = spin.run(
+                100,
+                || false,
+                |flags| {
+                    assert_eq!(flags, libc::SPLICE_F_NONBLOCK);
+                    if polled {
+                        return 100;
+                    }
+                    polled = true;
+                    eagain()
+                },
+            );
+            assert_eq!(n, Some(100));
+        }
+    }
+
+    /// 使い始める前、眠らずに待った後、待たない間のどれでも、眠りうる呼び出しの前に確かめる。
     #[test]
     fn interruption_is_checked_before_sleeping() {
+        let interrupted = |spin: &mut PipeSpin| {
+            let polls = Cell::new(0);
+            let n = spin.run(
+                SMALL,
+                || true,
+                |flags| {
+                    assert_ne!(flags, 0);
+                    polls.set(polls.get() + 1);
+                    eagain()
+                },
+            );
+            assert_eq!(n, None);
+            polls.get()
+        };
+        assert_eq!(interrupted(&mut PipeSpin::default()), 0);
         let mut spin = started();
-        let n = spin.run(
-            || true,
-            |flags| {
-                assert_ne!(flags, 0);
-                eagain()
-            },
-        );
-        assert_eq!(n, None);
+        assert!(interrupted(&mut spin) >= 2);
+        assert_eq!(spin.skip, 1);
+        assert_eq!(interrupted(&mut spin), 0);
     }
 
     /// `EAGAIN` 以外のエラーと入力の終わりは、そのまま返す。
     #[test]
     fn other_results_are_returned_as_is() {
         let mut spin = started();
-        assert_eq!(spin.run(|| false, |_| 0), Some(0));
+        assert_eq!(spin.run(SMALL, || false, |_| 0), Some(0));
         let n = spin.run(
+            SMALL,
             || false,
             |_| {
                 // SAFETY: このスレッドの errno への有効なポインタ。

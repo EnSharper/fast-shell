@@ -162,10 +162,10 @@ pub fn copy_limited(input: &File, output: &File, limit: u64) -> (Outcome, u64) {
 /// 1 回のシステムコールで転送する量は、`splice` ではパイプの容量 (広げられれば 256 KiB、
 /// 既定 64 KiB) まで、`copy_file_range`・`sendfile` では 16 MiB までに抑える。そのため
 /// シグナルに気づくのが遅れるのは、最大でこの量を転送する間になる。ただし、`pending()`
-/// を確かめた後、システムコールがブロックし始めるまでの間にシグナルが届いた場合は
-/// EINTR にならないため、そのシステムコールが戻るまで (読み手が止まっていれば読み手が
-/// 再開するか終了するまで) 気づけない (GNU dd も read/write の間でしか確かめないため
-/// 同じ)。呼び出す前に届いたシグナルは、呼び出し側が確かめること。
+/// を確かめた後 (`splice` では呼び出しの直前にも確かめる)、システムコールがブロックし始める
+/// までの間にシグナルが届いた場合は EINTR にならないため、そのシステムコールが戻るまで
+/// (読み手が止まっていれば読み手が再開するか終了するまで) 気づけない (GNU dd も read/write の
+/// 直前に確かめるので同じ種類の隙間があるが、その広さは同じとは限らない)。呼び出す前に届いたシグナルは、呼び出し側が確かめること。
 ///
 /// - [`Interruptible::Finished`] … [`copy_limited`] と同じ規則の結果。
 /// - [`Interruptible::Interrupted`] … 転送した分 (0 のこともある) のファイル位置は
@@ -308,6 +308,7 @@ fn transfer(
                 Method::CopyFileRange => libc::copy_file_range(fd_in, null, fd_out, null, len, 0),
                 Method::Splice => {
                     let n = spin.run(
+                        len,
                         || !restart && pending(),
                         |flags| libc::splice(fd_in, null, fd_out, null, len, flags),
                     );
@@ -390,7 +391,7 @@ fn copy_shared_file_to_pipe(input: &File, output: &File, limit: u64) -> (Outcome
                 )
             };
             // 確保した範囲を使い切るため、途中では戻らない (`None` にはならない)
-            let Some(n) = spin.run(|| false, call) else {
+            let Some(n) = spin.run(len, || false, call) else {
                 continue;
             };
             if n > 0 {

@@ -94,7 +94,7 @@ pub fn copy(
                 flags,
             )
         };
-        let Some(n) = spins.input.run(|| false, splice) else {
+        let Some(n) = spins.input.run(MOVE_LEN, || false, splice) else {
             continue;
         };
         if n == 0 {
@@ -139,7 +139,7 @@ fn distribute(
                 let (held, stdout) = (held.as_raw_fd(), stdout.as_raw_fd());
                 // SAFETY: 有効な 2 つの記述子に対する tee。ポインタは渡さない。
                 let call = |flags| unsafe { libc::tee(held, stdout, remaining, flags) };
-                match spin.run(|| false, call) {
+                match spin.run(remaining, || false, call) {
                     Some(n) => n,
                     None => continue,
                 }

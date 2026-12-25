@@ -161,6 +161,7 @@ fn vmsplice_forever(out: &OutFile, buf: &'static [u8]) -> io::Result<usize> {
         // `buf` は 'static で、解放も書き換えもしないので、パイプに入ったページは
         // 読まれるまで同じ内容を保つ。
         let n = spin.run(
+            rest.len(),
             || false,
             |flags| unsafe { libc::vmsplice(fd, &iov, 1, flags) },
         );
