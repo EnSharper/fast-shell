@@ -56,11 +56,12 @@ pub fn copy(
     let Ok((held, held_in)) = pipe() else {
         return Ok(Fast::Fallback);
     };
-    for pipe in [input, first, &held] {
+    for pipe in [input, first] {
         pipegrow::grow(pipe, pipegrow::GROWN_PIPE_SIZE);
     }
     // splice が使えなかったファイルには以後 read/write で書く
     let mut splice_ok = true;
+    let mut grown = false;
     loop {
         if tee.active <= 1 {
             return single(tee, input, pipe_check);
@@ -93,23 +94,29 @@ pub fn copy(
             return Ok(Fast::Fallback);
         }
         // 正の値は要求した長さ (1 MiB) 以下
-        if distribute(tee, &held, n as usize, buf, &mut splice_ok)? == Fast::Fallback {
-            return Ok(Fast::Fallback);
+        let n = n as usize;
+        if let Some(fast) = distribute(tee, &held, n, buf, &mut splice_ok)? {
+            return Ok(fast);
+        }
+        // 小さい入力では広げない
+        if !grown && n >= pipegrow::DEFAULT_PIPE_SIZE {
+            pipegrow::grow(&held, pipegrow::GROWN_PIPE_SIZE);
+            grown = true;
         }
     }
 }
 
 /// 自分だけのパイプ `held` にある `len` バイトをすべての出力先に書く。
 ///
-/// 標準出力に `tee(2)` で複製できなければ、`held` の残りを read/write で書いてから
-/// [`Fast::Fallback`] を返す。
+/// 続けられるなら `None` を返す。標準出力に `tee(2)` で複製できなければ、`held` の残りを read/write で
+/// 書いてから [`Fast::Fallback`] を返し、`held` を読めなければ、報告して [`Fast::Finished`] を返す。
 fn distribute(
     tee: &mut Tee,
     held: &File,
     len: usize,
     buf: &mut Vec<u8>,
     splice_ok: &mut bool,
-) -> Result<Fast, Exit> {
+) -> Result<Option<Fast>, Exit> {
     let mut remaining = len;
     while remaining > 0 {
         let n = match tee.outputs[0].file.as_ref() {
@@ -130,8 +137,12 @@ fn distribute(
                 Some(libc::EINTR) => {}
                 Some(libc::EPIPE) => tee.fail_output(0, &e)?,
                 _ => {
-                    write_held(tee, held, remaining, 0, buf)?;
-                    return Ok(Fast::Fallback);
+                    let written = write_held(tee, held, remaining, 0, buf)?;
+                    return Ok(Some(if written {
+                        Fast::Fallback
+                    } else {
+                        Fast::Finished
+                    }));
                 }
             }
             continue;
@@ -147,19 +158,22 @@ fn distribute(
                 rest -= splice_exact(held, file, rest, splice_ok);
             }
         }
-        write_held(tee, held, rest, 1, buf)?;
+        if !write_held(tee, held, rest, 1, buf)? {
+            return Ok(Some(Fast::Finished));
+        }
     }
-    Ok(Fast::Finished)
+    Ok(None)
 }
 
-/// `held` から `len` バイトを読み、`from` 番目以降の出力先に書く。
+/// `held` から `len` バイトを読み、`from` 番目以降の出力先に書く。読めなければ、報告して偽を返す
+/// (`held` に中身が残っているので、コピーを続けてはいけない)。
 fn write_held(
     tee: &mut Tee,
     held: &File,
     len: usize,
     from: usize,
     buf: &mut Vec<u8>,
-) -> Result<(), Exit> {
+) -> Result<bool, Exit> {
     if len > 0 && buf.len() < IN_BUF_SIZE {
         buf.resize(IN_BUF_SIZE, 0);
     }
@@ -176,11 +190,11 @@ fn write_held(
             // `len` バイトは必ず入っているので起きない
             r => {
                 tee.read_error(&r.err().unwrap_or(io::ErrorKind::UnexpectedEof.into()));
-                return Ok(());
+                return Ok(false);
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// 書き込み先が 1 つなら `fastcopy` でコピーする。
@@ -199,6 +213,14 @@ fn single(tee: &mut Tee, input: &File, pipe_check: bool) -> Result<Fast, Exit> {
         Outcome::Fallback => Ok(Fast::Fallback),
         Outcome::BrokenPipe => {
             tee.fail_output(i, &io::Error::from_raw_os_error(libc::EPIPE))?;
+            Ok(Fast::Finished)
+        }
+        Outcome::ReadFailed(e) => {
+            tee.read_error(&io::Error::from_raw_os_error(e));
+            Ok(Fast::Finished)
+        }
+        Outcome::WriteFailed(e) => {
+            tee.fail_output(i, &io::Error::from_raw_os_error(e))?;
             Ok(Fast::Finished)
         }
     }

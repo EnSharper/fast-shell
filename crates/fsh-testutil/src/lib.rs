@@ -612,27 +612,60 @@ pub fn assert_concurrent_writers_keep_data(cmd: impl Fn() -> Command) {
 ///
 /// `cmd` は標準入力を標準出力にそのままコピーするコマンド。`splice` は、出力のパイプの空きを待つ前の
 /// 位置から読むので、待つ間に他の読み手が読んだデータを重ねて読んでしまう。
+///
+/// `cmd` が出力のパイプの空きを待つ間に、他の読み手が残りをすべて読み、`on_blocked` を呼んでから、
+/// `cmd` の出力を読む。
 #[cfg(target_os = "linux")]
-pub fn assert_shared_input_is_read_once(cmd: impl Fn() -> Command) {
+pub fn assert_shared_input_is_read_once_with(
+    cmd: impl Fn() -> Command,
+    on_blocked: impl Fn(&std::process::Child),
+) {
     use std::io::{Read, Seek};
 
     let data = numbered(4 << 20);
-    let mut input = unnamed_file(&data);
-    let mut child = cmd()
-        .stdin(input.try_clone().expect("dup"))
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("spawn");
-    // 出力のパイプがいっぱいになって待つまで進める
-    wait_until_stable(0, || input.stream_position().expect("lseek"));
-    let mut other = Vec::new();
-    input.read_to_end(&mut other).expect("read input");
+    let (mut input, mut child, other) = blocked_with_shared_input(cmd, &data);
+    on_blocked(&child);
     let mut got = Vec::new();
     let mut stdout = child.stdout.take().expect("piped");
     stdout.read_to_end(&mut got).expect("read output");
     assert!(child.wait().expect("wait").success());
-    assert!(!other.is_empty());
     assert_numbered_once(&[&got, &other], data.len());
+    assert_eq!(input.stream_position().expect("lseek"), data.len() as u64);
+}
+
+/// `cmd` を、通常ファイルの標準入力と、読まないパイプの標準出力で動かし、パイプがいっぱいになって
+/// 止まってから、入力の残りを同じ位置で読む。入力・子プロセス・読んだデータを返す。
+#[cfg(target_os = "linux")]
+fn blocked_with_shared_input(
+    cmd: impl Fn() -> Command,
+    data: &[u8],
+) -> (fs::File, std::process::Child, Vec<u8>) {
+    use std::io::{Read, Seek};
+
+    let mut input = unnamed_file(data);
+    let child = cmd()
+        .stdin(input.try_clone().expect("dup"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    wait_until_stable(0, || input.stream_position().expect("lseek"));
+    let mut other = Vec::new();
+    input.read_to_end(&mut other).expect("read input");
+    assert!(!other.is_empty());
+    (input, child, other)
+}
+
+/// [`assert_shared_input_is_read_once_with`] に加え、出力のパイプの読み手がいなくなって終了する場合に、
+/// 他の読み手が進めた位置を戻さないことを確かめる。
+#[cfg(target_os = "linux")]
+pub fn assert_shared_input_is_read_once(cmd: impl Fn() -> Command) {
+    use std::io::Seek;
+
+    assert_shared_input_is_read_once_with(&cmd, |_| {});
+    let data = numbered(4 << 20);
+    let (mut input, mut child, _) = blocked_with_shared_input(&cmd, &data);
+    drop(child.stdout.take());
+    child.wait().expect("wait");
     assert_eq!(input.stream_position().expect("lseek"), data.len() as u64);
 }
 

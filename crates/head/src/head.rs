@@ -135,6 +135,10 @@ fn copy_n(input: &mut Input, out: &mut Output, n: u64) -> Result<(u64, Option<io
                 Outcome::Done => return Ok((k, None)),
                 Outcome::BrokenPipe => return Err(Fatal::BrokenPipe),
                 Outcome::Fallback => copied = k,
+                Outcome::ReadFailed(e) => return Ok((k, Some(io::Error::from_raw_os_error(e)))),
+                Outcome::WriteFailed(e) => {
+                    return Err(Fatal::Write(io::Error::from_raw_os_error(e)));
+                }
             }
         }
     }

@@ -573,7 +573,8 @@ impl<'a> Splitter<'a> {
                     new_file_flag = true;
                 }
 
-                if self.fast_copy && to_write >= FAST_COPY_MIN {
+                // 標準入力は位置を他のプロセスと共有しうるので、`fastcopy` もカーネル内ではコピーしない
+                if self.fast_copy && self.opts.infile != "-" && to_write >= FAST_COPY_MIN {
                     match self.bytes_split_copy(to_write, new_file_flag, &mut precreated)? {
                         Some(copied) if copied == to_write => {
                             opened += i64::from(new_file_flag);
@@ -906,8 +907,15 @@ impl<'a> Splitter<'a> {
         if init.is_none() && self.fast_copy && start < end {
             let out = self.stdout.target.as_file().expect("stdout is a file");
             let (outcome, copied) = fastcopy::copy_limited(&self.input, out, (end - start) as u64);
-            if outcome == Outcome::BrokenPipe {
-                return Err(Fatal::BrokenPipe);
+            match outcome {
+                Outcome::Done | Outcome::Fallback => {}
+                Outcome::BrokenPipe => return Err(Fatal::BrokenPipe),
+                Outcome::ReadFailed(e) => {
+                    return Err(self.input_error(&io::Error::from_raw_os_error(e)));
+                }
+                Outcome::WriteFailed(e) => {
+                    return Err(self.name_error(b"-", &io::Error::from_raw_os_error(e)));
+                }
             }
             start += copied as i64;
         }
