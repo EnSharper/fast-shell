@@ -37,6 +37,9 @@ pub enum WriteFailure {
     NoMemory,
 }
 
+/// 短いデータとみなす長さ (この単位で写す)。
+const SMALL: usize = 32;
+
 /// 標準出力。
 pub struct Out {
     file: OutFile,
@@ -63,7 +66,7 @@ impl Out {
         let gnu_block = stdio_block_size(&file);
         Out {
             file,
-            buf: Vec::with_capacity(OUT_BUF_SIZE),
+            buf: Vec::with_capacity(OUT_BUF_SIZE + SMALL),
             failed: None,
             broken_pipe: false,
             gnu_block,
@@ -82,6 +85,30 @@ impl Out {
         } else {
             self.put_slow(data);
         }
+    }
+
+    /// `src[start..end]` を出力する。短ければ、長さによらず 32 バイトを写して `memcpy` の呼び出しを
+    /// 避ける (余分に写した部分は次の出力で上書きする)。
+    #[inline(always)]
+    pub fn put_range(&mut self, src: &[u8], start: usize, end: usize) {
+        let n = end - start;
+        let len = self.buf.len();
+        if n <= SMALL && len + n <= OUT_BUF_SIZE {
+            if let Some(chunk) = src.get(start..start + SMALL) {
+                if let Some(room) = self.buf.spare_capacity_mut().first_chunk_mut::<SMALL>() {
+                    // SAFETY: `chunk` と `room` はどちらも 32 バイトで、別の領域。写した 32 バイトの
+                    // うち先頭の `n` (32 以下) バイトだけを `buf` に加える。
+                    unsafe {
+                        room.as_mut_ptr()
+                            .cast::<u8>()
+                            .copy_from_nonoverlapping(chunk.as_ptr(), SMALL);
+                        self.buf.set_len(len + n);
+                    }
+                    return;
+                }
+            }
+        }
+        self.put(&src[start..end]);
     }
 
     /// 1 バイトを出力する。

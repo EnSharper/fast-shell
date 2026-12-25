@@ -434,3 +434,45 @@ fn stdin_close_error() {
         assert_eq!(out.status.code(), Some(1));
     }
 }
+
+/// 写像する大きさのファイルがページの境界で終わる場合も、終わりを越えて読まない。
+#[test]
+fn file_ending_at_page_boundary() {
+    const LEN: usize = 2 * 1024 * 1024;
+    let dir = workdir!("page_boundary");
+    for tail in [&b"k:v"[..], b"k:v\n", b"key:value\n\n"] {
+        // 行の長さは 0〜37 バイト
+        let mut data = Vec::new();
+        let mut n = 0;
+        while data.len() + 64 < LEN - tail.len() {
+            data.extend_from_slice(b"k:");
+            data.resize(data.len() + n % 36, b'v');
+            data.push(b'\n');
+            n += 1;
+        }
+        data.resize(LEN - tail.len() - 1, b'x');
+        data.push(b'\n');
+        data.extend_from_slice(tail);
+        assert_eq!(data.len(), LEN);
+        std::fs::write(dir.join("f"), &data).unwrap();
+        for (args, first) in [(["-d:", "-f2", "f"], false), (["-b", "1-2,4-", "f"], true)] {
+            let mut want = Vec::new();
+            for line in data
+                .strip_suffix(b"\n")
+                .unwrap_or(&data)
+                .split(|&b| b == b'\n')
+            {
+                if first {
+                    want.extend_from_slice(&line[..line.len().min(2)]);
+                    want.extend_from_slice(line.get(3..).unwrap_or_default());
+                } else {
+                    let field = line.iter().position(|&b| b == b':');
+                    want.extend_from_slice(field.map_or(line, |at| &line[at + 1..]));
+                }
+                want.push(b'\n');
+            }
+            let out = cut_env(&dir, &args, b"", &[]);
+            assert!(out.stdout == want && out.status.success(), "{args:?}");
+        }
+    }
+}
