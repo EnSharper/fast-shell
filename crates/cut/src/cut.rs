@@ -272,14 +272,16 @@ impl<'a> Fields<'a> {
             };
             let delimited = data[p] == self.delim;
             if self.cur.idx == 1 {
-                if p == start && !delimited && !self.in_line && !self.suppress {
-                    // 空行が続く部分はまとめて出力する
+                if p == start && !delimited && !self.in_line {
+                    // 空行が続く部分はまとめて出力する (`-s` では読み飛ばす)
                     let n = 1 + data[p + 1..]
                         .iter()
                         .take_while(|&&b| b == self.line_delim)
                         .count();
                     start = p + n;
-                    out.put(&data[p..start]);
+                    if !self.suppress {
+                        out.put(&data[p..start]);
+                    }
                     if n > 1 {
                         sc.seek(start);
                     }
